@@ -1,12 +1,18 @@
 //! Application state and everything that changes it: keys, live engine
 //! events and the answers to background calls. Drawing lives in `ui`.
 
+pub(crate) mod browse;
+mod changes;
+pub(crate) mod drafts;
 mod field;
 mod keys;
 mod modes;
 mod outbox;
 mod paste;
+pub(crate) mod preview;
 mod sessions;
+pub(crate) mod workspace;
+use workspace::PaneRequest;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -29,8 +35,8 @@ use crate::event::{AppEvent, ModeWrite, Reply, Topic};
 use crate::images::{self, ImageStore, MAX_IMAGES_PER_MESSAGE, PastedImage};
 use crate::model::{
     AgentInfo, Approval, AskLookup, AskQuestion, ContextReport, Entry, Item, ModelInfo,
-    ProviderInfo, QueuedMessage, SessionList, SessionMeta, SkillInfo, StatusReport, TailPage, Tone,
-    Transcript, TreeNode, build_items, entries_from, pending_ask,
+    ProviderInfo, QueuedMessage, SessionMeta, SkillInfo, StatusReport, TailPage, Tone, Transcript,
+    TreeNode, build_items, entries_from, pending_ask,
 };
 use crate::text::{self, now_ms};
 use crate::traces::{SpanNode, TraceSummary, TracesState};
@@ -62,11 +68,18 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/rename", "rename the conversation"),
     ("/fork", "fork the conversation"),
     ("/help", "keyboard shortcuts"),
+    ("/commands", "list and search commands"),
     ("/quit", "quit"),
 ];
 
 const COMMANDS: &[(&str, &str, &str)] = &[
     ("new", "New conversation", "Ctrl-N  :new"),
+    (
+        "sessions",
+        "Search conversations and messages",
+        "Ctrl-S  :sessions",
+    ),
+    ("edit", "Open conversation by ID", ":edit <session>  (:e)"),
     ("model", "Switch model", "Ctrl-P  :model"),
     ("effort", "Reasoning effort", ":effort"),
     ("agent", "Agent profile (next conversation)", ":agent"),
@@ -74,23 +87,49 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("tree", "Sub-agents of this conversation", "Ctrl-G  :tree"),
     ("parent", "Go to the parent session", ":parent"),
     ("traces", "Traces", "Ctrl-T  :traces"),
-    (
-        "session-traces",
-        "Traces of this conversation",
-        ":traces this",
-    ),
+    ("traces this", "Traces of this conversation", ":traces this"),
     ("approvals", "Pending approvals", ":approvals"),
     ("queue", "Remove a queued message", ":queue"),
     ("rename", "Rename the conversation", ":rename"),
+    ("artifacts", "Conversation artifacts", "F2  :artifacts"),
+    ("changes", "Review edits in this turn", ":changes"),
+    ("side", "Open a side chat in a second pane", ":side"),
+    ("summarize", "Summarize this side chat", ":summarize"),
+    (
+        "bring-back",
+        "Bring its summary to the parent draft",
+        ":bring-back",
+    ),
+    (
+        "side-keep",
+        "Keep side chat as a conversation",
+        ":side-keep",
+    ),
+    ("side-close", "Close side chat and return", ":side-close"),
     ("fork", "Fork the conversation", ":fork"),
     ("delete", "Delete the conversation", ":delete"),
     ("stop", "Stop the turn", "Ctrl-C  :stop"),
     ("reload", "Reload", ":reload"),
-    ("sidebar", "Show or hide the conversation list", "Ctrl-W o"),
+    (
+        "permissions",
+        "Choose a permission mode",
+        ":permissions <mode>  (:perm)",
+    ),
+    (
+        "sidebar",
+        "Show or hide the conversation list",
+        "Ctrl-W o  :sidebar",
+    ),
+    (
+        "commands",
+        "List and search commands",
+        "Ctrl-K  :commands  (:palette)",
+    ),
     ("help", "Keyboard shortcuts", "F1  :help"),
-    ("quit", "Quit", ":q"),
+    ("quit", "Quit", ":quit  (:q)"),
 ];
 
+#[derive(Clone)]
 pub struct Config {
     pub cwd: String,
     pub session: Option<String>,
@@ -138,8 +177,11 @@ pub enum Purpose {
     Effort,
     Agent,
     Tree,
+    Workers,
     Queue,
     Session,
+    Artifacts,
+    Changes,
 }
 
 pub struct Picker {
@@ -148,6 +190,9 @@ pub struct Picker {
     pub query: String,
     pub sel: usize,
     pub purpose: Purpose,
+    pub status: String,
+    pub ticket: u64,
+    back: Option<Box<Picker>>,
 }
 
 impl Picker {
@@ -158,11 +203,17 @@ impl Picker {
             query: String::new(),
             sel: 0,
             purpose,
+            status: String::new(),
+            ticket: 0,
+            back: None,
         }
     }
 
     /// Indices of the items whose label or detail holds every query word.
     pub fn filtered(&self) -> Vec<usize> {
+        if self.purpose == Purpose::Session && !self.query.trim().is_empty() {
+            return (0..self.items.len()).collect();
+        }
         let words: Vec<String> = self
             .query
             .split_whitespace()
@@ -183,6 +234,18 @@ impl Picker {
         self.filtered()
             .get(self.sel)
             .and_then(|&i| self.items.get(i))
+    }
+
+    fn replace_items(&mut self, items: Vec<PickItem>) {
+        let previous = self.chosen().map(|row| row.value.clone());
+        self.items = items;
+        self.sel = previous
+            .and_then(|id| {
+                self.filtered()
+                    .iter()
+                    .position(|&i| self.items[i].value == id)
+            })
+            .unwrap_or(0);
     }
 }
 
@@ -259,6 +322,15 @@ impl ApprovalEvent {
 pub enum Popup {
     Help,
     Picker(Picker),
+    Detail {
+        title: String,
+        body: String,
+        scroll: usize,
+        layout: (u16, Vec<ratatui::text::Line<'static>>),
+        preview: Option<preview::Preview>,
+        back: Picker,
+        entry: Option<String>,
+    },
     /// The selection is bound to an approval's identity, not to a row: a
     /// list that changes under it never moves a decision onto another call.
     Approvals {
@@ -331,6 +403,13 @@ pub struct App {
     pub engine: Engine,
     tx: UnboundedSender<AppEvent>,
     pub cwd: String,
+    navigation: u64,
+    aside_parent: Option<String>,
+    pane_request: Option<PaneRequest>,
+    browse: browse::Browser,
+    pub(crate) graphics: Option<crate::graphics::Graphics>,
+    drafts: drafts::Drafts,
+    direct_meta: Option<SessionMeta>,
     pub should_quit: bool,
     pub view: View,
     pub focus: Focus,
@@ -371,6 +450,7 @@ pub struct App {
 
     /// Conversation rows and the live turn status of every session.
     pub sessions: SessionBook,
+    pub(crate) workers: sessions::Workers,
     pub sessions_loaded: bool,
     pub sidebar_sel: usize,
     sessions_refresh_due: Option<Instant>,
@@ -657,6 +737,13 @@ fn short_model(key: &str) -> &str {
 impl App {
     pub fn new(engine: Engine, tx: UnboundedSender<AppEvent>, config: &Config) -> Self {
         Self {
+            drafts: drafts::Drafts::new(engine.clone(), tx.clone()),
+            navigation: 0,
+            aside_parent: None,
+            pane_request: None,
+            browse: browse::Browser::default(),
+            graphics: None,
+            direct_meta: None,
             engine,
             tx,
             cwd: config.cwd.clone(),
@@ -679,6 +766,7 @@ impl App {
             approval_card: None,
             approval_detail_scroll: 0,
             sessions: SessionBook::default(),
+            workers: sessions::Workers::default(),
             sessions_loaded: false,
             sidebar_sel: 0,
             sessions_refresh_due: None,
@@ -795,7 +883,10 @@ impl App {
     }
 
     pub fn current_meta(&self) -> Option<&SessionMeta> {
-        self.sessions.row(self.current.as_deref()?)
+        let id = self.current.as_deref()?;
+        self.sessions
+            .row(id)
+            .or_else(|| self.direct_meta.as_ref().filter(|m| m.session_id == id))
     }
 
     pub fn session_title(&self, id: &str) -> String {
@@ -829,11 +920,18 @@ impl App {
         self.sessions
             .rows()
             .iter()
-            .filter(|s| s.parent_id().is_none())
+            .filter(|s| crate::folder::is_user_root(s))
             .collect()
     }
 
     pub fn model_label(&self) -> String {
+        if let Some(model) = self
+            .current_meta()
+            .and_then(|m| m.metadata.pointer("/side_chat_lock/model"))
+            .and_then(Value::as_str)
+        {
+            return short_model(model).to_owned();
+        }
         if let Some(key) = &self.model {
             return short_model(key).to_string();
         }
@@ -876,6 +974,11 @@ impl App {
     /// Read the conversation list: at most one read on the wire, and one
     /// more after it however many were asked for meanwhile.
     fn load_sessions(&mut self) {
+        // The pane with the global observers reads one snapshot for both panes.
+        if self._global_subs.is_empty() {
+            self.sessions_again = true;
+            return;
+        }
         if self.sessions_in_flight {
             self.sessions_again = true;
             return;
@@ -885,15 +988,7 @@ impl App {
         let epoch = self.sessions.epoch();
         let engine = self.engine.clone();
         self.spawn(async move {
-            let result = engine
-                .call(
-                    "session::list",
-                    json!({ "limit": 200, "kinds": ["user"], "order": "updated_desc" }),
-                )
-                .await
-                .and_then(parse::<SessionList>)
-                .map(|list| list.sessions)
-                .map_err(err);
+            let result = sessions::read_all(&engine).await.map_err(err);
             Reply::Sessions { epoch, result }
         });
     }
@@ -959,6 +1054,11 @@ impl App {
             "limit": 40,
             "include_image_data": false,
         });
+        let generation = self.browse.tail_generation;
+        let jump = self.browse.jump.clone();
+        if let Some(entry) = &jump {
+            payload["until_entry_id"] = json!(entry);
+        }
         if older {
             let Some(oldest) = self.transcript.oldest_id() else {
                 return;
@@ -976,6 +1076,7 @@ impl App {
             Reply::Tail {
                 session_id,
                 older,
+                generation,
                 result,
             }
         });
@@ -1269,12 +1370,24 @@ impl App {
 
     /// Ctrl-S: every conversation, filtered as you type.
     pub(crate) fn open_sessions(&mut self) {
+        self.browse.search_due = None;
+        self.browse.search_entries.clear();
+        self.browse.hits = None;
+        self.popup = Some(Popup::Picker(Picker::new(
+            "Sessions",
+            Purpose::Session,
+            vec![],
+        )));
+        self.refresh_session_picker();
+    }
+
+    fn recent_sessions(&self) -> Vec<PickItem> {
         let now = now_ms();
-        let items = self
-            .sessions
+        self.sessions
             .rows()
             .iter()
-            .filter(|s| s.parent_id().is_none())
+            .filter(|s| crate::folder::is_user_root(s))
+            .take(200)
             .map(|s| {
                 let glyph = match s.status.as_str() {
                     "working" => "◐",
@@ -1293,12 +1406,101 @@ impl App {
                     value: s.session_id.clone(),
                 }
             })
-            .collect();
-        self.popup = Some(Popup::Picker(Picker::new(
-            "Sessions",
-            Purpose::Session,
-            items,
-        )));
+            .collect()
+    }
+
+    fn workers_picker(&self, back: Picker, root: &str) -> Picker {
+        let nodes = self.workers.descendants(root);
+        let title = format!("Subworkers · {}", self.session_title(root));
+        let mut picker = Picker::new(&title, Purpose::Workers, self.node_items(nodes));
+        picker.status = Self::worker_hint(nodes.is_empty()).into();
+        picker.back = Some(Box::new(back));
+        picker
+    }
+
+    fn worker_hint(empty: bool) -> &'static str {
+        if empty {
+            "No subworkers · Esc returns to sessions"
+        } else {
+            "↑↓ select · Enter opens subworker · Esc returns to sessions"
+        }
+    }
+
+    fn refresh_session_picker(&mut self) {
+        let Some(Popup::Picker(p)) = &self.popup else {
+            return;
+        };
+        if p.purpose == Purpose::Workers {
+            if let Some(root) = p.back.as_ref().and_then(|b| b.chosen()) {
+                let nodes = self.workers.descendants(&root.value);
+                let title = format!("Subworkers · {}", self.session_title(&root.value));
+                let items = self.node_items(nodes);
+                if let Some(Popup::Picker(p)) = &mut self.popup {
+                    p.title = title;
+                    p.status = Self::worker_hint(items.is_empty()).into();
+                    p.replace_items(items);
+                }
+            }
+            return;
+        }
+        if p.purpose != Purpose::Session {
+            return;
+        }
+        let (items, status) = if !p.query.trim().is_empty() {
+            let Some(hits) = self.browse.hits.as_ref() else {
+                return;
+            };
+            let mut items = Vec::new();
+            self.browse.search_entries.clear();
+            for hit in hits {
+                let Some(meta) = self
+                    .sessions
+                    .row(&hit.session_id)
+                    .filter(|s| crate::folder::is_user_root(s))
+                else {
+                    continue;
+                };
+                let detail = hit.snippet.as_ref().map_or_else(
+                    || "Title match".into(),
+                    |snippet| {
+                        self.browse
+                            .search_entries
+                            .insert(hit.session_id.clone(), snippet.entry_id.clone());
+                        text::one_line(&snippet.text)
+                    },
+                );
+                items.push(PickItem {
+                    label: if hit.title.is_empty() {
+                        meta.display_title().into()
+                    } else {
+                        hit.title.clone()
+                    },
+                    detail,
+                    value: hit.session_id.clone(),
+                });
+            }
+            let status = if !self.sessions_loaded {
+                "Loading sessions…"
+            } else if items.is_empty() {
+                "No matching conversations"
+            } else {
+                "Enter opens matching message · L/→ subworkers · Esc closes"
+            };
+            (items, status)
+        } else {
+            (
+                self.recent_sessions(),
+                if self.sessions_loaded {
+                    "Type to search · ↑↓ select · L/→ subworkers · Enter opens · Esc closes"
+                } else {
+                    "Loading sessions…"
+                },
+            )
+        };
+        if let Some(Popup::Picker(p)) = &mut self.popup {
+            p.replace_items(items);
+            p.status = status.into();
+        }
     }
 
     /// Read the pending approvals. Events that arrive meanwhile are logged
@@ -1422,8 +1624,8 @@ impl App {
         // Leaving the conversation. A free-text answer on top belongs to its
         // question: it pops, its unfinished text kept in history. A queued
         // edit (on top, or under that answer) is cancelled: the message keeps
-        // its text and the draft set aside comes back. An ordinary draft
-        // stays as it is. First, so a held message this lets go leaves no
+        // its text and the draft set aside comes back, ready to park with
+        // its conversation. First, so a held message this lets go leaves no
         // trace in the conversation shown next.
         let (answer, edit) = self.field.leave(&mut self.composer);
         if let Some(answer) = answer.filter(|a| !a.trim().is_empty()) {
@@ -1436,6 +1638,12 @@ impl App {
                 Tone::Info,
             );
         }
+        self.switch_draft(session_id);
+        self.navigation += 1;
+        self.browse.tail_generation += 1;
+        self.browse.jump = None;
+        self.direct_meta = None;
+        self.popup = None;
         self.dispose_transcript_subs();
         self.transcript = session_id.map(Transcript::new).unwrap_or_default();
         self.items.clear();
@@ -1483,8 +1691,29 @@ impl App {
             self.focus = Focus::Composer;
             return;
         }
+        if let Some(parent) = self
+            .sessions
+            .row(&session_id)
+            .and_then(SessionMeta::side_parent)
+        {
+            self.pane_request = Some(PaneRequest::Side {
+                parent: parent.into(),
+                id: session_id,
+            });
+        } else if self.aside_parent.is_some() {
+            self.pane_request = Some(PaneRequest::Main {
+                id: Some(session_id),
+                entry: None,
+            });
+        } else {
+            self.enter_session(session_id);
+        }
+    }
+
+    fn enter_session(&mut self, session_id: String) {
         self.reset_transcript(Some(&session_id));
-        self.current = Some(session_id);
+        self.current = Some(session_id.clone());
+        self.read_session(&session_id);
         self.fresh = false;
         // A mode picked for a new conversation never applies to an existing
         // one: it keeps its own settings.
@@ -1499,6 +1728,13 @@ impl App {
     }
 
     pub fn new_chat(&mut self) {
+        if self.aside_parent.is_some() {
+            self.pane_request = Some(PaneRequest::Main {
+                id: None,
+                entry: None,
+            });
+            return;
+        }
         self.reset_transcript(None);
         self.current = None;
         self.fresh = false;
@@ -1620,10 +1856,11 @@ impl App {
             let (name, rest) = command
                 .split_once(char::is_whitespace)
                 .unwrap_or((command, ""));
+            let typed = std::mem::take(&mut self.composer);
             if self.ex_command(name, rest.trim()) {
-                self.composer.clear();
                 return;
             }
+            self.composer = typed;
         }
         // A fresh field: undo must not bring the sent text back.
         self.composer = Composer::default();
@@ -1854,15 +2091,17 @@ impl App {
             "metadata": {
                 "session_id": session_id,
                 "message_id": message_id,
-                "fs_scope": { "root": self.cwd },
             },
         });
         let mut request = json!({
             "session_id": session_id,
             "message": text,
             "idempotency_key": message_id,
-            "session": session_init(&self.cwd),
         });
+        if fresh {
+            options["metadata"]["fs_scope"] = json!({ "root": self.cwd });
+            request["session"] = session_init(&self.cwd);
+        }
         // Cloned into the send: the store keeps them for later messages.
         let attached = self.images_for(&text);
 
@@ -1931,9 +2170,24 @@ impl App {
         }
 
         let engine = self.engine.clone();
+        let known_meta = self
+            .sessions
+            .row(&session_id)
+            .or_else(|| {
+                self.direct_meta
+                    .as_ref()
+                    .filter(|m| m.session_id == session_id)
+            })
+            .cloned();
         self.spawn(async move {
             // A skill the person named but that did not load would make it a
             // different message: nothing is written or sent then.
+            if !fresh {
+                let prepared = browse::prepare_existing(&engine, &session_id, known_meta, &mut request).await;
+                if let Err(error) = prepared {
+                    return Reply::Prepared { session_id, message_id, text, request, needs_mode, result: Err(err(error)) };
+                }
+            }
             let mut skill_blocks = Vec::new();
             for id in skill_ids {
                 let skill = match engine.call("directory::skills::get", json!({ "id": id })).await {
@@ -2131,6 +2385,7 @@ impl App {
             return;
         };
         let title = format!("{} (fork)", self.session_title(&session_id));
+        let navigation = self.navigation;
         let engine = self.engine.clone();
         self.spawn(async move {
             let result = engine
@@ -2147,7 +2402,7 @@ impl App {
                         .map(str::to_string)
                         .ok_or_else(|| "session::fork returned no session id".to_string())
                 });
-            Reply::Forked(result)
+            Reply::Forked { navigation, result }
         });
     }
 
@@ -2264,7 +2519,11 @@ impl App {
     }
 
     fn tree_items(&self) -> Vec<PickItem> {
-        self.tree
+        self.node_items(&self.tree)
+    }
+
+    fn node_items(&self, nodes: &[TreeNode]) -> Vec<PickItem> {
+        nodes
             .iter()
             .map(|node| {
                 let status = self.sessions.status(&node.session_id).unwrap_or("");
@@ -2275,8 +2534,9 @@ impl App {
                 };
                 PickItem {
                     label: format!(
-                        "{}{glyph} {}",
-                        "  ".repeat(node.depth),
+                        "{}{}{glyph} {}",
+                        "  ".repeat(node.depth.saturating_sub(1)),
+                        if node.depth > 0 { "↳ " } else { "" },
                         self.session_title(&node.session_id)
                     ),
                     detail: status.to_string(),
@@ -2333,7 +2593,19 @@ impl App {
 
     fn run_command(&mut self, command: &str) {
         match command {
+            "artifacts" => self.open_panel(Purpose::Artifacts),
+            "changes" => self.open_panel(Purpose::Changes),
+            "side" | "summarize" | "bring-back" | "side-keep" | "side-close" => {
+                self.side_command(command)
+            }
             "new" => self.new_chat(),
+            "sessions" => self.open_sessions(),
+            "edit" | "permissions" => {
+                let mut input = Composer::default();
+                input.set(&format!("{command} "));
+                self.command_line = Some(input);
+            }
+            "commands" => self.open_palette(),
             "model" => self.open_models(),
             "effort" => self.open_efforts(),
             "agent" => self.open_agents(),
@@ -2342,7 +2614,7 @@ impl App {
             "parent" => {
                 match self
                     .current_meta()
-                    .and_then(SessionMeta::parent_id)
+                    .and_then(|m| m.side_parent().or_else(|| m.parent_id()))
                     .map(str::to_string)
                 {
                     Some(parent) => self.open_session(parent),
@@ -2350,7 +2622,7 @@ impl App {
                 }
             }
             "traces" => self.open_traces(None),
-            "session-traces" => match self.current.clone() {
+            "traces this" => match self.current.clone() {
                 Some(id) => self.open_traces(Some(id)),
                 None => self.notify("Open a conversation first", Tone::Warn),
             },
@@ -2367,8 +2639,8 @@ impl App {
             "reload" => {
                 self.load_sessions();
                 self.load_catalogs();
-                if let Some(id) = self.current.take() {
-                    self.open_session(id);
+                if let Some(id) = self.current.clone() {
+                    self.enter_session(id);
                 }
             }
             "sidebar" => self.show_sidebar = !self.show_sidebar,
@@ -2400,6 +2672,17 @@ impl App {
     fn choose(&mut self, purpose: Purpose, value: String) {
         match purpose {
             Purpose::Command => self.run_command(&value),
+            Purpose::Model | Purpose::Effort
+                if self
+                    .current_meta()
+                    .and_then(SessionMeta::side_parent)
+                    .is_some() =>
+            {
+                self.notify(
+                    "A side chat inherits its parent's model and effort",
+                    Tone::Info,
+                );
+            }
             Purpose::Model => {
                 self.notify(format!("Model: {}", short_model(&value)), Tone::Info);
                 self.model = Some(value);
@@ -2423,7 +2706,9 @@ impl App {
                     );
                 }
             }
-            Purpose::Tree | Purpose::Session => self.open_session(value),
+            Purpose::Tree | Purpose::Workers => self.open_session(value),
+            Purpose::Session => self.choose_session(value),
+            Purpose::Artifacts | Purpose::Changes => {}
             Purpose::Queue if value.starts_with(HELD_PREFIX) => {
                 if let Some(session_id) = remove_held(
                     &mut self.outbox,
@@ -2670,9 +2955,19 @@ impl App {
         self.suggest = None;
     }
 
-    fn search_files(&self, query: String) {
+    fn search_files(&mut self, query: String) {
         let engine = self.engine.clone();
-        let cwd = self.cwd.clone();
+        let Some(cwd) = self.conversation_root().map(str::to_owned) else {
+            if self.direct_meta.is_some() {
+                self.suggest = None;
+                self.notify(
+                    "This conversation has no recorded working folder",
+                    Tone::Info,
+                );
+            }
+            return;
+        };
+        let generation = self.navigation;
         self.spawn(async move {
             let result = engine
                 .call(
@@ -2709,7 +3004,11 @@ impl App {
                         .unwrap_or_default()
                 })
                 .map_err(err);
-            Reply::Files { query, result }
+            Reply::Files {
+                query,
+                generation,
+                result,
+            }
         });
     }
 
@@ -2735,6 +3034,7 @@ impl App {
             AppEvent::Input(Event::Paste(text)) => self.on_paste(&text),
             AppEvent::Input(Event::Mouse(mouse)) => self.on_mouse(mouse),
             AppEvent::Input(_) => {}
+            AppEvent::KittyGraphics => self.kitty_graphics_confirmed(),
             AppEvent::Tick => self.on_tick(),
             AppEvent::Engine(topic, value) => self.on_engine(topic, &value),
             AppEvent::Reply(reply) => self.on_reply(reply),
@@ -2744,12 +3044,15 @@ impl App {
         // Whatever changed the field's owner (a push, a pop, an answer
         // cancelled or abandoned, a draft given back), a suggestion opened
         // for the text that left is stale.
+        self.observe_draft();
         if self.field.take_owner_changed() {
             self.suggest = None;
         }
     }
 
     fn on_tick(&mut self) {
+        self.tick_search();
+        self.save_due_draft();
         self.spinner = self.spinner.wrapping_add(1);
         if self
             .notice
@@ -2765,7 +3068,11 @@ impl App {
             self.sessions_refresh_due = None;
             self.load_sessions();
         }
-        if self.cache.at_top && self.transcript.has_more && !self.transcript.loading_older {
+        if self.browse.jump.is_none()
+            && self.cache.at_top
+            && self.transcript.has_more
+            && !self.transcript.loading_older
+        {
             self.load_tail(true);
         }
         if self.ask_retry_at.is_some_and(|due| Instant::now() >= due) {
@@ -2775,7 +3082,7 @@ impl App {
     }
 
     fn refresh_sessions_soon(&mut self) {
-        if self.sessions_refresh_due.is_none() {
+        if !self._global_subs.is_empty() && self.sessions_refresh_due.is_none() {
             self.sessions_refresh_due = Some(Instant::now() + Duration::from_millis(300));
         }
     }
@@ -2797,9 +3104,23 @@ impl App {
                 let metadata = event.get("metadata").filter(|m| m.is_object()).cloned();
                 // Recorded with an epoch, so a list read that started before
                 // it cannot undo it; a session without a row gets none.
+                if let Some(meta) = self
+                    .direct_meta
+                    .as_mut()
+                    .filter(|m| m.session_id == session_id)
+                {
+                    if let Some(title) = &title {
+                        meta.title.clone_from(title);
+                    }
+                    if let Some(value) = &metadata {
+                        meta.metadata.clone_from(value);
+                    }
+                }
                 if self.sessions.meta_event(&session_id, title, metadata) {
                     self.refresh_sessions_soon();
                 }
+                self.workers = sessions::Workers::from_rows(self.sessions.rows());
+                self.refresh_session_picker();
             }
             Topic::SessionStatus => {
                 let status = event.get("status").and_then(Value::as_str).unwrap_or("");
@@ -2816,6 +3137,7 @@ impl App {
                 {
                     self.refresh_sessions_soon();
                 }
+                self.refresh_session_picker();
                 if is_current {
                     if status != "working" {
                         self.fresh = false;
@@ -2825,12 +3147,23 @@ impl App {
                 }
             }
             Topic::SessionDeleted => {
+                let parent = self.aside_parent.clone().or_else(|| {
+                    self.current_meta()
+                        .and_then(SessionMeta::side_parent)
+                        .map(str::to_owned)
+                });
                 self.sessions.remove(&session_id);
+                self.workers = sessions::Workers::from_rows(self.sessions.rows());
+                self.refresh_session_picker();
                 self.outbox.forget(&session_id);
                 self.mode_writes.forget(&session_id);
                 self.parked.remove(&session_id);
                 if is_current {
-                    self.new_chat();
+                    if let Some(parent) = parent {
+                        self.open_session(parent);
+                    } else {
+                        self.new_chat();
+                    }
                     self.notify("The conversation was deleted", Tone::Warn);
                 }
             }
@@ -2974,6 +3307,7 @@ impl App {
     ) {
         match result {
             Ok(()) => {
+                self.draft_created(&session_id);
                 if let Some((id, title)) = self.title_for.take() {
                     if id == session_id {
                         self.act(
@@ -3017,12 +3351,16 @@ impl App {
 
     fn on_reply(&mut self, reply: Reply) {
         match reply {
+            Reply::Browser(reply) => self.browser_reply(reply),
+            Reply::Draft(reply) => self.draft_reply(reply),
             Reply::Sessions { epoch, result } => {
                 self.sessions_in_flight = false;
                 match result {
                     Ok(sessions) => {
                         self.sessions.list_reply(sessions, epoch);
                         self.sessions_loaded = true;
+                        self.workers = sessions::Workers::from_rows(self.sessions.rows());
+                        self.refresh_session_picker();
                         let count = self.sidebar_sessions().len();
                         self.sidebar_sel = self.sidebar_sel.min(count.saturating_sub(1));
                     }
@@ -3035,14 +3373,21 @@ impl App {
             Reply::Tail {
                 session_id,
                 older,
+                generation,
                 result,
             } => {
-                if self.current.as_deref() != Some(session_id.as_str()) {
+                if generation != self.browse.tail_generation
+                    || self.current.as_deref() != Some(session_id.as_str())
+                {
                     return;
                 }
                 match result {
                     Ok(page) => {
                         self.transcript.load_page(page, older);
+                        if let Some(entry) = self.browse.jump.take() {
+                            self.sync();
+                            self.reveal_entry(&entry);
+                        }
                         // Tail pages collapse activity runs; fetch them whole so
                         // calls show their files, commands and diffs.
                         let elided: Vec<String> = self
@@ -3060,6 +3405,7 @@ impl App {
                         }
                     }
                     Err(e) => {
+                        self.browse.jump = None;
                         self.transcript.loaded = true;
                         self.transcript.loading_older = false;
                         self.notify(e, Tone::Error);
@@ -3367,7 +3713,14 @@ impl App {
                     }
                 }
             }
-            Reply::Files { query, result } => {
+            Reply::Files {
+                query,
+                generation,
+                result,
+            } => {
+                if generation != self.navigation {
+                    return;
+                }
                 if let Some(suggest) = self.suggest.as_mut()
                     && suggest.kind == SuggestKind::File
                     && suggest.query == query
@@ -3432,11 +3785,15 @@ impl App {
                     self.permission_mode = Some(mode);
                 }
             }
-            Reply::Forked(result) => match result {
+            Reply::Forked { navigation, result } => match result {
                 Ok(id) => {
                     self.refresh_sessions_soon();
-                    self.open_session(id);
-                    self.notify("Conversation forked", Tone::Info);
+                    if navigation == self.navigation {
+                        self.open_session(id);
+                        self.notify("Conversation forked", Tone::Info);
+                    } else {
+                        self.notify(format!("Fork ready · :e {id}"), Tone::Info);
+                    }
                 }
                 Err(e) => self.notify(e, Tone::Error),
             },

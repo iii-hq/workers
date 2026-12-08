@@ -10,7 +10,9 @@ use std::io::Cursor;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 
+use anyhow::{Context, ensure};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use image::codecs::jpeg::JpegEncoder;
@@ -49,6 +51,37 @@ const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
 const IMAGE_MIMES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 const NOT_AN_IMAGE: &str = "not a PNG, JPEG, WebP or GIF image";
+
+/// Check the encoded length and pixel count before allocating the raster.
+pub(crate) fn decode_preview(data: &str) -> anyhow::Result<DynamicImage> {
+    ensure!(
+        data.len() as u64 <= MAX_SOURCE_BYTES.div_ceil(3) * 4,
+        "Image exceeds 32 MiB"
+    );
+    let bytes = STANDARD.decode(data).context("Invalid base64 image")?;
+    ensure!(
+        bytes.len() as u64 <= MAX_SOURCE_BYTES,
+        "Image exceeds 32 MiB"
+    );
+    let format = image::guess_format(&bytes).context(NOT_AN_IMAGE)?;
+    ensure!(mime_of(format).is_some(), "{NOT_AN_IMAGE}");
+    let reader = || ImageReader::with_format(Cursor::new(&bytes), format);
+    let (w, h) = reader().into_dimensions().context("Invalid image header")?;
+    ensure!(
+        w > 0 && h > 0 && u64::from(w) * u64::from(h) <= 32_000_000,
+        "Preview requires an image of up to 32 megapixels"
+    );
+    let mut reader = reader();
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().context("Could not decode image")?;
+    Ok(if w.max(h) > MAX_EDGE {
+        image.thumbnail(MAX_EDGE, MAX_EDGE)
+    } else {
+        image
+    })
+}
 
 /// An attached image as it goes out: re-encoded when the original was over a
 /// limit.
@@ -119,7 +152,7 @@ pub fn placeholder_numbers(text: &str) -> Vec<u32> {
 /// field and every message it becomes carry only `[Image #N]`.
 #[derive(Debug)]
 pub struct ImageStore {
-    images: HashMap<u32, PastedImage>,
+    images: HashMap<u32, Arc<PastedImage>>,
     next: u32,
 }
 
@@ -138,7 +171,7 @@ impl ImageStore {
     pub fn add(&mut self, image: PastedImage) -> u32 {
         let n = self.next;
         self.next = self.next.saturating_add(1);
-        self.images.insert(n, image);
+        self.images.insert(n, Arc::new(image));
         n
     }
 
@@ -151,7 +184,11 @@ impl ImageStore {
     }
 
     pub fn get(&self, n: u32) -> Option<&PastedImage> {
-        self.images.get(&n)
+        self.images.get(&n).map(Arc::as_ref)
+    }
+
+    pub fn share(&self, n: u32) -> Option<Arc<PastedImage>> {
+        self.images.get(&n).cloned()
     }
 }
 
@@ -722,6 +759,19 @@ async fn run(program: &str, args: &[&str]) -> Result<Vec<u8>, Clipboard> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn preview_checks_encoded_data_and_preserves_alpha() {
+        let rgba = image::RgbaImage::from_pixel(3, 2, image::Rgba([1, 20, 203, 81]));
+        let mut png = Vec::new();
+        DynamicImage::from(rgba)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let image = decode_preview(&STANDARD.encode(png)).unwrap();
+        assert_eq!(image.to_rgba8().get_pixel(2, 1).0, [1, 20, 203, 81]);
+        assert!(decode_preview("bad base64!").is_err());
+        assert!(decode_preview(&STANDARD.encode(b"truncated")).is_err());
+    }
+
     fn stored(n: usize) -> PastedImage {
         PastedImage {
             mime: "image/png".to_string(),
@@ -735,7 +785,10 @@ mod tests {
 
     fn store(numbers: &[u32]) -> ImageStore {
         ImageStore {
-            images: numbers.iter().map(|&n| (n, stored(n as usize))).collect(),
+            images: numbers
+                .iter()
+                .map(|&n| (n, Arc::new(stored(n as usize))))
+                .collect(),
             next: numbers.iter().max().map_or(1, |n| n + 1),
         }
     }

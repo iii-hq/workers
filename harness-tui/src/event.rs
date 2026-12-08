@@ -41,6 +41,8 @@ pub struct ModeWrite {
 #[derive(Debug)]
 pub enum Reply {
     /// A `session::list` read, issued when the status epoch was `epoch`.
+    Browser(crate::app::browse::Response),
+    Draft(crate::app::drafts::Response),
     Sessions {
         epoch: u64,
         result: Outcome<Vec<SessionMeta>>,
@@ -48,6 +50,7 @@ pub enum Reply {
     Tail {
         session_id: String,
         older: bool,
+        generation: u64,
         result: Outcome<TailPage>,
     },
     Range {
@@ -108,6 +111,7 @@ pub enum Reply {
         result: Outcome<Vec<TreeNode>>,
     },
     Files {
+        generation: u64,
         query: String,
         result: Outcome<Vec<String>>,
     },
@@ -159,7 +163,10 @@ pub enum Reply {
         problem: Option<String>,
     },
     /// `session::fork` answered with the new session's id.
-    Forked(Outcome<String>),
+    Forked {
+        navigation: u64,
+        result: Outcome<String>,
+    },
     /// A one-off action finished; `Ok` carries the notice to show.
     Done(Outcome<String>),
 }
@@ -167,6 +174,7 @@ pub enum Reply {
 #[derive(Debug)]
 pub enum AppEvent {
     Input(crossterm::event::Event),
+    KittyGraphics,
     Tick,
     Engine(Topic, Value),
     Reply(Reply),

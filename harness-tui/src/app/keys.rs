@@ -21,32 +21,6 @@ use crate::traces;
 /// What `pending` holds after `Ctrl-w`, until the window key arrives.
 const WINDOW_PREFIX: &str = "^W";
 
-/// Names `:` completes with Tab.
-const EX_COMMANDS: &[&str] = &[
-    "agent",
-    "approvals",
-    "compact",
-    "delete",
-    "edit",
-    "effort",
-    "fork",
-    "help",
-    "model",
-    "new",
-    "palette",
-    "parent",
-    "permissions",
-    "quit",
-    "queue",
-    "reload",
-    "rename",
-    "sessions",
-    "sidebar",
-    "stop",
-    "traces",
-    "tree",
-];
-
 /// A normal-mode key as the character vim would read for it.
 fn normal_char(key: &KeyEvent) -> Option<char> {
     match key.code {
@@ -117,6 +91,7 @@ impl App {
                 picker.query.push_str(text.trim());
                 // The filter changed: the old index may point past the end.
                 picker.sel = 0;
+                self.search_changed();
             }
             Some(Popup::Rename { input, .. }) => input.insert_str(text),
             Some(_) => {}
@@ -155,6 +130,14 @@ impl App {
                 };
                 return;
             }
+            Some(Popup::Detail { scroll, .. }) => {
+                *scroll = if up {
+                    scroll.saturating_sub(LINES)
+                } else {
+                    scroll.saturating_add(LINES)
+                };
+                return;
+            }
             Some(Popup::Approvals { .. }) => {
                 self.scroll_approval_detail(!up, LINES);
                 return;
@@ -188,6 +171,17 @@ impl App {
         }
         if ctrl(&key) && key.code == KeyCode::Char('c') {
             self.interrupt();
+            return;
+        }
+        if key.code == KeyCode::F(2) {
+            let closing = matches!(&self.popup, Some(Popup::Picker(p) | Popup::Detail {back:p,..}) if p.purpose == Purpose::Artifacts);
+            self.command_line = None;
+            self.pending.clear();
+            if closing {
+                self.popup = None;
+            } else {
+                self.open_panel(Purpose::Artifacts);
+            }
             return;
         }
         if self.command_line.is_some() {
@@ -1054,10 +1048,20 @@ impl App {
             }
             KeyCode::Backspace if input.is_empty() => self.command_line = None,
             KeyCode::Backspace => input.backspace(),
+            KeyCode::Tab if input.is_empty() => {
+                self.command_line = None;
+                self.open_palette();
+            }
             KeyCode::Tab => {
                 let text = input.text();
                 if !text.contains(' ')
-                    && let Some(name) = EX_COMMANDS.iter().find(|c| c.starts_with(text.as_str()))
+                    && let Some(name) = super::COMMANDS
+                        .iter()
+                        .map(|row| row.0)
+                        .chain(["palette"])
+                        .filter(|name| !name.contains(' '))
+                        .filter(|name| name.starts_with(text.as_str()))
+                        .min()
                 {
                     input.set(&format!("{name} "));
                 }
@@ -1076,6 +1080,7 @@ impl App {
     fn run_ex(&mut self, line: &str) {
         let line = line.trim().trim_start_matches(':').trim();
         if line.is_empty() {
+            self.open_palette();
             return;
         }
         let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
@@ -1135,12 +1140,13 @@ impl App {
                 }
             }
             "tree" => self.open_tree(),
-            "traces" if rest == "session" || rest == "this" => self.run_command("session-traces"),
+            "traces" if rest == "session" || rest == "this" => self.run_command("traces this"),
             "traces" => self.open_traces(None),
-            "palette" => self.open_palette(),
+            "commands" | "palette" => self.open_palette(),
             "h" | "help" => self.popup = Some(Popup::Help),
-            "fork" | "approvals" | "queue" | "parent" | "reload" | "sidebar" | "stop"
-            | "delete" => {
+            "artifacts" | "changes" | "side" | "side-close" | "side-keep" | "summarize"
+            | "bring-back" | "fork" | "approvals" | "queue" | "parent" | "reload" | "sidebar"
+            | "stop" | "delete" => {
                 self.run_command(name);
             }
             _ => return false,
@@ -1182,7 +1188,7 @@ impl App {
         self.reveal_selection = true;
     }
 
-    fn selected_item(&self) -> Option<&Item> {
+    pub(super) fn selected_item(&self) -> Option<&Item> {
         self.sel_item.and_then(|i| self.items.get(i))
     }
 
@@ -1314,6 +1320,7 @@ impl App {
                     ),
                 }
             }
+            ('s', None) => self.side_command("side"),
             ('t', None) => {
                 if let Some(id) = self.current.clone() {
                     self.open_traces(Some(id));
@@ -1446,6 +1453,7 @@ impl App {
         match popup {
             Popup::Help => {}
             Popup::Picker(mut picker) => {
+                let old_query = picker.query.clone();
                 let up = matches!(key.code, KeyCode::Up)
                     || (ctrl(key) && matches!(key.code, KeyCode::Char('k' | 'p')));
                 let down = matches!(key.code, KeyCode::Down)
@@ -1457,11 +1465,30 @@ impl App {
                     picker.sel = (picker.sel + 1).min(len.saturating_sub(1));
                 } else {
                     match key.code {
-                        KeyCode::Esc => return,
+                        KeyCode::Esc => {
+                            if let Some(back) = picker.back.take() {
+                                self.popup = Some(Popup::Picker(*back));
+                                self.refresh_session_picker();
+                            }
+                            return;
+                        }
+                        KeyCode::Char('L') | KeyCode::Right
+                            if picker.purpose == Purpose::Session =>
+                        {
+                            if let Some(root) = picker.chosen().map(|row| row.value.clone()) {
+                                picker = self.workers_picker(picker, &root);
+                            }
+                        }
                         KeyCode::Enter => {
                             if let Some(item) = picker.chosen() {
                                 let value = item.value.clone();
-                                self.choose(picker.purpose, value);
+                                if matches!(picker.purpose, Purpose::Artifacts | Purpose::Changes) {
+                                    self.open_row(picker, &value);
+                                } else {
+                                    self.choose(picker.purpose, value);
+                                }
+                            } else {
+                                self.popup = Some(Popup::Picker(picker));
                             }
                             return;
                         }
@@ -1480,7 +1507,45 @@ impl App {
                         _ => {}
                     }
                 }
+                let changed = picker.query != old_query;
                 self.popup = Some(Popup::Picker(picker));
+                if changed {
+                    self.search_changed();
+                }
+            }
+            Popup::Detail {
+                title,
+                body,
+                mut scroll,
+                layout,
+                preview,
+                back,
+                entry,
+            } => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        self.popup = Some(Popup::Picker(back));
+                        return;
+                    }
+                    KeyCode::Enter if entry.is_some() => {
+                        self.jump_here(entry.unwrap_or_default());
+                        return;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_add(1),
+                    KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
+                    KeyCode::PageDown => scroll = scroll.saturating_add(10),
+                    KeyCode::PageUp => scroll = scroll.saturating_sub(10),
+                    _ => {}
+                }
+                self.popup = Some(Popup::Detail {
+                    title,
+                    body,
+                    scroll,
+                    layout,
+                    preview,
+                    back,
+                    entry,
+                });
             }
             Popup::Approvals { key: mut selected } => {
                 let before = selected.clone();

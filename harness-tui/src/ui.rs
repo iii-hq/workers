@@ -81,15 +81,19 @@ fn headline(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -
     Line::from(kept)
 }
 
-pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
-    let [header, rule, body, status, hints] = Layout::vertical([
+fn screen_rows(area: Rect) -> [Rect; 5] {
+    Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(3),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
-    .areas(frame.area());
+    .areas(area)
+}
+
+pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
+    let [header, rule, body, status, hints] = screen_rows(frame.area());
     draw_header(frame, header, app);
     frame.render_widget(
         Paragraph::new(Span::styled(
@@ -98,15 +102,61 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
         )),
         rule,
     );
-    // Set by the transcript when it draws its own activity line this frame.
+    draw_view(frame, body, app, true);
+    draw_status(frame, status, app);
+    draw_hints(frame, hints, app, false);
+    draw_popup(frame, app);
+}
+
+pub fn draw_split(frame: &mut Frame<'_>, main: &mut App, side: &mut App, side_focus: bool) -> Rect {
+    let [header, rule, body, status, hints] = screen_rows(frame.area());
+    let body = Rect::new(body.x, rule.y, body.width, body.height + rule.height);
+    let halves = [Constraint::Percentage(50), Constraint::Percentage(50)];
+    let [left, right] = if body.width >= 80 {
+        Layout::horizontal(halves).areas(body)
+    } else {
+        Layout::vertical(halves).areas(body)
+    };
+    for (area, pane, label, focused) in [
+        (left, &mut *main, "Main", !side_focus),
+        (right, &mut *side, "Side chat", side_focus),
+    ] {
+        let title = pane
+            .current_meta()
+            .map(|meta| meta.display_title())
+            .unwrap_or("");
+        let borders = if area == right && body.width >= 80 {
+            Borders::TOP | Borders::LEFT
+        } else {
+            Borders::TOP
+        };
+        let title = if title.is_empty() || title.eq_ignore_ascii_case(label) {
+            label.to_owned()
+        } else {
+            format!("{label} · {title}")
+        };
+        let block = Block::default()
+            .borders(borders)
+            .border_style(theme::border(focused))
+            .title(format!(" {}{title} ", if focused { "› " } else { "" }));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        draw_view(frame, inner, pane, focused);
+    }
+    let active = if side_focus { side } else { main };
+    draw_header(frame, header, active);
+    draw_status(frame, status, active);
+    draw_hints(frame, hints, active, true);
+    draw_popup(frame, active);
+    right
+}
+
+fn draw_view(frame: &mut Frame<'_>, body: Rect, app: &mut App, focused: bool) {
     app.cache.activity_shown = false;
     match app.view {
         View::Traces => traces::draw(frame, body, &mut app.traces, now_ms()),
-        View::Chat => draw_chat(frame, body, app),
+        View::Chat => draw_chat(frame, body, app, focused),
     }
-    draw_status(frame, status, app);
-    draw_hints(frame, hints, app);
-    draw_popup(frame, app);
 }
 
 // ---------------------------------------------------------------- chrome
@@ -120,7 +170,12 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, app: &App) {
         (View::Traces, _) => left.push(Span::styled("traces", theme::muted())),
         (View::Chat, Some(meta)) => {
             left.push(Span::raw(meta.display_title().to_string()));
-            if let Some(parent) = meta.parent_id() {
+            if let Some(parent) = meta.side_parent() {
+                left.push(Span::styled(
+                    format!("  ↳ side chat of {}", app.session_title(parent)),
+                    Style::new().fg(theme::INFO),
+                ));
+            } else if let Some(parent) = meta.parent_id() {
                 left.push(Span::styled(
                     format!("  ↳ sub-agent of {}", app.session_title(parent)),
                     Style::new().fg(theme::INFO),
@@ -130,13 +185,23 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, app: &App) {
         (View::Chat, None) => left.push(Span::styled("new conversation", theme::muted())),
     }
     let home = std::env::var("HOME").unwrap_or_default();
-    let cwd = if !home.is_empty() && app.cwd.starts_with(&home) {
-        format!("~{}", &app.cwd[home.len()..])
+    let root = app.conversation_root().unwrap_or("folder unavailable");
+    let cwd = if !home.is_empty()
+        && let Ok(rel) = std::path::Path::new(root).strip_prefix(&home)
+    {
+        std::path::Path::new("~").join(rel).display().to_string()
     } else {
-        app.cwd.clone()
+        root.to_owned()
     };
     let mut model = app.model_label();
-    if let Some(effort) = &app.effort {
+    let effort = match app.current_meta() {
+        Some(meta) if meta.side_parent().is_some() => meta
+            .metadata
+            .pointer("/side_chat_lock/thinking_level")
+            .and_then(serde_json::Value::as_str),
+        _ => app.effort.as_deref(),
+    };
+    if let Some(effort) = effort {
         model.push_str(&format!(" · {effort}"));
     }
     let dot = if app.engine.is_connected() {
@@ -288,12 +353,20 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
     );
 }
 
-fn draw_hints(frame: &mut Frame<'_>, area: Rect, app: &App) {
+fn draw_hints(frame: &mut Frame<'_>, area: Rect, app: &App, split: bool) {
     if let Some(input) = &app.command_line {
+        let value = input.text();
+        let hint = match value.as_str() {
+            "" => "  Enter or Tab lists commands",
+            "permissions " | "perm " => " manual · auto · full · off",
+            "edit " | "e " => " session ID",
+            _ => "",
+        };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(":", theme::accent()),
-                Span::raw(input.text()),
+                Span::raw(value),
+                Span::styled(hint, theme::faint()),
             ])),
             area,
         );
@@ -321,7 +394,7 @@ fn draw_hints(frame: &mut Frame<'_>, area: Rect, app: &App) {
             "ctrl-s sessions · ctrl-g sub-agents · ctrl-t traces · shift-tab permissions · ctrl-o details · esc, : command · F1 help"
         }
         _ => {
-            "ctrl-s sessions · ctrl-g sub-agents · ctrl-t traces · shift-tab permissions · ctrl-o details · ctrl-k commands · F1 help"
+            "ctrl-s search · F2 artifacts · ctrl-g sub-agents · ctrl-t traces · shift-tab permissions · ctrl-k commands · F1 help"
         }
     };
     let mut right = Vec::new();
@@ -340,7 +413,11 @@ fn draw_hints(frame: &mut Frame<'_>, area: Rect, app: &App) {
             style,
         ));
     }
-    let left = vec![Span::styled(format!(" {hint}"), theme::faint())];
+    let mut left = Vec::new();
+    if split {
+        left.push(Span::styled(" F3 switch chat ·", theme::accent()));
+    }
+    left.push(Span::styled(format!(" {hint}"), theme::faint()));
     frame.render_widget(
         Paragraph::new(headline(left, right, area.width as usize)),
         area,
@@ -349,7 +426,7 @@ fn draw_hints(frame: &mut Frame<'_>, area: Rect, app: &App) {
 
 // ------------------------------------------------------------------ chat
 
-fn draw_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+fn draw_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App, focused: bool) {
     let main = if app.show_sidebar && area.width >= SIDEBAR_MIN_WIDTH {
         let sidebar_width = (area.width / 4).clamp(28, 44);
         let [side, main] =
@@ -398,9 +475,9 @@ fn draw_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     }
     match &app.ask {
         Some(ask) if !ask.typing_other => draw_ask(frame, bottom, ask),
-        _ => draw_composer(frame, bottom, app),
+        _ => draw_composer(frame, bottom, app, focused),
     }
-    if let Some(suggest) = &app.suggest {
+    if focused && let Some(suggest) = &app.suggest {
         draw_suggest(frame, bottom, suggest);
     }
 }
@@ -543,7 +620,13 @@ fn build_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usize, usiz
         }
         let start = lines.len();
         let expanded = app.verbose || app.expanded.contains(item.key());
-        item_lines(item, expanded, &app.cwd, width, &mut lines);
+        item_lines(
+            item,
+            expanded,
+            app.conversation_root().unwrap_or(""),
+            width,
+            &mut lines,
+        );
         let end = lines.len();
         if selected == Some(i) {
             for line in &mut lines[start..end] {
@@ -942,7 +1025,10 @@ fn welcome(app: &App, width: usize) -> Vec<Line<'static>> {
         Line::default(),
         row("agent", agent),
         row("model", app.model_label()),
-        row("folder", app.cwd.clone()),
+        row(
+            "folder",
+            app.conversation_root().unwrap_or("unavailable").to_owned(),
+        ),
         Line::default(),
     ];
     lines.extend(wrap_plain(
@@ -1089,7 +1175,7 @@ fn approval_lines(app: &App, approval: &Approval, width: usize) -> Vec<Line<'sta
         elided: false,
         result: None,
     };
-    let (verb, target) = present::title(&call, &app.cwd);
+    let (verb, target) = present::title(&call, app.conversation_root().unwrap_or(""));
     let preview = if call.function_id == "shell::exec" {
         format!("$ {target}")
     } else if target.is_empty() {
@@ -1189,8 +1275,9 @@ fn draw_queue(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_composer(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let focused = app.focus == Focus::Composer
+fn draw_composer(frame: &mut Frame<'_>, area: Rect, app: &App, pane_focused: bool) {
+    let focused = pane_focused
+        && app.focus == Focus::Composer
         && app.popup.is_none()
         && app.command_line.is_none()
         && app.current_approvals().is_empty()
@@ -1413,13 +1500,15 @@ const HELP_LEFT: &[HelpSection] = &[
     (
         "Everywhere",
         &[
-            ("Ctrl-S", "sessions"),
+            ("Ctrl-S", "search sessions · L/→ opens subworkers"),
+            ("F3", "switch between main and side chat"),
+            ("F2", "conversation artifacts and image previews"),
             ("Ctrl-N  Ctrl-P", "new conversation · switch model"),
             ("Ctrl-G  Ctrl-T", "sub-agents · traces"),
             ("Ctrl-O", "expand every call and thought"),
             ("Shift-Tab", "permissions: ask · auto · full"),
-            (":", "command line (:q :new :model :sessions :compact)"),
-            ("Ctrl-K", "command palette"),
+            (":", "Enter lists commands · Tab completes a name"),
+            ("Ctrl-K", "search commands (:commands)"),
             ("Ctrl-W h j k l", "move between panes (Ctrl-W o: list)"),
             ("Ctrl-C", "clear the field · stop the turn · twice: quit"),
             ("PgUp PgDn", "scroll the transcript"),
@@ -1470,6 +1559,8 @@ const HELP_RIGHT: &[HelpSection] = &[
             ("Enter za l h", "toggle · open · close a call or thought"),
             ("zR zM", "expand · collapse everything"),
             ("o gd", "open the sub-agent of a harness::spawn"),
+            ("s", "ask about this message in a side chat"),
+            (":changes", "review this turn's edits by file"),
             ("t", "traces of this conversation"),
         ],
     ),
@@ -1586,6 +1677,14 @@ fn approvals_scroll(range: Option<(usize, usize)>, view: usize, detail: usize) -
     (start + detail, detail)
 }
 
+fn worker_label(count: usize) -> String {
+    if count == 1 {
+        "1 subworker".into()
+    } else {
+        format!("{count} subworkers")
+    }
+}
+
 fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
     let screen = frame.area();
     // The approvals popup clamps its argument scroll as it draws.
@@ -1594,8 +1693,7 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
         draw_approvals(frame, screen, app, key.as_ref());
         return;
     }
-    let app = &*app;
-    let Some(popup) = &app.popup else {
+    let Some(popup) = &mut app.popup else {
         return;
     };
     match popup {
@@ -1616,7 +1714,9 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
         }
         Popup::Picker(picker) => {
             let filtered = picker.filtered();
-            let height = (filtered.len() as u16 + 4).clamp(6, 24);
+            let two_lines =
+                picker.purpose == crate::app::Purpose::Session && !picker.query.is_empty();
+            let height = ((filtered.len() * if two_lines { 2 } else { 1 } + 4).clamp(6, 24)) as u16;
             let area = centered(screen, 90, height);
             frame.render_widget(Clear, area);
             let block = popup_block(&picker.title);
@@ -1632,7 +1732,11 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
                         Span::styled("█", theme::faint()),
                     ]),
                     Line::from(Span::styled(
-                        "type to filter · ↑↓ or Ctrl-J/K · Enter chooses · Esc closes",
+                        if picker.status.is_empty() {
+                            "type to filter · ↑↓ or Ctrl-J/K · Enter chooses · Esc closes"
+                        } else {
+                            &picker.status
+                        },
                         theme::faint(),
                     )),
                 ]),
@@ -1643,9 +1747,33 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
                 .iter()
                 .filter_map(|&i| picker.items.get(i))
                 .map(|item| {
+                    if two_lines {
+                        return ListItem::new(vec![
+                            headline(
+                                vec![Span::raw(item.label.clone())],
+                                vec![Span::styled(
+                                    worker_label(app.workers.descendants(&item.value).len()),
+                                    theme::muted(),
+                                )],
+                                width,
+                            ),
+                            Line::styled(text::truncate(&item.detail, width), theme::muted()),
+                        ]);
+                    }
                     ListItem::new(headline(
                         vec![Span::raw(item.label.clone())],
-                        vec![Span::styled(format!("{} ", item.detail), theme::muted())],
+                        vec![Span::styled(
+                            if picker.purpose == crate::app::Purpose::Session {
+                                format!(
+                                    "{} · {} ",
+                                    worker_label(app.workers.descendants(&item.value).len()),
+                                    item.detail
+                                )
+                            } else {
+                                format!("{} ", item.detail)
+                            },
+                            theme::muted(),
+                        )],
                         width,
                     ))
                 })
@@ -1655,6 +1783,75 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
                 List::new(items).highlight_style(theme::selected().add_modifier(Modifier::BOLD)),
                 list,
                 &mut state,
+            );
+        }
+        Popup::Detail {
+            title,
+            body,
+            scroll,
+            layout,
+            entry,
+            preview,
+            ..
+        } => {
+            let area = centered(screen, 100, 32);
+            frame.render_widget(Clear, area);
+            let block = popup_block(title);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            let [mut content, hint] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+            use crate::app::preview::Preview;
+            match preview {
+                Some(Preview::Loading(_)) => {
+                    let [status, rest] =
+                        Layout::vertical([Constraint::Length(1), Constraint::Min(0)])
+                            .areas(content);
+                    frame.render_widget(
+                        Paragraph::new("Loading image…").style(theme::muted()),
+                        status,
+                    );
+                    content = rest;
+                }
+                Some(Preview::Ready(_, image)) => {
+                    // Keep the file information scrollable below the picture.
+                    let lines = (body.lines().count() as u16).min(content.height / 4);
+                    let [picture, details] =
+                        Layout::vertical([Constraint::Min(0), Constraint::Length(lines)])
+                            .areas(content);
+                    if let Err(error) = image.render(frame, picture) {
+                        *body = format!("Could not display image · {error}\n\n{body}");
+                        layout.1.clear();
+                        *preview = None;
+                    } else {
+                        content = details;
+                    }
+                }
+                Some(Preview::WaitingForTerminal(_)) | None => {}
+            }
+            if layout.0 != content.width || layout.1.is_empty() {
+                *layout = (
+                    content.width,
+                    text::wrap_hard(body, content.width as usize, theme::muted(), &[]),
+                );
+            }
+            let lines = &layout.1;
+            let limit = lines.len().saturating_sub(content.height as usize);
+            *scroll = (*scroll).min(limit);
+            let start = *scroll;
+            frame.render_widget(
+                Paragraph::new(
+                    lines[start..(start + content.height as usize).min(lines.len())].to_vec(),
+                ),
+                content,
+            );
+            frame.render_widget(
+                Paragraph::new(if entry.is_some() {
+                    "↑↓ scroll · Enter source · Esc back"
+                } else {
+                    "↑↓ scroll · Esc back"
+                }),
+                hint,
             );
         }
         // Drawn above.

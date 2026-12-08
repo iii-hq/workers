@@ -34,6 +34,10 @@ impl Composer {
         self.chars.iter().collect()
     }
 
+    pub fn has_text(&self, text: &str) -> bool {
+        self.chars.iter().copied().eq(text.chars())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.chars.is_empty()
     }

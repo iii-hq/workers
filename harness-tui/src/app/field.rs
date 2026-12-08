@@ -27,7 +27,7 @@ pub(crate) enum ComposerOwner {
 /// The `msg-` id of a draft given back after a failed send, with its text
 /// and the conversation it was sent to.
 #[derive(Debug)]
-struct DraftKey {
+pub(super) struct DraftKey {
     session: String,
     text: String,
     message_id: String,
@@ -48,7 +48,7 @@ pub(crate) struct Field {
     /// The owners under it, the draft first.
     below: Vec<Suspended>,
     /// The retry key of the draft, after a failed send gave it back.
-    draft_key: Option<DraftKey>,
+    pub(super) draft_key: Option<DraftKey>,
     /// Per-editor state, reset whenever the field's content is replaced:
     /// the undo point of the current INSERT session was taken.
     pub(crate) insert_snap: bool,
@@ -91,6 +91,25 @@ impl Field {
     }
 
     /// The draft is on top: history recall, queued edits and sends apply.
+    pub(super) fn change_conversation(&mut self) {
+        self.replaced();
+    }
+
+    pub(super) fn base_text(&self, composer: &Composer) -> String {
+        self.below
+            .first()
+            .map_or_else(|| composer.text(), |base| base.text.clone())
+    }
+
+    pub(super) fn set_base(&mut self, composer: &mut Composer, text: &str) {
+        if let Some(base) = self.below.first_mut() {
+            base.text = text.to_owned();
+            base.cursor = text.chars().count();
+        } else {
+            *composer = fresh(text, text.chars().count());
+        }
+    }
+
     pub(crate) fn on_draft(&self) -> bool {
         self.top == ComposerOwner::Draft
     }

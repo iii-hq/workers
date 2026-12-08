@@ -1,0 +1,571 @@
+//! The ordinary draft belongs to its session. Draft I/O runs in order so an
+//! older save cannot overtake a newer one or a read after switching sessions.
+use super::{
+    App, AppEvent, Composer, Engine, ImageStore, PastedImage, Reply, SessionMeta, SuggestKind,
+    Tone, UnboundedSender, err, images, parse, session_init, text,
+};
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+#[derive(Default)]
+struct Slot {
+    text: String,
+    revision: u64,
+    dirty: Option<Instant>,
+    loaded: bool,
+    file_refs: Vec<(String, String)>,
+    create: Option<Value>,
+    retry: Option<super::field::DraftKey>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Stamp {
+    text: String,
+    attachments: Vec<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Stored {
+    unchanged: bool,
+    stamp: Stamp,
+    meta: SessionMeta,
+    text: String,
+    images: Vec<(Option<u32>, PastedImage)>,
+    files: Vec<(String, String)>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Response {
+    Read {
+        id: String,
+        nav: u64,
+        revision: u64,
+        result: Result<Box<Stored>, String>,
+    },
+    Saved {
+        id: String,
+        revision: u64,
+        result: Result<(), String>,
+    },
+}
+
+enum Work {
+    Read {
+        id: String,
+        nav: u64,
+        revision: u64,
+    },
+    Save {
+        id: String,
+        revision: u64,
+        text: String,
+        images: Vec<(u32, Arc<PastedImage>)>,
+        files: Vec<String>,
+        create: Option<Value>,
+    },
+    Flush(oneshot::Sender<Result<(), String>>),
+}
+
+pub(super) struct Drafts {
+    slots: HashMap<String, Slot>,
+    tx: mpsc::UnboundedSender<Work>,
+    append: Option<(String, String)>,
+}
+
+impl Drafts {
+    pub(super) fn new(engine: Engine, events: UnboundedSender<AppEvent>) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut uploaded = HashMap::new();
+            let mut failures = HashMap::new();
+            let mut known = HashMap::new();
+            while let Some(job) = rx.recv().await {
+                let response = match job {
+                    Work::Read { id, nav, revision } => {
+                        let result = read(&engine, &id, known.get(&id))
+                            .await
+                            .map(Box::new)
+                            .map_err(err);
+                        if let Ok(saved) = &result {
+                            known.insert(id.clone(), saved.stamp.clone());
+                        }
+                        Response::Read {
+                            id,
+                            nav,
+                            revision,
+                            result,
+                        }
+                    }
+                    Work::Save {
+                        id,
+                        revision,
+                        text,
+                        images,
+                        files,
+                        create,
+                    } => {
+                        let result = async {
+                            if let Some(create) = create {
+                                engine.call("session::ensure", create).await?;
+                            }
+                            write(&engine, &id, &text, images, files, &mut uploaded).await
+                        }
+                        .await
+                        .map_err(err);
+                        if let Err(e) = &result {
+                            failures.insert(id.clone(), e.clone());
+                        } else if let Ok(stamp) = &result {
+                            known.insert(id.clone(), stamp.clone());
+                            failures.remove(&id);
+                        }
+                        Response::Saved {
+                            id,
+                            revision,
+                            result: result.map(|_| ()),
+                        }
+                    }
+                    Work::Flush(done) => {
+                        let _ = done.send(failures.values().next().cloned().map_or(Ok(()), Err));
+                        continue;
+                    }
+                };
+                let _ = events.send(AppEvent::Reply(Reply::Draft(response)));
+            }
+        });
+        Self {
+            slots: HashMap::new(),
+            tx,
+            append: None,
+        }
+    }
+}
+
+async fn read(engine: &Engine, id: &str, previous: Option<&Stamp>) -> Result<Stored> {
+    let value = super::browse::get_meta(engine, id).await?;
+    let mut text = value["draft"].as_str().unwrap_or("").to_owned();
+    let mut images = Vec::new();
+    let mut files = Vec::new();
+    let attachments = value["draft_attachments"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let stamp = Stamp {
+        text: text.clone(),
+        attachments: attachments
+            .iter()
+            .filter_map(|a| a["attachment_id"].as_str().map(str::to_owned))
+            .collect(),
+    };
+    let unchanged = previous == Some(&stamp);
+    for attachment in attachments.iter().filter(|_| !unchanged) {
+        let aid = attachment["attachment_id"]
+            .as_str()
+            .context("Missing draft attachment id")?;
+        let mime = attachment["mime"].as_str().unwrap_or("");
+        if mime.starts_with("image/") {
+            let data = engine
+                .call(
+                    "session::get-attachment",
+                    json!({"session_id":id,"attachment_id":aid}),
+                )
+                .await?;
+            let name = attachment["name"].as_str().unwrap_or("");
+            let number = name
+                .strip_prefix("harness-tui-image-")
+                .and_then(|s| s.split('.').next())
+                .and_then(|s| s.parse().ok());
+            images.push((
+                number,
+                images::import(mime, data["data"].as_str().context("Draft image missing")?),
+            ));
+        } else {
+            let token = format!("@attachment(id=\"{aid}\")");
+            if !text.contains(&token) {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&token);
+            }
+            files.push((aid.into(), token));
+        }
+    }
+    Ok(Stored {
+        unchanged,
+        stamp,
+        meta: parse(value)?,
+        text,
+        images,
+        files,
+    })
+}
+
+async fn write(
+    engine: &Engine,
+    id: &str,
+    text: &str,
+    images: Vec<(u32, Arc<PastedImage>)>,
+    mut files: Vec<String>,
+    uploaded: &mut HashMap<(String, u32), String>,
+) -> Result<Stamp> {
+    for (n, image) in images {
+        let key = (id.to_owned(), n);
+        if let Some(aid) = uploaded.get(&key) {
+            files.push(aid.clone());
+            continue;
+        }
+        let ext = image.mime.strip_prefix("image/").unwrap_or("img");
+        let value = engine.call("session::put-attachment",json!({"session_id":id,"name":format!("harness-tui-image-{n}.{ext}"),"mime":image.mime,"data":image.data})).await?;
+        let aid = value
+            .pointer("/attachment/attachment_id")
+            .and_then(Value::as_str)
+            .context("Missing uploaded draft image id")?
+            .to_owned();
+        files.push(aid.clone());
+        uploaded.insert(key, aid);
+    }
+    engine
+        .call(
+            "session::set-draft",
+            json!({"session_id":id,"draft":text,"attachment_ids":files}),
+        )
+        .await?;
+    Ok(Stamp {
+        text: if text.trim().is_empty() {
+            String::new()
+        } else {
+            text.into()
+        },
+        attachments: files,
+    })
+}
+
+fn restored_text(
+    store: &mut ImageStore,
+    text: &str,
+    images: Vec<(Option<u32>, PastedImage)>,
+) -> String {
+    let mut named = HashMap::new();
+    let mut unnamed = Vec::new();
+    for (original, image) in images {
+        let n = store.add(image);
+        if let Some(original) = original {
+            named.insert(original, n);
+        } else {
+            unnamed.push(n);
+        }
+    }
+    let mut unclaimed = unnamed.into_iter();
+    let mut numbers = Vec::new();
+    let mut seen = HashSet::new();
+    for old in images::placeholder_numbers(text) {
+        if seen.insert(old) {
+            numbers.push(
+                named
+                    .remove(&old)
+                    .or_else(|| unclaimed.next())
+                    .unwrap_or_else(|| store.reserve()),
+            );
+        }
+    }
+    numbers.extend(unclaimed);
+    let mut extra: Vec<_> = named.into_iter().collect();
+    extra.sort_by_key(|(old, _)| *old);
+    numbers.extend(extra.into_iter().map(|(_, n)| n));
+    images::renumber(text, &numbers, || store.reserve())
+}
+
+impl App {
+    pub(super) fn read_session(&self, id: &str) {
+        let _ = self.drafts.tx.send(Work::Read {
+            id: id.into(),
+            nav: self.navigation,
+            revision: self.drafts.slots.get(id).map_or(0, |s| s.revision),
+        });
+    }
+
+    pub(super) fn switch_draft(&mut self, next: Option<&str>) {
+        self.observe_draft();
+        if let Some(id) = self.current.clone() {
+            self.drafts.slots.entry(id.clone()).or_default().retry = self.field.draft_key.take();
+            self.queue_draft(&id);
+        } else {
+            self.park_new_draft();
+        }
+        self.composer = Composer::default();
+        if let Some(id) = next {
+            let slot = self.drafts.slots.entry(id.into()).or_default();
+            self.composer.set(&slot.text);
+            self.field.draft_key = slot.retry.take();
+        }
+        self.field.change_conversation();
+        self.drafts.append = None;
+    }
+
+    pub(super) fn observe_draft(&mut self) {
+        let Some(id) = self.current.as_ref() else {
+            return;
+        };
+        if !self.field.on_draft() || self.sessions.is_deleted(id) {
+            return;
+        }
+        let slot = self.drafts.slots.entry(id.clone()).or_default();
+        if !self.composer.has_text(&slot.text) {
+            slot.text = self.composer.text();
+            slot.revision += 1;
+            slot.dirty = Some(Instant::now() + Duration::from_millis(450));
+        }
+    }
+
+    pub(super) fn save_due_draft(&mut self) {
+        let ids: Vec<String> = self
+            .drafts
+            .slots
+            .iter()
+            .filter(|(_, s)| s.dirty.is_some_and(|t| t <= Instant::now()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.queue_draft(&id);
+        }
+    }
+
+    fn queue_draft(&mut self, id: &str) {
+        let Some(slot) = self.drafts.slots.get_mut(id) else {
+            return;
+        };
+        if !slot.loaded || slot.dirty.take().is_none() || self.sessions.is_deleted(id) {
+            return;
+        }
+        let mut seen = HashSet::new();
+        let images = images::placeholder_numbers(&slot.text)
+            .into_iter()
+            .filter(|n| seen.insert(*n))
+            .filter_map(|n| Some((n, self.images.share(n)?)))
+            .collect();
+        let files = slot
+            .file_refs
+            .iter()
+            .filter(|(_, token)| slot.text.contains(token))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let _ = self.drafts.tx.send(Work::Save {
+            id: id.into(),
+            revision: slot.revision,
+            text: slot.text.clone(),
+            images,
+            files,
+            create: slot.create.clone(),
+        });
+    }
+
+    pub(super) fn draft_created(&mut self, id: &str) {
+        self.drafts.slots.entry(id.into()).or_default().loaded = true;
+    }
+
+    pub(super) fn draft_reply(&mut self, reply: Response) {
+        match reply {
+            Response::Saved {
+                id,
+                revision,
+                result: Err(e),
+            } => {
+                if self.sessions.is_deleted(&id) {
+                    return;
+                }
+                if let Some(slot) = self.drafts.slots.get_mut(&id)
+                    && slot.revision == revision
+                {
+                    slot.dirty = Some(Instant::now() + Duration::from_secs(5));
+                }
+                self.notify(format!("Could not save draft: {e}"), Tone::Warn);
+            }
+            Response::Saved { id, .. } => {
+                if let Some(slot) = self.drafts.slots.get_mut(&id) {
+                    slot.create = None;
+                }
+            }
+            Response::Read {
+                id,
+                nav,
+                revision,
+                result,
+            } => {
+                if self.sessions.is_deleted(&id) {
+                    return;
+                }
+                let active = self.current.as_deref() == Some(&id) && nav == self.navigation;
+                let saved = match result {
+                    Ok(saved) => saved,
+                    Err(e) => {
+                        if active {
+                            self.notify(format!("Could not load conversation: {e}"), Tone::Warn);
+                        }
+                        return;
+                    }
+                };
+                if active {
+                    self.direct_meta = Some(saved.meta);
+                }
+                let slot = self.drafts.slots.entry(id.clone()).or_default();
+                if !saved.unchanged
+                    && (!slot.loaded || (slot.revision == revision && slot.dirty.is_none()))
+                {
+                    let remote = restored_text(&mut self.images, &saved.text, saved.images);
+                    // If the user started typing while the first read was in flight,
+                    // keep both the parked draft and the new text.
+                    if slot.loaded || slot.revision == 0 {
+                        slot.text = remote;
+                    } else if !remote.is_empty() && !slot.text.is_empty() {
+                        slot.text = format!("{remote}\n\n{}", slot.text);
+                    }
+                    slot.file_refs = saved.files;
+                    slot.loaded = true;
+                    if self.current.as_deref() == Some(&id) {
+                        self.field.set_base(&mut self.composer, &slot.text);
+                    }
+                }
+                if active {
+                    if let Some((_, summary)) = self.drafts.append.take() {
+                        self.append_summary(summary);
+                    }
+                    if let Some(s) = &self.suggest
+                        && s.kind == SuggestKind::File
+                    {
+                        self.search_files(s.query.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn append_summary(&mut self, summary: String) {
+        let Some(id) = self.current.clone() else {
+            return;
+        };
+        let slot = self.drafts.slots.entry(id.clone()).or_default();
+        if !slot.loaded {
+            self.drafts.append = Some((id, summary));
+            return;
+        }
+        let text = if slot.text.is_empty() {
+            summary
+        } else {
+            format!("{}\n\n{summary}", slot.text)
+        };
+        self.field.set_base(&mut self.composer, &text);
+        slot.text = text;
+        slot.revision += 1;
+        slot.dirty = Some(Instant::now());
+        self.notify(
+            "Summary added to the parent draft · Enter sends it",
+            Tone::Info,
+        );
+    }
+
+    // A conversation with no sent turn has no id yet. Give its draft a
+    // discoverable session when the person leaves it or quits the terminal.
+    fn park_new_draft(&mut self) {
+        let text = self.field.base_text(&self.composer);
+        if text.trim().is_empty() {
+            return;
+        }
+        let id = format!("tui-{}", Uuid::new_v4());
+        let mut create = session_init(&self.cwd);
+        create["session_id"] = json!(id);
+        create["title"] = json!(text::truncate(&text::one_line(&text), 60));
+        create["metadata"]["tui_draft_agent"] = json!(self.agent);
+        if let Some(model) = self
+            .model
+            .clone()
+            .or_else(|| self.default_model().map(|(p, m)| format!("{p}::{m}")))
+        {
+            create["metadata"]["tui_draft_model"] = json!(model);
+        }
+        self.drafts.slots.insert(
+            id.clone(),
+            Slot {
+                text,
+                revision: 1,
+                dirty: Some(Instant::now()),
+                loaded: true,
+                create: Some(create),
+                ..Slot::default()
+            },
+        );
+        self.queue_draft(&id);
+    }
+
+    pub async fn flush_drafts(&mut self) -> Result<()> {
+        if self.current.is_none() {
+            self.park_new_draft();
+        }
+        self.observe_draft();
+        let ids: Vec<_> = self.drafts.slots.keys().cloned().collect();
+        for id in ids {
+            if self.sessions.is_deleted(&id) {
+                continue;
+            }
+            if self
+                .drafts
+                .slots
+                .get(&id)
+                .is_some_and(|s| !s.loaded && s.dirty.is_some())
+            {
+                let saved = read(&self.engine, &id, None)
+                    .await
+                    .context("Could not finish saving draft")?;
+                self.draft_reply(Response::Read {
+                    id: id.clone(),
+                    nav: self.navigation,
+                    revision: self.drafts.slots[&id].revision,
+                    result: Ok(Box::new(saved)),
+                });
+            }
+            self.queue_draft(&id);
+        }
+        let (done, rx) = oneshot::channel();
+        self.drafts
+            .tx
+            .send(Work::Flush(done))
+            .map_err(|_| anyhow::anyhow!("Draft writer stopped"))?;
+        rx.await
+            .context("Draft writer stopped")?
+            .map_err(anyhow::Error::msg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restored_image_cannot_point_to_another_conversations_image() {
+        let mut store = ImageStore::default();
+        store.add(images::import("image/png", "b2xk"));
+        let restored = restored_text(
+            &mut store,
+            "literal [Image #1], screenshot [Image #7], again [Image #7]",
+            vec![(Some(7), images::import("image/png", "bmV3"))],
+        );
+        let ids = images::placeholder_numbers(&restored);
+        assert!(store.get(ids[0]).is_none());
+        assert_eq!(store.get(ids[1]).unwrap().data, "bmV3");
+        assert_eq!(ids[1], ids[2]);
+    }
+
+    #[test]
+    fn restoring_a_draft_under_an_answer_keeps_the_question_editor_intact() {
+        let mut editor = Composer::default();
+        let mut field = super::super::Field::default();
+        field.begin_answer(&mut editor, "in progress");
+        field.set_base(&mut editor, "saved draft");
+        assert_eq!(editor.text(), "in progress");
+        field.end_answer(&mut editor);
+        assert_eq!(editor.text(), "saved draft");
+    }
+}

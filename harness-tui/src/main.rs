@@ -10,11 +10,13 @@ mod composer;
 mod engine;
 mod event;
 mod folder;
+mod graphics;
 mod images;
 mod markdown;
 mod mermaid;
 mod model;
 mod present;
+mod terminal_input;
 mod text;
 mod theme;
 mod traces;
@@ -41,7 +43,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
-use crate::app::{App, Config, Focus, Mode, View};
+use crate::app::{Config, Focus, Mode, View, workspace::Workspace};
 use crate::engine::Engine;
 use crate::event::AppEvent;
 
@@ -250,24 +252,25 @@ impl Drop for TerminalGuard {
 /// the app: without input the person could not even quit.
 fn spawn_input(tx: mpsc::UnboundedSender<AppEvent>) {
     std::thread::spawn(move || {
-        loop {
-            let event = match crossterm::event::poll(Duration::from_millis(200)) {
+        let mut input = terminal_input::Input::default();
+        let emit = |message| {
+            let _ = tx.send(message);
+        };
+        while !tx.is_closed() {
+            let event = match crossterm::event::poll(input.poll_timeout()) {
                 Ok(true) => crossterm::event::read(),
                 Ok(false) => {
-                    if tx.is_closed() {
-                        break;
-                    }
+                    input.idle(emit);
                     continue;
                 }
                 Err(error) => Err(error),
             };
-            let message = match event {
-                Ok(event) => AppEvent::Input(event),
-                Err(error) => AppEvent::InputError(error.to_string()),
-            };
-            let failed = matches!(message, AppEvent::InputError(_));
-            if tx.send(message).is_err() || failed {
-                break;
+            match event {
+                Ok(event) => input.route(event, emit),
+                Err(error) => {
+                    emit(AppEvent::InputError(error.to_string()));
+                    break;
+                }
             }
         }
     });
@@ -312,7 +315,8 @@ async fn main() -> Result<()> {
         agent: args.agent.clone(),
         vim: !args.no_vim,
     };
-    let mut app = App::new(engine.clone(), tx.clone(), &config);
+    let (side_tx, mut side_rx) = mpsc::unbounded_channel();
+    let mut workspace = Workspace::new(engine.clone(), tx.clone(), side_tx, &config);
 
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -325,18 +329,27 @@ async fn main() -> Result<()> {
         hook(info);
     }));
     let (guard, mut terminal) = TerminalGuard::enter(!args.no_mouse)?;
+    graphics::Graphics::query(terminal.backend_mut())?;
+    let mut displayed = graphics::Display::default();
     spawn_input(tx);
-    app.start(config.session);
+    workspace.main.start(config.session);
     if let Some((text, tone)) = notice {
-        app.notify(text, tone);
+        workspace.main.notify(text, tone);
     }
 
     let mut tick = tokio::time::interval(TICK);
     let mut block_cursor: Option<bool> = None;
     let result: Result<()> = async {
         loop {
-            app.sync();
-            terminal.draw(|frame| ui::draw(frame, &mut app))?;
+            terminal.draw(|frame| workspace.draw(frame))?;
+            let app = workspace.active();
+            if let Some(graphics) = app.graphics {
+                let target = match &app.popup {
+                    Some(app::Popup::Detail { preview: Some(app::preview::Preview::Ready(ticket, picture)), .. }) => Some((*ticket, picture)),
+                    _ => None,
+                };
+                displayed.sync(terminal.backend_mut(), graphics, target)?;
+            }
             // A block cursor in NORMAL mode, a bar while typing, as in vim.
             let block = app.vim
                 && app.view == View::Chat
@@ -356,18 +369,19 @@ async fn main() -> Result<()> {
             tokio::select! {
                 event = rx.recv() => match event {
                     Some(AppEvent::InputError(error)) => bail!("could not read the terminal: {error}"),
-                    Some(event) => app.handle(event),
+                    Some(event) => workspace.handle(event),
                     None => break,
                 },
-                _ = tick.tick() => app.handle(AppEvent::Tick),
+                Some(event) = side_rx.recv() => workspace.handle_side(event),
+                _ = tick.tick() => workspace.handle(AppEvent::Tick),
             }
             while let Ok(event) = rx.try_recv() {
                 if let AppEvent::InputError(error) = event {
                     bail!("could not read the terminal: {error}");
                 }
-                app.handle(event);
+                workspace.handle(event);
             }
-            if app.should_quit {
+            if workspace.active().should_quit {
                 break;
             }
         }
@@ -375,13 +389,17 @@ async fn main() -> Result<()> {
     }
     .await;
 
+    if let Some(graphics) = workspace.main.graphics {
+        let _ = displayed.sync(terminal.backend_mut(), graphics, None);
+    }
     drop(terminal);
     drop(guard);
+    let drafts = workspace.flush_drafts().await;
     engine.shutdown();
-    if let Some(id) = &app.current {
+    if let Some(id) = &workspace.main.current {
         println!("harness-tui: session {id}");
     }
-    result
+    result.and(drafts)
 }
 
 #[cfg(test)]

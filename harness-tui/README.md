@@ -45,18 +45,72 @@ included; `--new` or `Ctrl-N` starts a new one.
 Vim bindings are on by default; `--no-vim` keeps a plain editor where `Esc`
 stops the turn. `F1` or `:help` lists every shortcut.
 
+Press `Ctrl-K` to list and search commands. In Vim mode, press `Esc`, then
+`:` and `Enter` to open the same list. An empty `:` also accepts `Tab`.
+After a command prefix, `Tab` completes the name. You can open the list by
+name with `:commands` or `:palette`.
+
 | Where | Keys |
 | --- | --- |
-| Everywhere | `Ctrl-S` sessions · `Ctrl-O` expand every call and thought · `Shift-Tab` permission mode (ask · auto · full) · `:` command line (`:q`, `:new`, `:model`, `:e <session>`, `:compact`, `:rename <title>`, `:perm <mode>` (`:perm off` clears the choice), `:traces this`, Tab completes) · `Ctrl-K` palette · `Ctrl-N` new conversation · `Ctrl-P` model · `Ctrl-G` sub-agents · `Ctrl-T` traces · `Ctrl-W h/j/k/l` panes, `Ctrl-W o` toggles the list · `Ctrl-C` clears the field, stops the turn, twice quits |
+| Everywhere | `Ctrl-S` search conversations and messages · `F2` artifacts · `Ctrl-O` expand every call and thought · `Shift-Tab` permission mode (ask · auto · full) · `:` command line (`:q`, `:new`, `:model`, `:e <session>`, `:compact`, `:rename <title>`, `:perm <mode>` (`:perm off` clears the choice), `:traces this`, Tab completes) · `Ctrl-K` palette · `Ctrl-N` new conversation · `Ctrl-P` model · `Ctrl-G` sub-agents · `Ctrl-T` traces · `Ctrl-W h/j/k/l` panes, `Ctrl-W o` toggles the list · `Ctrl-C` clears the field, stops the turn, twice quits |
 | Message, INSERT | `Enter` sends (queued while a turn runs) · `Alt-Enter`/`Ctrl-J` new line · `Esc` NORMAL · `@` file mention (`#file(path)`) · `/` commands and `/skill:<id>` · `Ctrl-V`/`Alt-V` paste an image (NORMAL too) · `Ctrl-N`/`Ctrl-P` move in suggestions · `Ctrl-W`/`Ctrl-U` delete |
 | Message, NORMAL | `i a I A o O` · `h l w b e W B E 0 ^ $ gg G` · `j`/`k` lines, past the edge the sent history · `x X s S D C` · `d c y` with a motion, `dd cc yy`, counts · `p P` · `u Ctrl-R` · `r ~ J` · `Enter` sends |
-| Transcript | `j k` blocks · `{ }` previous/next message · `gg G` · `Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y` scroll · `Enter`/`za`/`l`/`h` toggle, open, close a call or thought · `zR zM` all · `o`/`gd` open the sub-agent of a `harness::spawn` · `t` traces of the conversation · `i`/`Esc` back to the message |
+| Transcript | `j k` blocks · `{ }` previous/next message · `gg G` · `Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y` scroll · `Enter`/`za`/`l`/`h` toggle, open, close a call or thought · `zR zM` all · `o`/`gd` open the sub-agent of a `harness::spawn` · `t` traces of the conversation · `s` side chat from the selected message · `:changes` edits of the selected turn · `i`/`Esc` back to the message |
 | Conversation list | `j k gg G` · `Enter`/`l` open · `o`/`n` new · `r`/`cw` rename · `dd` delete · `R` reload |
 | Traces | `j k gg G Ctrl-D Ctrl-U` · `/` filter by name · `e` errors only · `Enter` open a trace, then span details · `h l Tab` list and span tree · `r` reload · `q` back |
 | Approval card | `1`/`y` allow once · `2`/`a` allow the function for this session · `3`/`n` deny, then tell the agent what to do · `j k Enter` |
 | Pickers | type to filter · `Ctrl-J`/`Ctrl-K` or arrows · `Enter` · `Esc` |
 
 The cursor is a block in NORMAL mode and a bar while typing.
+
+### Find a message and review a turn
+
+Press `Ctrl-S` to see recent conversations. The count on the right includes
+all subworkers below each conversation. Highlight a conversation and press
+`L` (Shift-L) or `→` for its worker tree. Press `Enter` to open the selected
+worker or `Esc` to return to the same search. Type words from a title or from
+a user or assistant message to search the full history. A match shows its
+excerpt. Press `Enter` to open the conversation at that message. File mentions
+in a resumed conversation use its recorded working folder.
+
+Press `F2` to open the artifacts panel. It lists pull requests with available
+check results, links, attachments, images, sub-agents and side chats. Type
+to filter. Press `Enter` for details or to open a child conversation. In
+artifact details, `Enter` jumps to the source message. `Esc` goes back and
+`F2` closes the panel. The command palette also lists `:artifacts`.
+
+Select an image in `F2` and press `Enter` to preview it. This works for
+draft images, sent and received images, and image files in the conversation's
+working folder. The TUI checks for the Kitty graphics protocol at startup.
+It reads the selected image on demand and fits it to the panel. Text-only
+terminals show the image details. Inside tmux, previews use the outer
+terminal's Kitty Unicode placeholders and require tmux passthrough.
+Supported formats are PNG, JPEG, WebP and GIF (first frame).
+
+Use `:changes` to review file creation and edits reported by the coder
+worker. From the transcript it shows the selected turn. From the composer
+it shows the latest turn. Select a file to see its operations, their
+reported outcomes and the requested edits. Use the arrows or Page Up/Down
+to scroll.
+
+### Drafts and side chats
+
+Text and pasted images stay with their conversation when you switch sessions.
+An existing session saves its draft after a short typing pause. Leaving or
+quitting a new conversation with unsent text saves it in the conversation
+list. Opening the session again restores the draft.
+
+Select a message in the transcript and press `s` to ask a side question
+with the history up to that message. From the composer, `:side` uses the
+latest eligible message. The side chat opens in a second pane, to the right
+of the main chat (below it in terminals under 80 columns). Both panes
+receive live replies and keep separate drafts. Press `F3` or click a pane
+to switch input. Side chats stay out of the session list and search.
+Use `:summarize` in the side chat, then `:bring-back` when the
+summary is ready. This appends it to the parent draft for you to edit or
+send. `:parent` returns to the parent, `:side-keep` makes the side chat
+independent, and `:side-close` closes it. A side chat with messages or a
+draft remains available through the parent's `F2` panel.
 
 ### Images
 
@@ -103,6 +157,10 @@ does not parse, it is over 20 KB or it is still wider than the window.
 | Queued message edits, observers | `harness::edit_queued`, `harness::observers::list`, `harness::on-observers-changed` |
 | Compaction | `harness::compact` |
 | Models, effort, agent profiles, skills | `router::models::list`, `router::provider::list`, `directory::agents::list`, `directory::skills::*` |
+| History search | `session::search`, `session::messages-tail` |
+| Drafts and images | `session::get`, `session::set-draft`, `session::put-attachment`, `session::get-attachment` |
+| Artifacts and side chats | `harness::context-items`, `harness::side-chat::{open,close,keep,summarize}` |
+| Turn edits | `session::messages-tail`, `session::messages-range` |
 | File mentions | `coder::search` |
 | Pasted images | image blocks on `harness::send` and `harness::edit_queued` |
 | Sub-agents | `harness::session-tree` |

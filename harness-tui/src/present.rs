@@ -421,74 +421,79 @@ pub fn diff(call: &CallView) -> Vec<(DiffKind, String)> {
     if call.elided {
         return out;
     }
-    let files = call
-        .arguments
-        .get("files")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let files = edit_files(&call.arguments);
     let many = files.len() > 1;
-    for file in &files {
+    for file in files {
         if many {
             out.push((DiffKind::Hunk, str_at(file, "path").to_string()));
         }
-        match call.function_id.as_str() {
-            "coder::create-file" => {
-                out.extend(
-                    str_at(file, "content")
-                        .lines()
-                        .map(|l| (DiffKind::Add, l.to_string())),
-                );
-            }
-            "coder::update-file" => {
-                for op in file
-                    .get("ops")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let number = |key: &str| op.get(key).and_then(Value::as_u64).unwrap_or(0);
-                    match str_at(op, "op") {
-                        "replace" => {
-                            out.extend(
-                                str_at(op, "pattern")
-                                    .lines()
-                                    .map(|l| (DiffKind::Del, l.to_string())),
-                            );
-                            out.extend(
-                                str_at(op, "replacement")
-                                    .lines()
-                                    .map(|l| (DiffKind::Add, l.to_string())),
-                            );
-                        }
-                        "update_lines" => {
-                            out.push(removed_range(number("from_line"), number("to_line")));
-                            out.extend(
-                                str_at(op, "content")
-                                    .lines()
-                                    .map(|l| (DiffKind::Add, l.to_string())),
-                            );
-                        }
-                        "insert" => {
-                            out.push((
-                                DiffKind::Hunk,
-                                format!("before line {}", number("at_line")),
-                            ));
-                            out.extend(
-                                str_at(op, "content")
-                                    .lines()
-                                    .map(|l| (DiffKind::Add, l.to_string())),
-                            );
-                        }
-                        "remove" => {
-                            out.push(removed_range(number("from_line"), number("to_line")));
-                        }
-                        _ => {}
+        out.extend(file_diff(&call.function_id, file));
+    }
+    out
+}
+
+pub fn edit_files(args: &Value) -> &[Value] {
+    args["files"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(args))
+}
+
+pub fn file_diff(function: &str, file: &Value) -> Vec<(DiffKind, String)> {
+    let mut out = Vec::new();
+    match function {
+        "coder::create-file" => {
+            out.extend(
+                str_at(file, "content")
+                    .lines()
+                    .map(|l| (DiffKind::Add, l.to_string())),
+            );
+        }
+        "coder::update-file" => {
+            for op in file
+                .get("ops")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let number = |key: &str| op.get(key).and_then(Value::as_u64).unwrap_or(0);
+                match str_at(op, "op") {
+                    "replace" => {
+                        out.extend(
+                            str_at(op, "pattern")
+                                .lines()
+                                .map(|l| (DiffKind::Del, l.to_string())),
+                        );
+                        out.extend(
+                            str_at(op, "replacement")
+                                .lines()
+                                .map(|l| (DiffKind::Add, l.to_string())),
+                        );
                     }
+                    "update_lines" => {
+                        out.push(removed_range(number("from_line"), number("to_line")));
+                        out.extend(
+                            str_at(op, "content")
+                                .lines()
+                                .map(|l| (DiffKind::Add, l.to_string())),
+                        );
+                    }
+                    "insert" => {
+                        out.push((DiffKind::Hunk, format!("before line {}", number("at_line"))));
+                        out.extend(
+                            str_at(op, "content")
+                                .lines()
+                                .map(|l| (DiffKind::Add, l.to_string())),
+                        );
+                    }
+                    "remove" => {
+                        out.push(removed_range(number("from_line"), number("to_line")));
+                    }
+                    _ => {}
                 }
             }
-            _ => {}
         }
+        _ => {}
     }
     out
 }

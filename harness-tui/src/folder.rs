@@ -43,9 +43,11 @@ fn folder_of(session: &SessionMeta) -> Option<&str> {
 /// A conversation a person started: a `user` session that no agent
 /// spawned. A sub-agent shares its parent's folder but is reached through
 /// the parent's tree, never reopened on its own.
-fn is_user_root(session: &SessionMeta) -> bool {
+pub(crate) fn is_user_root(session: &SessionMeta) -> bool {
     let user = session.kind.as_deref().is_none_or(|kind| kind == "user");
-    user && session.parent_id().is_none() && session.metadata.get("spawned_by").is_none()
+    user && session.side_parent().is_none()
+        && session.parent_id().is_none()
+        && session.metadata.get("spawned_by").is_none()
 }
 
 /// The conversation to reopen in `cwd`: the first user root session of a
@@ -203,6 +205,18 @@ mod tests {
             picked(&sessions, "/work/old"),
         );
         assert_eq!(found, (Some("a".to_string()), None));
+    }
+
+    #[test]
+    fn a_recent_side_chat_does_not_replace_its_parent_at_startup() {
+        let sessions = [
+            session(
+                "side",
+                json!({"fs_scope":{"root":"/w"},"side_chat_of":"parent"}),
+            ),
+            in_folder("parent", "/w"),
+        ];
+        assert_eq!(picked(&sessions, "/w").as_deref(), Some("parent"));
     }
 
     #[test]

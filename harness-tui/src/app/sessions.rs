@@ -11,12 +11,81 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::model::SessionMeta;
+use crate::engine::Engine;
+use crate::model::{SessionList, SessionMeta, TreeNode};
+
+/// Use the same durable parent links as harness::session-tree. A worker can
+/// be on a later page than its parent or have a different session kind.
+pub(super) async fn read_all(engine: &Engine) -> anyhow::Result<Vec<SessionMeta>> {
+    let mut request = serde_json::json!({"limit": 200, "order": "created_desc"});
+    let mut rows = Vec::new();
+    let mut ids = HashSet::new();
+    let mut cursors = HashSet::new();
+    loop {
+        let page: SessionList =
+            serde_json::from_value(engine.call("session::list", request.clone()).await?)?;
+        rows.extend(
+            page.sessions
+                .into_iter()
+                .filter(|s| ids.insert(s.session_id.clone())),
+        );
+        let Some(cursor) = page.next_cursor else {
+            break;
+        };
+        anyhow::ensure!(
+            cursors.insert(cursor.clone()),
+            "Repeated session list cursor"
+        );
+        request["cursor"] = cursor.into();
+    }
+    rows.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+    Ok(rows)
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Workers {
+    by_root: HashMap<String, Vec<TreeNode>>,
+}
+
+impl Workers {
+    pub(super) fn from_rows(rows: &[SessionMeta]) -> Self {
+        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+        for row in rows.iter().filter(|s| s.side_parent().is_none()) {
+            if let Some(parent) = row.parent_id() {
+                children.entry(parent).or_default().push(&row.session_id);
+            }
+        }
+        let mut by_root = HashMap::new();
+        for root in rows.iter().filter(|s| crate::folder::is_user_root(s)) {
+            let mut nodes = Vec::new();
+            let mut stack = vec![(root.session_id.as_str(), 0)];
+            while let Some((parent, depth)) = stack.pop() {
+                if depth > 0 {
+                    nodes.push(TreeNode {
+                        session_id: parent.into(),
+                        depth,
+                    });
+                }
+                if let Some(kids) = children.remove(parent) {
+                    stack.extend(kids.into_iter().rev().map(|id| (id, depth + 1)));
+                }
+            }
+            if !nodes.is_empty() {
+                by_root.insert(root.session_id.clone(), nodes);
+            }
+        }
+        Self { by_root }
+    }
+
+    pub(crate) fn descendants(&self, root: &str) -> &[TreeNode] {
+        self.by_root.get(root).map_or(&[], Vec::as_slice)
+    }
+}
 
 /// A session's effective turn status: the newest of its status events and
 /// list observations, and when it was seen (a list row counts at the epoch
 /// its read started).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Effective {
     status: String,
     reason: Option<String>,
@@ -24,14 +93,14 @@ struct Effective {
 }
 
 /// What meta events wrote for a session, field by field, and when.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct LiveMeta {
     /// Each field with the epoch of the event that last wrote it.
     title: Option<(String, u64)>,
     metadata: Option<(Value, u64)>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct SessionBook {
     /// Confirmed rows, newest first.
     rows: Vec<SessionMeta>,
@@ -61,6 +130,10 @@ impl SessionBook {
 
     pub(crate) fn row(&self, session_id: &str) -> Option<&SessionMeta> {
         self.rows.iter().find(|s| s.session_id == session_id)
+    }
+
+    pub(super) fn created_here(&self, id: &str) -> bool {
+        self.own.contains(id)
     }
 
     /// The epoch a `session::list` read captures when it goes out.
@@ -206,14 +279,12 @@ impl SessionBook {
             }
         }
         let newer_than_read = |id: &str| self.effective.get(id).is_some_and(|e| e.epoch > epoch);
+        let listed: HashSet<_> = fresh.iter().map(|row| row.session_id.as_str()).collect();
         // Newest first, as a status event already placed them.
         let mut rows: Vec<SessionMeta> = self
             .rows
             .iter()
-            .filter(|h| {
-                newer_than_read(&h.session_id)
-                    && !fresh.iter().any(|f| f.session_id == h.session_id)
-            })
+            .filter(|h| newer_than_read(&h.session_id) && !listed.contains(h.session_id.as_str()))
             .cloned()
             .collect();
         rows.extend(fresh);
@@ -249,6 +320,38 @@ mod tests {
 
     fn ids(book: &SessionBook) -> Vec<&str> {
         book.rows().iter().map(|s| s.session_id.as_str()).collect()
+    }
+
+    #[test]
+    fn workers_follow_parent_links_in_tree_order_and_exclude_side_chats() {
+        let row = |id: &str, metadata| SessionMeta {
+            metadata,
+            ..meta(id, "done")
+        };
+        let mut rows = vec![
+            row("leaf", serde_json::json!({"parent_session_id":"first"})),
+            row("first", serde_json::json!({"parent_session_id":"root"})),
+            row(
+                "side",
+                serde_json::json!({"side_chat_of":"root","parent_session_id":"root"}),
+            ),
+            row(
+                "side-worker",
+                serde_json::json!({"parent_session_id":"side"}),
+            ),
+            row("second", serde_json::json!({"parent_session_id":"root"})),
+            row("root", serde_json::json!({})),
+            row("empty", serde_json::json!({})),
+        ];
+        rows[0].kind = Some("automation".into());
+        let workers = super::Workers::from_rows(&rows);
+        let entries: Vec<_> = workers
+            .descendants("root")
+            .iter()
+            .map(|node| (node.session_id.as_str(), node.depth))
+            .collect();
+        assert_eq!(entries, [("first", 1), ("leaf", 2), ("second", 1)]);
+        assert!(workers.descendants("empty").is_empty());
     }
 
     #[test]

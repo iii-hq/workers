@@ -26,6 +26,10 @@ pub struct SessionMeta {
     pub metadata: Value,
     #[serde(default)]
     pub updated_at: u64,
+    #[serde(default)]
+    pub forked_from: Option<String>,
+    #[serde(default)]
+    pub message_count: Option<u64>,
 }
 
 impl SessionMeta {
@@ -33,6 +37,17 @@ impl SessionMeta {
         self.metadata
             .get("parent_session_id")
             .and_then(Value::as_str)
+    }
+
+    pub fn root(&self) -> Option<&str> {
+        self.metadata
+            .pointer("/fs_scope/root")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+    }
+
+    pub fn side_parent(&self) -> Option<&str> {
+        self.metadata.get("side_chat_of").and_then(Value::as_str)
     }
 
     /// The model the session's last turn ran, as `provider::model`.
@@ -300,6 +315,28 @@ impl Item {
         }
     }
 
+    pub fn entry_id(&self) -> &str {
+        match self {
+            Self::Call(call) => &call.entry_id,
+            Self::Group { calls, key } => calls.first().map_or(key.as_str(), |c| &c.entry_id),
+            Self::Text { key, .. } | Self::Thinking { key, .. } => {
+                key.rsplit_once('#').map_or(key.as_str(), |(id, _)| id)
+            }
+            _ => self.key(),
+        }
+    }
+
+    pub fn contains_entry(&self, id: &str) -> bool {
+        let matches = |call: &CallView| {
+            call.entry_id == id || call.result.as_ref().is_some_and(|r| r.entry_id == id)
+        };
+        match self {
+            Self::Call(call) => matches(call),
+            Self::Group { calls, .. } => calls.iter().any(matches),
+            _ => self.entry_id() == id,
+        }
+    }
+
     /// Whether Enter on it toggles a detail view.
     pub fn expandable(&self) -> bool {
         matches!(
@@ -493,6 +530,7 @@ pub fn build_items(entries: &[Entry], turn_active: bool) -> Vec<Item> {
         match role(message) {
             "user" => items.push(user_item(&entry.entry_id, message)),
             "assistant" => {
+                let first_item = items.len();
                 for (i, block) in blocks(message).iter().enumerate() {
                     let key = format!("{}#{i}", entry.entry_id);
                     match str_of(block, "type") {
@@ -532,6 +570,24 @@ pub fn build_items(entries: &[Entry], turn_active: bool) -> Vec<Item> {
                             items.push(Item::Call(Box::new(call)));
                         }
                         _ => {}
+                    }
+                }
+                // Give an attachment-only reply a destination for the artifacts panel.
+                if items.len() == first_item {
+                    let names: Vec<_> = blocks(message)
+                        .iter()
+                        .filter_map(|b| match str_of(b, "type") {
+                            "image" => Some("Image"),
+                            "file" => Some(b["name"].as_str().unwrap_or("File")),
+                            _ => None,
+                        })
+                        .collect();
+                    if !names.is_empty() {
+                        items.push(Item::Notice {
+                            key: entry.entry_id.clone(),
+                            text: names.join(" · "),
+                            tone: Tone::Info,
+                        });
                     }
                 }
                 if let Some(notice) = stop_notice(&entry.entry_id, message) {
@@ -930,6 +986,16 @@ pub struct Approval {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_image_only_reply_has_a_visible_source_for_artifacts() {
+        let received = entry(
+            "e-photo",
+            json!({"role":"assistant","content":[{"type":"image","mime":"image/png"}]}),
+        );
+        let items = build_items(&[received], false);
+        assert!(items.iter().any(|i| i.contains_entry("e-photo")));
+    }
 
     #[test]
     fn a_queued_message_keeps_its_image_blocks() {
