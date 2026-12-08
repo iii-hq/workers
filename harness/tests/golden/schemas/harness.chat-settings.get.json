@@ -91,6 +91,18 @@
           "agent_writes"
         ],
         "type": "object"
+      },
+      "Titles": {
+        "description": "[`ChatSettings::titles`].",
+        "oneOf": [
+          {
+            "description": "The harness writes the title after the first turn (`title_by: \"harness\"`).",
+            "enum": [
+              "harness"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "properties": {
@@ -118,6 +130,15 @@
       },
       "descriptions": {
         "$ref": "#/definitions/DescriptionsSettings"
+      },
+      "titles": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Titles"
+          }
+        ],
+        "default": "harness",
+        "description": "Who names a new conversation after its first turn (chat-ux W3.3): always `\"harness\"` on this harness, not settable. The apps' probe. Always in the answer; an older harness's answer without it reads as the default."
       }
     },
     "required": [

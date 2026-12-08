@@ -17,9 +17,11 @@ use crate::error::HarnessError;
 pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
-     \"<provider>::<id>\", thinking_level } | null }. `default_model` is the model new conversations \
-     start with on this engine (the harness does not apply it to sends); the key is always there, null \
-     when unset.";
+     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\" }. `default_model` is the model new \
+     conversations start with on this engine (the harness does not apply it to sends); the key is always \
+     there, null when unset. `titles` is always \"harness\": the harness names a new conversation after \
+     its first turn (`title_by: \"harness\"`) unless the person or the agent named it, and may replace a \
+     client's provisional title (`title_by: \"client\"`).";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
@@ -43,6 +45,21 @@ pub struct ChatSettings {
     /// W1.7). Always present: `null` when unset.
     #[schemars(required, schema_with = "Option::<DefaultModel>::json_schema")]
     pub default_model: Option<DefaultModel>,
+    /// Who names a new conversation after its first turn (chat-ux W3.3):
+    /// always `"harness"` on this harness, not settable. The apps' probe.
+    /// Always in the answer; an older harness's answer without it reads as
+    /// the default.
+    #[serde(default)]
+    pub titles: Titles,
+}
+
+/// [`ChatSettings::titles`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Titles {
+    /// The harness writes the title after the first turn (`title_by: "harness"`).
+    #[default]
+    Harness,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -60,6 +77,7 @@ impl ChatSettings {
             },
             autocompact: cfg.autocompact.clone(),
             default_model: cfg.default_model.clone(),
+            titles: Titles::Harness,
         }
     }
 
@@ -269,6 +287,7 @@ pub async fn set(
             },
             autocompact,
             default_model,
+            titles: Titles::Harness,
         },
     })
 }
@@ -283,7 +302,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(settings).unwrap(),
             json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
-                    "default_model": null })
+                    "default_model": null, "titles": "harness" })
         );
         let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
         assert!(stored.descriptions.agent_writes);
@@ -594,6 +613,33 @@ mod tests {
             "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" } }))
         .unwrap();
         assert_eq!(old.default_model, None);
+    }
+
+    /// chat-ux W3.3's probe: `get` and `on-changed` always say the harness
+    /// names conversations; `set` cannot change it.
+    #[tokio::test]
+    async fn chat_settings_get_has_titles_harness() {
+        let settings = serde_json::to_value(ChatSettings::of(&WorkerConfig::default())).unwrap();
+        assert_eq!(settings["titles"], "harness");
+        let schema = serde_json::to_value(schemars::schema_for!(ChatSettings)).unwrap();
+        assert_eq!(schema["properties"]["titles"]["default"], "harness");
+        assert_eq!(
+            schema["definitions"]["Titles"]["oneOf"][0]["enum"],
+            json!(["harness"]),
+            "{schema}"
+        );
+        let after = WorkerConfig::from_json(&json!({ "default_model": haiku_low() })).unwrap();
+        let event = ChatSettings::changed(&WorkerConfig::default(), &after).unwrap();
+        assert_eq!(event["settings"]["titles"], "harness");
+        assert!(merge_patch(&json!({}), &json!({ "titles": "client" })).is_err());
+        let old: ChatSettings = serde_json::from_value(json!({
+            "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
+            "default_model": null }))
+        .unwrap();
+        assert_eq!(old.titles, Titles::Harness);
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let got = get(&deps, ChatSettingsGetRequest {}).await.unwrap();
+        assert_eq!(got.titles, Titles::Harness);
     }
 
     #[test]

@@ -3736,6 +3736,8 @@ async fn finalize_completed(
         _ => "completed",
     };
     crate::usage_report::report(deps, record, outcome, None).await;
+    // A conversation's first turn names it (chat-ux W3.3), in the background.
+    crate::titles::after_turn(deps, record);
     // Sub-agent turns resolve the parent's pending call with their result.
     if let Some(parent) = record.parent.clone() {
         if parent_resolution_is_cancelled(
