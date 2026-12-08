@@ -28,7 +28,7 @@ use crate::denial::{
     permissions_deny_envelope, policy_deny_envelope, policy_unavailable_envelope,
 };
 use crate::error::ApprovalError;
-use crate::ladder::{self, CallView, Denial, Outcome};
+use crate::ladder::{self, Asker, CallView, Denial, Outcome};
 use crate::pending;
 use crate::redact::redact;
 use crate::session;
@@ -73,10 +73,10 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     // one the ladder re-runs, as it always has, so a call a person has since
     // allowed (mode `full`, an inline rule) goes through. A call a person
     // approved walks the ladder, so a deny still denies, and `hold` lets it
-    // through. A failed read falls through to the ladder; `hold` reads again
-    // and fails closed itself. The floor's denials come first, so a call
-    // added to `never` after it was held is denied; with both floor lists
-    // empty there are none.
+    // through. A failed read denies: the call may be waiting for a person
+    // already, and asking the policy again could let it through. The floor's
+    // denials come first, so a call added to `never` after it was held is
+    // denied; with both floor lists empty there are none.
     let view = CallView {
         session_id: &input.session_id,
         function_id: &call.function_id,
@@ -93,7 +93,17 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
             Ok(Some(_existing)) => return Ok(HookOutput::Hold),
             Ok(None) => {}
             Err(e) => {
-                tracing::warn!(error = %e, function_call_id = %call.id, "pending record read failed; deciding the call");
+                tracing::warn!(error = %e, function_call_id = %call.id, "pending record read failed; denying the call");
+                return Ok(deny(
+                    &gate_unavailable_envelope(
+                        &call.function_id,
+                        &format!(
+                            "approval-gate could not read whether {} already waits for a person, so it is denied; try again.",
+                            call.function_id
+                        ),
+                    )
+                    .reason,
+                ));
             }
         }
     }
@@ -104,7 +114,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     // 3-6. The `never` / `always_ask` floor, mode / allow-list
     //      short-circuits, the inline rules, then the policy function for a
     //      call no rule matched (see `ladder`).
-    match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref()).await {
+    match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), Asker::Gate).await {
         Outcome::Allow => Ok(HookOutput::Continue),
         Outcome::Deny(denial) => Ok(deny(&denial_reason(&call, denial))),
         Outcome::Hold(_) => Ok(hold(deps, &input, &call).await),

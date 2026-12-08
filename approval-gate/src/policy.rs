@@ -120,9 +120,12 @@ pub enum PolicyVerdict {
     },
 }
 
-/// Ask the policy about one call. The budget is enforced here as well as
-/// handed to the client, so a client that never answers still ends in a
-/// deny within `timeout_ms`.
+/// How much later than the client's own timer the gate stops waiting.
+const BACKSTOP: Duration = Duration::from_millis(250);
+
+/// Ask the policy about one call. The budget goes to the client, whose own
+/// timer ends the call and drops its waiting reply; this one, a little later,
+/// is the backstop, so a client that never answers still ends in a deny.
 pub async fn consult(
     client: &dyn PolicyClient,
     policy: &PolicyConfig,
@@ -131,7 +134,7 @@ pub async fn consult(
     let payload = serde_json::to_value(request).expect("PolicyRequest serializes");
     let budget = Duration::from_millis(policy.timeout_ms);
     let asked = client.ask(&policy.function_id, payload, policy.timeout_ms);
-    match tokio::time::timeout(budget, asked).await {
+    match tokio::time::timeout(budget + BACKSTOP, asked).await {
         Ok(Ok(reply)) => parse_reply(reply, &policy.function_id),
         Ok(Err(error)) => PolicyVerdict::Unavailable { error },
         Err(_elapsed) => PolicyVerdict::Unavailable {
@@ -149,7 +152,11 @@ pub fn parse_reply(reply: Value, default_rule_id: &str) -> PolicyVerdict {
             error: "the reply is not an object".into(),
         };
     };
-    let decision = match fields.get("decision").map(ReplyDecision::deserialize) {
+    // Only a string: serde would also read `{"allow": null}` as `allow`.
+    let decision = match fields.get("decision").map(|d| match d {
+        Value::String(_) => ReplyDecision::deserialize(d).map_err(|e| e.to_string()),
+        other => Err(format!("expected a string, got {other}")),
+    }) {
         Some(Ok(decision)) => decision,
         Some(Err(e)) => {
             return PolicyVerdict::Unparseable {
@@ -313,6 +320,9 @@ mod tests {
             json!({ "decision": "maybe" }),
             json!({ "decision": "ALLOW" }),
             json!({ "decision": 1, "rule_id": "r" }),
+            // Not a string: serde would read these maps as the variant.
+            json!({ "decision": { "allow": null } }),
+            json!({ "decision": { "deny": null } }),
             json!({ "verdict": "deny" }),
         ] {
             assert!(

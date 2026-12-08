@@ -38,15 +38,20 @@
 use serde_json::{Value, json};
 
 use super::Deps;
-use crate::denial::{render_text, user_deny_envelope};
+use crate::denial::{
+    floor_guard_envelope, gate_unavailable_envelope, never_deny_envelope, render_text,
+    user_deny_envelope,
+};
 use crate::error::ApprovalError;
 use crate::filesystem_access_state;
 use crate::harness;
+use crate::ladder::{self, CallView, Denial};
 use crate::pending;
 use crate::shell_config;
 use crate::types::{
-    AccessDuration, AccessRequest, PendingApprovalRecord, PendingKind, PendingResolvedEvent,
-    ResolveDecision, ResolveRequest, ResolveResponse, ResolvedOutcome, now_ms, validate_id,
+    AccessDuration, AccessRequest, DenialEnvelope, PendingApprovalRecord, PendingKind,
+    PendingResolvedEvent, ResolveDecision, ResolveRequest, ResolveResponse, ResolvedOutcome,
+    now_ms, validate_id,
 };
 
 pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse, ApprovalError> {
@@ -118,7 +123,18 @@ async fn resolve_record(
         });
     }
 
-    let payload = build_payload(deps, req, &record).await;
+    // `never` is lifted by nothing, a person's allow included: a call whose
+    // function was put in the floor while it waited is refused at release,
+    // as a redelivered step would be. With both floor lists empty this is
+    // never the case.
+    let floor = match req.decision {
+        ResolveDecision::Allow => floor_refusal(deps, &record).await,
+        ResolveDecision::Deny => None,
+    };
+    let payload = match &floor {
+        Some(envelope) => deliver_envelope_payload(req, &record, envelope),
+        None => build_payload(deps, req, &record).await,
+    };
 
     // An allowed `function` record is marked approved before the resume,
     // so a later binding of `approval::gate` on the resumed call lets it
@@ -126,7 +142,11 @@ async fn resolve_record(
     // against the value read: a record another resolve settled or a
     // replaced hold meanwhile is never revived or marked, and this resolve
     // then stops as a duplicate decision.
-    let marked = if req.decision == ResolveDecision::Allow && record.kind == PendingKind::Function {
+    // A floor refusal delivers a deny, so it marks nothing.
+    let marked = if req.decision == ResolveDecision::Allow
+        && floor.is_none()
+        && record.kind == PendingKind::Function
+    {
         let mut marked = stored.clone();
         if let Some(fields) = marked.as_object_mut() {
             fields.insert("approved".into(), Value::Bool(true));
@@ -211,13 +231,14 @@ async fn resolve_record(
                         turn_id: deleted.turn_id,
                         function_call_id: deleted.function_call_id,
                         function_id: deleted.function_id,
-                        outcome: match req.decision {
-                            ResolveDecision::Allow => ResolvedOutcome::Allow,
-                            ResolveDecision::Deny => ResolvedOutcome::Deny,
+                        outcome: match (req.decision, &floor) {
+                            (ResolveDecision::Allow, None) => ResolvedOutcome::Allow,
+                            _ => ResolvedOutcome::Deny,
                         },
-                        reason: match req.decision {
-                            ResolveDecision::Deny => req.reason.clone(),
-                            ResolveDecision::Allow => None,
+                        reason: match (req.decision, &floor) {
+                            (_, Some(envelope)) => Some(envelope.reason.clone()),
+                            (ResolveDecision::Deny, None) => req.reason.clone(),
+                            (ResolveDecision::Allow, None) => None,
                         },
                         session_metadata: deleted.session_metadata,
                         resolved_at: now_ms(),
@@ -316,6 +337,32 @@ fn execute_payload(req: &ResolveRequest, turn_id: &str, grants: Option<&[String]
     payload
 }
 
+/// The floor's refusal of `record`'s call, if the floor now covers it.
+async fn floor_refusal(deps: &Deps, record: &PendingApprovalRecord) -> Option<DenialEnvelope> {
+    let cfg = deps.config().await;
+    let args = &record.arguments_excerpt;
+    let view = CallView {
+        session_id: &record.session_id,
+        function_id: &record.function_id,
+        namespace: record.namespace.as_deref(),
+        implicit_namespace: record.implicit_namespace.as_deref(),
+        arguments: args,
+    };
+    let function_id = &record.function_id;
+    Some(match ladder::floor_denial(&cfg, &view)? {
+        Denial::Never { pattern } => never_deny_envelope(function_id, &pattern, args),
+        Denial::FloorGuard => floor_guard_envelope(function_id, args),
+        Denial::FloorInvalid { error } => gate_unavailable_envelope(
+            function_id,
+            &format!(
+                "approval-gate cannot read its never / always_ask lists ({error}), so {function_id} is denied."
+            ),
+        ),
+        // `floor_denial` gives only the three above.
+        _ => return None,
+    })
+}
+
 fn deliver_denial_payload(
     req: &ResolveRequest,
     record: &PendingApprovalRecord,
@@ -326,13 +373,22 @@ fn deliver_denial_payload(
         reason,
         Some(record.arguments_excerpt.clone()),
     );
+    deliver_envelope_payload(req, record, &envelope)
+}
+
+/// Deliver `envelope` to the held call as its error result.
+fn deliver_envelope_payload(
+    req: &ResolveRequest,
+    record: &PendingApprovalRecord,
+    envelope: &DenialEnvelope,
+) -> Value {
     json!({
         "session_id": req.session_id,
         "turn_id": record.turn_id,
         "function_call_id": req.function_call_id,
         "action": "deliver",
         "is_error": true,
-        "content": render_text(&envelope),
+        "content": render_text(envelope),
         "details": envelope,
     })
 }
@@ -597,6 +653,36 @@ mod tests {
             assert_eq!(folder_grant_duration(&own, Some(Always)), Always);
             assert_eq!(folder_grant_duration(&own, None), Once);
         }
+    }
+
+    /// `never` is lifted by nothing, a person's allow included: a call put in
+    /// the floor while it waited is refused at release, not run.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn allow_refuses_a_call_put_in_never_while_it_waited() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                never: vec!["shell::*".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+            let res = handle(&stack.deps, req(ResolveDecision::Allow, None))
+                .await
+                .unwrap();
+            assert!(res.resolved);
+
+            let harness = log_snapshot(&stack.harness_calls);
+            assert_eq!(harness.len(), 1);
+            assert_eq!(harness[0]["action"], json!("deliver"));
+            assert_eq!(harness[0]["is_error"], json!(true));
+            let reason = harness[0]["details"]["reason"].as_str().unwrap();
+            assert!(reason.contains("in `never`"), "{reason}");
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

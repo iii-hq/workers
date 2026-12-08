@@ -145,20 +145,28 @@ past a clip would slip by it. It expects
 { "decision": "allow" | "deny" | "needs_approval", "reason": "…", "rule_id": "…", "matched_constraint": { … } }
 ```
 
-Only `decision` decides: a reply without a valid one holds the call, and an
+Only `decision` decides, and only as one of those three strings: a reply
+without one (a map such as `{"allow": null}` included) holds the call, and an
 optional field of the wrong type is dropped, so it never turns a `deny`
 into a hold. A `deny` uses the permissions envelope: `rule_id` names the
 rule (the policy function's id when the reply has none usable) and `reason`
 goes into the message the model sees, both put on one line and clipped to
 256 characters. A failed or timed-out call tells the model only that the
 policy did not answer; the error goes to the gate's log. Unknown reply
-fields are ignored. `approval::evaluate` asks the policy the same way, so
-keep a policy free of side effects. With a policy configured, a redelivered
+fields are ignored. The policy gets `timeout_ms` as its call's own deadline,
+and the gate stops waiting 250 ms after that. `approval::evaluate` asks the
+policy the same way, so keep a policy free of side effects; for a probe, a
+policy `allow` counts as `needs_approval`, since a probe's arguments (a
+placeholder, an observer's binding) are not those of the call that will run,
+and a policy may judge arguments. With a policy configured, a redelivered
 step for a call that is already held finds its pending record and holds
 again without asking the policy a second time; two copies of the same step
-running at once may both ask it. A call that `never` (or the
-configuration-write guard below) denies by then is denied instead: the
-floor's denials run before that check. Without a policy, a redelivered step
+running at once may both ask it. If that record cannot be read, the call is
+denied (`gate_unavailable`) rather than put to the policy again. A call that
+`never` (or the configuration-write guard below) denies by then is denied
+instead: the floor's denials run before that check, and they run again when
+a person allows a held call through `approval::resolve`, which then delivers
+the floor's denial instead of running it. Without a policy, a redelivered step
 walks the ladder again, as it always has.
 
 Steps 2 and 3 are for functions a deployment keeps away from agents in every
@@ -368,9 +376,9 @@ stored values are never overwritten except to add a missing `rules` field.
 
 `policy.timeout_ms` counts against the gate hook's own 5 s budget
 (`harness::hook::on-pre-call`, `fail_closed`): after the policy answers
-`needs_approval`, the gate still reads the session and writes the pending
-record before it can return `hold`, and past 5 s the harness denies the call.
-So `timeout_ms` must be below 4000 (the schema's `maximum` is 3999), and the
+`needs_approval`, the gate still reads the session (at most 1 s) and writes
+the pending record before it can return `hold`, and past 5 s the harness
+denies the call. So `timeout_ms` must be below 4000 (the schema's `maximum` is 3999), and the
 default is 2000. An empty `policy.function_id`, an `approval::*` one (asking
 `approval::evaluate` would ask the policy again, without end), or a
 `timeout_ms` of 0 or of 4000 and more is refused like any other invalid

@@ -20,7 +20,9 @@
 //!   7. configuration `rules`, first match: allow → allow, deny → deny
 //!   8. no rule matched: the configured policy function decides
 //!      (allow / deny / needs_approval → hold; unparseable → hold;
-//!      failure or timeout → deny, `gate_unavailable`); without one → hold
+//!      failure or timeout → deny, `gate_unavailable`); without one → hold.
+//!      For `approval::evaluate` a policy `allow` is a hold: a probe's
+//!      arguments are not the call's, which the policy may judge
 //!
 //! Inline rules are the operator's explicit lines; the policy decides the
 //! rest. `never` and `always_ask` are the deployment's floor under both, and
@@ -79,6 +81,13 @@ pub enum Denial {
     FloorInvalid { error: String },
 }
 
+/// Who asks: the hook deciding a call, or `approval::evaluate` probing one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asker {
+    Gate,
+    Probe,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum HoldCause {
     /// No rule matched and no policy is configured.
@@ -89,6 +98,10 @@ pub enum HoldCause {
     PolicyUnparseable { policy: String, error: String },
     /// An `always_ask` pattern covers the call.
     AlwaysAsk { pattern: String },
+    /// The policy allowed a probe. Its arguments are placeholders or a
+    /// binding's, not those of the call that will run, so it allows nothing
+    /// unattended (stock answered an unmatched probe this way too).
+    PolicyAllowedProbe,
 }
 
 pub async fn decide(
@@ -96,6 +109,7 @@ pub async fn decide(
     settings: &ApprovalSettings,
     call: &CallView<'_>,
     policy_client: &dyn PolicyClient,
+    asker: Asker,
 ) -> Outcome {
     if decision::is_human_only(call.function_id) {
         return Outcome::Deny(Denial::HumanOnly);
@@ -137,7 +151,10 @@ pub async fn decide(
                 );
                 let policy_id = policy_cfg.function_id.clone();
                 match policy::consult(policy_client, policy_cfg, &request).await {
-                    PolicyVerdict::Allow => Outcome::Allow,
+                    PolicyVerdict::Allow => match asker {
+                        Asker::Gate => Outcome::Allow,
+                        Asker::Probe => Outcome::Hold(HoldCause::PolicyAllowedProbe),
+                    },
                     PolicyVerdict::Deny {
                         rule_id,
                         reason,
@@ -334,7 +351,7 @@ pub(crate) mod tests {
             implicit_namespace: namespace,
             arguments: &args,
         };
-        decide(cfg, s, &call, p).await
+        decide(cfg, s, &call, p, Asker::Gate).await
     }
 
     fn floored(never: &[&str], always_ask: &[&str]) -> WorkerConfig {
@@ -729,7 +746,7 @@ pub(crate) mod tests {
         };
         let out = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            decide(&cfg, &manual(), &call, &SilentPolicy),
+            decide(&cfg, &manual(), &call, &SilentPolicy, Asker::Gate),
         )
         .await
         .expect("the policy budget ends the call");
@@ -739,6 +756,36 @@ pub(crate) mod tests {
         assert_eq!(policy, "p::check");
         let envelope = crate::denial::policy_unavailable_envelope("mail::send", &policy);
         assert_eq!(envelope.denied_by, crate::types::DeniedBy::GateUnavailable);
+    }
+
+    /// `approval::evaluate` probes with placeholder or binding arguments: a
+    /// policy `allow` judged on those allows nothing unattended. A deny stays
+    /// a deny.
+    #[tokio::test]
+    async fn a_policy_allow_holds_a_probe() {
+        let cfg = config(vec![], Some("p::check"));
+        let args = json!({});
+        let call = CallView {
+            session_id: "s_1",
+            function_id: "compose::add",
+            namespace: None,
+            implicit_namespace: None,
+            arguments: &args,
+        };
+        let allow = FakePolicy::replying(json!({ "decision": "allow" }));
+        assert_eq!(
+            decide(&cfg, &manual(), &call, &allow, Asker::Probe).await,
+            Outcome::Hold(HoldCause::PolicyAllowedProbe)
+        );
+        assert_eq!(
+            decide(&cfg, &manual(), &call, &allow, Asker::Gate).await,
+            Outcome::Allow
+        );
+        let deny = FakePolicy::replying(json!({ "decision": "deny" }));
+        assert!(matches!(
+            decide(&cfg, &manual(), &call, &deny, Asker::Probe).await,
+            Outcome::Deny(Denial::Policy { .. })
+        ));
     }
 
     #[tokio::test]

@@ -156,7 +156,10 @@ With a policy configured, a call that already has a pending record (a redelivere
 again without walking the ladder, so a redelivered step does not ask the policy function a second
 time; two copies of the same step running at once may both ask it. The floor's denials (`never`,
 the configuration-write guard) run before that check, so a call added to `never` after it was held
-is denied, not held again. Without a policy the ladder runs again, as it always has. The configuration
+is denied, not held again; they run again at `approval::resolve`, so a person's allow of such a
+call delivers the floor's denial instead of running it. A pending record that cannot be read denies
+the call (`gate_unavailable`) rather than ask the policy again. Without a policy the ladder runs
+again, as it always has. The configuration
 `rules` are the operator's explicit lines and win; the policy function decides only what no rule
 matched (see [Yaml policy dependency](#yaml-policy-dependency)). The floor comes before both, and
 before the mode: `never` wins over `always_ask`, and an `approved_always` grant lifts `always_ask`
@@ -812,11 +815,17 @@ a call padded past a clip slips by it.
 Replies map `allow` → continue, `deny` → deny (permissions envelope, with `rule_id` /
 `matched_constraint`; the policy's id when `rule_id` is missing), `needs_approval` → hold;
 **a reply without a valid `decision` degrades to `needs_approval`** (a human look is the safe
-reading of "don't know"), while a malformed optional field is dropped, so it never turns a `deny`
+reading of "don't know"; only the strings count, never a map such as `{"allow": null}`), while a malformed optional field is dropped, so it never turns a `deny`
 into a hold. **Transport failures and timeouts fail closed** to `deny` (`gate_unavailable`) — a
 crashed policy worker must not wave calls through *or* pile up unattended holds. The policy's
 `reason` and `rule_id` reach the model on one line, clipped to 256 code points; a transport error
-stays in the gate's log, and the model reads only that the policy did not answer.
+stays in the gate's log, and the model reads only that the policy did not answer. The policy call
+carries `timeout_ms` as its own deadline, and the gate stops waiting 250 ms later.
+
+`approval::evaluate` runs the same ladder, with one difference: a policy `allow` reports
+`needs_approval`. A probe's arguments are a placeholder or an observer's binding, not those of the
+call that will run, and a policy may judge arguments, so its `allow` cannot authorize anything that
+runs unattended; that is also what the gate without a policy answers for an unmatched probe.
 
 `policy.timeout_ms` must be below 4000: the harness gives the hook 5000 ms and fails closed past
 them, and after a `needs_approval` the gate still has to write the pending record before it returns

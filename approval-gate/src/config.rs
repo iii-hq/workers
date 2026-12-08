@@ -423,14 +423,21 @@ fn names_floor_or_policy(raw: &str) -> bool {
         Value::Tagged(tagged) => tagged.value,
         value => value,
     });
+    let words = || {
+        raw.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+            .any(strict_seed_key)
+    };
     if let Ok(value @ Value::Mapping(_)) = parsed {
         let mut merged = value.clone();
-        // A merge that fails leaves keys as written, which are still read.
-        let _ = merged.apply_merge();
-        return any_key(&value) || any_key(&merged);
+        // A merge that stops part way may not have reached the floor's keys:
+        // read the words then, as for a file that does not parse.
+        return any_key(&value)
+            || match merged.apply_merge() {
+                Ok(()) => any_key(&merged),
+                Err(_) => words(),
+            };
     }
-    raw.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
-        .any(strict_seed_key)
+    words()
 }
 
 /// Expand `${NAME}` occurrences against the process environment. Unknown
@@ -867,6 +874,8 @@ mod tests {
         for raw in [
             "defaults: &d {never: [shell::*]}\n<<: *d\n",
             "<<: {policy: {function_id: p::check}}\n",
+            // A merge that stops at `7`, before it reaches `never`.
+            "<<: [{broken: 1}, 7, {never: [shell::*]}]\n",
             "!config\nalways_ask: [mail::send]\n",
         ] {
             assert!(seed_names_floor_or_policy(raw), "{raw:?}");

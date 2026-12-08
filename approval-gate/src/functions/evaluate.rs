@@ -25,7 +25,7 @@
 use super::Deps;
 use crate::decision;
 use crate::error::ApprovalError;
-use crate::ladder::{self, CallView, Denial, HoldCause, Outcome};
+use crate::ladder::{self, Asker, CallView, Denial, HoldCause, Outcome};
 use crate::settings;
 use crate::types::{EvaluateRequest, EvaluateResponse, EvaluateVerdict, validate_id};
 
@@ -66,7 +66,7 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
         implicit_namespace: req.implicit_namespace.as_deref(),
         arguments: &arguments,
     };
-    let outcome = ladder::decide(&cfg, &effective, &view, deps.iii.as_ref()).await;
+    let outcome = ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), Asker::Probe).await;
     Ok(response(&req.function_id, outcome))
 }
 
@@ -140,6 +140,9 @@ fn hold_reason(function_id: &str, cause: HoldCause) -> String {
         ),
         HoldCause::AlwaysAsk { pattern } => format!(
             "{function_id} requires human approval every time on this deployment (always_ask: {pattern})"
+        ),
+        HoldCause::PolicyAllowedProbe => format!(
+            "{function_id} is allowed by this deployment's policy only for the arguments it judges, and a probe's are not the call's, so it requires human approval"
         ),
     }
 }
