@@ -405,6 +405,24 @@ mod tests {
     }
 
     #[test]
+    fn a_recalled_history_entry_never_sends_itself() {
+        let mut field = Field::default();
+        let mut composer = draft("look");
+        let started = field.generation();
+        // Enter waits for the paste; then Up recalls a sent message.
+        let waiting = waits_for_paste(&[started], field.generation()).then_some(started);
+        field.recall(&mut composer, Some(0), "sent before");
+        let mut store = ImageStore::default();
+        let same_field = field.generation() == started;
+        place_images(&mut store, &mut composer, vec![image()], same_field);
+        let next = after_paste(waiting, started, field.generation(), true, false);
+        assert_eq!(
+            (next, composer.text()),
+            (AfterPaste::Cancel, "sent before".to_string())
+        );
+    }
+
+    #[test]
     fn a_failed_paste_cancels_the_waiting_send() {
         assert_eq!(after_paste(Some(4), 4, 4, false, false), AfterPaste::Cancel);
     }

@@ -623,20 +623,17 @@ impl App {
             Some(p) => p - 1,
             None => self.history.len() - 1,
         };
-        self.field.history_pos = Some(pos);
-        self.composer.set(&self.history[pos]);
+        self.field
+            .recall(&mut self.composer, Some(pos), &self.history[pos]);
     }
 
     fn history_forward(&mut self) {
         match self.field.history_pos {
             Some(p) if p + 1 < self.history.len() => {
-                self.field.history_pos = Some(p + 1);
-                self.composer.set(&self.history[p + 1]);
+                self.field
+                    .recall(&mut self.composer, Some(p + 1), &self.history[p + 1]);
             }
-            _ => {
-                self.field.history_pos = None;
-                self.composer.clear();
-            }
+            _ => self.field.recall(&mut self.composer, None, ""),
         }
     }
 

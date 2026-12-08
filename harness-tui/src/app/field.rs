@@ -107,7 +107,20 @@ impl Field {
             base.cursor = text.chars().count();
         } else {
             *composer = fresh(text, text.chars().count());
+            // The draft on top took other text wholesale.
+            self.next_generation();
         }
+    }
+
+    /// History recall put `text` in the draft (`pos` in the sent history,
+    /// none past its end). The text was replaced wholesale, so work started
+    /// for the one that left (a paste being read, an Enter waiting for it)
+    /// must not apply to the recalled one: a sent message never sends
+    /// itself again.
+    pub(crate) fn recall(&mut self, composer: &mut Composer, pos: Option<usize>, text: &str) {
+        composer.set(text);
+        self.history_pos = pos;
+        self.next_generation();
     }
 
     pub(crate) fn on_draft(&self) -> bool {
@@ -507,6 +520,25 @@ mod tests {
         let mut distinct = seen.clone();
         distinct.dedup();
         assert_eq!((distinct.len(), field.on_draft()), (seen.len(), true));
+    }
+
+    #[test]
+    fn a_history_recall_starts_a_new_generation() {
+        let mut field = Field::default();
+        let mut composer = typed("my draft");
+        let before = field.generation();
+        field.recall(&mut composer, Some(0), "sent before");
+        let recalled = field.generation();
+        field.recall(&mut composer, None, "");
+        assert_eq!(
+            (
+                recalled != before,
+                field.generation() != recalled,
+                composer.text(),
+                field.history_pos
+            ),
+            (true, true, String::new(), None)
+        );
     }
 
     #[test]
