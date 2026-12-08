@@ -49,6 +49,8 @@ use crate::event::AppEvent;
 
 const DEFAULT_ENGINE_URL: &str = "ws://127.0.0.1:49134";
 const TICK: Duration = Duration::from_millis(120);
+/// How long quitting waits for messages still on their way.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Parser)]
 #[command(
@@ -397,6 +399,25 @@ async fn main() -> Result<()> {
     }
     drop(terminal);
     drop(guard);
+    // Quitting never loses a message on its way: input is no longer read,
+    // sends still in flight get a moment to settle, and what does not go
+    // out is kept as its conversation's draft.
+    workspace.begin_quit();
+    if workspace.sending() {
+        eprintln!("harness-tui: waiting for messages on their way…");
+    }
+    let deadline = tokio::time::Instant::now() + QUIT_WAIT;
+    while workspace.sending() {
+        tokio::select! {
+            event = rx.recv() => match event {
+                Some(AppEvent::Input(_) | AppEvent::InputError(_)) => {}
+                Some(event) => workspace.handle(event),
+                None => break,
+            },
+            Some(event) = side_rx.recv() => workspace.handle_side(event),
+            () = tokio::time::sleep_until(deadline) => break,
+        }
+    }
     let drafts = workspace.flush_drafts().await;
     engine.shutdown();
     if let Some(id) = &workspace.main.current {

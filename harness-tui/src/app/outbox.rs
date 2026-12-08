@@ -223,9 +223,111 @@ impl Outbox {
     }
 }
 
+/// A message handed to a send and not confirmed yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Submission {
+    message_id: String,
+    session_id: String,
+    text: String,
+    /// It failed while quitting: settled, and kept as a draft.
+    failed: bool,
+}
+
+/// Messages handed to a send (skills resolving, a permission-mode write,
+/// `harness::send` on the wire) and not confirmed yet, in the order they
+/// were submitted. Quitting waits for them a moment, and whatever did not
+/// go out is kept as its conversation's draft.
+#[derive(Debug, Default)]
+pub(crate) struct Submissions {
+    list: Vec<Submission>,
+    quitting: bool,
+}
+
+impl Submissions {
+    pub(crate) fn submitted(&mut self, session_id: &str, message_id: &str, text: &str) {
+        self.settled(message_id);
+        self.list.push(Submission {
+            message_id: message_id.to_string(),
+            session_id: session_id.to_string(),
+            text: text.to_string(),
+            failed: false,
+        });
+    }
+
+    /// It went out, or its conversation is gone: nothing to keep.
+    pub(crate) fn settled(&mut self, message_id: &str) {
+        self.list.retain(|s| s.message_id != message_id);
+    }
+
+    /// The conversation was deleted: none of its messages can go out.
+    pub(crate) fn forget(&mut self, session_id: &str) {
+        self.list.retain(|s| s.session_id != session_id);
+    }
+
+    /// It did not go out. Before quitting the failure is handled as usual
+    /// (the text goes back to the field, the held queue or the history):
+    /// false. While quitting nobody sees that, so it stays here to be kept
+    /// as a draft: true.
+    pub(crate) fn failed(&mut self, message_id: &str) -> bool {
+        if !self.quitting {
+            self.settled(message_id);
+            return false;
+        }
+        for submission in &mut self.list {
+            if submission.message_id == message_id {
+                submission.failed = true;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn quit(&mut self) {
+        self.quitting = true;
+    }
+
+    /// Some message is still on its way.
+    pub(crate) fn in_flight(&self) -> bool {
+        self.list.iter().any(|s| !s.failed)
+    }
+
+    /// The conversation and text of every message that did not go out.
+    pub(crate) fn left(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.list
+            .iter()
+            .map(|s| (s.session_id.as_str(), s.text.as_str()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Outbox, retry_key};
+    use super::{Outbox, Submissions, retry_key};
+
+    #[test]
+    fn quitting_keeps_what_did_not_go_out_and_drops_what_did() {
+        let mut sends = Submissions::default();
+        sends.submitted("a", "m1", "failed before quitting");
+        sends.submitted("a", "m2", "confirmed");
+        sends.submitted("b", "m3", "failed while quitting");
+        sends.submitted("a", "m4", "never answered");
+        // Handled as usual: back to the field, the held queue or history.
+        let usual = sends.failed("m1");
+        sends.quit();
+        sends.settled("m2");
+        let kept = sends.failed("m3");
+        let waiting = sends.in_flight();
+        sends.failed("m4");
+        let left: Vec<_> = sends.left().collect();
+        assert_eq!(
+            (usual, kept, waiting, sends.in_flight(), left),
+            (
+                false,
+                true,
+                true,
+                false,
+                vec![("b", "failed while quitting"), ("a", "never answered")]
+            )
+        );
+    }
 
     fn texts(outbox: &Outbox) -> Vec<&str> {
         outbox.held("s").iter().map(|h| h.text.as_str()).collect()

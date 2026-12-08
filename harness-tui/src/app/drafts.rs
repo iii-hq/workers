@@ -383,6 +383,31 @@ fn file_suggestion(composer: &Composer) -> Option<Suggest> {
     })
 }
 
+/// What each conversation's draft becomes when quitting: what `draft` holds
+/// for it, then each of its messages in `left` (conversation and text, in
+/// the order sent), apart by a blank line. Conversations with nothing left
+/// are not listed: their drafts stay as they are.
+fn with_unsent(left: &[(String, String)], draft: impl Fn(&str) -> String) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (id, text) in left.iter().filter(|(_, text)| !text.trim().is_empty()) {
+        let at = match out.iter().position(|(seen, _)| seen == id) {
+            Some(at) => at,
+            None => {
+                out.push((id.clone(), draft(id)));
+                out.len() - 1
+            }
+        };
+        let saved = &mut out[at].1;
+        if !saved.trim().is_empty() {
+            saved.push_str("\n\n");
+        } else {
+            saved.clear();
+        }
+        saved.push_str(text);
+    }
+    out
+}
+
 impl App {
     pub(super) fn read_session(&self, id: &str) {
         self.drafts.send(Work::Read {
@@ -602,17 +627,7 @@ impl App {
             return;
         }
         let id = format!("tui-{}", Uuid::new_v4());
-        let mut create = session_init(&self.cwd);
-        create["session_id"] = json!(id);
-        create["title"] = json!(text::truncate(&text::one_line(&text), 60));
-        create["metadata"]["tui_draft_agent"] = json!(self.agent);
-        if let Some(model) = self
-            .model
-            .clone()
-            .or_else(|| self.default_model().map(|(p, m)| format!("{p}::{m}")))
-        {
-            create["metadata"]["tui_draft_model"] = json!(model);
-        }
+        let create = self.draft_session(&id, &text);
         self.drafts.slots.insert(
             id.clone(),
             Slot {
@@ -627,11 +642,73 @@ impl App {
         self.queue_draft(&id);
     }
 
+    /// What `session::ensure` needs to give the draft of `id`, a
+    /// conversation with no sent turn, a discoverable session.
+    fn draft_session(&self, id: &str, text: &str) -> Value {
+        let mut create = session_init(&self.cwd);
+        create["session_id"] = json!(id);
+        create["title"] = json!(text::truncate(&text::one_line(text), 60));
+        create["metadata"]["tui_draft_agent"] = json!(self.agent);
+        if let Some(model) = self
+            .model
+            .clone()
+            .or_else(|| self.default_model().map(|(p, m)| format!("{p}::{m}")))
+        {
+            create["metadata"]["tui_draft_model"] = json!(model);
+        }
+        create
+    }
+
+    /// Quitting: every message that did not go out (unconfirmed, failed
+    /// while quitting, or still held) goes back to its conversation's
+    /// draft, after what the draft holds.
+    fn keep_unsent(&mut self) {
+        let mut left: Vec<(String, String)> = self
+            .submissions
+            .left()
+            .map(|(id, text)| (id.to_owned(), text.to_owned()))
+            .collect();
+        for id in self.outbox.sessions() {
+            for held in self.outbox.held(&id) {
+                left.push((id.clone(), held.text.clone()));
+            }
+        }
+        let drafts = with_unsent(&left, |id| {
+            if self.current.as_deref() == Some(id) {
+                self.field.base_text(&self.composer)
+            } else {
+                self.drafts
+                    .slots
+                    .get(id)
+                    .map_or_else(String::new, |s| s.text.clone())
+            }
+        });
+        for (id, text) in drafts {
+            if self.sessions.is_deleted(&id) {
+                continue;
+            }
+            // Its first message never went out: the session may not exist.
+            let create = self
+                .outbox
+                .is_unsent(&id)
+                .then(|| self.draft_session(&id, &text));
+            let slot = self.drafts.slots.entry(id).or_default();
+            if create.is_some() {
+                slot.create = create;
+                slot.loaded = true;
+            }
+            slot.text = text;
+            slot.revision += 1;
+            slot.dirty = Some(Instant::now());
+        }
+    }
+
     pub async fn flush_drafts(&mut self) -> Result<()> {
         if self.current.is_none() {
             self.park_new_draft();
         }
         self.observe_draft();
+        self.keep_unsent();
         let ids: Vec<_> = self.drafts.slots.keys().cloned().collect();
         // A draft that cannot be loaded is kept out of the queue, so it is
         // not saved over what its conversation holds; the others still are.
@@ -783,6 +860,24 @@ mod tests {
                 store.draft("broken")
             ),
             (true, Some("typed in fine"), None)
+        );
+    }
+
+    #[test]
+    fn messages_that_did_not_go_out_follow_their_conversations_draft() {
+        let left: Vec<(String, String)> = [("a", "one"), ("b", "two"), ("a", "three"), ("c", " ")]
+            .iter()
+            .map(|(id, text)| (id.to_string(), text.to_string()))
+            .collect();
+        let drafts = with_unsent(&left, |id| {
+            if id == "a" { "typing" } else { "\n" }.to_string()
+        });
+        assert_eq!(
+            drafts,
+            vec![
+                ("a".to_string(), "typing\n\none\n\nthree".to_string()),
+                ("b".to_string(), "two".to_string()),
+            ]
         );
     }
 

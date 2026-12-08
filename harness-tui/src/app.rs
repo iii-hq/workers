@@ -27,7 +27,7 @@ use uuid::Uuid;
 pub(crate) use self::field::ComposerOwner;
 use self::field::Field;
 use self::modes::{AfterWrite, Discovery, Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
-use self::outbox::{HELD_PREFIX, Held, Outbox};
+use self::outbox::{HELD_PREFIX, Held, Outbox, Submissions};
 use self::sessions::SessionBook;
 use crate::composer::Composer;
 use crate::engine::{Engine, SLOW_CALL_TIMEOUT_MS, Subscription, session_filter};
@@ -428,6 +428,8 @@ pub struct App {
     /// Per session, the first message whose skills resolved, waiting for
     /// the latest chosen mode to be confirmed before `harness::send`.
     parked: HashMap<String, Parked>,
+    /// Messages on their way and not confirmed: quitting waits for them.
+    submissions: Submissions,
     /// Bumped by every `harness::status` read; older answers drop.
     status_gen: u64,
     /// Bumped by every settings read and every confirmed mode write: a
@@ -763,6 +765,7 @@ impl App {
             mode_writes: ModeWrites::default(),
             outbox: Outbox::default(),
             parked: HashMap::new(),
+            submissions: Submissions::default(),
             status_gen: 0,
             settings_gen: 0,
             observer_count: 0,
@@ -1935,6 +1938,18 @@ impl App {
         self.dispatch(session_id, text, false, key);
     }
 
+    /// Quitting: what fails from now on is kept as its conversation's
+    /// draft rather than given back to the field.
+    pub(crate) fn begin_quit(&mut self) {
+        self.submissions.quit();
+    }
+
+    /// A message is still on its way: skills resolving, a permission-mode
+    /// write or `harness::send`.
+    pub(crate) fn sending(&self) -> bool {
+        self.submissions.in_flight()
+    }
+
     /// The queued or held message being rewritten in the field, on top or
     /// suspended under an answer (its queue marker shows either way).
     pub fn editing_queued(&self) -> Option<&str> {
@@ -2080,6 +2095,7 @@ impl App {
         // A retry of a failed message keeps its key, so the engine can tell
         // it is the same message if the first try did reach it.
         let message_id = outgoing_message_id(key);
+        self.submissions.submitted(&session_id, &message_id, &text);
         if is_current {
             self.pending_user = Some((format!("e_idem_{message_id}"), text.clone()));
             self.scroll = 0;
@@ -2246,6 +2262,7 @@ impl App {
         // whichever branch this would take. Another conversation being
         // shown is no reason to drop it.
         if self.sessions.is_deleted(&session_id) {
+            self.submissions.settled(&message_id);
             self.dropped_for_deleted(text);
             return;
         }
@@ -3159,6 +3176,7 @@ impl App {
                 self.outbox.forget(&session_id);
                 self.mode_writes.forget(&session_id);
                 self.parked.remove(&session_id);
+                self.submissions.forget(&session_id);
                 if is_current {
                     if let Some(parent) = parent {
                         self.open_session(parent);
@@ -3268,6 +3286,10 @@ impl App {
         mode_failed: bool,
         error: String,
     ) {
+        // While quitting it is kept as its conversation's draft instead.
+        if self.submissions.failed(message_id) {
+            return;
+        }
         let newer_mode = mode_failed && self.mode_writes.busy(session_id);
         if self.outbox.held(session_id).is_empty() && !newer_mode {
             self.on_sent(session_id.to_string(), message_id, text, Err(error));
@@ -3459,10 +3481,11 @@ impl App {
             // only a failed message's text is kept.
             Reply::Sent {
                 session_id,
+                message_id,
                 text,
                 result,
-                ..
             } if self.sessions.is_deleted(&session_id) => {
+                self.submissions.settled(&message_id);
                 if result.is_err() {
                     self.dropped_for_deleted(text);
                 }
@@ -3476,6 +3499,7 @@ impl App {
                 self.outbox.sent(&session_id, &message_id, result.is_ok());
                 match result {
                     Ok(()) => {
+                        self.submissions.settled(&message_id);
                         self.on_sent(session_id.clone(), &message_id, text, Ok(()));
                         // The first message went out under the chosen mode:
                         // the held ones follow, one at a time, in order.

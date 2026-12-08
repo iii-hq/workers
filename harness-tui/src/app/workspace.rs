@@ -271,6 +271,19 @@ impl Workspace {
         }
     }
 
+    /// Quitting: what fails from now on, in either pane, is kept as a draft.
+    pub fn begin_quit(&mut self) {
+        self.main.begin_quit();
+        if let Some(side) = &mut self.side {
+            side.begin_quit();
+        }
+    }
+
+    /// A message of either pane is still on its way.
+    pub fn sending(&self) -> bool {
+        self.main.sending() || self.side.as_ref().is_some_and(App::sending)
+    }
+
     pub async fn flush_drafts(&mut self) -> anyhow::Result<()> {
         let main = self.main.flush_drafts().await;
         if let Some(side) = &mut self.side {
