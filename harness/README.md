@@ -1380,6 +1380,56 @@ it starts now. When tmux cannot measure the outside, `outside_measured` is false
 and the Chat's segments share the whole week. With no tmux worker the answer
 is `[]`; a failing tmux is `tmux_unavailable`.
 
+## Usage over a window
+
+`harness::metrics::usage { from_ms?, to_ms? }` (internal, agents are denied
+it) answers the tokens and cost spent in a window, by default the 30 days
+before now, counted in whole UTC days:
+
+```json
+{ "from_ms": 1762608000000, "to_ms": 1765200000000, "complete": true,
+  "totals": { "turns": 41, "input_tokens": 1900000, "output_tokens": 48000,
+              "cache_read_tokens": 1700000, "cache_write_tokens": 90000, "cost_usd": 0.108 },
+  "providers": [{ "provider": "anthropic", "turns": 41, "…": "…", "cost_usd": 0.108,
+                  "models": [{ "model": "anthropic::claude-haiku-5-5", "turns": 41, "…": "…" }] }],
+  "conversations": [{ "session_id": "s_retry", "title": "Retry policy per hook",
+                      "project_id": "prj_acme", "turns": 21, "…": "…", "cost_usd": 0.022,
+                      "subagents": { "count": 0, "cost_usd": 0 } }],
+  "conversations_truncated": 0,
+  "side_chats": { "count": 2, "cost_usd": 0.010 },
+  "projects": [{ "project_id": "prj_acme", "name": "acme-api", "conversations": 3, "cost_usd": 0.049 },
+               { "project_id": null, "name": "No project", "conversations": 1, "cost_usd": 0.029 }] }
+```
+
+- Every counter row is `{ turns, input_tokens, output_tokens,
+  cache_read_tokens, cache_write_tokens, cost_usd }`; `turns` counts root
+  turns (a conversation's or a side chat's). Rows are ordered by cost, highest
+  first.
+- `conversations` are root conversations (not sub-agents, not side chats), at
+  most 50; the rest count in `conversations_truncated`. A conversation's
+  counters include its sub-agents', which `subagents` also gives apart.
+- Side chats are in `totals` and `providers`, and otherwise only in
+  `side_chats`.
+- `projects` has one row per project of the window's conversations (`name`
+  from `harness::projects`, the id for a project deleted since) and a last
+  `project_id: null`, `"No project"` row. A conversation's project and
+  side-chat mark are the session's when it is read; a session deleted since
+  keeps those of the ledger, with `title: null`.
+- `complete` is false when the window starts before the ledger's first day
+  (usage from before harness 1.15 is not in it), a provider left a cost
+  unreported (counted 0), or a ledger row could not be read.
+
+**The daily ledger.** Each generation adds its usage, when it ends, to the
+`state` scope `harness_usage_daily`, one row per UTC day and root
+conversation (`<yyyy-mm-dd>/<root session id>`): `{ side_chat, project_id?,
+models: { "<provider>::<model>": { turns, input_tokens, output_tokens,
+cache_read_tokens, cache_write_tokens, cost_usd, cost_unreported? } },
+subagents: { sessions, cost_usd } }`. A sub-agent's generation goes to its
+root's row and to `subagents`; a root turn adds one `turns` when it ends,
+under the model it ran on; a failed generation with no usage adds nothing. A
+row takes its root's side-chat mark and project when it is made. Rows are
+kept.
+
 ## Harnesses
 
 A harness is what runs a Chat conversation: the agent loop, its tools and

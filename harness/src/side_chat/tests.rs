@@ -1514,3 +1514,110 @@ async fn root_subtree_excludes_side_chats() {
         .unwrap();
     assert_eq!(ids(&subtree), vec![MAIN.to_string()]);
 }
+
+/// The daily usage ledger end to end (chat-ux W1.9): a conversation's
+/// generation and turn, its sub-agent's generation (to the conversation's
+/// row) and a side chat's (a row of its own, apart), read back by
+/// `harness::metrics::usage`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
+    let fake = Fake::with_conversation().await;
+    fake.data.lock().unwrap().sessions.insert(
+        "s_usage_child".into(),
+        meta(
+            "s_usage_child",
+            "Lint",
+            json!({ "parent_session_id": MAIN, "spawned_by": "harness::spawn", "depth": 1 }),
+            0,
+        ),
+    );
+    let side = fake.open().await.session_id;
+    let reply = |cost: f64| {
+        let mut message: crate::types::message::AssistantMessage =
+            serde_json::from_value(assistant("ok")).unwrap();
+        message.usage = Some(crate::types::event::Usage {
+            input: Some(1_000),
+            output: Some(10),
+            cost_usd: Some(cost),
+            ..Default::default()
+        });
+        message
+    };
+    let mut root = main_record();
+    root.parent = None;
+    let mut child = main_record();
+    child.session_id = "s_usage_child".into();
+    child.turn_id = "t_child".into();
+    child.depth = 1;
+    let mut side_record = main_record();
+    side_record.session_id = side.clone();
+    side_record.parent = None;
+
+    crate::usage_daily::record_generation(&fake.deps, &root, &reply(0.01), true).await;
+    crate::usage_daily::record_generation(&fake.deps, &child, &reply(0.002), true).await;
+    crate::usage_daily::record_generation(&fake.deps, &side_record, &reply(0.004), true).await;
+    crate::usage_daily::record_turn(&fake.deps, &root).await;
+    crate::usage_daily::record_turn(&fake.deps, &child).await; // not a root: nothing
+    // A failed generation that never reached a provider: nothing.
+    let mut refused = reply(0.0);
+    refused.usage = None;
+    crate::usage_daily::record_generation(&fake.deps, &root, &refused, false).await;
+
+    let today = crate::usage_daily::row_key(AgentMessage::now_ms().div_euclid(86_400_000), MAIN);
+    let row = fake.state(crate::usage_daily::DAILY_SCOPE, &today);
+    assert_eq!(row["project_id"], "prj_1");
+    assert_eq!(row["side_chat"], false);
+    let opus = &row["models"]["anthropic::claude-opus-5-5"];
+    assert_eq!(opus["turns"], 1);
+    assert_eq!(opus["input_tokens"], 2_000);
+    assert_eq!(row["subagents"]["sessions"], json!(["s_usage_child"]));
+
+    let answer =
+        crate::usage_daily::usage(&fake.deps, crate::usage_daily::UsageRequestV1::default())
+            .await
+            .unwrap();
+    assert!(!answer.complete, "the ledger starts today");
+    assert_eq!(answer.totals.turns, 1);
+    assert_eq!(answer.totals.input_tokens, 3_000);
+    assert!((answer.totals.cost_usd - 0.016).abs() < 1e-9);
+    assert_eq!(answer.conversations.len(), 1);
+    let conversation = &answer.conversations[0];
+    assert_eq!(conversation.session_id, MAIN);
+    assert_eq!(conversation.title.as_deref(), Some("Webhook retries"));
+    assert_eq!(conversation.project_id.as_deref(), Some("prj_1"));
+    assert!((conversation.counters.cost_usd - 0.012).abs() < 1e-9);
+    assert_eq!(conversation.subagents.count, 1);
+    assert_eq!(answer.side_chats.count, 1);
+    assert!((answer.side_chats.cost_usd - 0.004).abs() < 1e-9);
+    assert_eq!(answer.projects.len(), 1);
+    assert_eq!(answer.projects[0].project_id.as_deref(), Some("prj_1"));
+    assert_eq!(answer.projects[0].conversations, 1);
+
+    // A window that starts on the ledger's first day is complete.
+    let day_start = AgentMessage::now_ms().div_euclid(86_400_000) * 86_400_000;
+    let answer = crate::usage_daily::usage(
+        &fake.deps,
+        crate::usage_daily::UsageRequestV1 {
+            from_ms: Some(day_start),
+            to_ms: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(answer.complete);
+    // Before it, nothing in the window.
+    let answer = crate::usage_daily::usage(
+        &fake.deps,
+        crate::usage_daily::UsageRequestV1 {
+            from_ms: Some(day_start - 10 * 86_400_000),
+            to_ms: Some(day_start - 5 * 86_400_000),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        answer.totals,
+        crate::usage_daily::UsageCountersV1::default()
+    );
+    assert!(!answer.complete);
+}

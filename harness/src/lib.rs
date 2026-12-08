@@ -67,6 +67,7 @@ pub(crate) mod trace_tags;
 pub mod turn_compaction;
 pub mod turn_loop;
 pub mod types;
+pub mod usage_daily;
 pub mod usage_report;
 pub mod window;
 

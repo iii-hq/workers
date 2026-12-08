@@ -924,6 +924,15 @@ fn parse_list<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<T> {
         .collect()
 }
 
+/// Every key of `scope` (`state::list_keys`).
+pub(crate) async fn list_keys(
+    iii: &IIIClient,
+    scope: &str,
+    timeout_ms: u64,
+) -> Result<Vec<String>, HarnessError> {
+    Ok(parse_keys(&state_list_keys(iii, scope, timeout_ms).await?))
+}
+
 /// `state::list_keys` replies `{ "keys": [...] }`; a bare array is tolerated too.
 fn parse_keys(v: &Value) -> Vec<String> {
     let keys = v.get("keys").unwrap_or(v);

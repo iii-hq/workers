@@ -945,11 +945,9 @@ async fn force_compacts_a_small_conversation() {
     stack.send_with("/compact", "msg-force", forced()).await;
     let done = stack.completions(1).await;
     assert_eq!(done[0]["status"], "ok");
-    let world = stack.world();
-    let options = &world.compact_requests[0]["options"];
+    let options = stack.world().compact_requests[0]["options"].clone();
     assert_eq!(options["preserve_recent_tokens"], 0);
     assert_eq!(options["tail_turns"], 1);
-    drop(world);
 
     // Without force, context-manager's own defaults.
     let Some(plain) = Stack::new(idle_world(ok_reply(Some(4)))).await else {

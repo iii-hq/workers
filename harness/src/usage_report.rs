@@ -626,6 +626,8 @@ pub async fn report(deps: &Deps, record: &TurnRecord, outcome: &str, error_kind:
     if !is_root(record) {
         return;
     }
+    // The daily usage ledger counts root turns too, whatever telemetry does.
+    crate::usage_daily::record_turn(deps, record).await;
     let cfg = deps.cfg().await;
     let timeout_ms = cfg.session_timeout_ms;
     let session_id = &record.session_id;

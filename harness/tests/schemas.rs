@@ -113,6 +113,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::side-chat::summarize",
             "harness::retry",
             "harness::metrics::account-split",
+            "harness::metrics::usage",
             "harness::autocompact::models",
             "harness::autocompact::log",
             "harness::budget::get",

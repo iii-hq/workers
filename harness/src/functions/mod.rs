@@ -674,6 +674,15 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::accounts::ACCOUNT_SPLIT_DESC,
         |d, r| async move { crate::accounts::account_split(&d, r).await },
     );
+    // Usage over a window, from the daily ledger (chat-ux W1.9): the
+    // settings page's usage part, found by presence.
+    register_internal(
+        iii,
+        deps,
+        crate::usage_daily::USAGE_ID,
+        crate::usage_daily::USAGE_DESC,
+        |d, r| async move { crate::usage_daily::usage(&d, r).await },
+    );
 
     // Autocompact (chat-projects phase 3, D165, D166): control-plane for the
     // settings page, denied to agents. `harness::autocompact::models` is how
@@ -896,6 +905,7 @@ mod tests {
             "harness::side-chat::summarize",
             "harness::retry",
             "harness::metrics::account-split",
+            "harness::metrics::usage",
             "harness::harnesses::list",
             "harness::harnesses::models",
             "harness::harnesses::on-router-changed",

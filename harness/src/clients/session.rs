@@ -1,7 +1,7 @@
 //! `session-manager` client: ensure/create a session, append and update
 //! messages, set status, and load the active path. Required dependency.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use iii_sdk::IIIClient;
@@ -368,6 +368,50 @@ impl SessionClient {
                 ))
             })?;
             out.extend(page.sessions);
+            match page.next_cursor.filter(|value| !value.is_empty()) {
+                Some(next) => {
+                    if !seen_cursors.insert(next.clone()) {
+                        return Err(HarnessError::Dependency(
+                            "session::list repeated a cursor".into(),
+                        ));
+                    }
+                    cursor = Some(next);
+                }
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// The root sessions (no `spawned_by`) among `wanted`, by id, from one
+    /// `session::list { roots: true }` read newest first, page after page
+    /// until every one is found or the pages end. A session that is gone
+    /// is left out.
+    pub async fn root_summaries(
+        &self,
+        wanted: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, SessionSummary>, HarnessError> {
+        const PAGE_LIMIT: u64 = 500;
+        let mut out = BTreeMap::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = BTreeSet::new();
+        while out.len() < wanted.len() {
+            let mut payload =
+                json!({ "limit": PAGE_LIMIT, "order": "updated_desc", "roots": true });
+            if let Some(value) = &cursor {
+                payload["cursor"] = json!(value);
+            }
+            let response = self.call("session::list", payload).await?;
+            let page: SummaryPage = serde_json::from_value(response).map_err(|error| {
+                HarnessError::Dependency(format!(
+                    "session::list returned a malformed page: {error}"
+                ))
+            })?;
+            for summary in page.sessions {
+                if wanted.contains(&summary.session_id) {
+                    out.insert(summary.session_id.clone(), summary);
+                }
+            }
             match page.next_cursor.filter(|value| !value.is_empty()) {
                 Some(next) => {
                     if !seen_cursors.insert(next.clone()) {

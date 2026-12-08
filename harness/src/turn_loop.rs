@@ -1746,6 +1746,8 @@ async fn generate_step(
     }
     // The account ledger (D133): `claude-code` usage carries no cost.
     crate::accounts::record_usage(deps, &record, &outcome.message).await;
+    // The daily usage ledger (`harness::metrics::usage`), under the root.
+    crate::usage_daily::record_generation(deps, &record, &outcome.message, outcome.ok).await;
 
     // A stop mid-generation truncates tool-call blocks before their arguments
     // stream. An argument-less call can never execute (the turn is cancelled)
