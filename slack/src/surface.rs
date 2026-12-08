@@ -10,6 +10,7 @@
 use schemars::JsonSchema;
 use schemars::schema::RootSchema;
 
+use crate::functions::Routed;
 use crate::functions::admin::{ConfigStatus, ConfigStatusReq};
 use crate::functions::bindings::BindingAck;
 use crate::functions::files::{UploadReq, UploadResponse};
@@ -33,8 +34,14 @@ fn schema_of<T: JsonSchema>() -> RootSchema {
         .into_root_schema_for::<T>()
 }
 
-/// A `slack::*` Web API method: typed request, `SlackResponse` response.
+/// A typed `slack::*` Web API method: the method's request with the routing
+/// fields merged in ([`Routed`]), `SlackResponse` response.
 fn api<Req: JsonSchema>(function_id: &'static str, description: &'static str) -> FunctionSpec {
+    raw::<Routed<Req>>(function_id, description)
+}
+
+/// A Web API function whose request carries its own routing fields.
+fn raw<Req: JsonSchema>(function_id: &'static str, description: &'static str) -> FunctionSpec {
     FunctionSpec {
         function_id,
         description,
@@ -102,7 +109,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         api::<pins::PinsListReq>("slack::pins::list", "List pins."),
         api::<pins::BookmarkAddReq>("slack::bookmarks::add", "Add a bookmark."),
         // search
-        api::<crate::functions::search::MessagesReq>("slack::search::messages", "Search messages."),
+        raw::<crate::functions::search::MessagesReq>("slack::search::messages", "Search messages."),
         // assistant
         api::<crate::functions::assistant::SetStatusReq>(
             "slack::assistant::set-status",
@@ -119,7 +126,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         // admin / escape hatch
         api::<crate::functions::admin::AuthTestReq>("slack::auth::test", "Auth test."),
         spec::<ConfigStatusReq, ConfigStatus>("slack::config-status", "Config + identity status."),
-        api::<crate::functions::call::CallReq>("slack::call", "Call any Slack method."),
+        raw::<crate::functions::call::CallReq>("slack::call", "Call any Slack method."),
         // bridge
         spec::<NotifyRequest, NotifyResponse>("slack::notify", "Out-of-band session send."),
         spec::<MessageAddedEvent, BindingAck>("slack::on-message-added", "Stream binding."),

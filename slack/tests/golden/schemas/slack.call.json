@@ -6,7 +6,7 @@
     "properties": {
       "as_user": {
         "default": false,
-        "description": "Use the configured user token (`xoxp-`) instead of the bot token.",
+        "description": "Use the configured user token (`xoxp-`) instead of the bot token. With no `bot_token` configured, the user token is used either way.",
         "type": "boolean"
       },
       "method": {

@@ -15,8 +15,9 @@ it is a faithful, typed surface over the API plus a generic `slack::call` escape
 hatch for any method without a typed wrapper.
 
 Reach for it to let an agent (or an operator) post messages, read history, react,
-upload files, look up users, open modals, publish App Home, or search — using a
-single configured bot token.
+upload files, look up users, open modals, publish App Home, or search — as the
+configured bot, or, with `use_user_token: true` or a user token alone, as the person who
+authorized the user token.
 
 ## When to Use
 
@@ -28,12 +29,18 @@ single configured bot token.
   App Home views.
 - Search messages (with a configured user token).
 - Call any other Slack method via `slack::call { method, params }`.
+- Act in Slack as a person rather than a bot: pass `use_user_token: true` to any
+  typed function (`as_user: true` to `slack::call`), or configure only a
+  `user_token`.
 
 ## Boundaries
 
 - The **bridge** (inbound `app_mention`/DM → `harness::send`, streamed replies,
-  approvals) activates only when `signing_secret` + `public_base_url` are set and
-  the harness stack is connected. Without them the worker is API-surface-only.
+  approvals) activates only when a `bot_token` and `signing_secret` +
+  `public_base_url` (or an `app_token`) are set and the harness stack is
+  connected. Without them the worker is API-surface-only. With only a user token
+  no ingress starts, the bridge observers return without acting, and
+  `slack::notify` fails with a "no bot token configured" error.
 - In channels the bridge acts only on an explicit @mention; DMs always run a turn.
   Untagged messages are captured as context, never acted on alone.
 - Identity (team, workspace, bot user) is discovered via `auth.test`, never
@@ -44,18 +51,21 @@ single configured bot token.
 
 ## Configuration
 
-Set `bot_token` (required) — and `user_token` for search — in the console
+Set `bot_token`, `user_token`, or both (at least one; search needs the user
+token) in the console
 **Configuration → Workers → slack**, seed from env (`${SLACK_BOT_TOKEN}`), or
 reference the secrets worker (`secret://SLACK_BOT_TOKEN` or `env://SLACK_BOT_TOKEN`,
 with `slack` among the secret's consumers). A reference is resolved on each use
 and never falls back. `api_base_url` may be GovSlack's API root; no other host is
 accepted.
-Run `slack::config-status` to validate the token and see the resolved identity.
+Run `slack::config-status` to see which tokens are set and the identity of each.
 All fields hot-reload.
 
 ## Functions
 
 Each typed function names the common Slack parameters and passes any extra
-parameters through; the full Slack response payload is returned. See the
+parameters through, and takes `use_user_token` to send with the user token
+(Slack's own `as_user` parameter passes through to Slack); the full
+Slack response payload is returned. See the
 [README](https://github.com/iii-hq/workers/blob/main/slack/README.md) for the full list. Use `slack::call` for anything not yet
 typed.

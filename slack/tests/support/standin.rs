@@ -2,10 +2,41 @@
 //! records every request and answers with whatever the test's handler returns.
 //! Point a worker at it with `api_base_url: "{base}/api"`.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use iii_sdk::IIIClient;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::RwLock;
+
+use slack::WorkerConfig;
+use slack::deps::Deps;
+use slack::secrets::{Fetch, SecretError, SecretValue};
+
+/// What the stand-in for `secrets::resolve` answers, by secret name.
+pub type Answers = Arc<Mutex<HashMap<String, Result<String, SecretError>>>>;
+
+/// A stand-in for `secrets::resolve`, answering from `answers` (unknown names
+/// are `SECRET_NOT_FOUND`).
+pub fn fetch(answers: Answers) -> Fetch {
+    Arc::new(move |name: String| {
+        let outcome = answers
+            .lock()
+            .unwrap()
+            .get(&name)
+            .cloned()
+            .unwrap_or(Err(SecretError::NotFound));
+        Box::pin(async move { outcome.map(SecretValue::new) })
+    })
+}
+
+/// Deps over `cfg` whose secrets come from `answers`. The engine client is never
+/// connected: these tests make no engine call.
+pub fn deps(cfg: WorkerConfig, answers: Answers) -> Deps {
+    let iii = Arc::new(IIIClient::new("ws://127.0.0.1:9"));
+    Deps::with_secret_fetch(iii, Arc::new(RwLock::new(Arc::new(cfg))), fetch(answers))
+}
 
 #[derive(Clone, Debug)]
 pub struct Request {

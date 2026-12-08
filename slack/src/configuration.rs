@@ -387,6 +387,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn apply_config_accepts_a_user_token_alone() {
+        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+        let next = WorkerConfig {
+            user_token: Some("xoxp-only".into()),
+            ..WorkerConfig::default()
+        };
+        assert!(apply_config(&cell, next).await);
+        assert!(!cell.read().await.has_bot());
+    }
+
+    #[tokio::test]
     async fn apply_config_rejects_empty_token_keeps_previous() {
         let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig {
             bot_token: "xoxb-keep".into(),

@@ -4,39 +4,14 @@
 
 mod support;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use iii_sdk::IIIClient;
 use serde_json::json;
-use tokio::sync::RwLock;
 
 use slack::WorkerConfig;
 use slack::clients::slack as client;
-use slack::deps::Deps;
-use slack::secrets::{Fetch, SecretError, SecretValue};
-use support::standin::{self, Response};
-
-type Answers = Arc<Mutex<HashMap<String, Result<String, SecretError>>>>;
-
-/// A stand-in for `secrets::resolve`, answering from `answers`.
-fn fetch(answers: Answers) -> Fetch {
-    Arc::new(move |name: String| {
-        let outcome = answers
-            .lock()
-            .unwrap()
-            .get(&name)
-            .cloned()
-            .unwrap_or(Err(SecretError::NotFound));
-        Box::pin(async move { outcome.map(SecretValue::new) })
-    })
-}
-
-fn deps(cfg: WorkerConfig, answers: Answers) -> Deps {
-    // Never connected: every engine call in these tests goes through `fetch`.
-    let iii = Arc::new(IIIClient::new("ws://127.0.0.1:9"));
-    Deps::with_secret_fetch(iii, Arc::new(RwLock::new(Arc::new(cfg))), fetch(answers))
-}
+use slack::secrets::SecretError;
+use support::standin::{self, Answers, Response, deps};
 
 async fn slack_ok() -> standin::StandIn {
     standin::start(|_| Response::json(json!({ "ok": true, "user_id": "U1" }))).await

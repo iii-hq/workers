@@ -62,6 +62,18 @@ impl RuntimeState {
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
     }
+
+    /// Drop a session's lock entry once nothing else can use it: only when the
+    /// map still holds `lock` and the caller's `lock` is its only other handle.
+    /// A revision that already took the lock, or waits for it, holds another
+    /// handle, so the entry stays and every later revision still serializes on
+    /// the same mutex. The check and the removal happen under the map's shard
+    /// lock, which `stream_lock` also takes, so no new handle appears between.
+    pub fn release_stream_lock(&self, session_id: &str, lock: &Arc<Mutex<()>>) {
+        self.stream_locks.remove_if(session_id, |_, held| {
+            Arc::ptr_eq(held, lock) && Arc::strong_count(held) == 2
+        });
+    }
 }
 
 #[derive(Clone)]
@@ -77,6 +89,9 @@ pub struct Deps {
     pub bridge_routes: Arc<Mutex<Vec<iii_sdk::ObserverHandle>>>,
     /// Cancellation token for the Socket Mode loop (Some while socket mode runs).
     pub socket_cancel: Arc<Mutex<Option<tokio_util::sync::CancellationToken>>>,
+    /// Serializes `ingress::apply`'s reconciliation, so an older apply cannot
+    /// undo a newer one.
+    pub ingress_apply: Arc<Mutex<()>>,
     /// Resolved `secret://` token fields, re-read on `secrets::on-changed`.
     pub secrets: Arc<SecretCache>,
 }
@@ -98,6 +113,7 @@ impl Deps {
             runtime: Arc::new(RuntimeState::default()),
             bridge_routes: Arc::new(Mutex::new(Vec::new())),
             socket_cancel: Arc::new(Mutex::new(None)),
+            ingress_apply: Arc::new(Mutex::new(())),
             secrets: Arc::new(SecretCache::new(fetch)),
         }
     }
@@ -143,6 +159,26 @@ mod tests {
         // Same session -> same underlying mutex; different session -> different.
         assert!(Arc::ptr_eq(&a1, &a2));
         assert!(!Arc::ptr_eq(&a1, &b));
+    }
+
+    #[tokio::test]
+    async fn a_lock_entry_is_released_only_when_no_one_else_holds_it() {
+        let rt = RuntimeState::default();
+        let mine = rt.stream_lock("s1");
+        // Another revision has taken the same lock (it may be waiting on it).
+        let theirs = rt.stream_lock("s1");
+        rt.release_stream_lock("s1", &mine);
+        assert!(
+            Arc::ptr_eq(&rt.stream_lock("s1"), &theirs),
+            "the entry stays while another revision holds it"
+        );
+        drop(theirs);
+        rt.release_stream_lock("s1", &mine);
+        assert!(rt.stream_locks.get("s1").is_none());
+        // A stale handle does not remove a newer entry.
+        let newer = rt.stream_lock("s1");
+        rt.release_stream_lock("s1", &mine);
+        assert!(Arc::ptr_eq(&rt.stream_lock("s1"), &newer));
     }
 
     #[tokio::test]

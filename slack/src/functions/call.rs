@@ -18,7 +18,8 @@ pub struct CallReq {
     /// Method params object (defaults to `{}`).
     #[serde(default)]
     pub params: Option<Value>,
-    /// Use the configured user token (`xoxp-`) instead of the bot token.
+    /// Use the configured user token (`xoxp-`) instead of the bot token. With no
+    /// `bot_token` configured, the user token is used either way.
     #[serde(default)]
     pub as_user: bool,
 }
@@ -31,11 +32,8 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "Call any Slack Web API method by name with arbitrary params (escape hatch).",
         |d, req: CallReq| async move {
             let params = req.params.unwrap_or_else(|| json!({}));
-            let value = if req.as_user {
-                crate::clients::slack::call_user(&d, &req.method, params).await?
-            } else {
-                crate::clients::slack::call(&d, &req.method, params).await?
-            };
+            let value =
+                crate::clients::slack::call_as(&d, &req.method, params, req.as_user).await?;
             Ok(crate::response::SlackResponse::from_value(value))
         },
     );

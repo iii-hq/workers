@@ -90,7 +90,7 @@ async fn main() -> Result<()> {
         .context("loading slack configuration")?;
     cfg.validate()
         .map_err(anyhow::Error::msg)
-        .context("slack requires a non-empty bot_token in configuration")?;
+        .context("invalid slack configuration")?;
 
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
     let deps = Arc::new(Deps::new(iii.clone(), cell.clone()));
@@ -106,15 +106,19 @@ async fn main() -> Result<()> {
     // that connects later is observed with no extra step.
     bindings::observe_events(&iii);
 
-    configuration::observe_config_changes(&iii, cell, deps.clone());
+    configuration::observe_config_changes(&iii, cell.clone(), deps.clone());
 
-    // Best-effort identity discovery (does not block boot if Slack is unreachable).
-    match slack_client::auth_test(&deps).await {
+    // Best-effort identity discovery (does not block boot if Slack is unreachable):
+    // the bot token when there is one, else the user token.
+    let kind = slack_client::choose(cell.read().await.has_bot(), false);
+    match slack_client::auth_test_with(&deps, kind).await {
         Ok(id) => {
-            tracing::info!(team = ?id.team, bot = ?id.user_id, "slack identity resolved");
-            *deps.identity.write().await = Some(id);
+            tracing::info!(team = ?id.team, user = ?id.user_id, token = kind.field(), "slack identity resolved");
+            if kind == slack_client::TokenKind::Bot {
+                *deps.identity.write().await = Some(id);
+            }
         }
-        Err(e) => tracing::warn!(error = %e, "auth.test failed at boot (check bot_token)"),
+        Err(e) => tracing::warn!(error = %e, token = kind.field(), "auth.test failed at boot"),
     }
 
     // Serve the bridge HTTP routes if the bridge is configured.
