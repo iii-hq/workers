@@ -46,6 +46,15 @@
       "AgentState": {
         "description": "What the agent is doing for a hand-off, as the worker sees it. Descriptions only: no message body, tool input or result is ever copied here.",
         "properties": {
+          "cost_cents": {
+            "description": "What the session (and its sub-agents) has cost so far, in US cents, as the harness prices it. Absent until it is read, or when its model reports no price.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "current": {
             "description": "The last call's description, plain text, at most 120 characters.",
             "type": [
@@ -131,6 +140,15 @@
             "format": "uint32",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "tokens": {
+            "description": "Tokens the session (and its sub-agents) has used so far: input and output.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "waiting_for": {
             "default": null,

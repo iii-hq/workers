@@ -444,6 +444,41 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
 }
 
 #[tokio::test]
+async fn the_agent_says_what_it_cost_so_far_read_again_only_when_it_made_calls() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    let reads = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen = reads.clone();
+    h.fake.on("harness::metrics", move |req| {
+        seen.lock().unwrap().push(req.clone());
+        Ok(json!({"root_session_id": "s-ours", "complete": true, "by_session": [], "totals": {
+            "sessions": 1, "turns": 4, "function_calls": 3, "function_call_errors": 0,
+            "input_tokens": 120_000, "output_tokens": 3_400, "cost_usd": 2.106, "unreported_generations": 0, "by_model": []
+        }}))
+    });
+    let a = until(&h, "its cost", |a| a.steps == 3 && a.cost_cents.is_some()).await;
+    assert_eq!((a.cost_cents, a.tokens), (Some(211), Some(123_400)));
+    // The session itself and its sub-agents, never the tree above it; nothing heavy.
+    let first = reads.lock().unwrap()[0].clone();
+    assert_eq!(first["session_id"], "s-ours");
+    assert_eq!(
+        (first["subtree"].clone(), first["omit_context"].clone()),
+        (json!(true), json!(true))
+    );
+    // The steps stay 3: later polls read nothing more.
+    let n = reads.lock().unwrap().len();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let _ = until(&h, "polled again", |a| a.steps == 3).await;
+    assert_eq!(
+        reads.lock().unwrap().len(),
+        n,
+        "read again with no new call"
+    );
+}
+
+#[tokio::test]
 async fn the_worker_finds_the_session_by_its_marker_and_reports_only_descriptions() {
     let (h, _s, _r, ws) = setup().await;
     std::fs::write(ws.join(".env"), "TOKEN=hunter2hunter2\n").unwrap();
