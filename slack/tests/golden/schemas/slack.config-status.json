@@ -41,6 +41,13 @@
         "description": "True when the configured bot_token authenticates against Slack.",
         "type": "boolean"
       },
+      "secret_errors": {
+        "description": "One actionable reason per configured `secret://` token field that does not resolve (names the field and the secret, never a value).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "team": {
         "type": [
           "string",

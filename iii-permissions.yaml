@@ -435,7 +435,8 @@ rules:
   # default, like the coder write paths.
   - '!worktree::on-config-change'
   - '!worktree::land-step'
-  # slack: deny operator-only ingress, internal bindings, and config reload.
+  # slack: deny operator-only ingress, internal bindings, config reload and
+  # secret change.
   - '!slack::events'
   - '!slack::interactions'
   - '!slack::on-config-change'
@@ -444,6 +445,7 @@ rules:
   - '!slack::on-turn-completed'
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'
+  - '!slack::on-secret-change'
   # github: internal hooks — the targets of its observers of
   # configuration::on-updated (reload) and secrets::on-changed (a rotated
   # token secret), never agent-callable.

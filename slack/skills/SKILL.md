@@ -45,7 +45,11 @@ single configured bot token.
 ## Configuration
 
 Set `bot_token` (required) — and `user_token` for search — in the console
-**Configuration → Workers → slack**, or seed from env (`${SLACK_BOT_TOKEN}`).
+**Configuration → Workers → slack**, seed from env (`${SLACK_BOT_TOKEN}`), or
+reference the secrets worker (`secret://SLACK_BOT_TOKEN` or `env://SLACK_BOT_TOKEN`,
+with `slack` among the secret's consumers). A reference is resolved on each use
+and never falls back. `api_base_url` may be GovSlack's API root; no other host is
+accepted.
 Run `slack::config-status` to validate the token and see the resolved identity.
 All fields hot-reload.
 

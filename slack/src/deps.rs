@@ -8,6 +8,7 @@ use serde::Serialize;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::configuration::ConfigCell;
+use crate::secrets::{Fetch, SecretCache, bus_fetch};
 
 pub const STATE_SCOPE: &str = "slack";
 
@@ -76,10 +77,19 @@ pub struct Deps {
     pub bridge_routes: Arc<Mutex<Vec<iii_sdk::ObserverHandle>>>,
     /// Cancellation token for the Socket Mode loop (Some while socket mode runs).
     pub socket_cancel: Arc<Mutex<Option<tokio_util::sync::CancellationToken>>>,
+    /// Resolved `secret://` token fields, re-read on `secrets::on-changed`.
+    pub secrets: Arc<SecretCache>,
 }
 
 impl Deps {
+    /// Secret references resolve through `secrets::resolve` on the bus.
     pub fn new(iii: Arc<IIIClient>, config: ConfigCell) -> Self {
+        let fetch = bus_fetch((*iii).clone());
+        Self::with_secret_fetch(iii, config, fetch)
+    }
+
+    /// Secret references resolve through `fetch` (a stand-in in tests).
+    pub fn with_secret_fetch(iii: Arc<IIIClient>, config: ConfigCell, fetch: Fetch) -> Self {
         Self {
             iii,
             config,
@@ -88,11 +98,26 @@ impl Deps {
             runtime: Arc::new(RuntimeState::default()),
             bridge_routes: Arc::new(Mutex::new(Vec::new())),
             socket_cancel: Arc::new(Mutex::new(None)),
+            secrets: Arc::new(SecretCache::new(fetch)),
         }
     }
 
     pub async fn cfg(&self) -> Arc<crate::config::WorkerConfig> {
         self.config.read().await.clone()
+    }
+
+    /// The value an optional token field stands for: `Ok(None)` when unset or
+    /// blank, the literal, or the resolved `secret://` reference. `Err` names the
+    /// field and the reason, never a value.
+    pub async fn secret(
+        &self,
+        field: &str,
+        configured: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        match configured.filter(|v| !v.trim().is_empty()) {
+            None => Ok(None),
+            Some(value) => self.secrets.value(field, value).await.map(Some),
+        }
     }
 
     /// The bot's own user id (to detect self-authored messages / mentions).
