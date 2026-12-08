@@ -82,6 +82,7 @@ describe('buckets', () => {
     expect(bucketProviderLabel({ name: 'a', provider: 's3' })).toBe('S3')
     expect(bucketProviderLabel({ name: 'a', provider: 's3', endpoint_url: 'http://minio:9000' })).toBe('S3-compatible')
     expect(bucketProviderLabel({ name: 'a', provider: 'gcs' })).toBe('GCS')
+    expect(bucketProviderLabel({ name: 'a', provider: 'worker' })).toBe('Worker')
     expect(bucketProviderLabel({ name: 'a', provider: 'local' })).toBe('Local')
     expect(bucketProviderLabel({ name: 'a', provider: 'azure' })).toBe('azure')
   })
