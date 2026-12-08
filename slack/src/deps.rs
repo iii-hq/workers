@@ -82,13 +82,16 @@ pub struct Deps {
     pub config: ConfigCell,
     pub http: Client,
     pub identity: Arc<RwLock<Option<Identity>>>,
+    /// Which bot `identity` belongs to (`ingress::BotKey`): a cached identity is
+    /// kept through a failed `auth.test` only while it is still that bot's.
+    pub identity_bot: Arc<Mutex<Option<[u8; 32]>>>,
     pub runtime: Arc<RuntimeState>,
     /// `http::on-request` observers that serve the bridge ingress routes
     /// (non-empty while the HTTP bridge is enabled). Held so they can be
     /// disposed on a config change.
     pub bridge_routes: Arc<Mutex<Vec<iii_sdk::ObserverHandle>>>,
-    /// Cancellation token for the Socket Mode loop (Some while socket mode runs).
-    pub socket_cancel: Arc<Mutex<Option<tokio_util::sync::CancellationToken>>>,
+    /// The Socket Mode loop and what it is connected for (Some while it runs).
+    pub socket: Arc<Mutex<Option<crate::ingress::RunningSocket>>>,
     /// Serializes `ingress::apply`'s reconciliation, so an older apply cannot
     /// undo a newer one.
     pub ingress_apply: Arc<Mutex<()>>,
@@ -110,9 +113,10 @@ impl Deps {
             config,
             http: Client::new(),
             identity: Arc::new(RwLock::new(None)),
+            identity_bot: Arc::new(Mutex::new(None)),
             runtime: Arc::new(RuntimeState::default()),
             bridge_routes: Arc::new(Mutex::new(Vec::new())),
-            socket_cancel: Arc::new(Mutex::new(None)),
+            socket: Arc::new(Mutex::new(None)),
             ingress_apply: Arc::new(Mutex::new(())),
             secrets: Arc::new(SecretCache::new(fetch)),
         }

@@ -64,6 +64,59 @@
           "ok"
         ],
         "type": "object"
+      },
+      "WorkspaceStatus": {
+        "description": "One workspace in [`ConfigStatus`].",
+        "properties": {
+          "api_base_url": {
+            "description": "The Slack Web API root it calls.",
+            "type": "string"
+          },
+          "bot": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TokenStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`auth.test` of its bot token, when one is configured."
+          },
+          "configured_tokens": {
+            "description": "The token fields this workspace sets (`bot_token`, `user_token`); never their values.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {
+            "description": "True for the workspace calls without `workspace` use (and the bridge).",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "The name a call passes as `workspace`; `default` for the top-level tokens.",
+            "type": "string"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TokenStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`auth.test` of its user token, when one is configured."
+          }
+        },
+        "required": [
+          "api_base_url",
+          "configured_tokens",
+          "default",
+          "name"
+        ],
+        "type": "object"
       }
     },
     "properties": {
@@ -76,7 +129,7 @@
             "type": "null"
           }
         ],
-        "description": "`auth.test` of the bot token, when one is configured."
+        "description": "`auth.test` of the default workspace's bot token, when one is configured."
       },
       "bot_id": {
         "type": [
@@ -102,7 +155,7 @@
         "type": "boolean"
       },
       "configured_tokens": {
-        "description": "The token fields that are set (`bot_token`, `user_token`, `app_token`, `signing_secret`); never their values.",
+        "description": "The default workspace's token fields that are set (`bot_token`, `user_token`), and `app_token` / `signing_secret`; never their values.",
         "items": {
           "type": "string"
         },
@@ -122,7 +175,7 @@
         ]
       },
       "ok": {
-        "description": "True when every configured Slack token (bot and user) authenticates.",
+        "description": "True when every configured Slack token (bot and user, in every workspace) authenticates.",
         "type": "boolean"
       },
       "secret_errors": {
@@ -160,13 +213,21 @@
             "type": "null"
           }
         ],
-        "description": "`auth.test` of the user token, when one is configured."
+        "description": "`auth.test` of the default workspace's user token, when one is configured."
+      },
+      "workspaces": {
+        "description": "Every configured workspace, the default first, with its tokens and the identity of each.",
+        "items": {
+          "$ref": "#/definitions/WorkspaceStatus"
+        },
+        "type": "array"
       }
     },
     "required": [
       "bridge_enabled",
       "configured_tokens",
-      "ok"
+      "ok",
+      "workspaces"
     ],
     "title": "ConfigStatus",
     "type": "object"

@@ -37,15 +37,15 @@ timeout_ms: 10000
 
 ### Acting as a person
 
-Every typed function takes `use_user_token` (default `false`). With
-`use_user_token: true` the call is sent with the user token, so Slack sees the
-person who authorized it, not the bot: a message is posted under their name, a
-list shows the conversations they are in. `use_user_token` itself is never sent
-to Slack. Slack's own `as_user` parameter (on `chat.postMessage`, `chat.update`,
-`chat.delete` and the like) is a method parameter and passes through unchanged.
-`slack::call` chooses the token with its `as_user` field, since its Slack
-parameters sit in `params`. `slack::search::messages` always uses the user
-token.
+Every typed function takes `use_user_token` (default `false`) and `workspace`
+(see below). With `use_user_token: true` the call is sent with the user token, so
+Slack sees the person who authorized it, not the bot: a message is posted under
+their name, a list shows the conversations they are in. `use_user_token` itself
+is never sent to Slack. Slack's own `as_user` parameter (on `chat.postMessage`,
+`chat.update`, `chat.delete` and the like) is a method parameter and passes
+through unchanged. `slack::call` chooses the token with its `as_user` field,
+since its Slack parameters sit in `params`. `slack::search::messages` always
+uses the user token.
 
 For people who use Slack through agents as themselves, the worker can run on a
 user token alone: leave `bot_token` empty and every call uses the user token.
@@ -56,10 +56,40 @@ harness and approval observers still receive events but return at once, with
 one debug line each; and `slack::notify` fails with a "no bot token configured"
 error.
 
+### Several workspaces
+
+One worker can serve more than one Slack workspace. The top-level tokens stay
+the default workspace, so an existing configuration is unchanged; `workspaces`
+adds named ones, each with a `bot_token`, a `user_token` or both, and optionally
+its own `api_base_url` (else the top-level one):
+
+```yaml
+bot_token: "${SLACK_BOT_TOKEN}"     # the default workspace
+workspaces:
+  partner:                          # ^[a-z0-9][a-z0-9_-]{0,63}$
+    user_token: secret://PARTNER_SLACK_USER_TOKEN
+  gov:
+    bot_token: secret://GOV_SLACK_BOT_TOKEN
+    api_base_url: https://slack-gov.com/api
+```
+
+Every Web API function (the typed ones, `slack::call`,
+`slack::search::messages`, `slack::auth::test`, `slack::files::upload`) takes an
+optional `workspace`; `slack::notify` and `slack::config-status` do not; absent,
+or `default`, means the default workspace, and the argument is never sent to
+Slack. An unknown name fails with the list of configured ones. To make one of
+the entries the default instead of the top-level tokens, set `default_workspace:
+<name>` and leave the top-level `bot_token` and `user_token` empty;
+`SLACK_BOT_TOKEN` and `SLACK_USER_TOKEN` in the worker's environment are then
+not used for the top level. The bridge serves the default workspace only, but a
+bridge turn can call functions for any workspace (see "What a bridge turn can
+reach" below). `slack::config-status` lists every workspace with the tokens it
+has and the identity of each.
+
 ### Tokens from the secrets worker
 
-Every token field (`bot_token`, `user_token`, `app_token`, `signing_secret`)
-also accepts a reference the
+Every token field (`bot_token`, `user_token`, `app_token`, `signing_secret`,
+and the tokens of each entry in `workspaces`) also accepts a reference the
 [`secrets`](https://github.com/iii-hq/workers/tree/main/secrets) worker resolves:
 `secret://NAME` (a value in its encrypted vault) or `env://NAME` (an environment
 variable it reads, such as one in the project's `.env`). The configuration then
@@ -127,6 +157,20 @@ HMAC-verified against `signing_secret`.
 untagged messages are captured as thread context and folded into the next
 mention. DMs always run a turn. Sessions are keyed per thread.
 
+**What a bridge turn can reach:** the turn may call every function
+`functions_allow` matches, by default `slack::*`, with any arguments. With a
+`user_token` or extra `workspaces` configured, anyone who can mention the bot
+can have the turn act with the user token or in another workspace, for example
+to read the person's DMs. Narrowing `functions_allow` to fewer function ids
+does NOT prevent this: every typed function accepts `use_user_token` and
+`workspace`, and the credentials are the instance's, not the function's. To
+isolate the bridge, run it from a separate instance of this worker on its own
+engine or namespace (two `slack` workers on one namespace register the same
+`slack::*` function ids, so a turn's call could reach the other one), with its
+own `III_CONFIG_NAME`, whose configuration has only a bot token: no
+`user_token`, no `workspaces`, and no `SLACK_USER_TOKEN` in its environment
+(the env fallback would fill the blank `user_token`).
+
 ## Functions
 
 Messaging — `slack::chat::post-message` · `update` · `delete` · `post-ephemeral`
@@ -154,7 +198,7 @@ Assistant — `slack::assistant::set-status` · `set-title` · `set-suggested-pr
 Admin — `slack::auth::test` (bot identity, or the user's with `use_user_token`) ·
 `slack::config-status`
 
-Escape hatch — `slack::call { method, params, as_user? }` calls any Slack Web API
+Escape hatch — `slack::call { method, params, as_user?, workspace? }` calls any Slack Web API
 method by name, so every method is reachable even before it has a typed wrapper;
 its `as_user` sends the user token.
 
@@ -199,7 +243,8 @@ iii.observe(
 
 Typed functions accept the well-known parameters explicitly and pass any
 additional Slack parameters through (Slack's own `as_user` included), plus
-`use_user_token`, which chooses the token and is not passed through. Each returns the full Slack response payload.
+`use_user_token` and `workspace`, which choose the token and are not passed
+through. Each returns the full Slack response payload.
 
 ## Local development
 

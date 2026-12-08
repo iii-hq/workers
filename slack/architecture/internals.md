@@ -6,12 +6,13 @@ Each typed `slack::*` function serializes its request struct into Slack API
 params and POSTs them to `{api_base_url}/<method>` (default
 `https://slack.com/api`) with the bot token, or the user token for
 `search.messages`, for a call with `use_user_token: true`, and for every call
-when no bot token is configured, resolving a `secret://` token at that moment.
-Slack's read methods that accept nothing else go form-encoded
-(`requires_form_encoding` in `clients/slack.rs`); the rest go as JSON.
-`use_user_token` is stripped before the params go to Slack (`functions::Routed`);
-Slack's own `as_user` parameter passes through. The full Slack payload is
-returned wrapped in the
+when no bot token is configured, resolving a `secret://` token at that moment,
+in the workspace the call names (default when absent). Slack's read methods
+that accept nothing else go form-encoded (`requires_form_encoding` in
+`clients/slack.rs`); the rest go as JSON. `use_user_token` and `workspace` are
+stripped before the params go to Slack (`functions::Routed`,
+`functions::InWorkspace`); Slack's own `as_user` parameter passes through. The
+full Slack payload is returned wrapped in the
 typed `SlackResponse { ok, ..data }`. `slack::call { method, params }` reaches any
 method without a typed wrapper. A non-`ok` Slack response becomes a handler error.
 

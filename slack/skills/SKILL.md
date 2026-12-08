@@ -32,9 +32,21 @@ authorized the user token.
 - Act in Slack as a person rather than a bot: pass `use_user_token: true` to any
   typed function (`as_user: true` to `slack::call`), or configure only a
   `user_token`.
+- Work across several Slack workspaces from one worker: pass `workspace: <name>`
+  to any Web API function (not `slack::notify` or `slack::config-status`);
+  `slack::config-status` lists the configured names.
 
 ## Boundaries
 
+- The bridge serves the default workspace only; other workspaces are reachable
+  through the functions, not through inbound events.
+- A bridge turn may call whatever `functions_allow` matches (default
+  `slack::*`), with any arguments. With a `user_token` or extra `workspaces`
+  configured, that lets anyone who mentions the bot act with the user token or
+  in another workspace. Narrowing `functions_allow` does not stop it: every
+  typed function accepts `use_user_token` and `workspace`. Isolate the bridge in
+  an instance on its own engine or namespace, configured with only a bot token
+  and no `SLACK_USER_TOKEN` in its environment.
 - The **bridge** (inbound `app_mention`/DM → `harness::send`, streamed replies,
   approvals) activates only when a `bot_token` and `signing_secret` +
   `public_base_url` (or an `app_token`) are set and the harness stack is
@@ -57,15 +69,18 @@ token) in the console
 reference the secrets worker (`secret://SLACK_BOT_TOKEN` or `env://SLACK_BOT_TOKEN`,
 with `slack` among the secret's consumers). A reference is resolved on each use
 and never falls back. `api_base_url` may be GovSlack's API root; no other host is
-accepted.
+accepted. More workspaces go under `workspaces: { <name>: { bot_token?,
+user_token?, api_base_url? } }`; `default_workspace` may make one of them the
+default.
 Run `slack::config-status` to see which tokens are set and the identity of each.
 All fields hot-reload.
 
 ## Functions
 
 Each typed function names the common Slack parameters and passes any extra
-parameters through, and takes `use_user_token` to send with the user token
-(Slack's own `as_user` parameter passes through to Slack); the full
-Slack response payload is returned. See the
+parameters through (Slack's own `as_user` included), and takes
+`use_user_token` to send with the user token and
+`workspace` to pick a configured workspace; the full Slack response payload is
+returned. See the
 [README](https://github.com/iii-hq/workers/blob/main/slack/README.md) for the full list. Use `slack::call` for anything not yet
 typed.

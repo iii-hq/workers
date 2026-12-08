@@ -135,6 +135,32 @@ pub struct Routed<T> {
     /// has one, passes through to Slack unchanged.)
     #[serde(default)]
     pub use_user_token: bool,
+    /// The configured Slack workspace to call (a name from `workspaces`, or
+    /// `default`). Absent means the default workspace.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(flatten)]
+    pub params: T,
+}
+
+impl<T> Routed<T> {
+    pub fn route(&self) -> crate::clients::slack::Route {
+        crate::clients::slack::Route {
+            workspace: self.workspace.clone(),
+            use_user_token: self.use_user_token,
+        }
+    }
+}
+
+// A function whose request has no `use_user_token` (it always uses one token) but may
+// name a workspace, which never reaches Slack.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "{T}")]
+pub struct InWorkspace<T> {
+    /// The configured Slack workspace to call (a name from `workspaces`, or
+    /// `default`). Absent means the default workspace.
+    #[serde(default)]
+    pub workspace: Option<String>,
     #[serde(flatten)]
     pub params: T,
 }
@@ -189,7 +215,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
 }
 
 /// The body of every [`slack_method!`] function: the method's own params go to
-/// Slack, sent with the token `req` chooses.
+/// Slack, sent as the request's route chooses.
 pub async fn passthrough<T: Serialize>(
     deps: &Deps,
     method: &str,
@@ -197,7 +223,7 @@ pub async fn passthrough<T: Serialize>(
 ) -> Result<crate::response::SlackResponse, Error> {
     let params = serde_json::to_value(&req.params)
         .map_err(|e| Error::Handler(format!("serialize {method}: {e}")))?;
-    let value = crate::clients::slack::call_as(deps, method, params, req.use_user_token).await?;
+    let value = crate::clients::slack::call_routed(deps, method, params, &req.route()).await?;
     Ok(crate::response::SlackResponse::from_value(value))
 }
 
@@ -210,10 +236,16 @@ mod tests {
     fn routing_fields_never_reach_slack() {
         let req: Routed<chat::PostMessageReq> = serde_json::from_value(json!({
             "channel": "C1", "text": "hi", "use_user_token": true, "unfurl_links": false,
-            "as_user": true
+            "workspace": "acme", "as_user": true
         }))
         .unwrap();
-        assert!(req.use_user_token);
+        assert_eq!(
+            req.route(),
+            crate::clients::slack::Route {
+                workspace: Some("acme".into()),
+                use_user_token: true
+            }
+        );
         // Slack's own `as_user` is a method parameter: it passes through.
         assert_eq!(
             serde_json::to_value(&req.params).unwrap(),
@@ -221,7 +253,16 @@ mod tests {
         );
         let plain: Routed<users::InfoReq> =
             serde_json::from_value(json!({ "user": "U1" })).unwrap();
-        assert!(!plain.use_user_token);
+        assert_eq!(plain.route(), crate::clients::slack::Route::default());
+        let search: InWorkspace<search::MessagesReq> = serde_json::from_value(
+            json!({ "query": "q", "workspace": "gov", "sort": "timestamp" }),
+        )
+        .unwrap();
+        assert_eq!(search.workspace.as_deref(), Some("gov"));
+        assert_eq!(
+            serde_json::to_value(&search.params).unwrap(),
+            json!({ "query": "q", "sort": "timestamp" })
+        );
         assert_eq!(
             serde_json::to_value(&plain.params).unwrap(),
             json!({ "user": "U1" })
@@ -233,6 +274,10 @@ mod tests {
         let schema = schema_value::<Routed<chat::PostMessageReq>>();
         assert_eq!(schema["title"], "PostMessageReq");
         assert_eq!(schema["properties"]["use_user_token"]["type"], "boolean");
+        assert_eq!(
+            schema["properties"]["workspace"]["type"],
+            json!(["string", "null"])
+        );
         assert_eq!(schema["required"], json!(["channel"]));
     }
 }

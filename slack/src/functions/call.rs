@@ -22,6 +22,10 @@ pub struct CallReq {
     /// `bot_token` configured, the user token is used either way.
     #[serde(default)]
     pub as_user: bool,
+    /// The configured Slack workspace to call (a name from `workspaces`, or
+    /// `default`). Absent means the default workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
@@ -32,8 +36,11 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "Call any Slack Web API method by name with arbitrary params (escape hatch).",
         |d, req: CallReq| async move {
             let params = req.params.unwrap_or_else(|| json!({}));
-            let value =
-                crate::clients::slack::call_as(&d, &req.method, params, req.as_user).await?;
+            let route = crate::clients::slack::Route {
+                workspace: req.workspace,
+                use_user_token: req.as_user,
+            };
+            let value = crate::clients::slack::call_routed(&d, &req.method, params, &route).await?;
             Ok(crate::response::SlackResponse::from_value(value))
         },
     );

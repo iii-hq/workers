@@ -108,15 +108,14 @@ async fn main() -> Result<()> {
 
     configuration::observe_config_changes(&iii, cell.clone(), deps.clone());
 
-    // Best-effort identity discovery (does not block boot if Slack is unreachable):
-    // the bot token when there is one, else the user token.
+    // Best-effort identity check at boot, logged only (it does not block boot if
+    // Slack is unreachable): the bot token when there is one, else the user token.
+    // The bridge's cached identity is stored by `ingress::apply` below, under its
+    // lock, so a reload during this check cannot be overwritten by it.
     let kind = slack_client::choose(cell.read().await.has_bot(), false);
-    match slack_client::auth_test_with(&deps, kind).await {
+    match slack_client::auth_test_with(&deps, None, kind).await {
         Ok(id) => {
             tracing::info!(team = ?id.team, user = ?id.user_id, token = kind.field(), "slack identity resolved");
-            if kind == slack_client::TokenKind::Bot {
-                *deps.identity.write().await = Some(id);
-            }
         }
         Err(e) => tracing::warn!(error = %e, token = kind.field(), "auth.test failed at boot"),
     }

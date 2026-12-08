@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::deps::Deps;
+use crate::functions::InWorkspace;
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct MessagesReq {
@@ -28,10 +29,16 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         "slack::search::messages",
         "Search messages in the workspace by keyword. Requires a configured user_token.",
-        |d, req: MessagesReq| async move {
-            let params = serde_json::to_value(&req)
+        |d, req: InWorkspace<MessagesReq>| async move {
+            let params = serde_json::to_value(&req.params)
                 .map_err(|e| iii_sdk::errors::Error::Handler(format!("serialize search: {e}")))?;
-            let value = crate::clients::slack::call_user(&d, "search.messages", params).await?;
+            let value = crate::clients::slack::call_user(
+                &d,
+                req.workspace.as_deref(),
+                "search.messages",
+                params,
+            )
+            .await?;
             Ok(crate::response::SlackResponse::from_value(value))
         },
     );

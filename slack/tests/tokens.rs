@@ -23,6 +23,13 @@ async fn slack() -> standin::StandIn {
     .await
 }
 
+fn route(use_user_token: bool) -> client::Route {
+    client::Route {
+        use_user_token,
+        ..client::Route::default()
+    }
+}
+
 fn bearers(slack: &standin::StandIn) -> Vec<String> {
     slack
         .requests()
@@ -43,12 +50,22 @@ async fn bot_by_default_user_when_asked() {
         },
         Arc::default(),
     );
-    client::call_as(&deps, "chat.postMessage", json!({ "channel": "C1" }), false)
-        .await
-        .unwrap();
-    client::call_as(&deps, "chat.postMessage", json!({ "channel": "C1" }), true)
-        .await
-        .unwrap();
+    client::call_routed(
+        &deps,
+        "chat.postMessage",
+        json!({ "channel": "C1" }),
+        &route(false),
+    )
+    .await
+    .unwrap();
+    client::call_routed(
+        &deps,
+        "chat.postMessage",
+        json!({ "channel": "C1" }),
+        &route(true),
+    )
+    .await
+    .unwrap();
     assert_eq!(bearers(&slack), ["Bearer xoxb-bot", "Bearer xoxp-person"]);
     let sent: serde_json::Value = serde_json::from_slice(&slack.requests()[1].body).unwrap();
     assert_eq!(sent, json!({ "channel": "C1" }));
@@ -66,7 +83,7 @@ async fn a_user_token_alone_serves_every_call_and_reports_the_bridge_off() {
         },
         Arc::default(),
     );
-    client::call_as(&deps, "conversations.list", json!({}), false)
+    client::call_routed(&deps, "conversations.list", json!({}), &route(false))
         .await
         .unwrap();
     assert_eq!(bearers(&slack), ["Bearer xoxp-person"]);

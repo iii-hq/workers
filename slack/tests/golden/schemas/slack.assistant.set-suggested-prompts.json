@@ -46,6 +46,14 @@
         "default": false,
         "description": "Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)",
         "type": "boolean"
+      },
+      "workspace": {
+        "default": null,
+        "description": "The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

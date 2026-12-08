@@ -117,71 +117,133 @@ pub fn choose(has_bot: bool, use_user_token: bool) -> TokenKind {
     }
 }
 
-/// Call a Slack method for a typed function: as the user when `use_user_token`, else as
-/// the bot, or as the user when there is no bot token (see [`choose`]).
-pub async fn call_as(
+/// How a typed call is sent: in which workspace (`None` is the default one) and
+/// whether as the user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Route {
+    pub workspace: Option<String>,
+    pub use_user_token: bool,
+}
+
+/// What one call needs: the resolved token, the API root and the timeout.
+pub struct Credentials {
+    pub token: String,
+    pub api_base: String,
+    pub timeout_ms: u64,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("token", &"[REDACTED]")
+            .field("api_base", &self.api_base)
+            .finish()
+    }
+}
+
+/// The credentials a typed call uses: `route`'s workspace, as the user when
+/// `use_user_token` or when that workspace has no bot token, else as its bot.
+pub async fn credentials(deps: &Deps, method: &str, route: &Route) -> Result<Credentials, Error> {
+    let cfg = deps.cfg().await;
+    let ws = cfg
+        .workspace(route.workspace.as_deref())
+        .map_err(|e| Error::Handler(format!("slack {method}: {e}")))?;
+    let kind = choose(ws.has_bot(), route.use_user_token);
+    credentials_of(deps, method, &cfg, route.workspace.as_deref(), kind).await
+}
+
+async fn credentials_of(
     deps: &Deps,
     method: &str,
+    cfg: &crate::config::WorkerConfig,
+    workspace: Option<&str>,
+    kind: TokenKind,
+) -> Result<Credentials, Error> {
+    let ws = cfg
+        .workspace(workspace)
+        .map_err(|e| Error::Handler(format!("slack {method}: {e}")))?;
+    let (field, configured) = match kind {
+        TokenKind::Bot => (ws.field("bot_token"), ws.bot_token),
+        TokenKind::User => (ws.field("user_token"), ws.user_token),
+    };
+    let token = deps
+        .secret(&field, configured)
+        .await
+        .map_err(|reason| Error::Handler(format!("slack {method}: {reason}")))?;
+    let Some(token) = token else {
+        return Err(Error::Handler(match kind {
+            TokenKind::Bot => format!("slack {method}: {field} is not configured"),
+            TokenKind::User => {
+                format!("slack {method}: requires a {field} (xoxp-) in configuration")
+            }
+        }));
+    };
+    let api_base = ws.api_base().map_err(Error::Handler)?;
+    Ok(Credentials {
+        token,
+        api_base,
+        timeout_ms: cfg.timeout_ms,
+    })
+}
+
+/// Call a Slack method with credentials resolved before, so the steps of one
+/// operation (an upload's reservation and completion) use the same token and
+/// API root even when the configuration changes in between.
+pub async fn call_with(
+    deps: &Deps,
+    creds: &Credentials,
+    method: &str,
     params: Value,
-    use_user_token: bool,
 ) -> Result<Value, Error> {
-    let cfg = deps.cfg().await;
-    call_with(
+    call_with_token(
         deps,
-        &cfg,
-        choose(cfg.has_bot(), use_user_token),
+        &creds.api_base,
         method,
         params,
+        &creds.token,
+        creds.timeout_ms,
     )
     .await
 }
 
-/// Call a Slack method with the configured **bot** token (the bridge's calls).
-pub async fn call(deps: &Deps, method: &str, params: Value) -> Result<Value, Error> {
-    let cfg = deps.cfg().await;
-    call_with(deps, &cfg, TokenKind::Bot, method, params).await
-}
-
-/// Call a Slack method with the configured **user** token (`xoxp-`). Used by
-/// methods that bot tokens cannot perform (e.g. `search.messages`).
-pub async fn call_user(deps: &Deps, method: &str, params: Value) -> Result<Value, Error> {
-    let cfg = deps.cfg().await;
-    call_with(deps, &cfg, TokenKind::User, method, params).await
-}
-
-async fn call_with(
+/// Call a Slack method for a typed function, sent as [`credentials`] chooses.
+pub async fn call_routed(
     deps: &Deps,
-    cfg: &crate::config::WorkerConfig,
+    method: &str,
+    params: Value,
+    route: &Route,
+) -> Result<Value, Error> {
+    let c = credentials(deps, method, route).await?;
+    call_with_token(deps, &c.api_base, method, params, &c.token, c.timeout_ms).await
+}
+
+/// Call a Slack method with the default workspace's **bot** token (the bridge's
+/// calls).
+pub async fn call(deps: &Deps, method: &str, params: Value) -> Result<Value, Error> {
+    call_kind(deps, None, TokenKind::Bot, method, params).await
+}
+
+/// Call a Slack method with a workspace's **user** token (`xoxp-`). Used by
+/// methods that bot tokens cannot perform (e.g. `search.messages`).
+pub async fn call_user(
+    deps: &Deps,
+    workspace: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<Value, Error> {
+    call_kind(deps, workspace, TokenKind::User, method, params).await
+}
+
+async fn call_kind(
+    deps: &Deps,
+    workspace: Option<&str>,
     kind: TokenKind,
     method: &str,
     params: Value,
 ) -> Result<Value, Error> {
-    let configured = match kind {
-        TokenKind::Bot => Some(cfg.bot_token.as_str()),
-        TokenKind::User => cfg.user_token.as_deref(),
-    };
-    let Some(token) = token(deps, method, kind.field(), configured).await? else {
-        return Err(Error::Handler(match kind {
-            TokenKind::Bot => format!("slack {method}: bot_token is not configured"),
-            TokenKind::User => {
-                format!("slack {method}: requires a user_token (xoxp-) in configuration")
-            }
-        }));
-    };
-    let base = cfg.api_base().map_err(Error::Handler)?;
-    call_with_token(deps, &base, method, params, &token, cfg.timeout_ms).await
-}
-
-/// The token `field` stands for, resolved now; `None` when it is unset.
-async fn token(
-    deps: &Deps,
-    method: &str,
-    field: &str,
-    configured: Option<&str>,
-) -> Result<Option<String>, Error> {
-    deps.secret(field, configured)
-        .await
-        .map_err(|reason| Error::Handler(format!("slack {method}: {reason}")))
+    let cfg = deps.cfg().await;
+    let c = credentials_of(deps, method, &cfg, workspace, kind).await?;
+    call_with_token(deps, &c.api_base, method, params, &c.token, c.timeout_ms).await
 }
 
 /// The POST of one Web API call: Bearer token, and the arguments form-encoded for
@@ -243,15 +305,18 @@ pub async fn call_with_token(
     Ok(payload)
 }
 
-/// Run `auth.test` with the bot token and return the parsed identity.
+/// Run `auth.test` with the default workspace's bot token.
 pub async fn auth_test(deps: &Deps) -> Result<crate::deps::Identity, Error> {
-    auth_test_with(deps, TokenKind::Bot).await
+    auth_test_with(deps, None, TokenKind::Bot).await
 }
 
-/// Run `auth.test` with one configured token and return the parsed identity.
-pub async fn auth_test_with(deps: &Deps, kind: TokenKind) -> Result<crate::deps::Identity, Error> {
-    let cfg = deps.cfg().await;
-    let v = call_with(deps, &cfg, kind, "auth.test", serde_json::json!({})).await?;
+/// Run `auth.test` with one token of one workspace and return the identity.
+pub async fn auth_test_with(
+    deps: &Deps,
+    workspace: Option<&str>,
+    kind: TokenKind,
+) -> Result<crate::deps::Identity, Error> {
+    let v = call_kind(deps, workspace, kind, "auth.test", serde_json::json!({})).await?;
     Ok(identity(&v))
 }
 
