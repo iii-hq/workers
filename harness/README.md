@@ -248,6 +248,22 @@ autocompact:                     # the global autocompact setting (harness::chat
   mode: tokens                   # off | tokens
   tokens: 400000                 # 20,000-2,000,000
   instructions: keep the ticket ids  # up to 1,000 characters, sent with every automatic compaction
+sweep_expression: "0 * * * * *"  # cron for the pending-call expiry sweep
+```
+
+Other keys (RPC timeouts, stream coalescing, idempotency TTL, validation
+retries) and their defaults live in [`src/config.rs`](src/config.rs).
+
+The `harness-chat` entry (`default-harness-chat` on an engine; `<name>-chat`
+under `III_CONFIG_NAME`) holds the settings a harness older than 1.18 would
+refuse in the `harness` entry, whose keys it checks strictly: rolling back
+keeps booting, since an older harness never reads `harness-chat`. Keys left
+out keep their default; a key this harness cannot read is logged and left at
+its default, and unknown keys are ignored. It hot-reloads like the `harness`
+entry. Harness 1.18.0 kept both keys in the `harness` entry: from 1.18.1 the
+harness copies them into `harness-chat` and drops them from `harness` at boot.
+
+```yaml
 default_model:                   # the model new conversations start with on this engine (harness::chat-settings::set changes it); absent: none
   model: anthropic::claude-haiku-5-5  # the catalogue key <provider>::<id>
   thinking_level: low            # or null
@@ -260,11 +276,7 @@ folder_preload:                  # contracts a conversation in a folder starts w
   - coder::list-folder
   - shell::exec
   - web::fetch
-sweep_expression: "0 * * * * *"  # cron for the pending-call expiry sweep
 ```
-
-Other keys (RPC timeouts, stream coalescing, idempotency TTL, validation
-retries) and their defaults live in [`src/config.rs`](src/config.rs).
 
 ## Anonymous usage reporting
 
@@ -1236,7 +1248,8 @@ default_model: { model, thinking_level } | null, titles: "harness" }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
-`harness` configuration on the server (an `autocompact` field set to `null`
+configuration on the server, `descriptions` and `autocompact` into the
+`harness` entry and `default_model` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
@@ -1251,8 +1264,8 @@ out is `null`) and `{ "patch": { "default_model": null } }` clears it.
 `bad_setting` refuses a `model` that is not two non-empty parts around `::` or
 is over 200 characters, and a `thinking_level` that is empty or over 32
 characters; neither is checked against the catalogue (a model can be
-offline). A harness older than 1.15 refuses a configuration that holds
-`default_model`.
+offline). It is kept in the `harness-chat` entry, which an older harness never
+reads.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with

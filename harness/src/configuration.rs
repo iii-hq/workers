@@ -25,7 +25,7 @@ use iii_sdk::{Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
-use crate::config::WorkerConfig;
+use crate::config::{CHAT_ENTRY_KEYS, ChatEntry, WorkerConfig};
 use crate::functions::sweep_pending::SWEEP_PENDING_ID;
 use crate::observers::Kept;
 use crate::subscriptions::ON_SESSION_DELETED_ID;
@@ -52,6 +52,12 @@ pub fn config_id() -> &'static str {
     })
     .as_str()
 }
+/// The harness's chat entry, `<id>-chat` ([`ChatEntry`]): the settings a
+/// harness older than 1.18 would refuse in [`config_id`]'s entry.
+pub fn chat_config_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| format!("{}-chat", config_id())).as_str()
+}
 const CONFIG_FN_ID: &str = "harness::on-config-change";
 const CONFIG_TIMEOUT_MS: u64 = 5_000;
 const CONFIG_RETRIES: u32 = 3;
@@ -61,6 +67,8 @@ const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
 /// only when no stored value exists; live configuration always takes precedence.
 pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
     discard_legacy_harness_config_if_needed(iii).await?;
+    register_chat_entry(iii, seed).await?;
+    move_chat_keys_out_of_the_harness_entry(iii).await?;
     migrate_stored_harness_config_if_needed(iii).await?;
 
     let mut payload = json!({
@@ -83,6 +91,66 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     ensure_configuration(iii, payload).await
 }
 
+/// Register the chat entry's schema; the seed's (or the default) chat
+/// settings are installed only when nothing is stored.
+async fn register_chat_entry(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
+    let initial = seed.map(ChatEntry::of).unwrap_or_default();
+    ensure_configuration(
+        iii,
+        json!({
+            "id": chat_config_id(),
+            "name": "Harness chat",
+            "description": "Chat settings the harness keeps apart from its own entry, so an older \
+                            harness still boots on that one: the model new conversations start \
+                            with (default_model) and the functions a conversation in a folder \
+                            starts with (folder_preload).",
+            "schema": ChatEntry::json_schema(),
+            "initial_value": initial.to_json(),
+        }),
+    )
+    .await
+}
+
+/// Harness 1.18.0 kept `default_model` and `folder_preload` in its own
+/// entry, where a harness older than 1.18 refuses them: copy them into the
+/// chat entry (the harness entry's value wins: it is the one written last),
+/// before [`migrate_stored_config`] drops them from the harness entry.
+async fn move_chat_keys_out_of_the_harness_entry(iii: &IIIClient) -> Result<(), String> {
+    let Some(stored) = try_get_value(iii, config_id(), true).await? else {
+        return Ok(());
+    };
+    let moved = chat_keys(&stored);
+    if moved.is_empty() {
+        return Ok(());
+    }
+    let chat = try_get_value(iii, chat_config_id(), true)
+        .await?
+        .unwrap_or(Value::Null);
+    let mut merged = chat.as_object().cloned().unwrap_or_default();
+    merged.extend(moved);
+    tracing::info!(
+        from = config_id(),
+        to = chat_config_id(),
+        "moving the chat settings out of the harness configuration entry"
+    );
+    call_configuration_with_retry(
+        iii,
+        "configuration::set",
+        json!({ "id": chat_config_id(), "value": Value::Object(merged) }),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// The chat entry's keys held by a stored harness entry.
+fn chat_keys(stored: &Value) -> serde_json::Map<String, Value> {
+    CHAT_ENTRY_KEYS
+        .iter()
+        .filter_map(|key| Some(((*key).to_string(), stored.get(*key)?.clone())))
+        .filter(|(_, value)| !value.is_null())
+        .collect()
+}
+
 #[path = "../../crates/config-client/src/initialization.rs"]
 mod initialization;
 
@@ -94,14 +162,21 @@ async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Re
     .await
 }
 /// Read the live `harness` configuration (env-expanded by the configuration
-/// worker — `from_json` does NOT re-expand).
+/// worker — `from_json` does NOT re-expand), with the chat entry's settings
+/// filled in ([`ChatEntry`]; its defaults when it is missing).
 pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
     let value = get_config_value(iii).await?;
-    if value.is_null() {
+    let mut cfg = if value.is_null() {
         tracing::info!("no configuration value found; using built-in default configuration");
-        return Ok(WorkerConfig::default());
-    }
-    WorkerConfig::from_json(&value)
+        WorkerConfig::default()
+    } else {
+        WorkerConfig::from_json(&value)?
+    };
+    let chat = try_get_value(iii, chat_config_id(), false)
+        .await?
+        .unwrap_or(Value::Null);
+    ChatEntry::from_stored(&chat).apply(&mut cfg);
+    Ok(cfg)
 }
 
 /// `true` for the one error that is a definitive answer rather than a
@@ -140,8 +215,17 @@ async fn get_config_value(iii: &IIIClient) -> Result<Value, String> {
 
 /// Returns `Ok(None)` when the entry does not exist (codes vary in case).
 async fn try_get_config_value(iii: &IIIClient, raw: bool) -> Result<Option<Value>, String> {
-    match call_configuration_with_retry(iii, "configuration::get", configuration_get_payload(raw))
-        .await
+    try_get_value(iii, config_id(), raw).await
+}
+
+/// [`try_get_config_value`] for any of this worker's entries.
+async fn try_get_value(iii: &IIIClient, id: &str, raw: bool) -> Result<Option<Value>, String> {
+    match call_configuration_with_retry(
+        iii,
+        "configuration::get",
+        configuration_get_payload(id, raw),
+    )
+    .await
     {
         Ok(resp) => Ok(resp.get("value").cloned()),
         Err(e) if is_not_found(&e) => Ok(None),
@@ -170,8 +254,26 @@ pub(crate) async fn write_stored(iii: &IIIClient, value: Value) -> Result<(), St
     .map(|_| ())
 }
 
-fn configuration_get_payload(raw: bool) -> Value {
-    json!({ "id": config_id(), "raw": raw })
+fn configuration_get_payload(id: &str, raw: bool) -> Value {
+    json!({ "id": id, "raw": raw })
+}
+
+/// The stored chat entry as written, `null` when nothing is stored yet.
+pub(crate) async fn read_stored_chat(iii: &IIIClient) -> Result<Value, String> {
+    Ok(try_get_value(iii, chat_config_id(), true)
+        .await?
+        .unwrap_or(Value::Null))
+}
+
+/// Replace the stored chat entry (`configuration::on-updated` follows).
+pub(crate) async fn write_stored_chat(iii: &IIIClient, value: Value) -> Result<(), String> {
+    call_configuration_with_retry(
+        iii,
+        "configuration::set",
+        json!({ "id": chat_config_id(), "value": value }),
+    )
+    .await
+    .map(|_| ())
 }
 
 /// True when the stored value matches the pre-Rust harness entry (permissions
@@ -302,6 +404,11 @@ fn migrate_stored_config(value: &mut Value) -> bool {
         return false;
     };
     let mut changed = settings.remove("provider_identity_prompt").is_some();
+    // Moved to the chat entry in 1.18.1 (copied there first): a harness
+    // older than 1.18 does not boot on an entry that holds them.
+    for key in CHAT_ENTRY_KEYS {
+        changed |= settings.remove(key).is_some();
+    }
     if let Some(expose) = settings
         .get_mut("default_functions")
         .and_then(|policy| policy.get_mut("expose"))
@@ -468,7 +575,7 @@ pub fn observe_config_changes(
     crate::observers::keep(move || {
         iii.observe(
             Source::function(ON_CONFIGURATION_UPDATED_FN)
-                .filters(config_change_filters(config_id()))
+                .filters(config_change_filters(config_id(), chat_config_id()))
                 .capture([Capture::Output]),
             CONFIG_FN_ID,
         )
@@ -476,10 +583,10 @@ pub fn observe_config_changes(
 }
 
 /// The calls of `configuration::on-updated` this worker reloads on: updates
-/// of its own entry.
-fn config_change_filters(id: &str) -> Value {
+/// of its own entry and of its chat entry.
+fn config_change_filters(id: &str, chat_id: &str) -> Value {
     json!({
-        "input.id": { "$eq": id },
+        "input.id": { "$in": [id, chat_id] },
         "input.event_type": { "$eq": "configuration:updated" },
     })
 }
@@ -736,24 +843,50 @@ mod tests {
         }
     }
 
+    /// 1.18.0 kept the chat settings in the harness entry: they are taken
+    /// for the chat entry and dropped from the harness entry, which then
+    /// parses with harness 1.14's `WorkerConfig`.
+    #[test]
+    fn the_chat_settings_leave_the_harness_entry() {
+        let mut stored = json!({
+            "default_max_turns": "${MAX_TURNS:37}",
+            "default_model": { "model": "anthropic::claude-haiku-5-5", "thinking_level": "low" },
+            "folder_preload": ["coder::read-file"],
+        });
+        let moved = chat_keys(&stored);
+        assert_eq!(
+            Value::Object(moved),
+            json!({
+                "default_model": { "model": "anthropic::claude-haiku-5-5", "thinking_level": "low" },
+                "folder_preload": ["coder::read-file"],
+            })
+        );
+        assert!(migrate_stored_config(&mut stored));
+        assert_eq!(stored, json!({ "default_max_turns": "${MAX_TURNS:37}" }));
+        assert!(!migrate_stored_config(&mut stored));
+        assert!(chat_keys(&json!({ "default_model": null })).is_empty());
+        let expanded = json!({ "default_max_turns": 37 });
+        assert!(crate::config::v1_14::WorkerConfig::from_json(&expanded).is_ok());
+    }
+
     #[test]
     fn configuration_get_payload_keeps_raw_reads_separate_from_expanded_reads() {
         assert_eq!(
-            configuration_get_payload(true),
+            configuration_get_payload(config_id(), true),
             json!({ "id": config_id(), "raw": true })
         );
         assert_eq!(
-            configuration_get_payload(false),
-            json!({ "id": config_id(), "raw": false })
+            configuration_get_payload(chat_config_id(), false),
+            json!({ "id": "harness-chat", "raw": false })
         );
     }
 
     #[test]
-    fn config_changes_select_updates_of_this_entry_only() {
+    fn config_changes_select_updates_of_this_worker_s_entries_only() {
         assert_eq!(
-            config_change_filters("harness"),
+            config_change_filters("harness", "harness-chat"),
             json!({
-                "input.id": { "$eq": "harness" },
+                "input.id": { "$in": ["harness", "harness-chat"] },
                 "input.event_type": { "$eq": "configuration:updated" },
             })
         );
