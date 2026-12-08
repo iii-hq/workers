@@ -496,7 +496,7 @@ async fn status_key_and_the_reason_reach_the_console() {
         StorePaths {
             data_dir: project.join("data/secrets"),
             key_file: Some(inside.clone()),
-            key_dir: None,
+            key_dir: Some(root.path().join("home/.config/iii/secrets")),
             project_dir: Some(project.clone()),
             dotenv: None,
         },
@@ -521,16 +521,35 @@ async fn status_key_and_the_reason_reach_the_console() {
     wait_for(&console, ids::SET).await;
 
     let status = invoke(&console, ids::STATUS, json!({})).await.unwrap();
+    let mut key = status["key"].clone();
+    let fix = key
+        .as_object_mut()
+        .unwrap()
+        .remove("fix")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(
-        status["key"],
+        key,
         json!({
             "ok": false,
             "reason": "inside_project",
             "key_file": inside.display().to_string(),
-            "env_var": "III_SECRETS_KEY",
-            "fix": "export III_SECRETS_KEY=\"$(openssl rand -base64 32)\""
+            "env_var": "III_SECRETS_KEY"
         })
     );
+    // A key file outside the project, owner-only, named literally.
+    let outside = root.path().join("home/.config/iii/secrets");
+    assert!(
+        fix.starts_with(&format!(
+            "(umask 077 && mkdir -p '{}' && set -C && openssl rand -base64 32 > '{}/",
+            outside.display(),
+            outside.display()
+        )),
+        "{fix}"
+    );
+    assert!(fix.ends_with(".key' and restart the engine"), "{fix}");
 
     let refused = invoke(
         &console,

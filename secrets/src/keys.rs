@@ -118,6 +118,9 @@ pub struct KeyRequest<'a> {
     /// The Compose project directory (`III_COMPOSE_DIR`): the key file must
     /// not live inside it, where it could be committed next to the vault.
     pub project_dir: Option<&'a Path>,
+    /// Narrow an existing key file that group or others can read to `0600`.
+    /// False for `secrets::status`, which changes nothing.
+    pub tighten: bool,
 }
 
 pub struct LoadedKey {
@@ -173,7 +176,9 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
                         ),
                     )
                 })?;
-                if let Err(error) = fsutil::tighten(file, fsutil::FILE_MODE) {
+                if request.tighten
+                    && let Err(error) = fsutil::tighten(file, fsutil::FILE_MODE)
+                {
                     tracing::warn!(path = %file.display(), error = %error, "could not narrow key file permissions");
                 }
                 verify(&key, request.key_check, &file.display().to_string())?;
@@ -239,25 +244,44 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
     )))
 }
 
-/// A fresh key in the engine's environment, for a vault the key file may not
-/// live beside.
-pub const FIX_SET_ENV_KEY: &str = r#"export III_SECRETS_KEY="$(openssl rand -base64 32)""#;
-/// A home for the key file when the engine runs without `XDG_CONFIG_HOME`.
-pub const FIX_SET_CONFIG_HOME: &str = r#"export XDG_CONFIG_HOME="$HOME/.config""#;
-
-/// The one shell line, for the engine's host, that repairs `reason`; `None`
-/// when no single line does. Both fixes give the vault a new key, which only
-/// works for a vault that has never pinned one (`sealed` false): a vault
-/// sealed under another key would refuse it with `KEY_MISMATCH`.
-pub fn fix_for(reason: KeyReason, sealed: bool) -> Option<&'static str> {
-    if sealed {
+/// The one shell line, for the engine's host, that repairs `reason`, or
+/// `None` when no line does it safely. Only `inside_project` has one, and only
+/// when:
+///
+/// - the vault has never sealed a value (`sealed` false): a new key cannot
+///   open values sealed under another;
+/// - the vault's default key file (`default_file`, under
+///   `${XDG_CONFIG_HOME:-~/.config}/iii/secrets`) is an absolute path outside
+///   `project_dir`, so the cause is a `key_file` setting pointing inside it;
+/// - that path can be single-quoted as it is.
+///
+/// The line creates that file in a subshell, owner-only (`umask 077`, then
+/// `chmod 600`), without replacing one that exists (`set -C`), and its comment
+/// says the rest: point `key_file` at it and restart the engine. The key is
+/// kept in the file, never only in an environment variable. A missing home
+/// (`no_location`) has no line: the worker knows no path to name.
+pub fn fix_for(
+    reason: KeyReason,
+    sealed: bool,
+    default_file: Option<&Path>,
+    project_dir: Option<&Path>,
+) -> Option<String> {
+    if sealed || reason != KeyReason::InsideProject {
         return None;
     }
-    match reason {
-        KeyReason::InsideProject => Some(FIX_SET_ENV_KEY),
-        KeyReason::NoLocation => Some(FIX_SET_CONFIG_HOME),
-        KeyReason::Missing | KeyReason::NoMasterKey | KeyReason::Malformed => None,
+    let file = default_file.filter(|file| file.is_absolute())?;
+    if project_dir.is_none_or(|project| is_within(file, project)) {
+        return None;
     }
+    let dir = file.parent()?;
+    let quote = |path: &Path| {
+        let text = path.to_str()?;
+        (!text.contains('\'') && !text.chars().any(char::is_control)).then(|| format!("'{text}'"))
+    };
+    let (dir, path) = (quote(dir)?, quote(file)?);
+    Some(format!(
+        "(umask 077 && mkdir -p {dir} && set -C && openssl rand -base64 32 > {path} && chmod 600 {path}) # then set the secrets worker's key_file to {path} and restart the engine"
+    ))
 }
 
 fn verify(key: &MasterKey, key_check: Option<&str>, origin: &str) -> Result<(), SecretsError> {
@@ -318,6 +342,7 @@ mod tests {
             key_check: None,
             create: true,
             project_dir: None,
+            tighten: true,
         }
     }
 
@@ -493,24 +518,73 @@ mod tests {
 
     #[test]
     fn fix_only_for_one_command_causes() {
+        let project = Path::new("/home/demo/work/acme/api");
+        let default = Path::new("/home/demo/.config/iii/secrets/8fda.key");
         assert_eq!(
-            fix_for(KeyReason::InsideProject, false),
-            Some(r#"export III_SECRETS_KEY="$(openssl rand -base64 32)""#)
+            fix_for(
+                KeyReason::InsideProject,
+                false,
+                Some(default),
+                Some(project)
+            )
+            .as_deref(),
+            Some(
+                "(umask 077 && mkdir -p '/home/demo/.config/iii/secrets' && set -C && openssl rand -base64 32 > '/home/demo/.config/iii/secrets/8fda.key' && chmod 600 '/home/demo/.config/iii/secrets/8fda.key') # then set the secrets worker's key_file to '/home/demo/.config/iii/secrets/8fda.key' and restart the engine"
+            )
         );
+        // The default file inside the project too (a home inside it): no
+        // path outside it is known, so no line.
+        let home_inside = Path::new("/home/demo/work/acme/api/.home/.config/iii/secrets/8fda.key");
         assert_eq!(
-            fix_for(KeyReason::NoLocation, false),
-            Some(r#"export XDG_CONFIG_HOME="$HOME/.config""#)
+            fix_for(
+                KeyReason::InsideProject,
+                false,
+                Some(home_inside),
+                Some(project)
+            ),
+            None
         );
+        // No default file, a relative one, or one a single-quoted word cannot hold.
+        assert_eq!(
+            fix_for(KeyReason::InsideProject, false, None, Some(project)),
+            None
+        );
+        for odd in [
+            "relative/8fda.key",
+            "/home/o'neil/.config/iii/secrets/8fda.key",
+            "/tmp/a\nb/8fda.key",
+        ] {
+            assert_eq!(
+                fix_for(
+                    KeyReason::InsideProject,
+                    false,
+                    Some(Path::new(odd)),
+                    Some(project)
+                ),
+                None,
+                "{odd}"
+            );
+        }
+        // No home has no path to name; the other causes have no single line.
         for reason in [
+            KeyReason::NoLocation,
             KeyReason::Missing,
             KeyReason::NoMasterKey,
             KeyReason::Malformed,
         ] {
-            assert_eq!(fix_for(reason, false), None, "{reason:?}");
+            assert_eq!(
+                fix_for(reason, false, Some(default), Some(project)),
+                None,
+                "{reason:?}"
+            );
         }
         // A new key cannot open a vault sealed under another one.
         for reason in KeyReason::ALL {
-            assert_eq!(fix_for(reason, true), None, "{reason:?}");
+            assert_eq!(
+                fix_for(reason, true, Some(default), Some(project)),
+                None,
+                "{reason:?}"
+            );
         }
     }
 

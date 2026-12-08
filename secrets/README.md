@@ -132,8 +132,8 @@ and a `KEY_UNAVAILABLE` error ends its message with the same value, as
 
 | `reason` | Cause | `fix` |
 |---|---|---|
-| `inside_project` | The key file would sit inside the project directory | `export III_SECRETS_KEY="$(openssl rand -base64 32)"` |
-| `no_location` | No `HOME`, no `XDG_CONFIG_HOME` and no `key_file` | `export XDG_CONFIG_HOME="$HOME/.config"` |
+| `inside_project` | The key file would sit inside the project directory | when `key_file` points inside it and the vault's default key file is outside: create that file owner-only, then point `key_file` at it (below) |
+| `no_location` | No `HOME`, no `XDG_CONFIG_HOME` and no `key_file` | none: set one of them for the engine, or `III_SECRETS_KEY` |
 | `missing` | The vault was sealed with a key file that is gone | none: restore the file, or set the key it was sealed with |
 | `malformed` | `III_SECRETS_KEY` or the key file is not a base64 32-byte key | none |
 | `no_master_key` | Nothing is stored yet; the first value creates the key file. Not a fault | none |
@@ -142,13 +142,20 @@ and a `KEY_UNAVAILABLE` error ends its message with the same value, as
 "key": {"ok": false, "reason": "inside_project",
         "key_file": "/home/me/project/.iii/secrets.key",
         "env_var": "III_SECRETS_KEY",
-        "fix": "export III_SECRETS_KEY=\"$(openssl rand -base64 32)\""}
+        "fix": "(umask 077 && mkdir -p '/home/me/.config/iii/secrets' && set -C && openssl rand -base64 32 > '/home/me/.config/iii/secrets/8fda.key' && chmod 600 '/home/me/.config/iii/secrets/8fda.key') # then set the secrets worker's key_file to '/home/me/.config/iii/secrets/8fda.key' and restart the engine"}
 ```
 
-`fix` is one shell line for the engine's host, present only when one line
-repairs the cause and the vault has never sealed a value (a new key cannot
-open values sealed under another). A key that does not match the vault, or a
-key file that cannot be read, gives `ok: false` with no `reason`.
+`fix` is one shell line for the engine's host, present only when it repairs
+the cause safely: the vault has never sealed a value (a new key cannot open
+values sealed under another), and the vault's default key file, named
+literally, lies outside the project. The line creates it in a subshell,
+owner-only, and never replaces a file that exists; the key stays in that
+file, not only in an environment variable. A home inside the project puts
+the default file there too, so there is no `fix`: set `key_file` to a path
+outside the project, or `III_SECRETS_KEY` from a secret store. `status`
+reads the key without changing anything, permissions included. A key that
+does not match the vault, or a key file that cannot be read, gives
+`ok: false` with no `reason`.
 
 The env store reads `.env` each time a variable is resolved, so an edit made
 by hand applies at once. It never polls the file: the operating system

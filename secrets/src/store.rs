@@ -129,6 +129,7 @@ impl State {
                 key_check: vault.key_check.as_deref(),
                 create: create && vault.secrets.is_empty(),
                 project_dir: self.paths.project_dir.as_deref(),
+                tighten: true,
             })?;
             if loaded.created
                 && let Some(file) = &file
@@ -606,6 +607,7 @@ impl Store {
                 key_check: key_check.as_deref(),
                 create: false,
                 project_dir: state.paths.project_dir.as_deref(),
+                tighten: false,
             })
             .map(|_| ())
         };
@@ -620,10 +622,14 @@ impl Store {
             reason: reason.flatten(),
             key_file,
             env_var: keys::KEY_ENV.to_owned(),
-            fix: reason
-                .flatten()
-                .and_then(|reason| keys::fix_for(reason, key_check.is_some()))
-                .map(str::to_owned),
+            fix: reason.flatten().and_then(|reason| {
+                keys::fix_for(
+                    reason,
+                    key_check.is_some(),
+                    keys::key_file_path(None, state.paths.key_dir.as_deref(), &vault_id).as_deref(),
+                    state.paths.project_dir.as_deref(),
+                )
+            }),
         })
     }
 
@@ -1215,8 +1221,15 @@ mod tests {
             .unwrap()
             .join(".iii/secrets.key");
         paths.key_file = Some(inside.clone());
-        let store = Store::new(paths, EnvKey::default());
+        let store = Store::new(paths.clone(), EnvKey::default());
         let key = store.status().await.unwrap().key;
+        // The fix creates the vault's default key file, outside the project,
+        // named literally.
+        let outside = fx.paths.key_path(&vault_id(&fx)).unwrap();
+        let (dir, file) = (
+            outside.parent().unwrap().display().to_string(),
+            outside.display().to_string(),
+        );
         assert_eq!(
             serde_json::to_value(&key).unwrap(),
             serde_json::json!({
@@ -1224,13 +1237,78 @@ mod tests {
                 "reason": "inside_project",
                 "key_file": inside.display().to_string(),
                 "env_var": "III_SECRETS_KEY",
-                "fix": "export III_SECRETS_KEY=\"$(openssl rand -base64 32)\""
+                "fix": format!(
+                    "(umask 077 && mkdir -p '{dir}' && set -C && openssl rand -base64 32 > '{file}' && chmod 600 '{file}') # then set the secrets worker's key_file to '{file}' and restart the engine"
+                )
             })
         );
         // The same reason ends the error a write gets, and nothing was created.
         let error = store.set("A", &VALUE.into(), None, None).await.unwrap_err();
         assert_eq!(error.key_reason(), Some(KeyReason::InsideProject));
         assert!(!inside.exists());
+        assert!(!outside.exists());
+
+        // What the fix does, then `key_file` pointed at the file: the vault
+        // works with it and keeps it owner-only.
+        #[cfg(unix)]
+        {
+            let status = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(key.fix.as_deref().unwrap())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(crate::fsutil::mode_of(&outside).unwrap(), 0o600);
+            // Run twice, it refuses to replace the key it made.
+            let again = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(key.fix.as_deref().unwrap())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(!again.success());
+            let mut fixed = paths;
+            fixed.key_file = Some(outside.clone());
+            let store = Store::new(fixed, EnvKey::default());
+            assert!(store.status().await.unwrap().key.ok);
+            store.set("A", &VALUE.into(), None, None).await.unwrap();
+        }
+
+        // A home inside the project puts the default file there too: no path
+        // outside it is known, so no fix.
+        let mut paths = fx.paths.clone();
+        paths.key_dir = Some(
+            fx.paths
+                .project_dir
+                .clone()
+                .unwrap()
+                .join(".home/.config/iii/secrets"),
+        );
+        let key = Store::new(paths, EnvKey::default())
+            .status()
+            .await
+            .unwrap()
+            .key;
+        assert_eq!(key.reason, Some(KeyReason::InsideProject));
+        assert_eq!(key.fix, None);
+    }
+
+    /// `secrets::status` changes nothing: a key file others can read stays
+    /// as it is; the first real use narrows it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_never_chmods() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = fixture();
+        let store = Store::new(fx.paths.clone(), EnvKey::default());
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let file = fx.paths.key_path(&vault_id(&fx)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let fresh = Store::new(fx.paths.clone(), EnvKey::default());
+        assert!(fresh.status().await.unwrap().key.ok);
+        assert_eq!(crate::fsutil::mode_of(&file).unwrap(), 0o644);
+        fresh.set("B", &VALUE.into(), None, None).await.unwrap();
+        assert_eq!(crate::fsutil::mode_of(&file).unwrap(), 0o600);
     }
 
     #[tokio::test]
@@ -1275,10 +1353,7 @@ mod tests {
         let key = homeless.status().await.unwrap().key;
         assert_eq!(key.reason, Some(KeyReason::NoLocation));
         assert_eq!(key.key_file, None);
-        assert_eq!(
-            key.fix.as_deref(),
-            Some("export XDG_CONFIG_HOME=\"$HOME/.config\"")
-        );
+        assert_eq!(key.fix, None);
 
         // Another key than the vault's: unusable, with no reason of the five.
         let fx = fixture();
