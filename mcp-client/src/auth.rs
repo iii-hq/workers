@@ -32,6 +32,7 @@ pub fn public_url_from(value: &str) -> Result<String, String> {
     }
     if url.path() != "/"
         || url.query().is_some()
+        || url.fragment().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
     {

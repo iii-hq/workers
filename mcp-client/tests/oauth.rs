@@ -838,7 +838,9 @@ async fn with_a_public_url_every_sign_in_returns_there_and_completes_from_the_ro
     assert!(m.wait_for("srv", State::Ready, WAIT).await);
     let token = as_mock.token_requests().await;
     assert!(
-        token[0].contains("redirect_uri=https%3A%2F%2Fengine.example.com%2Fmcp-client%2Foauth%2Fcallback"),
+        token[0].contains(
+            "redirect_uri=https%3A%2F%2Fengine.example.com%2Fmcp-client%2Foauth%2Fcallback"
+        ),
         "{}",
         token[0]
     );

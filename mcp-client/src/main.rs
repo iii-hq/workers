@@ -64,8 +64,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     // is 127.0.0.1, which a browser on another machine must paste back. A
     // value that is not an origin stops the worker: sign-ins would fail.
     let public_url = match std::env::var("III_MCP_CLIENT_PUBLIC_URL") {
-        Ok(value) => Some(mcp_client::auth::public_url_from(&value).map_err(anyhow::Error::msg)?),
-        Err(_) => None,
+        Ok(value) if !value.trim().is_empty() => {
+            Some(mcp_client::auth::public_url_from(&value).map_err(anyhow::Error::msg)?)
+        }
+        _ => None,
     };
     let manager = Manager::new(
         EngineHost::new(iii.clone()),

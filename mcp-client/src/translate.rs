@@ -443,12 +443,17 @@ pub fn tool_result(result: &Value, ctx: &BlockCtx, keep: Keep) -> Result<Value, 
         ("structuredContent", keep.structured && !as_text),
         ("_meta", keep.meta),
     ];
+    // Each only while the whole result still reaches the agent: the harness
+    // counts `content` twice, and drops a result that grows past its limit.
     for (key, kept) in wanted {
         if kept
             && let Some(value) = result.get(key).filter(|v| v.is_object())
             && escaped_len(&value.to_string(), 1) <= CAP_BYTES
         {
             out[key] = value.clone();
+            if harness_bytes(&out) > HARNESS_BYTES {
+                out.as_object_mut().map(|o| o.remove(key));
+            }
         }
     }
     Ok(out)
@@ -540,8 +545,11 @@ pub fn failure_text(server: &str, failure: &CallFailure) -> String {
     }
 }
 
+/// What the harness hands an agent at most: past it, `harness/src/call.rs`
+/// replaces the whole result with a marker.
+pub const HARNESS_BYTES: usize = 262_144;
+
 /// Mirrors `harness/src/call.rs` result sizing: content and details both count.
-#[cfg(test)]
 pub(crate) fn harness_bytes(result: &Value) -> usize {
     let content = result["content"].as_array().filter(|c| !c.is_empty());
     match content {
@@ -751,6 +759,43 @@ mod tests {
         assert!(view_result(&other, uri).unwrap_err().starts_with("no_view"));
         let spaced = json!({"contents": [{"uri": uri, "mimeType": "text/html; profile=MCP-APP", "text": "<html>"}]});
         assert!(view_result(&spaced, uri).is_ok());
+    }
+
+    #[test]
+    fn kept_data_never_pushes_a_result_past_what_the_harness_hands_on() {
+        // A typed tool with a view that also writes its ~90 KB of data as text,
+        // as MCP's spec asks: the text and the data together would be dropped.
+        let data = json!({"rows": "x".repeat(90_000)});
+        let result = json!({
+            "content": [text(&data.to_string())],
+            "structuredContent": data,
+            "_meta": {"m": "y".repeat(90_000)}
+        });
+        let r = tool_result(
+            &result,
+            &ctx(),
+            Keep {
+                structured: true,
+                meta: true,
+            },
+        )
+        .unwrap();
+        assert!(harness_bytes(&r) <= HARNESS_BYTES, "{}", harness_bytes(&r));
+        assert!(r.get("content").is_some());
+        // Small ones are kept whole.
+        let small =
+            json!({"content": [text("hi")], "structuredContent": {"a": 1}, "_meta": {"m": 2}});
+        let r = tool_result(
+            &small,
+            &ctx(),
+            Keep {
+                structured: true,
+                meta: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(r["structuredContent"], json!({"a": 1}));
+        assert_eq!(r["_meta"], json!({"m": 2}));
     }
 
     #[test]
