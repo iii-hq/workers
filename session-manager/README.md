@@ -153,6 +153,15 @@ longer is `session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
 instance writes to its transcript.
 
+Each hit also says where it sits, so a client can nest sub-agents and side
+chats under their conversation: `parent_session_id` (a sub-agent's
+`metadata.parent_session_id`, a side chat's `metadata.side_chat_of`; `null`
+for a root), `root_session_id` (the metadata `root_session_id`, else the
+topmost session reached by walking those parents up to eight levels, else
+the hit itself), and `relation`, `subagent` or `side_chat` (absent for a
+root). A message match adds `match_count`, how many of the session's
+messages hold every query word, and the snippet's `created_at` (ms).
+
 `origin` (for example `{"memory_bank": "notes"}`) narrows the search to
 the messages a stamp covers, before ranking and `limit`: an assistant
 message whose entry `origin` holds every given key with an equal value,
