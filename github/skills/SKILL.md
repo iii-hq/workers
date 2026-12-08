@@ -61,8 +61,9 @@ with buttons; both enable functions keep needs_approval for agents.
 The github worker wraps the GitHub CLI (`gh`). Thirty-two typed functions cover
 the high-traffic surface (pr, issue, repo, run, workflow, release, search);
 `github::exec` runs any other gh command verbatim, and `github::api` reaches
-any GitHub REST endpoint. Auth comes from the worker's GH_TOKEN configuration
-or the host's ambient `gh auth login` state. There is no local checkout:
+any GitHub REST endpoint. Auth comes from the worker's `token` configuration
+(a `secret://` or `env://` reference resolved through the secrets worker, or
+the token itself) or the host's ambient `gh auth login` state. There is no local checkout:
 every repo-scoped call takes an explicit `repo: "owner/name"`.
 
 ## When to Use
