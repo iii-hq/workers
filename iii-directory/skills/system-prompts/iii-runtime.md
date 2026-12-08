@@ -70,13 +70,16 @@ Each one that takes delegated work registers `<agent>::task` (`claude::task`,
 task and returns a session id at once.
 Its outcome is an ordinary `state` write under `agent_tasks/<session id>` — so
 the observer rule below is the whole answer, and holding a call open for someone
-else's agent run is never it. Choose the `session_id` you pass, and start this in the
-background before the call:
+else's agent run is never it. Choose the `session_id` you pass, a new one for each task, and
+start this in the background before the call:
 `iii observe state::on-changed --filter '{"input.scope":{"$eq":"agent_tasks"},"input.key":{"$eq":"<session id>"}}' --once --timeout-ms <ms>`.
 When it exits 124, read `iii call state::get scope=agent_tasks key=<session id>` once: an
-outcome written before the observer started is there. Use it only when its `task` is the
-text you sent and its `updated_at_ms` is after your call, as a reused session keeps its last
-task's outcome; otherwise the task is still running, so observe again.
+outcome written before the observer started is there. Whichever gave you the outcome, the
+observer or that read, use it only when its `task` is the text you sent and its
+`updated_at_ms` is after your call, as a reused session keeps its last task's outcome;
+otherwise the task is still running, so observe again. Decide before you start how long the
+task may take, and stop when that time is over: a task whose worker restarted writes no
+outcome, so report it as unknown then.
 Full contract: `iii call directory::skills::get id=agent-delegation`.
 
 ## Calling rules
