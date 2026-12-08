@@ -1041,11 +1041,21 @@ async fn generate_step(
     // The read ledger (chat-ux W2.2): a turn's first step checks the files
     // the session read; a change found then, or before an edit, is told here.
     let file_changed = crate::file_ledger::step_notice(deps, &session, &record, payload.step).await;
+    // A send with `options.parallel` (chat-ux W3.5): the first step asks for
+    // one sub-agent per part, when this session may start them.
+    let parallel_request = parallel_request_notice(
+        &record,
+        payload.step,
+        deps.cfg().await.max_depth,
+        &policy,
+        &entries,
+    );
     let step_notices: Vec<(&'static str, Value)> = [
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
         (crate::file_ledger::FILE_CHANGED, file_changed.clone()),
+        (PARALLEL_REQUEST_NOTICE_KIND, parallel_request),
     ]
     .into_iter()
     .filter_map(|(kind, notice)| Some((kind, notice_message(notice?))))
@@ -5941,6 +5951,53 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
 }
 
 const REGISTRY_CHANGED_NOTICE_KIND: &str = "registry-changed";
+pub const PARALLEL_REQUEST_NOTICE_KIND: &str = "parallel-request";
+pub const PARALLEL_REQUEST_NOTICE: &str = "The person asked to run this request in parallel: split it into the independent parts it names and start one sub-agent per part with harness::spawn in this turn.";
+/// The turn's `options.metadata` key a send with `options.parallel` sets.
+pub const PARALLEL_REQUEST_KEY: &str = "parallel_request";
+
+/// Mark a turn's options as asked to run in parallel (`harness::send`
+/// `options.parallel`).
+pub fn mark_parallel_request(options: &mut crate::types::turn::TurnOptions) {
+    let metadata = options.metadata.get_or_insert_with(|| json!({}));
+    if !metadata.is_object() {
+        *metadata = json!({});
+    }
+    if let Some(map) = metadata.as_object_mut() {
+        map.insert(PARALLEL_REQUEST_KEY.into(), json!(true));
+    }
+}
+
+/// The `parallel-request` notice for a step: on the first step of a turn
+/// sent with `options.parallel`, once, when the session may start
+/// sub-agents (its policy allows `harness::spawn` and its depth leaves room).
+fn parallel_request_notice(
+    record: &TurnRecord,
+    step: u64,
+    max_depth: u32,
+    policy: &CompiledPolicy,
+    entries: &[LoadedEntry],
+) -> Option<String> {
+    let asked = record
+        .options
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get(PARALLEL_REQUEST_KEY))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if step != 0 || !asked || record.depth + 1 > max_depth || !policy.allows("harness::spawn") {
+        return None;
+    }
+    let prefix = ids::notice_entry_prefix(&record.turn_id, 0);
+    let sent = entries.iter().any(|entry| {
+        entry.entry_id.starts_with(&prefix)
+            && entry.custom.as_ref().is_some_and(|custom| {
+                custom.data.get("kind").and_then(Value::as_str)
+                    == Some(PARALLEL_REQUEST_NOTICE_KIND)
+            })
+    });
+    (!sent).then(|| PARALLEL_REQUEST_NOTICE.to_string())
+}
 const PRELOADED_STALE_NOTICE_KIND: &str = "preloaded-stale";
 const RUNTIME_CONTEXT_NOTICE_KIND: &str = "runtime-context";
 const HOOK_NOTICE_KIND: &str = "hook";
@@ -6286,6 +6343,80 @@ mod stack_tests;
 
 #[cfg(test)]
 mod tests {
+    fn parallel_turn(depth: u32) -> super::TurnRecord {
+        let mut record = crate::types::turn::tests::record();
+        record.depth = depth;
+        record.options.metadata = Some(serde_json::json!({ "fs_scope": { "root": "/w" } }));
+        super::mark_parallel_request(&mut record.options);
+        record
+    }
+
+    fn allow(deny: &[&str]) -> crate::policy::CompiledPolicy {
+        crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+            allow: vec!["*".into()],
+            deny: deny.iter().map(|d| d.to_string()).collect(),
+            ..Default::default()
+        }))
+    }
+
+    /// chat-ux W3.5: a send with `options.parallel` gets the notice on its
+    /// turn's first step, once.
+    #[test]
+    fn parallel_adds_notice() {
+        let record = parallel_turn(0);
+        assert_eq!(
+            record.options.metadata.as_ref().unwrap()["fs_scope"]["root"],
+            "/w",
+            "the folder stays"
+        );
+        let notice = super::parallel_request_notice(&record, 0, 3, &allow(&[]), &[]);
+        assert_eq!(notice.as_deref(), Some(super::PARALLEL_REQUEST_NOTICE));
+        assert!(
+            super::PARALLEL_REQUEST_NOTICE
+                .contains("start one sub-agent per part with harness::spawn")
+        );
+        assert_eq!(
+            super::parallel_request_notice(&record, 1, 3, &allow(&[]), &[]),
+            None,
+            "the first step only"
+        );
+        let sent: Vec<crate::clients::LoadedEntry> = serde_json::from_value(serde_json::json!([{
+            "entry_id": crate::ids::notice_entry_id(&record.turn_id, 0, 0),
+            "custom": { "custom_type": "model_notice",
+                        "data": { "kind": "parallel-request", "text": super::PARALLEL_REQUEST_NOTICE } }
+        }]))
+        .unwrap();
+        assert_eq!(
+            super::parallel_request_notice(&record, 0, 3, &allow(&[]), &sent),
+            None,
+            "a retried first step does not say it twice"
+        );
+        let plain = crate::types::turn::tests::record();
+        assert_eq!(
+            super::parallel_request_notice(&plain, 0, 3, &allow(&[]), &[]),
+            None
+        );
+    }
+
+    /// A session that may not start sub-agents ignores it: a leaf child (its
+    /// policy denies harness::spawn) or one at the depth budget.
+    #[test]
+    fn parallel_ignored_for_leaf_child() {
+        let child = parallel_turn(1);
+        let leaf = allow(&crate::policy::CONTROL_PLANE_DENY);
+        assert!(!leaf.allows("harness::spawn"));
+        assert_eq!(
+            super::parallel_request_notice(&child, 0, 3, &leaf, &[]),
+            None
+        );
+        assert_eq!(
+            super::parallel_request_notice(&parallel_turn(3), 0, 3, &allow(&[]), &[]),
+            None,
+            "at max_depth"
+        );
+        assert!(super::parallel_request_notice(&child, 0, 3, &allow(&[]), &[]).is_some());
+    }
+
     #[test]
     fn a_regenerated_step_keeps_the_billed_generation_it_overwrites() {
         let entries = |values: serde_json::Value| -> Vec<crate::clients::LoadedEntry> {

@@ -134,6 +134,12 @@ pub struct SendOptions {
     /// Per-turn override of the validation-retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_validation_retries: Option<u32>,
+    /// Run this request in parallel (chat-ux W3.5): the turn's first step
+    /// asks the agent to split it into the parts it names, one sub-agent
+    /// each (a `parallel-request` notice). Ignored on a session that may not
+    /// start sub-agents, and on `/compact`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel: Option<bool>,
     /// Only with a `/compact` message: compact even when the conversation
     /// still fits, keeping only the last exchange verbatim. Ignored on a
     /// prompt.
@@ -757,6 +763,9 @@ async fn start_with_delivery_lock(
         options.thinking_level = provider_default_thinking(deps, &options, provider_defaults).await;
     }
     options.functions = functions;
+    if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
+        turn_loop::mark_parallel_request(&mut options);
+    }
     if let (true, Some(prev)) = (inherits_prompt, prev.as_ref()) {
         inherit_prior_system_prompt(&mut options, &prev.options);
     }
@@ -4415,6 +4424,39 @@ mod tests {
         }))
         .unwrap();
         assert!(compact_command(&command.message).is_some());
+    }
+
+    /// chat-ux W3.5: `/compact` is a command, not a turn, so a `parallel`
+    /// beside it reaches nothing; on a prompt it marks the turn.
+    #[test]
+    fn parallel_ignored_for_compact() {
+        let compact: SendRequest = serde_json::from_value(json!({
+            "session_id": "s_1", "message": "/compact", "options": { "parallel": true }
+        }))
+        .unwrap();
+        assert!(compact_command(&compact.message).is_some());
+        let prompt: SendRequest = serde_json::from_value(json!({
+            "session_id": "s_1", "message": "Review send.ts, list the TODOs and check Node 26",
+            "options": { "parallel": true }
+        }))
+        .unwrap();
+        assert!(compact_command(&prompt.message).is_none());
+        assert_eq!(prompt.options.as_ref().unwrap().parallel, Some(true));
+        let cfg = WorkerConfig::default();
+        let options = build_options(
+            &cfg,
+            &prompt,
+            "m".into(),
+            None,
+            None,
+            crate::prompt::DEFAULT,
+        );
+        assert_eq!(
+            options.metadata, None,
+            "build_options leaves it to the send, which marks only a prompt's turn"
+        );
+        let schema = serde_json::to_value(schemars::schema_for!(SendOptions)).unwrap();
+        assert!(schema["properties"]["parallel"].is_object(), "the probe");
     }
 
     fn agent_send_request(options: SendOptions) -> SendRequest {

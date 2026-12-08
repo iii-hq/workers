@@ -214,6 +214,13 @@
             ],
             "description": "The turn's deliverable; default `{ type: \"text\" }`."
           },
+          "parallel": {
+            "description": "Run this request in parallel (chat-ux W3.5): the turn's first step asks the agent to split it into the parts it names, one sub-agent each (a `parallel-request` notice). Ignored on a session that may not start sub-agents, and on `/compact`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "provider_options": {
             "additionalProperties": true,
             "description": "Provider-native per-call options, namespaced by provider id.",
