@@ -15,6 +15,10 @@
 //! params are flat scalar values when the method is a known form endpoint),
 //! and `application/json; charset=utf-8` for JSON endpoints (which also
 //! avoids Slack's `missing_charset` warning).
+//!
+//! Tokens are read from the live configuration on every call; a `secret://NAME`
+//! token is resolved through the secrets worker at that moment, so a rotated
+//! secret is used on the next call without a restart. No error carries a token.
 
 use std::time::Duration;
 
@@ -22,8 +26,6 @@ use iii_sdk::errors::Error;
 use serde_json::Value;
 
 use crate::deps::Deps;
-
-const API_BASE: &str = "https://slack.com/api";
 
 /// Methods in Slack's Web API that do **not** accept `application/json` bodies
 /// and require `application/x-www-form-urlencoded` (or query params on GET).
@@ -91,60 +93,86 @@ fn encode_form_params(params: &Value) -> String {
 /// Call a Slack method with the configured **bot** token.
 pub async fn call(deps: &Deps, method: &str, params: Value) -> Result<Value, Error> {
     let cfg = deps.cfg().await;
-    if cfg.bot_token.trim().is_empty() {
-        return Err(Error::Handler("slack: bot_token is not configured".into()));
-    }
-    call_with_token(deps, method, params, &cfg.bot_token, cfg.timeout_ms).await
+    let token = token(deps, method, "bot_token", Some(&cfg.bot_token)).await?;
+    let token = token.ok_or_else(|| Error::Handler("slack: bot_token is not configured".into()))?;
+    let base = cfg.api_base().map_err(Error::Handler)?;
+    call_with_token(deps, &base, method, params, &token, cfg.timeout_ms).await
 }
 
 /// Call a Slack method with the configured **user** token (`xoxp-`). Used by
 /// methods that bot tokens cannot perform (e.g. `search.messages`).
 pub async fn call_user(deps: &Deps, method: &str, params: Value) -> Result<Value, Error> {
     let cfg = deps.cfg().await;
-    let Some(token) = cfg.user_token.as_deref().filter(|t| !t.trim().is_empty()) else {
+    let Some(token) = token(deps, method, "user_token", cfg.user_token.as_deref()).await? else {
         return Err(Error::Handler(format!(
             "slack {method}: requires a user_token (xoxp-) in configuration"
         )));
     };
-    call_with_token(deps, method, params, token, cfg.timeout_ms).await
+    let base = cfg.api_base().map_err(Error::Handler)?;
+    call_with_token(deps, &base, method, params, &token, cfg.timeout_ms).await
 }
 
-pub async fn call_with_token(
+/// The token `field` stands for, resolved now; `None` when it is unset.
+async fn token(
     deps: &Deps,
     method: &str,
-    params: Value,
+    field: &str,
+    configured: Option<&str>,
+) -> Result<Option<String>, Error> {
+    deps.secret(field, configured)
+        .await
+        .map_err(|reason| Error::Handler(format!("slack {method}: {reason}")))
+}
+
+/// The POST of one Web API call: Bearer token, and the arguments form-encoded for
+/// the methods Slack reads only that way ([`requires_form_encoding`]), as JSON
+/// for the rest.
+pub fn request(
+    http: &reqwest::Client,
+    url: &str,
+    method: &str,
+    params: &Value,
     token: &str,
     timeout_ms: u64,
-) -> Result<Value, Error> {
-    let url = format!("{API_BASE}/{method}");
-    let req = deps
-        .http
-        .post(&url)
+) -> Result<reqwest::RequestBuilder, Error> {
+    let req = http
+        .post(url)
         .bearer_auth(token)
         .timeout(Duration::from_millis(timeout_ms.max(1000)));
-    let req = if requires_form_encoding(method) {
+    Ok(if requires_form_encoding(method) {
         req.header(
             reqwest::header::CONTENT_TYPE,
             "application/x-www-form-urlencoded",
         )
-        .body(encode_form_params(&params))
+        .body(encode_form_params(params))
     } else {
-        let body = serde_json::to_vec(&params)
+        let body = serde_json::to_vec(params)
             .map_err(|e| Error::Handler(format!("slack serialize {method}: {e}")))?;
         req.header(
             reqwest::header::CONTENT_TYPE,
             "application/json; charset=utf-8",
         )
         .body(body)
-    };
-    let resp = req
+    })
+}
+
+pub async fn call_with_token(
+    deps: &Deps,
+    api_base: &str,
+    method: &str,
+    params: Value,
+    token: &str,
+    timeout_ms: u64,
+) -> Result<Value, Error> {
+    let url = format!("{api_base}/{method}");
+    let resp = request(&deps.http, &url, method, &params, token, timeout_ms)?
         .send()
         .await
         .map_err(|e| Error::Handler(format!("slack http {method}: {}", e.without_url())))?;
     let payload: Value = resp
         .json()
         .await
-        .map_err(|e| Error::Handler(format!("slack json {method}: {e}")))?;
+        .map_err(|e| Error::Handler(format!("slack json {method}: {}", e.without_url())))?;
     if payload.get("ok").and_then(Value::as_bool) != Some(true) {
         let err = payload
             .get("error")
@@ -158,15 +186,20 @@ pub async fn call_with_token(
 /// Run `auth.test` and return the parsed identity.
 pub async fn auth_test(deps: &Deps) -> Result<crate::deps::Identity, Error> {
     let v = call(deps, "auth.test", serde_json::json!({})).await?;
+    Ok(identity(&v))
+}
+
+/// The identity fields of an `auth.test` payload.
+pub fn identity(v: &Value) -> crate::deps::Identity {
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-    Ok(crate::deps::Identity {
+    crate::deps::Identity {
         team: s("team"),
         team_id: s("team_id"),
         user_id: s("user_id"),
         bot_id: s("bot_id"),
         url: s("url"),
         enterprise_id: s("enterprise_id"),
-    })
+    }
 }
 
 #[cfg(test)]

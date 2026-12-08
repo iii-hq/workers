@@ -33,6 +33,48 @@ user_token: "${SLACK_USER_TOKEN}" # xoxp-, optional (only slack::search::message
 timeout_ms: 10000
 ```
 
+### Tokens from the secrets worker
+
+Every token field (`bot_token`, `user_token`, `app_token`, `signing_secret`)
+also accepts a reference the
+[`secrets`](https://github.com/iii-hq/workers/tree/main/secrets) worker resolves:
+`secret://NAME` (a value in its encrypted vault) or `env://NAME` (an environment
+variable it reads, such as one in the project's `.env`). The configuration then
+holds only the reference:
+
+```yaml
+bot_token: secret://SLACK_BOT_TOKEN
+user_token: env://SLACK_USER_TOKEN
+```
+
+References need iii's `secrets` worker on the engine (literal tokens do not),
+and the secret's `consumers` must list `slack`. The reference is resolved
+through `secrets::resolve` each time the token is used (each Slack call, each
+signature check, each Socket Mode connect), cached for up to five minutes, and
+re-read at once when `secrets::on-changed` names it, so a rotated token is used
+on the next call without a restart (a call whose lookup was already under way
+when the change arrived still uses the value it fetched; it is not kept). An
+open Socket Mode connection stays on the app token it was opened with until it
+reconnects. While the secrets worker is unreachable, the last resolved value is
+served for up to 30 minutes after it was last resolved (`signing_secret` not
+beyond the five minutes: it fails closed), then calls fail. Any other error (the
+secret missing, `slack` not a consumer, a vault or lookup failure) drops the
+cached value at once. A reference that does not resolve fails the call with the
+reason (reference missing, `slack` not a consumer, secrets worker not running)
+and never falls back to another token; `slack::config-status` lists each one
+under `secret_errors`. Other `scheme://` values are refused without echoing
+them, and no token is ever logged or returned.
+
+### Another Slack API root
+
+`api_base_url` (default `https://slack.com/api`) is the root every Web API call
+goes to. Set it to `https://slack-gov.com/api` for GovSlack. Nothing else is
+accepted, at boot or on reload: tokens may come from the secrets worker, so
+whoever can write the configuration must not be able to send a resolved token to
+another host, a local service included. A loopback `http://127.0.0.1:<port>/api`
+stand-in for tests is accepted only when the worker's process has
+`SLACK_ALLOW_LOOPBACK_API=1` in its environment.
+
 Identity (workspace, team id, bot user) is **not** configured — it is discovered
 at boot via `auth.test` and reported by `slack::config-status`. All fields
 hot-reload through the `configuration` worker; no restart.
@@ -111,6 +153,7 @@ until that worker registers the function.
 | `harness::on-turn-completed` | none | `slack::on-turn-completed` | `TurnCompletedEvent` (envelope `output`, `capture: [output]`) |
 | `approval::on-pending-created` | none | `slack::on-pending-created` | `PendingApprovalRecord` (envelope `output`, `capture: [output]`) |
 | `approval::on-pending-resolved` | none | `slack::on-pending-resolved` | `PendingResolvedEvent` (envelope `output`, `capture: [output]`) |
+| `secrets::on-changed` | none | `slack::on-secret-change` | the secret change event; evicts the cached value of a `secret://` or `env://` token (envelope `output`, `capture: [output]`) |
 | `configuration::on-updated` | filters `{ "input.id": { "$eq": "<config id>" }, "input.event_type": { "$eq": "configuration:updated" } }` | `slack::on-config-change` | the configuration event (envelope `output`, `capture: [output]`) |
 
 The session, harness and approval observers exist from boot, so an

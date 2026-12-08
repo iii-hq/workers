@@ -34,13 +34,14 @@ pub struct ModelRef {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerConfig {
-    /// Required. Slack bot token (`xoxb-`). Falls back to the worker process's
-    /// `SLACK_BOT_TOKEN` env var when blank; also supports `"${SLACK_BOT_TOKEN}"`.
+    /// Slack bot token (`xoxb-`). Falls back to the worker process's
+    /// `SLACK_BOT_TOKEN` env var when blank; also supports `"${SLACK_BOT_TOKEN}"`,
+    /// or `secret://NAME` to read it from the secrets worker on each use.
     #[serde(default)]
     pub bot_token: String,
 
     /// Optional Slack user token (`xoxp-`). Required only by `slack::search::messages`.
-    /// Falls back to `SLACK_USER_TOKEN` when unset/blank.
+    /// Falls back to `SLACK_USER_TOKEN` when unset/blank. Accepts `secret://NAME`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_token: Option<String>,
 
@@ -48,14 +49,22 @@ pub struct WorkerConfig {
     /// in **Socket Mode** (the worker dials out to Slack over a WebSocket; no
     /// public URL, signing secret, or Event Subscriptions URL needed). Takes
     /// precedence over the HTTP/events ingress. Falls back to `SLACK_APP_TOKEN`
-    /// when unset/blank.
+    /// when unset/blank. Accepts `secret://NAME`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_token: Option<String>,
 
     /// Slack signing secret. Required to enable the inbound bridge (HMAC verify).
-    /// Falls back to `SLACK_SIGNING_SECRET` when unset/blank.
+    /// Falls back to `SLACK_SIGNING_SECRET` when unset/blank. Accepts `secret://NAME`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing_secret: Option<String>,
+
+    /// Root of the Slack Web API: `https://slack.com/api` (default) or GovSlack's
+    /// `https://slack-gov.com/api`. Nothing else is accepted, so a token (possibly
+    /// from the secrets worker) cannot be sent to another host. A loopback
+    /// `http://` root (a local stand-in for tests) is accepted only when the
+    /// worker's process sets `SLACK_ALLOW_LOOPBACK_API=1`.
+    #[serde(default = "default_api_base_url")]
+    pub api_base_url: String,
 
     /// Public root of the iii engine (e.g. `https://engine.example`). Slack posts
     /// events to `{public_base_url}/slack/events`. Required to enable the bridge.
@@ -116,6 +125,11 @@ fn default_backfill_max() -> u32 {
 fn default_timeout_ms() -> u64 {
     10_000
 }
+pub const DEFAULT_API_BASE_URL: &str = "https://slack.com/api";
+
+fn default_api_base_url() -> String {
+    DEFAULT_API_BASE_URL.to_string()
+}
 fn default_functions_allow() -> Vec<String> {
     vec!["slack::*".to_string()]
 }
@@ -127,6 +141,7 @@ impl Default for WorkerConfig {
             user_token: None,
             app_token: None,
             signing_secret: None,
+            api_base_url: default_api_base_url(),
             public_base_url: None,
             default_channel: None,
             allowed_channels: Vec::new(),
@@ -173,6 +188,7 @@ impl WorkerConfig {
         self.app_token = self.app_token.map(|v| expand_env_with(&v, &lookup));
         self.signing_secret = self.signing_secret.map(|v| expand_env_with(&v, &lookup));
         self.public_base_url = self.public_base_url.map(|v| expand_env_with(&v, &lookup));
+        self.api_base_url = expand_env_with(&self.api_base_url, &lookup);
         self.default_channel = self.default_channel.map(|v| expand_env_with(&v, &lookup));
         self.allowed_channels = self
             .allowed_channels
@@ -241,6 +257,10 @@ impl WorkerConfig {
         {
             self.signing_secret = non_empty_env(SIGNING_SECRET_ENV);
         }
+        // A blank API root (a cleared field, an unset template) is the default one.
+        if self.api_base_url.trim().is_empty() {
+            self.api_base_url = DEFAULT_API_BASE_URL.to_string();
+        }
         self
     }
 
@@ -264,14 +284,22 @@ impl WorkerConfig {
         schema
     }
 
-    /// Returns an error when `bot_token` is empty — used at boot and on hot-reload.
+    /// Returns an error when `bot_token` is empty or `api_base_url` is not an
+    /// accepted API root — used at boot and on hot-reload. A `secret://` reference
+    /// counts as set; whether it resolves is checked when it is used.
     pub fn validate(&self) -> Result<(), String> {
         if self.bot_token.trim().is_empty() {
             return Err(format!(
                 "bot_token must be a non-empty string (set `bot_token` in configuration or export {BOT_TOKEN_ENV})"
             ));
         }
+        api_base(&self.api_base_url).map_err(|e| format!("api_base_url: {e}"))?;
         Ok(())
+    }
+
+    /// The validated Slack Web API root, without a trailing slash.
+    pub fn api_base(&self) -> Result<String, String> {
+        api_base(&self.api_base_url).map_err(|e| format!("api_base_url: {e}"))
     }
 
     /// Socket Mode is active when an app-level token (`xapp-`) is configured.
@@ -312,6 +340,71 @@ impl WorkerConfig {
         self.public_base_url()
             .map(|b| format!("{b}/{EVENTS_API_PATH}"))
     }
+}
+
+/// The Slack Web API roots a token may be sent to: Slack's and GovSlack's.
+pub const SLACK_API_ROOTS: [&str; 2] = ["https://slack.com/api", "https://slack-gov.com/api"];
+
+/// Set by the process, never by configuration: `http://` on a loopback host is an
+/// accepted API root only then (`SLACK_ALLOW_LOOPBACK_API=1` at boot, or
+/// [`allow_loopback_api_base`] in tests against a local stand-in).
+static ALLOW_LOOPBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The environment variable that lets a loopback API root be used, read at boot.
+pub const ALLOW_LOOPBACK_ENV: &str = "SLACK_ALLOW_LOOPBACK_API";
+
+/// Accept `http://` on a loopback host as an API root, for tests against a local
+/// stand-in. Whoever can write the configuration cannot turn this on.
+pub fn allow_loopback_api_base(on: bool) {
+    ALLOW_LOOPBACK.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Check a Slack Web API root and return it without a trailing slash. Only
+/// [`SLACK_API_ROOTS`] is accepted, and `http://` on a loopback host (any port, a
+/// local stand-in) only when the process allows it: tokens may come from the
+/// secrets worker, so whoever can write the configuration must not be able to
+/// send a resolved token to another host, a local service included.
+pub fn api_base(raw: &str) -> Result<String, String> {
+    api_base_with(
+        raw,
+        ALLOW_LOOPBACK.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+/// [`api_base`] with the loopback switch given explicitly.
+pub fn api_base_with(raw: &str, allow_loopback: bool) -> Result<String, String> {
+    let refused = || {
+        format!(
+            "must be {} or {}; tokens (possibly from the secrets worker) are sent there",
+            SLACK_API_ROOTS[0], SLACK_API_ROOTS[1]
+        )
+    };
+    let trimmed = raw.trim().trim_end_matches('/');
+    let url = reqwest::Url::parse(trimmed).map_err(|_| refused())?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(refused());
+    }
+    let canonical = url.as_str().trim_end_matches('/');
+    if let Some(root) = SLACK_API_ROOTS.iter().find(|root| **root == canonical) {
+        return Ok(root.to_string());
+    }
+    match (url.scheme(), url.host_str()) {
+        ("http", Some(host)) if allow_loopback && is_loopback(host) => Ok(canonical.to_string()),
+        _ => Err(refused()),
+    }
+}
+
+/// `localhost`, `127.0.0.0/8` or `[::1]`, as a URL prints its host.
+pub fn is_loopback(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Expand `${NAME}`, `${NAME:default}`, and `${NAME:-default}` against the
@@ -451,6 +544,60 @@ mod tests {
     }
 
     #[test]
+    fn api_base_accepts_only_slack_roots_and_loopback_http() {
+        assert_eq!(
+            WorkerConfig::default().api_base().as_deref(),
+            Ok("https://slack.com/api")
+        );
+        for (ok, canonical) in [
+            ("https://slack-gov.com/api/", "https://slack-gov.com/api"),
+            ("HTTPS://Slack.com:443/api", "https://slack.com/api"),
+        ] {
+            assert_eq!(api_base_with(ok, false).as_deref(), Ok(canonical), "{ok}");
+        }
+        // Loopback only when the process allows it, never by configuration alone.
+        for (ok, canonical) in [
+            ("http://127.0.0.1:8080/api", "http://127.0.0.1:8080/api"),
+            ("http://localhost:9/api", "http://localhost:9/api"),
+            ("http://[::1]:9/api", "http://[::1]:9/api"),
+        ] {
+            assert!(api_base_with(ok, false).is_err(), "{ok}");
+            assert_eq!(api_base_with(ok, true).as_deref(), Ok(canonical), "{ok}");
+        }
+        for bad in [
+            "http://slack.com/api",
+            "https://evil.example/api",
+            "https://slack.com.evil.example/api",
+            "https://slack.com/other",
+            "https://slack.com:8443/api",
+            "https://127.0.0.1/api",
+            "http://10.0.0.1/api",
+            "ftp://slack.com/api",
+            "https://user:pw@slack.com/api",
+            "https://slack.com/api?x=1",
+            "slack.com/api",
+            "",
+        ] {
+            assert!(api_base_with(bad, true).is_err(), "{bad}");
+        }
+        let cfg = WorkerConfig {
+            bot_token: "xoxb".into(),
+            api_base_url: "http://slack.com/api".into(),
+            ..WorkerConfig::default()
+        };
+        assert!(cfg.validate().unwrap_err().starts_with("api_base_url:"));
+    }
+
+    #[test]
+    fn a_secret_reference_counts_as_a_set_token() {
+        let cfg = WorkerConfig {
+            bot_token: "secret://SLACK_BOT_TOKEN".into(),
+            ..WorkerConfig::default()
+        };
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
     fn rejects_unknown_fields() {
         assert!(WorkerConfig::from_yaml("bogus_field: 1\n").is_err());
     }
@@ -541,5 +688,38 @@ mod tests {
         );
         assert_eq!(cfg.system_prompt.as_deref(), Some("Hello world"));
         assert_eq!(cfg.functions_allow, vec!["slack::*"]);
+    }
+}
+
+#[cfg(test)]
+mod api_base_env_tests {
+    use super::*;
+
+    #[test]
+    fn a_blank_api_base_url_is_the_default() {
+        let cfg = WorkerConfig {
+            bot_token: "xoxb-1".into(),
+            api_base_url: " ".into(),
+            ..WorkerConfig::default()
+        }
+        .with_env_lookup(|_| None);
+        assert_eq!(cfg.api_base_url, DEFAULT_API_BASE_URL);
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn api_base_url_templates_expand_against_the_worker_env() {
+        let env = |name: &str| match name {
+            "SLACK_API" => Some("https://slack-gov.com/api".into()),
+            _ => None,
+        };
+        let cfg = WorkerConfig {
+            bot_token: "xoxb-1".into(),
+            api_base_url: "${SLACK_API}".into(),
+            ..WorkerConfig::default()
+        }
+        .expand_process_env_with(env);
+        assert_eq!(cfg.api_base_url, "https://slack-gov.com/api");
+        cfg.validate().unwrap();
     }
 }

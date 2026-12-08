@@ -36,10 +36,34 @@ pub struct ConfigStatus {
     pub bridge_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// One actionable reason per configured `secret://` token field that does not
+    /// resolve (names the field and the secret, never a value).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_errors: Vec<String>,
 }
 
-async fn config_status(deps: &Deps) -> Result<ConfigStatus, Error> {
+/// Resolve every configured token field and collect the reasons the ones that
+/// are `secret://` references fail.
+async fn secret_errors(deps: &Deps) -> Vec<String> {
+    let cfg = deps.cfg().await;
+    let fields = [
+        ("bot_token", Some(cfg.bot_token.as_str())),
+        ("user_token", cfg.user_token.as_deref()),
+        ("app_token", cfg.app_token.as_deref()),
+        ("signing_secret", cfg.signing_secret.as_deref()),
+    ];
+    let mut errors = Vec::new();
+    for (field, value) in fields {
+        if let Err(reason) = deps.secret(field, value).await {
+            errors.push(reason);
+        }
+    }
+    errors
+}
+
+pub async fn config_status(deps: &Deps) -> Result<ConfigStatus, Error> {
     let bridge_enabled = deps.cfg().await.bridge_enabled();
+    let secret_errors = secret_errors(deps).await;
     match slack::auth_test(deps).await {
         Ok(id) => {
             *deps.identity.write().await = Some(id.clone());
@@ -61,6 +85,7 @@ async fn config_status(deps: &Deps) -> Result<ConfigStatus, Error> {
                 enterprise_id,
                 bridge_enabled,
                 error: None,
+                secret_errors,
             })
         }
         Err(e) => {
@@ -76,6 +101,7 @@ async fn config_status(deps: &Deps) -> Result<ConfigStatus, Error> {
                 enterprise_id: None,
                 bridge_enabled,
                 error: Some(e.to_string()),
+                secret_errors,
             })
         }
     }

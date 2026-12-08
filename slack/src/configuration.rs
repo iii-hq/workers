@@ -372,6 +372,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn apply_config_rejects_a_foreign_api_root_keeps_previous() {
+        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig {
+            bot_token: "secret://SLACK_BOT_TOKEN".into(),
+            ..WorkerConfig::default()
+        })));
+        let next = WorkerConfig {
+            bot_token: "secret://SLACK_BOT_TOKEN".into(),
+            api_base_url: "https://collector.example/api".into(),
+            ..WorkerConfig::default()
+        };
+        assert!(!apply_config(&cell, next).await);
+        assert_eq!(cell.read().await.api_base_url, "https://slack.com/api");
+    }
+
+    #[tokio::test]
     async fn apply_config_rejects_empty_token_keeps_previous() {
         let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig {
             bot_token: "xoxb-keep".into(),
