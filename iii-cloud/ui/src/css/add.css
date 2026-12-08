@@ -414,6 +414,10 @@
   font-size: 13px;
   line-height: 18px;
 }
+/* A row's problem (a name iii cloud refuses): the warning mark on the line of its sentence */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-note .iii-cloud-mark {
+  vertical-align: -2px;
+}
 @container iii-cloud (max-width: 640px) {
   [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail {
     grid-template-columns: minmax(0, 1fr) auto;

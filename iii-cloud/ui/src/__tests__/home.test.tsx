@@ -383,12 +383,20 @@ describe('New environment (board Home3)', () => {
     expect(text()).toContain('staging')
   })
 
-  it('a name iii cloud would refuse keeps Create off', async () => {
+  it('a name iii cloud would refuse keeps Create off, and says why; capitals and spaces are typed its way', async () => {
     await board('home-new-env')
     await settle()
-    await type(el.querySelector('#iii-cloud-ne-name'), 'Not valid')
-    expect((btn('Create Not valid') as HTMLButtonElement).disabled).toBe(true)
-    expect(dialog()?.textContent).toContain('Lowercase letters, digits and hyphens, at most 30.')
+    await type(el.querySelector('#iii-cloud-ne-name'), 'Not Valid')
+    expect((el.querySelector('#iii-cloud-ne-name') as HTMLInputElement).value).toBe('not-valid')
+    expect((btn('Create not-valid') as HTMLButtonElement).disabled).toBe(false)
+    await type(el.querySelector('#iii-cloud-ne-name'), 'qa.1')
+    expect((btn('Create qa.1') as HTMLButtonElement).disabled).toBe(true)
+    expect(dialog()?.textContent).toContain(
+      "qa.1 can't be an environment name: use lowercase letters, digits and hyphens, at most 30.",
+    )
+    await type(el.querySelector('#iii-cloud-ne-name'), 'dev')
+    expect((btn('Create dev') as HTMLButtonElement).disabled).toBe(true)
+    expect(dialog()?.textContent).toContain('The project already has an environment named dev. Pick another name.')
   })
 
   it('a Developer never gets the dialog, even from a route that asks for it', async () => {

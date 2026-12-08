@@ -20,12 +20,13 @@ import {
   NewEnvironmentFields,
   type NewProject,
   NewProjectFields,
-  newEnvReady,
+  newEnvProblem,
   validName,
 } from './CreateForms'
 import { handOff } from './handoff'
 import { hubOf, useActions, useChecking } from './hub'
 import { OpenInIde } from './ide'
+import { MarkIcon } from './marks'
 import { ASSISTED, assistedHow, composeFile, looksLikeTest, plural, pullRequestWay, tilde } from './model'
 import { DetailRow, ErrorPanel, Mono, SectionCard, StepLink, secretsNote, uncommittedCount } from './parts'
 import type { AreaProps, Route, RouteAt } from './route'
@@ -190,10 +191,11 @@ export function AddFlow({
   const noAccess = creatingProject && project?.github_access === false && !project.cloud_project
   // One return to the window fires `visibilitychange` and `focus`: one read at a time.
   const rechecking = useRef(false)
-  const recheck = () => {
-    if (!project || !noAccess || actions.busy || rechecking.current) return
+  // The folder read again, the screen and the picks kept. The team only when the person picked one (the project
+  // has it then): another team may hold the authorization.
+  const reread = () => {
+    if (!project || actions.busy || rechecking.current) return
     rechecking.current = true
-    // The team only when the person picked one (the project has it then): another team may hold the authorization.
     void actions
       .call<Project>('resolve', 'iii-cloud::project::resolve', {
         path: project.path,
@@ -203,6 +205,9 @@ export function AddFlow({
       .finally(() => {
         rechecking.current = false
       })
+  }
+  const recheck = () => {
+    if (noAccess) reread()
   }
   const again = useRef(recheck)
   again.current = recheck
@@ -220,6 +225,13 @@ export function AddFlow({
   }, [noAccess, picking])
   const base = project?.default_branch ?? 'main'
   const newEnv: NewEnv = { ...ne, branch: ne.branch || base }
+  // Shown on the row even when it is closed, and in the bar: a name the cloud refuses never hides behind Change.
+  const envProblem = creatingEnv
+    ? newEnvProblem(
+        newEnv,
+        envList.map((e) => e.name),
+      )
+    : null
   const changed = uncommittedCount(project?.checkout.changed_files ?? [])
   const secrets = secretsNote(project?.checkout.changed_files ?? [])
   const manifestOf = (e: typeof env) =>
@@ -256,12 +268,12 @@ export function AddFlow({
           ? 'Name the first environment first.'
           : creatingProject && !validName(np.env.trim())
             ? 'Name the first environment with lowercase letters, digits and hyphens, at most 30.'
-            : creatingEnv && !newEnvReady(newEnv)
-              ? 'Name the new environment first.'
+            : envProblem
+              ? envProblem
               : !creatingProject && !creatingEnv && !env
                 ? 'Pick an environment first.'
                 : (creatingProject && !file) || (creatingEnv && !file && !manifestOf(envList[0]))
-                  ? 'No compose file was found in this folder yet. Add one, then change the folder again.'
+                  ? 'No compose file was found yet. Add one, push it to GitHub, then press Read again.'
                   : null
   const busy = !!actions.busy || checking
 
@@ -297,7 +309,10 @@ export function AddFlow({
         file?.path ?? manifestOf(envList[0]),
         newEnv,
       )
-      if (out === null) return
+      if (out === null) {
+        setOpen('env')
+        return
+      }
       const list = out.cloud_projects ?? cloudProjects
       const pid = out.project_id ?? cp.id
       envId =
@@ -656,7 +671,11 @@ export function AddFlow({
             actions.busy === 'use'
               ? `Preparing the copy of ${repoName} your agent works in.`
               : (why ??
-                (narrow ? `${what.replace(/ in iii cloud$/, '')}. Nothing deploys yet.` : 'Nothing deploys yet.'))
+                (checking
+                  ? 'A check is running on this page: this waits until it ends.'
+                  : narrow
+                    ? `${what.replace(/ in iii cloud$/, '')}. Nothing deploys yet.`
+                    : 'Nothing deploys yet.'))
           }
           working={actions.busy === 'create' || actions.busy === 'use'}
           busy={busy}
@@ -726,7 +745,20 @@ export function AddFlow({
           ) : open === 'env' ? (
             envEditor
           ) : (
-            <DetailRow label="Environment" changeLabel="Change environment" onChange={toggle('env')} note={envNote}>
+            <DetailRow
+              label="Environment"
+              changeLabel="Change environment"
+              onChange={toggle('env')}
+              note={
+                envProblem ? (
+                  <>
+                    <MarkIcon mark="warn" size="sm" decorative /> {envProblem}
+                  </>
+                ) : (
+                  envNote
+                )
+              }
+            >
               <span className="iii-cloud-add-val">{envValue}</span>
             </DetailRow>
           )}
@@ -737,7 +769,14 @@ export function AddFlow({
               label="Compose file"
               changeLabel="Change compose file"
               onChange={files.length > 1 ? toggle('file') : undefined}
-              note={narrow ? undefined : fileNoteText}
+              action={
+                files.length === 0 ? (
+                  <StepLink disabled={!!actions.busy} onClick={reread}>
+                    Read again
+                  </StepLink>
+                ) : undefined
+              }
+              note={narrow && files.length > 0 ? undefined : fileNoteText}
             >
               {fileValue ? <Mono>{fileValue}</Mono> : <span className="iii-cloud-faint">None</span>}
             </DetailRow>
