@@ -231,6 +231,13 @@ impl App {
         if self.command_line.take().is_some() || self.popup.take().is_some() {
             return;
         }
+        if self.submit_waiting.take().is_some() {
+            self.notify(
+                "Send cancelled; the pasted image still goes into the field",
+                Tone::Info,
+            );
+            return;
+        }
         // Ctrl-C acts on the top owner of the field only.
         match self.field_owner() {
             ComposerOwner::QueuedEdit { .. } => {

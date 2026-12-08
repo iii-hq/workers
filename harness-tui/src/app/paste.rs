@@ -4,7 +4,8 @@
 //! `[Image #N]` placeholder at the cursor. Reads run off the UI thread: a
 //! clipboard bridge over SSH can take seconds. A read is tied to the field
 //! it started in: when the field changed meanwhile, its placeholder never
-//! lands in the one that took its place.
+//! lands in the one that took its place. Enter pressed while a read of the
+//! field is in flight sends once it lands.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -50,6 +51,46 @@ fn place_images(
         }
     }
     named
+}
+
+/// Whether Enter in field `generation` waits: a paste read started in it is
+/// in flight, and the message would go without its image.
+fn waits_for_paste(in_flight: &[u64], generation: u64) -> bool {
+    in_flight.contains(&generation)
+}
+
+/// What an Enter waiting for a paste does when a read answers.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterPaste {
+    /// No Enter waits for this read.
+    Untouched,
+    /// Another read of the same field is still in flight.
+    KeepWaiting,
+    /// The read landed in the field it started in: send now.
+    Submit,
+    /// The read failed or its field changed: nothing is sent, and the text
+    /// stays in the field.
+    Cancel,
+}
+
+/// `waiting`: the field generation an Enter waits in; `answered`: the
+/// generation the read that answered started in; `current`: the field's now.
+fn after_paste(
+    waiting: Option<u64>,
+    answered: u64,
+    current: u64,
+    succeeded: bool,
+    more_in_flight: bool,
+) -> AfterPaste {
+    if waiting != Some(answered) {
+        AfterPaste::Untouched
+    } else if answered != current || !succeeded {
+        AfterPaste::Cancel
+    } else if more_in_flight {
+        AfterPaste::KeepWaiting
+    } else {
+        AfterPaste::Submit
+    }
 }
 
 /// The notice once pasted images arrived: each one attached (or kept out of
@@ -130,6 +171,11 @@ fn read_image_file(path: &Path) -> Result<PastedImage, String> {
 }
 
 impl App {
+    /// A paste read started in the field as it is now is in flight.
+    pub(super) fn paste_pending(&self) -> bool {
+        waits_for_paste(&self.pastes_in_flight, self.field.generation())
+    }
+
     /// A bracketed paste that is nothing but paths to image files attaches
     /// them instead of inserting the text. True when it did.
     pub(super) fn paste_image_paths(&mut self, text: &str) -> bool {
@@ -140,7 +186,7 @@ impl App {
             return false;
         };
         let generation = self.field.generation();
-        self.images_in_flight += 1;
+        self.pastes_in_flight.push(generation);
         let notice = match paths.len() {
             1 => "Reading the image…".to_string(),
             count => format!("Reading {count} images…"),
@@ -155,12 +201,12 @@ impl App {
     /// Ctrl-V / Alt-V in the message field: attach the clipboard's image.
     pub(super) fn paste_clipboard_image(&mut self) {
         // One read at a time: a key repeat must not attach it twice.
-        if self.images_in_flight > 0 {
+        if !self.pastes_in_flight.is_empty() {
             self.notify("Still reading an image…", Tone::Info);
             return;
         }
         let generation = self.field.generation();
-        self.images_in_flight += 1;
+        self.pastes_in_flight.push(generation);
         self.notify("Reading the clipboard…", Tone::Info);
         self.spawn(async move {
             let Ok(found) = tokio::time::timeout(CLIPBOARD_TIMEOUT, images::read_clipboard()).await
@@ -195,15 +241,21 @@ impl App {
     /// Images pasted in field `generation` arrived. They are kept for the
     /// process's life (a held message, a restored draft or history may name
     /// them later); their placeholders go in at the cursor only while the
-    /// field is the one the paste started in.
+    /// field is the one the paste started in. An Enter that waited for the
+    /// read sends then, with the placeholders in; never after a failure or
+    /// into a field that changed.
     pub(super) fn attach_images(
         &mut self,
         generation: u64,
         pasted: Vec<PastedImage>,
         problem: Option<String>,
     ) {
-        self.images_in_flight = self.images_in_flight.saturating_sub(1);
-        let same_field = generation == self.field.generation();
+        if let Some(at) = self.pastes_in_flight.iter().position(|g| *g == generation) {
+            self.pastes_in_flight.swap_remove(at);
+        }
+        let current = self.field.generation();
+        let same_field = generation == current;
+        let succeeded = problem.is_none() && !pasted.is_empty();
         let named = place_images(&mut self.images, &mut self.composer, pasted, same_field);
         if same_field && !named.is_empty() {
             if self.mode == Mode::Normal {
@@ -214,6 +266,22 @@ impl App {
         }
         if let Some((text, tone)) = attached_notice(&named, same_field, problem) {
             self.notify(text, tone);
+        }
+        let more_in_flight = self.pastes_in_flight.contains(&generation);
+        match after_paste(
+            self.submit_waiting,
+            generation,
+            current,
+            succeeded,
+            more_in_flight,
+        ) {
+            AfterPaste::Submit => {
+                self.submit_waiting = None;
+                self.submit();
+                self.field.insert_snap = false;
+            }
+            AfterPaste::Cancel => self.submit_waiting = None,
+            AfterPaste::KeepWaiting | AfterPaste::Untouched => {}
         }
     }
 }
@@ -309,6 +377,62 @@ mod tests {
             field.generation() == started,
         );
         assert_eq!(composer.text(), "my draft");
+    }
+
+    #[test]
+    fn enter_during_a_paste_sends_the_text_with_its_placeholder() {
+        let field = Field::default();
+        let mut composer = draft("look");
+        let started = field.generation();
+        let mut in_flight = vec![started];
+        // Enter while the clipboard is read: it waits.
+        let waiting = waits_for_paste(&in_flight, field.generation()).then_some(started);
+        // The read answers.
+        in_flight.retain(|g| *g != started);
+        let mut store = ImageStore::default();
+        place_images(&mut store, &mut composer, vec![image()], true);
+        let next = after_paste(
+            waiting,
+            started,
+            field.generation(),
+            true,
+            in_flight.contains(&started),
+        );
+        assert_eq!(
+            (next, composer.text()),
+            (AfterPaste::Submit, "look [Image #1]".to_string())
+        );
+    }
+
+    #[test]
+    fn a_failed_paste_cancels_the_waiting_send() {
+        assert_eq!(after_paste(Some(4), 4, 4, false, false), AfterPaste::Cancel);
+    }
+
+    #[test]
+    fn a_changed_field_cancels_the_waiting_send() {
+        assert_eq!(after_paste(Some(4), 4, 5, true, false), AfterPaste::Cancel);
+    }
+
+    #[test]
+    fn another_read_of_the_field_keeps_the_send_waiting() {
+        assert_eq!(
+            after_paste(Some(4), 4, 4, true, true),
+            AfterPaste::KeepWaiting
+        );
+    }
+
+    #[test]
+    fn without_a_waiting_enter_a_paste_sends_nothing() {
+        assert_eq!(after_paste(None, 4, 4, true, false), AfterPaste::Untouched);
+    }
+
+    #[test]
+    fn a_read_of_an_older_field_does_not_hold_enter() {
+        assert_eq!(
+            (waits_for_paste(&[3], 4), waits_for_paste(&[3, 4], 4)),
+            (false, true)
+        );
     }
 
     #[test]

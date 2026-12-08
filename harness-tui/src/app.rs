@@ -405,8 +405,12 @@ pub struct App {
     history: Vec<String>,
     /// Pasted images by placeholder number, kept for the process's life.
     images: ImageStore,
-    /// Clipboard and pasted-file reads in flight.
-    images_in_flight: usize,
+    /// The field generation of each clipboard or pasted-file read in
+    /// flight.
+    pastes_in_flight: Vec<u64>,
+    /// Enter was pressed while a paste of this field generation was read:
+    /// the send happens once it lands.
+    submit_waiting: Option<u64>,
 
     pub models: Vec<ModelInfo>,
     pub providers: Vec<ProviderInfo>,
@@ -700,7 +704,8 @@ impl App {
             composer: Composer::default(),
             history: Vec::new(),
             images: ImageStore::default(),
-            images_in_flight: 0,
+            pastes_in_flight: Vec::new(),
+            submit_waiting: None,
             models: Vec::new(),
             providers: Vec::new(),
             agents: Vec::new(),
@@ -1505,6 +1510,13 @@ impl App {
 
     /// Enter: what it does is the top owner's.
     fn submit(&mut self) {
+        // A paste of this field is still being read: the send waits for its
+        // placeholder (`attach_images` sends once it lands).
+        if self.paste_pending() {
+            self.submit_waiting = Some(self.field.generation());
+            self.notify("Waiting for the pasted image…", Tone::Info);
+            return;
+        }
         let text = self.composer.text();
         match self.field.owner().clone() {
             ComposerOwner::Answer => {
