@@ -142,6 +142,14 @@ impl ImageStore {
         n
     }
 
+    /// Take the next number without an image: a placeholder given it stays
+    /// text, and no later paste can claim it.
+    pub fn reserve(&mut self) -> u32 {
+        let n = self.next;
+        self.next = self.next.saturating_add(1);
+        n
+    }
+
     pub fn get(&self, n: u32) -> Option<&PastedImage> {
         self.images.get(&n)
     }
@@ -177,25 +185,28 @@ pub fn import(mime: &str, data: &str) -> PastedImage {
 /// a sent message's image blocks were taken back under: the k-th distinct
 /// `[Image #N]` names the k-th block, the order `user_message` writes them
 /// in. Blocks no placeholder names (a message another client sent) get one
-/// appended, so the edit keeps them. A placeholder left without a block
-/// stays as it is.
-pub fn renumber(text: &str, numbers: &[u32]) -> String {
+/// appended, so the edit keeps them. A placeholder left without a block gets
+/// a `fresh` number that names no image, so it stays text instead of
+/// sending a local picture that happens to share its old number.
+pub fn renumber(text: &str, numbers: &[u32], mut fresh: impl FnMut() -> u32) -> String {
     let mut mapped: Vec<(u32, u32)> = Vec::new();
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     for (span, old) in placeholder_spans(text) {
         let new = match mapped.iter().find(|(from, _)| *from == old) {
-            Some(&(_, new)) => Some(new),
-            None => numbers.get(mapped.len()).map(|&new| {
+            Some(&(_, new)) => new,
+            None => {
+                let new = numbers
+                    .get(mapped.len())
+                    .copied()
+                    .unwrap_or_else(&mut fresh);
                 mapped.push((old, new));
                 new
-            }),
+            }
         };
-        if let Some(new) = new {
-            out.push_str(&text[copied..span.start]);
-            out.push_str(&placeholder(new));
-            copied = span.end;
-        }
+        out.push_str(&text[copied..span.start]);
+        out.push_str(&placeholder(new));
+        copied = span.end;
     }
     out.push_str(&text[copied..]);
     let unnamed = numbers.get(mapped.len()..).unwrap_or_default();
@@ -212,14 +223,15 @@ pub fn renumber(text: &str, numbers: &[u32]) -> String {
 /// The text an edit of a sent message starts from: its image `blocks`
 /// (mime, base64 data) taken back into `store` under fresh numbers and
 /// its placeholders renumbered to name them, so saving the edit sends those
-/// images, never a local picture that happens to share an old number. A
-/// message without image blocks keeps its text.
+/// images, never a local picture that happens to share an old number. Any
+/// other placeholder, in a message with or without images, gets a number
+/// the store keeps empty.
 pub fn import_message(store: &mut ImageStore, text: &str, blocks: &[(&str, &str)]) -> String {
     let numbers: Vec<u32> = blocks
         .iter()
         .map(|(mime, data)| store.add(import(mime, data)))
         .collect();
-    renumber(text, &numbers)
+    renumber(text, &numbers, || store.reserve())
 }
 
 // ----------------------------------------------------------------- sending
@@ -872,7 +884,7 @@ mod tests {
     #[test]
     fn queued_images_map_to_distinct_placeholders_in_order() {
         assert_eq!(
-            renumber("[Image #5] a [Image #3] b [Image #5]", &[11, 12]),
+            renumber("[Image #5] a [Image #3] b [Image #5]", &[11, 12], || 99),
             "[Image #11] a [Image #12] b [Image #11]"
         );
     }
@@ -880,24 +892,29 @@ mod tests {
     #[test]
     fn image_blocks_without_a_placeholder_get_one_appended() {
         assert_eq!(
-            renumber("from the console", &[7, 8]),
+            renumber("from the console", &[7, 8], || 99),
             "from the console [Image #7] [Image #8]"
         );
     }
 
     #[test]
-    fn a_placeholder_without_a_block_stays_as_it_is() {
+    fn a_placeholder_without_a_block_gets_a_number_with_no_image() {
         assert_eq!(
-            renumber("[Image #1] [Image #2]", &[9]),
-            "[Image #9] [Image #2]"
+            renumber("[Image #1] [Image #2] [Image #2]", &[9], || 20),
+            "[Image #9] [Image #20] [Image #20]"
         );
     }
 
     #[test]
-    fn a_plain_queued_message_is_unchanged() {
+    fn a_plain_queued_message_never_sends_a_local_image() {
+        // A local paste took #1; the queued text names #1 but carries no image.
         let mut store = store(&[1]);
         let text = import_message(&mut store, "just [Image #1] text", &[]);
-        assert_eq!((text.as_str(), store.next), ("just [Image #1] text", 2));
+        let (sent, _) = message(&text, &store);
+        assert_eq!(
+            (text.as_str(), image_data(&sent).len()),
+            ("just [Image #2] text", 0)
+        );
     }
 
     #[test]
