@@ -1,8 +1,8 @@
 //! The ordinary draft belongs to its session. Draft I/O runs in order so an
 //! older save cannot overtake a newer one or a read after switching sessions.
 use super::{
-    App, AppEvent, Composer, Engine, ImageStore, PastedImage, Reply, SessionMeta, SuggestKind,
-    Tone, UnboundedSender, err, images, parse, session_init, text,
+    App, AppEvent, Composer, Engine, ImageStore, PastedImage, Reply, SessionMeta, Suggest,
+    SuggestKind, Tone, UnboundedSender, err, images, parse, session_init, text,
 };
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -280,6 +280,19 @@ fn restored_text(
     images::renumber(text, &numbers, || store.reserve())
 }
 
+/// A fresh `@` file suggestion for the token the cursor follows in
+/// `composer`, its matches still to come; none when it follows no `@` token.
+fn file_suggestion(composer: &Composer) -> Option<Suggest> {
+    let (start, query) = composer.token('@')?;
+    Some(Suggest {
+        kind: SuggestKind::File,
+        start,
+        query,
+        items: Vec::new(),
+        sel: 0,
+    })
+}
+
 impl App {
     pub(super) fn read_session(&self, id: &str) {
         let _ = self.drafts.tx.send(Work::Read {
@@ -413,6 +426,7 @@ impl App {
                     self.direct_meta = Some(saved.meta);
                 }
                 let slot = self.drafts.slots.entry(id.clone()).or_default();
+                let mut restored = false;
                 if !saved.unchanged
                     && (!slot.loaded || (slot.revision == revision && slot.dirty.is_none()))
                 {
@@ -427,20 +441,41 @@ impl App {
                     slot.file_refs = saved.files;
                     slot.loaded = true;
                     if self.current.as_deref() == Some(&id) {
+                        // Only a draft on top is in the composer; under an
+                        // edit or an answer it waits in the field's stack.
+                        restored = self.field.on_draft();
                         self.field.set_base(&mut self.composer, &slot.text);
                     }
                 }
-                if active {
-                    if let Some((_, summary)) = self.drafts.append.take() {
-                        self.append_summary(summary);
-                    }
-                    if let Some(s) = &self.suggest
-                        && s.kind == SuggestKind::File
-                    {
-                        self.search_files(s.query.clone());
-                    }
+                if active && let Some((_, summary)) = self.drafts.append.take() {
+                    self.append_summary(summary);
+                }
+                if restored {
+                    self.resuggest_files();
+                } else if active
+                    && let Some(s) = &self.suggest
+                    && s.kind == SuggestKind::File
+                {
+                    self.search_files(s.query.clone());
                 }
             }
+        }
+    }
+
+    /// A saved draft replaced the composer's text under an open suggestion,
+    /// whose start and query belonged to the text that left. A file
+    /// suggestion follows the restored text; anything else closes.
+    fn resuggest_files(&mut self) {
+        // Handled here, so the end of the event does not close it again.
+        self.field.take_owner_changed();
+        let was_files = self
+            .suggest
+            .take()
+            .is_some_and(|s| s.kind == SuggestKind::File);
+        if was_files && let Some(suggest) = file_suggestion(&self.composer) {
+            let query = suggest.query.clone();
+            self.suggest = Some(suggest);
+            self.search_files(query);
         }
     }
 
@@ -557,6 +592,18 @@ mod tests {
         assert!(store.get(ids[0]).is_none());
         assert_eq!(store.get(ids[1]).unwrap().data, "bmV3");
         assert_eq!(ids[1], ids[2]);
+    }
+
+    #[test]
+    fn a_restored_draft_moves_the_file_suggestion_to_its_own_token() {
+        let mut field = super::super::Field::default();
+        let mut composer = Composer::default();
+        composer.insert_str("@ol");
+        field.set_base(&mut composer, "look at @src/ma");
+        let reopened = file_suggestion(&composer).map(|s| (s.start, s.query));
+        field.set_base(&mut composer, "look at @src/main.rs please");
+        let closed = file_suggestion(&composer).is_none();
+        assert_eq!((reopened, closed), (Some((8, "src/ma".to_string())), true));
     }
 
     #[test]
