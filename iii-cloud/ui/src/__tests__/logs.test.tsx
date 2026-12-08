@@ -124,7 +124,13 @@ describe('the filter, as iii cloud is asked', () => {
       plain(
         '{"timestamp":"2026-11-27T10:59:30.5Z","level":"WARN","fields":{"message":"Worker WebSocket read failed","peer":"10.0.0.1"},"target":"iii::engine"}',
       ),
-    ).toBe('Worker WebSocket read failed')
+    ).toBe('Worker WebSocket read failed peer=10.0.0.1')
+    // The engine's "Function not found" says which function: its fields are the error's message.
+    expect(
+      plain(
+        '{"level":"ERROR","fields":{"message":"Function not found","function_id":"compose::status","namespace":"default"},"target":"iii::engine"}',
+      ),
+    ).toBe('Function not found function_id=compose::status namespace=default')
     expect(plain('{not json')).toBe('{not json')
     const t = (time: string, worker: string) => ({ time, worker, message: 'm' })
     const { lanes, start, end } = lanesOf([

@@ -402,7 +402,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
           <span className="iii-cloud-lrow-src">
             {SOURCE_LABEL[l.source as keyof typeof SOURCE_LABEL] ?? l.source ?? ''}
           </span>
-          <span className="iii-cloud-lrow-worker iii-cloud-mono">{l.worker ?? ''}</span>
+          <span className="iii-cloud-lrow-worker iii-cloud-mono">{l.worker ?? l.source ?? ''}</span>
           <span className="iii-cloud-lrow-msg">
             <button type="button" className="iii-cloud-lrow-btn iii-cloud-mono" aria-expanded={isOpen}>
               {plain(l.message)}
