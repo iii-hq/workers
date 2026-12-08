@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.16.0
+
+### Added
+
+- `harness::context-items` lists `files`: what the conversation and its subagents read,
+  created, edited, deleted or moved, with line counts when known. Rows carry `path`,
+  `rel_path`, `actions`, `by`, `own`, `entry_id`, `last_at_ms`, `read_at_ms`, `count`,
+  `added`, `removed`, `from`, `stale` and `changed_by`; 200 at most, and
+  `truncated.files` counts the rest.
+- The harness notices when a file the agent read changed since: a `file-changed` notice
+  in the conversation, a line for the model, and `files[].stale`. It keeps a read ledger
+  per session (state scope `harness_read_ledger`) and the last writer of each path
+  (`harness_file_writers`), and checks at each turn's first step and before a
+  `coder::update-file` to a file it read.
+
+### Changed
+
+- The default prompt asks for folder-relative `path:line` file references.
+
 ## 1.15.0
 
 ### Added

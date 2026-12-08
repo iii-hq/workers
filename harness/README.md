@@ -1207,6 +1207,54 @@ transcript is read in pages through `session::messages-range` and indexed in
 memory per session (the 64 most recent), so a later call scans only the new
 entries.
 
+`files` lists what the conversation and its subagents read, created, edited,
+deleted or moved, newest `last_at_ms` first: `{ path, rel_path?, actions, by,
+own, entry_id, last_at_ms, read_at_ms?, count, added?, removed?, from?, stale?,
+changed_by? }`. A call counts when its result is not an error:
+`coder::read-file` (read; a `stat: true` entry is not a read),
+`coder::create-file` (created), `coder::update-file` (edited),
+`coder::delete-file` (deleted), `coder::move` (moved, with `from`) and the host
+writes `shell::fs::write` / `fs::write` (edited); the result's own rows (the
+canonical path, per-entry success) win over the arguments. `actions` are
+distinct in the order first seen; `by` names the subagents that touched the
+file (their transcripts are scanned too, the 32 most recently active, and
+their `entry_id` is the spawn's result in this conversation); `own` is true
+when the conversation itself did; `rel_path` is relative to
+`metadata.fs_scope.root`. `shell::turns::list` adds actions and authors when
+the shell worker answers within 3 s, and a file only it names (a change
+`shell::exec` made) becomes a row with the turn's first reply as `entry_id`.
+`added` / `removed` sum a line diff of each create and edit's
+`coder::change-diff`, read 50 at a time within 3 s and cached per change id;
+a change the ide no longer holds (it restarted) leaves both absent. 200 rows
+at most; `truncated.files` counts the rest. `stale` and `changed_by` come from
+the read ledger ([Files that changed since they were read](#files-that-changed-since-they-were-read)).
+
+### Files that changed since they were read
+
+The harness keeps, per session, the files the agent read with
+`coder::read-file` and their `mtime` (state scope `harness_read_ledger`, key
+the session id; the 200 most recently read; it survives compaction), and,
+harness-wide, the last session that wrote each path
+(`harness_file_writers/<sha256(path)>` → `{session_id, at_ms, path}`). At a
+turn's first step, and before a `coder::update-file` to a path in the ledger,
+it stats the 50 most recently read paths in one `coder::read-file` call
+(`stat: true` per entry, scoped as the session's calls). A newer `mtime` is a
+change, unless this session or one of its subagents wrote the file after the
+read. A change:
+
+- appends a custom `notice` `{reason: "file-changed", message: "retry.ts changed
+  since it was read", tone: "info", path, rel_path?, read_at_ms, mtime_ms,
+  changed_by?}`, with `changed_by {session_id, title}` when another
+  conversation of this harness wrote it (an editor or git leaves it absent);
+- marks the path `stale` in `context-items.files`, until the agent reads it
+  again;
+- tells the model once, at the next step, as a `model_notice` of kind
+  `file-changed`: "src/webhooks/retry.ts changed since you last read it; read
+  it again before editing it."
+
+The ledger takes the new `mtime`, so each change is told once. The ide reports
+`mtime` in whole seconds: a second write within the same second goes unseen.
+
 ## Side chats
 
 A side chat is a side conversation forked from a point of a conversation. It
