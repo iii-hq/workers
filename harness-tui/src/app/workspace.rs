@@ -223,7 +223,10 @@ impl Workspace {
             AppEvent::KittyGraphics => {
                 self.main.handle(AppEvent::KittyGraphics);
                 if let Some(side) = &mut self.side {
+                    // The side shares the main pane's capability, and a
+                    // preview there may be waiting for it too.
                     side.graphics = self.main.graphics;
+                    side.handle(AppEvent::KittyGraphics);
                 }
             }
             _ => self.main.handle(event),
