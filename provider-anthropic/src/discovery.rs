@@ -103,11 +103,34 @@ fn model_from_live(row: &Value) -> Option<Model> {
     })
 }
 
+fn owner(row: &Value) -> Option<&str> {
+    row.get("owned_by")
+        .and_then(Value::as_str)
+        .filter(|o| !o.is_empty())
+}
+
+fn owned_by_anthropic(owner: &str) -> bool {
+    owner
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("anthropic"))
+}
+
+/// Vendor filter: a gateway serving the Messages API for several vendors
+/// (CLIProxyAPI, for one) may list all of them here, rewriting the other
+/// vendors' ids to look like Claude's while each row keeps its real
+/// `owned_by`. When the list mixes vendors (some row is owned by
+/// Anthropic), rows owned by anyone else are not this provider's. A list
+/// where no row says Anthropic is kept whole: api.anthropic.com sends no
+/// `owned_by`, and some gateways put their own name there on every row.
 pub fn parse_live_models(json: &Value) -> Vec<Model> {
-    json.get("data")
-        .and_then(Value::as_array)
-        .map(|rows| rows.iter().filter_map(model_from_live).collect())
-        .unwrap_or_default()
+    let Some(rows) = json.get("data").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mixed = rows.iter().filter_map(owner).any(owned_by_anthropic);
+    rows.iter()
+        .filter(|row| !mixed || owner(row).is_none_or(owned_by_anthropic))
+        .filter_map(model_from_live)
+        .collect()
 }
 
 enum FetchOutcome {
@@ -209,6 +232,48 @@ mod tests {
             models_url("https://proxy.example/custom"),
             "https://api.anthropic.com/v1/models?limit=1000"
         );
+    }
+
+    #[test]
+    fn a_mixed_vendor_list_keeps_only_anthropic_rows() {
+        // As a multi-vendor gateway lists them: its own Claude rows, and
+        // another vendor's model under a rewritten claude-* id.
+        let json = serde_json::json!({
+            "data": [
+                { "id": "claude-haiku-5-5", "owned_by": "anthropic" },
+                { "id": "claude-fable-5-dd-ini-tpg", "owned_by": "openai" },
+                { "id": "claude-mystery-9" },
+                { "id": "claude-sonnet-5-5", "owned_by": "Anthropic" },
+                { "id": "claude-vertex-x", "owned_by": "anthropic-vertex" },
+                { "id": "claude-blank-owner", "owned_by": "" },
+                { "id": "claude-null-owner", "owned_by": null }
+            ]
+        });
+        let ids: Vec<String> = parse_live_models(&json).into_iter().map(|m| m.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "claude-haiku-5-5",
+                "claude-mystery-9",
+                "claude-sonnet-5-5",
+                "claude-vertex-x",
+                "claude-blank-owner",
+                "claude-null-owner"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_with_no_anthropic_owner_is_kept_whole() {
+        // A gateway that names itself (or "openai") as the owner of every row.
+        let json = serde_json::json!({
+            "data": [
+                { "id": "claude-haiku-5-5", "owned_by": "openai" },
+                { "id": "claude-sonnet-5-5", "owned_by": "library" }
+            ]
+        });
+        let ids: Vec<String> = parse_live_models(&json).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["claude-haiku-5-5", "claude-sonnet-5-5"]);
     }
 
     #[test]

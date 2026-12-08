@@ -68,6 +68,8 @@ worker keeps no config of its own:
 }
 ```
 
+A gateway in front of several vendors may list all of their models on its `/models`. When that list mixes vendors (some row is `owned_by` Anthropic), discovery keeps only Anthropic's rows; a list where no row names Anthropic is kept whole.
+
 Worker-side environment variables:
 
 | Variable | Default | Meaning |
