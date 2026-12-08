@@ -57,6 +57,15 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+[data-iii-ui="acp-client"] .acp-ui-reply {
+  margin: 0;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="acp-client"] .acp-ui-open {
+  margin-left: auto;
+}
 [data-iii-ui="acp-client"] .acp-ui-field {
   display: flex;
   flex-direction: column;

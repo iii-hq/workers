@@ -18,6 +18,7 @@ use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
+use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
 use crate::host::{Host, state_get, state_list, state_set};
@@ -26,6 +27,7 @@ use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
 use crate::process::{self, AgentProcess};
 use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
 use crate::rpc::Inbound;
+use crate::subagents::Subagents;
 use crate::transcript::{StopReason, Write};
 use crate::turn;
 use crate::writer::{STREAM_BATCH, TranscriptWriter, WRITE_TIMEOUT_MS};
@@ -41,6 +43,13 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(10);
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 /// `session/close` at the idle stop; the process is stopped either way.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// What the agent says between turns closes as one message after this long
+/// without a word: a burst of output with no message id of its own.
+pub const QUIET: Duration = Duration::from_secs(2);
+/// How long the worker's shutdown waits for the processes to stop and for
+/// their last writes, which retry for minutes against a hung engine: what
+/// is left is dropped then, which kills the processes at once.
+pub const SHUTDOWN: Duration = Duration::from_secs(8);
 /// What the boot sweep adds to the reply of a turn the worker was running.
 pub const RESTARTED: &str = "acp-client restarted during this turn, so the reply ends here.";
 
@@ -82,6 +91,9 @@ pub struct RunTimings {
     pub idle: Option<Duration>,
     /// `None`: the configuration's `turn_idle_timeout_s`.
     pub turn_idle: Option<Duration>,
+    /// Between turns, the open message closes after this much quiet.
+    pub quiet: Duration,
+    pub shutdown: Duration,
 }
 
 impl Default for RunTimings {
@@ -96,6 +108,8 @@ impl Default for RunTimings {
             report_backoff: REPORT_BACKOFF.to_vec(),
             idle: None,
             turn_idle: None,
+            quiet: QUIET,
+            shutdown: SHUTDOWN,
         }
     }
 }
@@ -148,6 +162,7 @@ impl Runs {
                 Arc::new(Conversation {
                     key: key.to_string(),
                     live: Mutex::default(),
+                    stopping: Mutex::default(),
                     turn: Mutex::default(),
                 })
             })
@@ -160,7 +175,7 @@ impl Runs {
             .values()
             .filter(|c| c.key == key)
             .filter(|c| {
-                lock(&c.live).is_some()
+                lock(&c.live).as_ref().is_some_and(Parked::is_up)
                     || lock(&c.turn)
                         .as_ref()
                         .is_some_and(|h| h.phase == Phase::Running)
@@ -169,11 +184,14 @@ impl Runs {
     }
 }
 
-/// Neither lock is ever held across an await.
+/// No lock is ever held across an await.
 pub(crate) struct Conversation {
     /// The agent's key: a session's harness never changes.
-    key: String,
-    pub(crate) live: Mutex<Option<Live>>,
+    pub(crate) key: String,
+    /// The process while no turn holds it.
+    pub(crate) live: Mutex<Option<Parked>>,
+    /// Processes a turn found stopping for being idle, left to finish that.
+    pub(crate) stopping: Mutex<Vec<Parked>>,
     pub(crate) turn: Mutex<Option<TurnHandle>>,
 }
 
@@ -187,11 +205,13 @@ pub(crate) struct Live {
     /// Of the entry the process was started with.
     pub(crate) fingerprint: String,
     pub(crate) cwd: String,
-    /// The idle stop, armed while no turn holds the process.
-    pub(crate) idle: Option<JoinHandle<()>>,
     /// The session was opened new with the iii note's conditions met, and no
     /// prompt has carried the note yet.
     pub(crate) note_owed: bool,
+    /// The agent's own sub-agents.
+    pub(crate) subagents: Subagents,
+    /// What the agent says with no prompt open.
+    pub(crate) between: Between,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -206,6 +226,8 @@ pub(crate) struct TurnHandle {
     pub(crate) phase: Phase,
     events: UnboundedSender<TurnEvent>,
     task: JoinHandle<()>,
+    /// The turn's process, which outlives the task when it is aborted.
+    live: Arc<tokio::sync::Mutex<Option<Live>>>,
 }
 
 pub(crate) enum TurnEvent {
@@ -273,19 +295,22 @@ impl Manager {
             let timings = &self.options.run;
             let wait = timings.cancel_grace + timings.stop_grace;
             let (manager, conv, sender) = (self.clone(), conv.clone(), events.clone());
+            let live = Arc::new(tokio::sync::Mutex::new(None));
+            let held = live.clone();
             let task = tokio::spawn(async move {
                 let Ok(row) = row_rx.await else { return };
                 // The last turn hands its process back as it ends.
                 if let Some(previous) = previous {
                     let _ = timeout(wait, previous).await;
                 }
-                turn::run(manager, conv, entry, req, row, (sender, events_rx)).await;
+                turn::run(manager, conv, entry, req, row, held, (sender, events_rx)).await;
             });
             *slot = Some(TurnHandle {
                 turn_id: turn_id.clone(),
                 phase: Phase::Running,
                 events,
                 task,
+                live,
             });
         }
         let host = self.host().as_ref();
@@ -362,7 +387,7 @@ impl Manager {
                 let _ = h.events.send(TurnEvent::Remove(why.clone()));
             }
         }
-        stop_idle(&gone, self.options.run.stop_grace).await;
+        stop_idle(&gone).await;
     }
 
     /// The worker is stopping: every process stops, and the rows keep the
@@ -372,19 +397,36 @@ impl Manager {
             .drain()
             .map(|(_, conv)| conv)
             .collect();
-        let tasks: Vec<JoinHandle<()>> = all
+        let turns: Vec<TurnHandle> = all
             .iter()
             .filter_map(|conv| lock(&conv.turn).take())
-            .map(|h| {
-                h.task.abort();
-                h.task
-            })
+            .inspect(|h| h.task.abort())
             .collect();
-        // A turn's process dies with its task: its guard kills the group.
-        for task in tasks {
-            let _ = task.await;
+        // An aborted turn leaves its process behind, stopped like an idle
+        // one so that its sub-agents end as lost.
+        let run = &self.options.run;
+        let stops = async {
+            let mut stops = JoinSet::new();
+            for h in turns {
+                let _ = h.task.await;
+                let mut live = h.live.lock().await.take();
+                let grace = run.stop_grace;
+                stops.spawn(async move { Live::stop(&mut live, grace).await });
+            }
+            // Every aborted turn is done, so no process moves between slots any more.
+            spawn_idle_stops(&all, &mut stops);
+            stops.join_all().await;
+        };
+        if timeout(run.shutdown, stops).await.is_err() {
+            // A parked process no stop reached yet dies with its task.
+            for conv in &all {
+                lock(&conv.live).take();
+                lock(&conv.stopping).clear();
+            }
+            tracing::warn!(
+                "the agents' last writes did not end in time, so their processes were killed without them"
+            );
         }
-        stop_idle(&all, self.options.run.stop_grace).await;
     }
 
     /// Settles every turn the rows say was in flight when the worker last
@@ -478,18 +520,22 @@ impl Manager {
     }
 }
 
-/// Stops the idle processes of `convs` side by side, each with its grace.
-pub(crate) async fn stop_idle(convs: &[Arc<Conversation>], grace: Duration) {
+/// Stops the idle processes of `convs` side by side.
+pub(crate) async fn stop_idle(convs: &[Arc<Conversation>]) {
     let mut stops = JoinSet::new();
+    spawn_idle_stops(convs, &mut stops);
+    stops.join_all().await;
+}
+
+/// The stop of each idle process of `convs`, and of each one still stopping.
+fn spawn_idle_stops(convs: &[Arc<Conversation>], stops: &mut JoinSet<()>) {
     for conv in convs {
-        if let Some(mut live) = lock(&conv.live).take() {
-            if let Some(idle) = live.idle.take() {
-                idle.abort();
-            }
-            stops.spawn(live.process.stop(grace));
+        let parked = lock(&conv.live).take();
+        let stopping = std::mem::take(&mut *lock(&conv.stopping));
+        for parked in parked.into_iter().chain(stopping) {
+            stops.spawn(parked.stop());
         }
     }
-    stops.join_all().await;
 }
 
 async fn load_row(host: &dyn Host, session_id: &str) -> Result<Option<SessionRow>, String> {
