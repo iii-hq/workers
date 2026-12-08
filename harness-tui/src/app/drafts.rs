@@ -1,13 +1,16 @@
-//! The ordinary draft belongs to its session. Draft I/O runs in order so an
-//! older save cannot overtake a newer one or a read after switching sessions.
+//! The ordinary draft belongs to its session. Draft I/O of every pane runs
+//! in one queue, so an older save cannot overtake a newer one or a read,
+//! whichever pane issued them.
 use super::{
-    App, AppEvent, Composer, Engine, ImageStore, PastedImage, Reply, SessionMeta, Suggest,
-    SuggestKind, Tone, UnboundedSender, err, images, parse, session_init, text,
+    App, AppEvent, Composer, ImageStore, PastedImage, Reply, SessionMeta, Suggest, SuggestKind,
+    Tone, UnboundedSender, err, images, parse, session_init, text,
 };
+use crate::engine::Call;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -71,81 +74,132 @@ enum Work {
     Flush(oneshot::Sender<Result<(), String>>),
 }
 
-pub(super) struct Drafts {
-    slots: HashMap<String, Slot>,
-    tx: mpsc::UnboundedSender<Work>,
-    append: Option<(String, String)>,
+/// One draft request, and the pane whose events take its answer.
+struct Job {
+    pane: u64,
+    events: UnboundedSender<AppEvent>,
+    work: Work,
 }
 
-impl Drafts {
-    pub(super) fn new(engine: Engine, events: UnboundedSender<AppEvent>) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            let mut uploaded = HashMap::new();
-            let mut failures = HashMap::new();
-            let mut known = HashMap::new();
-            while let Some(job) = rx.recv().await {
-                let response = match job {
-                    Work::Read { id, nav, revision } => {
-                        let result = read(&engine, &id, known.get(&id))
-                            .await
-                            .map(Box::new)
-                            .map_err(err);
-                        if let Ok(saved) = &result {
-                            known.insert(id.clone(), saved.stamp.clone());
-                        }
-                        Response::Read {
-                            id,
-                            nav,
-                            revision,
-                            result,
-                        }
-                    }
-                    Work::Save {
-                        id,
-                        revision,
-                        text,
-                        images,
-                        files,
-                        create,
-                    } => {
-                        let result = async {
-                            if let Some(create) = create {
-                                engine.call("session::ensure", create).await?;
-                            }
-                            write(&engine, &id, &text, images, files, &mut uploaded).await
-                        }
-                        .await
-                        .map_err(err);
-                        if let Err(e) = &result {
-                            failures.insert(id.clone(), e.clone());
-                        } else if let Ok(stamp) = &result {
-                            known.insert(id.clone(), stamp.clone());
-                            failures.remove(&id);
-                        }
-                        Response::Saved {
-                            id,
-                            revision,
-                            result: result.map(|_| ()),
-                        }
-                    }
-                    Work::Flush(done) => {
-                        let _ = done.send(failures.values().next().cloned().map_or(Ok(()), Err));
-                        continue;
-                    }
-                };
-                let _ = events.send(AppEvent::Reply(Reply::Draft(response)));
-            }
-        });
+/// What the writer keeps for one pane: its uploads by its own image
+/// numbers, the drafts it last saw, and its failed saves.
+#[derive(Default)]
+struct PaneState {
+    uploaded: HashMap<(String, u32), String>,
+    failures: HashMap<String, String>,
+    known: HashMap<String, Stamp>,
+}
+
+/// The one queue the draft reads and writes of every pane go through: two
+/// panes can show the same conversation, and its reads and writes must keep
+/// their order whichever pane issued them.
+#[derive(Clone)]
+pub(super) struct Writer {
+    tx: mpsc::UnboundedSender<Job>,
+    panes: Arc<AtomicU64>,
+}
+
+impl Writer {
+    pub(super) fn spawn(io: impl Call) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(run(io, rx));
         Self {
-            slots: HashMap::new(),
             tx,
-            append: None,
+            panes: Arc::default(),
         }
     }
 }
 
-async fn read(engine: &Engine, id: &str, previous: Option<&Stamp>) -> Result<Stored> {
+async fn run(io: impl Call, mut rx: mpsc::UnboundedReceiver<Job>) {
+    let mut panes: HashMap<u64, PaneState> = HashMap::new();
+    while let Some(Job { pane, events, work }) = rx.recv().await {
+        let state = panes.entry(pane).or_default();
+        let response = match work {
+            Work::Read { id, nav, revision } => {
+                let result = read(&io, &id, state.known.get(&id))
+                    .await
+                    .map(Box::new)
+                    .map_err(err);
+                if let Ok(saved) = &result {
+                    state.known.insert(id.clone(), saved.stamp.clone());
+                }
+                Response::Read {
+                    id,
+                    nav,
+                    revision,
+                    result,
+                }
+            }
+            Work::Save {
+                id,
+                revision,
+                text,
+                images,
+                files,
+                create,
+            } => {
+                let result = async {
+                    if let Some(create) = create {
+                        io.call("session::ensure", create).await?;
+                    }
+                    write(&io, &id, &text, images, files, &mut state.uploaded).await
+                }
+                .await
+                .map_err(err);
+                if let Err(e) = &result {
+                    state.failures.insert(id.clone(), e.clone());
+                } else if let Ok(stamp) = &result {
+                    state.known.insert(id.clone(), stamp.clone());
+                    state.failures.remove(&id);
+                }
+                Response::Saved {
+                    id,
+                    revision,
+                    result: result.map(|_| ()),
+                }
+            }
+            Work::Flush(done) => {
+                let _ = done.send(state.failures.values().next().cloned().map_or(Ok(()), Err));
+                continue;
+            }
+        };
+        let _ = events.send(AppEvent::Reply(Reply::Draft(response)));
+    }
+}
+
+pub(super) struct Drafts {
+    slots: HashMap<String, Slot>,
+    writer: Writer,
+    /// This pane in the writer's queue.
+    pane: u64,
+    events: UnboundedSender<AppEvent>,
+    append: Option<(String, String)>,
+}
+
+impl Drafts {
+    pub(super) fn new(writer: &Writer, events: UnboundedSender<AppEvent>) -> Self {
+        Self {
+            slots: HashMap::new(),
+            pane: writer.panes.fetch_add(1, Ordering::Relaxed),
+            writer: writer.clone(),
+            events,
+            append: None,
+        }
+    }
+
+    /// Queue `work` behind every earlier request of any pane. False when
+    /// the writer stopped.
+    fn send(&self, work: Work) -> bool {
+        let job = Job {
+            pane: self.pane,
+            events: self.events.clone(),
+            work,
+        };
+        self.writer.tx.send(job).is_ok()
+    }
+}
+
+async fn read(engine: &impl Call, id: &str, previous: Option<&Stamp>) -> Result<Stored> {
     let value = super::browse::get_meta(engine, id).await?;
     let mut text = value["draft"].as_str().unwrap_or("").to_owned();
     let mut images = Vec::new();
@@ -205,7 +259,7 @@ async fn read(engine: &Engine, id: &str, previous: Option<&Stamp>) -> Result<Sto
 }
 
 async fn write(
-    engine: &Engine,
+    engine: &impl Call,
     id: &str,
     text: &str,
     images: Vec<(u32, Arc<PastedImage>)>,
@@ -295,7 +349,7 @@ fn file_suggestion(composer: &Composer) -> Option<Suggest> {
 
 impl App {
     pub(super) fn read_session(&self, id: &str) {
-        let _ = self.drafts.tx.send(Work::Read {
+        self.drafts.send(Work::Read {
             id: id.into(),
             nav: self.navigation,
             revision: self.drafts.slots.get(id).map_or(0, |s| s.revision),
@@ -367,14 +421,15 @@ impl App {
             .filter(|(_, token)| slot.text.contains(token))
             .map(|(id, _)| id.clone())
             .collect();
-        let _ = self.drafts.tx.send(Work::Save {
+        let work = Work::Save {
             id: id.into(),
             revision: slot.revision,
             text: slot.text.clone(),
             images,
             files,
             create: slot.create.clone(),
-        });
+        };
+        self.drafts.send(work);
     }
 
     pub(super) fn draft_created(&mut self, id: &str) {
@@ -565,10 +620,7 @@ impl App {
             self.queue_draft(&id);
         }
         let (done, rx) = oneshot::channel();
-        self.drafts
-            .tx
-            .send(Work::Flush(done))
-            .map_err(|_| anyhow::anyhow!("Draft writer stopped"))?;
+        anyhow::ensure!(self.drafts.send(Work::Flush(done)), "Draft writer stopped");
         rx.await
             .context("Draft writer stopped")?
             .map_err(anyhow::Error::msg)
@@ -578,6 +630,118 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers the draft calls from memory. A save whose text starts with
+    /// "slow" takes a while, as a busy engine would; conversation "broken"
+    /// cannot be read.
+    #[derive(Clone, Default)]
+    struct Store(Arc<std::sync::Mutex<HashMap<String, String>>>);
+
+    impl Store {
+        fn draft(&self, id: &str) -> Option<String> {
+            self.0.lock().unwrap().get(id).cloned()
+        }
+    }
+
+    impl Call for Store {
+        fn call(
+            &self,
+            function_id: &str,
+            payload: Value,
+        ) -> impl Future<Output = Result<Value>> + Send {
+            let store = self.clone();
+            let function_id = function_id.to_owned();
+            async move {
+                let id = payload["session_id"].as_str().unwrap().to_owned();
+                match function_id.as_str() {
+                    "session::get" => {
+                        anyhow::ensure!(id != "broken", "session::get failed");
+                        let draft = store.draft(&id).unwrap_or_default();
+                        Ok(json!({"meta": {"session_id": id, "draft": draft}}))
+                    }
+                    "session::set-draft" => {
+                        let draft = payload["draft"].as_str().unwrap().to_owned();
+                        if draft.starts_with("slow") {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                        store.0.lock().unwrap().insert(id, draft);
+                        Ok(json!({}))
+                    }
+                    other => anyhow::bail!("unexpected call {other}"),
+                }
+            }
+        }
+    }
+
+    fn save(id: &str, text: &str) -> Work {
+        Work::Save {
+            id: id.into(),
+            revision: 1,
+            text: text.into(),
+            images: Vec::new(),
+            files: Vec::new(),
+            create: None,
+        }
+    }
+
+    /// Two panes on one draft queue, and the main pane's answers.
+    fn panes(
+        store: &Store,
+    ) -> (
+        Drafts,
+        mpsc::UnboundedReceiver<AppEvent>,
+        Drafts,
+        mpsc::UnboundedReceiver<AppEvent>,
+    ) {
+        let writer = Writer::spawn(store.clone());
+        let (main_tx, main_rx) = mpsc::unbounded_channel();
+        let (side_tx, side_rx) = mpsc::unbounded_channel();
+        (
+            Drafts::new(&writer, main_tx),
+            main_rx,
+            Drafts::new(&writer, side_tx),
+            side_rx,
+        )
+    }
+
+    async fn answer(rx: &mut mpsc::UnboundedReceiver<AppEvent>) -> Response {
+        match rx.recv().await {
+            Some(AppEvent::Reply(Reply::Draft(response))) => response,
+            _ => panic!("no draft answer"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delayed_side_save_lands_before_a_later_main_save() {
+        let store = Store::default();
+        let (main, mut main_rx, side, _side_rx) = panes(&store);
+        side.send(save("c", "slow, from the side pane"));
+        main.send(save("c", "from the main pane"));
+        answer(&mut main_rx).await;
+        assert_eq!(store.draft("c").as_deref(), Some("from the main pane"));
+    }
+
+    #[tokio::test]
+    async fn a_side_read_after_a_main_save_returns_the_saved_text() {
+        let store = Store::default();
+        let (main, _main_rx, side, mut side_rx) = panes(&store);
+        main.send(save("c", "slow, saved in the main pane"));
+        side.send(Work::Read {
+            id: "c".into(),
+            nav: 0,
+            revision: 0,
+        });
+        let Response::Read {
+            result: Ok(saved), ..
+        } = answer(&mut side_rx).await
+        else {
+            panic!("the read failed")
+        };
+        assert_eq!(
+            (saved.unchanged, saved.text.as_str()),
+            (false, "slow, saved in the main pane")
+        );
+    }
 
     #[test]
     fn a_restored_image_cannot_point_to_another_conversations_image() {

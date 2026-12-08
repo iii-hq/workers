@@ -152,6 +152,23 @@ impl Engine {
     }
 }
 
+/// One function call on the engine. Code that only calls functions takes
+/// this, so a test can answer in the engine's place.
+pub trait Call: Send + Sync + 'static {
+    fn call(&self, function_id: &str, payload: Value)
+    -> impl Future<Output = Result<Value>> + Send;
+}
+
+impl Call for Engine {
+    fn call(
+        &self,
+        function_id: &str,
+        payload: Value,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        Engine::call(self, function_id, payload)
+    }
+}
+
 /// Filter an observer to one session's calls.
 pub fn session_filter(session_id: &str) -> Value {
     json!({ "input.session_id": { "$eq": session_id } })

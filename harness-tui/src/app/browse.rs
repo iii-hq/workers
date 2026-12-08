@@ -4,6 +4,7 @@ use super::{
     App, Engine, Focus, Item, PaneRequest, PickItem, Picker, Popup, Purpose, Reply, SessionMeta,
     Tone, View, err, parse,
 };
+use crate::engine::Call;
 use crate::images;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -62,7 +63,7 @@ pub(crate) enum Response {
     Side(u64, Result<SideResult, String>),
 }
 
-pub(super) async fn get_meta(engine: &Engine, id: &str) -> Result<Value> {
+pub(super) async fn get_meta(engine: &impl Call, id: &str) -> Result<Value> {
     let v = engine
         .call("session::get", json!({"session_id":id}))
         .await?;

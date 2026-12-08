@@ -1,5 +1,6 @@
 //! Two independent conversations on one engine connection. Each pane owns
 //! its composer, transcript subscriptions and reply channel.
+use super::drafts::Writer;
 use super::preview::Preview;
 use super::{App, Config, Popup};
 use crate::engine::Engine;
@@ -31,6 +32,9 @@ pub(crate) struct Workspace {
     side_area: Rect,
     side_tx: UnboundedSender<AppEvent>,
     config: Config,
+    /// One draft queue for both panes: a conversation's draft reads and
+    /// writes keep their order whichever pane issues them.
+    drafts: Writer,
 }
 
 impl Workspace {
@@ -40,8 +44,10 @@ impl Workspace {
         side_tx: UnboundedSender<AppEvent>,
         config: &Config,
     ) -> Self {
+        let drafts = Writer::spawn(engine.clone());
         Self {
-            main: App::new(engine, main_tx, config),
+            main: App::new(engine, main_tx, config, &drafts),
+            drafts,
             side: None,
             side_focus: false,
             side_area: Rect::default(),
@@ -79,7 +85,12 @@ impl Workspace {
             self.main.enter_session(parent.clone());
         }
         let side = self.side.get_or_insert_with(|| {
-            let mut app = App::new(self.main.engine.clone(), self.side_tx.clone(), &self.config);
+            let mut app = App::new(
+                self.main.engine.clone(),
+                self.side_tx.clone(),
+                &self.config,
+                &self.drafts,
+            );
             app.load_catalogs();
             app.copy_sessions(&self.main);
             app

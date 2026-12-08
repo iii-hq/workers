@@ -735,9 +735,15 @@ fn short_model(key: &str) -> &str {
 }
 
 impl App {
-    pub fn new(engine: Engine, tx: UnboundedSender<AppEvent>, config: &Config) -> Self {
+    /// `drafts`: the draft queue this pane shares with the other one.
+    fn new(
+        engine: Engine,
+        tx: UnboundedSender<AppEvent>,
+        config: &Config,
+        drafts: &drafts::Writer,
+    ) -> Self {
         Self {
-            drafts: drafts::Drafts::new(engine.clone(), tx.clone()),
+            drafts: drafts::Drafts::new(drafts, tx.clone()),
             navigation: 0,
             aside_parent: None,
             pane_request: None,
