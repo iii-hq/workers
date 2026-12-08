@@ -568,12 +568,12 @@ async fn an_own_bare_adapter_entry_and_claude_code_without_it_keep_no_state_of_t
 }
 
 #[tokio::test]
-async fn codex_gets_network_in_its_sandbox_while_it_is_told_about_iii() {
+async fn codex_gets_the_engine_address_in_its_shell_while_it_is_told_about_iii() {
     let at = BUILTINS.iter().position(|r| r.key == "codex").unwrap();
     // The engine address is filled in, so Codex's shell gets `III_URL` under any environment policy.
-    let network = r#"{"sandbox_workspace_write":{"network_access":true},"shell_environment_policy":{"set":{"III_URL":"ws://127.0.0.1:1"}}}"#;
+    let shell = r#"{"shell_environment_policy":{"set":{"III_URL":"ws://127.0.0.1:1"}}}"#;
     for (config, wanted) in [
-        (json!({"agents": {}}), Some(network)),
+        (json!({"agents": {}}), Some(shell)),
         (json!({"agents": {}, "iii_cli": false}), None),
         // An own entry is not the built-in: its `env` is all it gets.
         (
@@ -596,6 +596,51 @@ async fn codex_gets_network_in_its_sandbox_while_it_is_told_about_iii() {
         let env = agent.envs()[0].clone();
         assert_eq!(env["CODEX_CONFIG"].as_str(), wanted, "{config}");
     }
+}
+
+#[tokio::test]
+async fn an_own_entry_with_the_builtins_command_does_not_reuse_its_process() {
+    const WITH_ENV: &[Builtin] = &[Builtin {
+        iii_cli_env: &[("FOUND_CONFIG", "{III_URL}")],
+        ..TABLE[0]
+    }];
+    let ok =
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}});
+    let (agent, dir) = installed(json!({"prompts": [{"updates": [ok]}, {"updates": [ok]}]}));
+    let options = ManagerOptions {
+        builtins: WITH_ENV,
+        engine_url: Some("ws://127.0.0.1:1".into()),
+        ..options(path_of(&[dir.path()]))
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    lab.probed().await;
+    lab.turn("s1", "t1").await;
+    lab.completed("s1", "t1").await;
+    assert!(agent.envs().last().unwrap()["FOUND_CONFIG"].is_string());
+
+    // The same command, args and env: only the built-in identity changes.
+    let builtin = lab.manager.entry("found").await.unwrap();
+    let own = json!({"agents": {"found": {"command": builtin.command}}});
+    lab.apply(own).await;
+    let entry = lab.manager.entry("found").await.unwrap();
+    assert!(!entry.builtin);
+    assert_eq!(entry.fingerprint(), builtin.fingerprint());
+    // The changed entry is probed again: the built-in's probe, its turn, this probe.
+    eventually("the own entry is probed", || async {
+        agent.envs().len() == 3
+    })
+    .await;
+    lab.probed().await;
+    let started = agent.envs().len();
+    lab.turn("s1", "t2").await;
+    lab.completed("s1", "t2").await;
+    let envs = agent.envs();
+    assert_eq!(
+        envs.len(),
+        started + 1,
+        "the turn reused the built-in's process"
+    );
+    assert!(envs.last().unwrap().get("FOUND_CONFIG").is_none());
 }
 
 #[test]

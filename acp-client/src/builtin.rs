@@ -59,14 +59,15 @@ pub const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.13.0";
 pub const CODEX_ACP_MISSING: &str = "Codex needs its ACP adapter. Install it with `npm install -g @agentclientprotocol/codex-acp`, \
      which puts `codex-acp` on the PATH, or install Node.js so that `npx` can run it.";
 
-/// Codex runs commands in a sandbox with no network by default, where
-/// `iii call` cannot reach the engine, and a `shell_environment_policy` that
-/// does not inherit everything (`inherit = "core"`) drops `III_URL` from the
-/// shell, so `iii` would address the default engine. `"{III_URL}"` is
-/// replaced with the engine address (`process::child_env`).
+/// A `shell_environment_policy` that does not inherit everything
+/// (`inherit = "core"`) drops `III_URL` from Codex's shell, so `iii` would
+/// address the default engine. `"{III_URL}"` is replaced with the engine
+/// address (`process::child_env`). Network is not set here: the adapter sends
+/// its mode's sandbox, network off, with each turn, so Codex asks to run `iii`
+/// outside the sandbox.
 pub const CODEX_III_CLI_ENV: &[(&str, &str)] = &[(
     "CODEX_CONFIG",
-    r#"{"sandbox_workspace_write":{"network_access":true},"shell_environment_policy":{"set":{"III_URL":"{III_URL}"}}}"#,
+    r#"{"shell_environment_policy":{"set":{"III_URL":"{III_URL}"}}}"#,
 )];
 
 pub const NPX: &str = "npx";

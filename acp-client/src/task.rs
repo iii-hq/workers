@@ -52,6 +52,9 @@ pub(crate) struct Task {
     agent: String,
     task: String,
     parent_session_id: Option<String>,
+    /// The id the harness gives the task's message: `e_idem_` and the send's
+    /// idempotency key. Only the turn that carries it is the task's.
+    entry_id: String,
     /// The turn it runs in, once one started.
     turn_id: Option<String>,
 }
@@ -88,6 +91,9 @@ impl Manager {
             .session_id
             .clone()
             .unwrap_or_else(|| format!("s_{}", uuid::Uuid::new_v4().simple()));
+        // New for each call, so no send is deduplicated.
+        let idempotency_key = format!("acp_task_{}", uuid::Uuid::new_v4().simple());
+        let entry_id = format!("e_idem_{idempotency_key}");
         {
             let mut tasks = lock(&self.runs.tasks);
             if tasks.contains_key(&session_id) {
@@ -99,12 +105,13 @@ impl Manager {
                 agent: harness.clone(),
                 task: req.task.clone(),
                 parent_session_id: req.parent_session_id.clone(),
+                entry_id: entry_id.clone(),
                 turn_id: None,
             };
             tasks.insert(session_id.clone(), task);
         }
-        let mut payload =
-            json!({"harness": harness, "session_id": session_id, "message": req.task});
+        let mut payload = json!({"harness": harness, "session_id": session_id, "message": req.task,
+            "idempotency_key": idempotency_key});
         if let Some(model) = req.model {
             payload["model"] = json!(model);
         }
@@ -116,66 +123,88 @@ impl Manager {
             payload["session"] =
                 json!({"metadata": {"parent_session_id": parent, "spawned_by": "agent"}});
         }
-        match self.host().call(SEND_FN, payload, SEND_TIMEOUT_MS).await {
-            Ok(answer) => {
-                // Usually bound already, as the harness started the turn
-                // inside the send; a queued message's turn starts later.
-                if answer["queued"] != true
-                    && let Some(turn_id) = answer["turn_id"].as_str()
-                {
-                    self.runs.bind_task(&session_id, turn_id);
+        // The task's turn binds it, inside the send or later from the queue.
+        // A task whose turn started inside the send has its end written,
+        // bound or settled already.
+        let unbound = |tasks: &std::collections::HashMap<String, Task>| {
+            tasks
+                .get(&session_id)
+                .is_some_and(|t| t.entry_id == entry_id && t.turn_id.is_none())
+        };
+        let sent = self
+            .host()
+            .call(SEND_FN, payload.clone(), SEND_TIMEOUT_MS)
+            .await;
+        if sent.is_err() && unbound(&lock(&self.runs.tasks)) {
+            // The same key again: a send that landed (queued, or still
+            // waiting on the session) answers deduplicated, so its turn keeps
+            // its outcome and a caller's retry does not run the task twice.
+            if let Err(error) = self.host().call(SEND_FN, payload, SEND_TIMEOUT_MS).await {
+                let mut tasks = lock(&self.runs.tasks);
+                if unbound(&tasks) {
+                    // shortcut: a first send that lands only after this retry
+                    // failed still runs its turn, and no outcome is written.
+                    tasks.remove(&session_id);
+                    return Err(error);
                 }
-                Ok(TaskResponse {
-                    session_id,
-                    started: true,
-                })
-            }
-            Err(error) => {
-                lock(&self.runs.tasks).remove(&session_id);
-                Err(error)
             }
         }
+        Ok(TaskResponse {
+            session_id,
+            started: true,
+        })
     }
 
     /// Writes the outcome of the task whose turn `report` ends, once; the
     /// turns no task started write nothing. `reply` is the agent's last text.
     pub(crate) async fn settle_task(&self, report: &Report, reply: &str) {
         let session_id = &report.session_id;
-        let task = {
-            let mut tasks = lock(&self.runs.tasks);
-            let ours = tasks
-                .get(session_id)
-                .is_some_and(|t| t.turn_id.as_deref() == Some(report.turn_id.as_str()));
-            ours.then(|| tasks.remove(session_id)).flatten()
-        };
-        let Some(task) = task else { return };
         let (status, error) = match report.status {
             Some(TurnOutcome::Completed) => ("done", None),
             Some(TurnOutcome::Cancelled) => ("error", Some(STOPPED.to_string())),
             _ => ("error", report.reason.clone()),
         };
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let value = json!({
-            "session_id": session_id,
-            "parent_session_id": task.parent_session_id,
-            "agent": task.agent,
-            "task": task.task,
-            "status": status,
-            "result": Some(reply).filter(|r| !r.is_empty()),
-            "error": error,
-            "updated_at_ms": now.map_or(0, |d| d.as_millis() as u64),
-        });
+        let (entry_id, value) = {
+            let tasks = lock(&self.runs.tasks);
+            let ours = tasks
+                .get(session_id)
+                .filter(|t| t.turn_id.as_deref() == Some(report.turn_id.as_str()));
+            let Some(task) = ours else { return };
+            let value = json!({
+                "session_id": session_id,
+                "parent_session_id": task.parent_session_id,
+                "agent": task.agent,
+                "task": task.task,
+                "status": status,
+                "result": Some(reply).filter(|r| !r.is_empty()),
+                "error": error,
+                "updated_at_ms": now.map_or(0, |d| d.as_millis() as u64),
+            });
+            (task.entry_id.clone(), value)
+        };
         // Best effort, as `claude::task`'s: the transcript has the reply either way.
         if let Err(error) = state_set(self.host().as_ref(), TASK_SCOPE, session_id, value).await {
             tracing::warn!(%session_id, %error, "could not write the task's outcome");
+        }
+        // Removed only now: the session takes no new task until this outcome is written.
+        let mut tasks = lock(&self.runs.tasks);
+        if tasks
+            .get(session_id)
+            .is_some_and(|t| t.entry_id == entry_id)
+        {
+            tasks.remove(session_id);
         }
     }
 }
 
 impl crate::runtime::Runs {
-    /// The task waiting in `session_id` runs as `turn_id`, unless it has a turn already.
-    pub(crate) fn bind_task(&self, session_id: &str, turn_id: &str) {
-        if let Some(task) = lock(&self.tasks).get_mut(session_id) {
+    /// The task waiting in `session_id` runs as `turn_id` when that turn
+    /// carries the task's message.
+    pub(crate) fn bind_task(&self, session_id: &str, turn_id: &str, user_entry_id: &str) {
+        if let Some(task) = lock(&self.tasks).get_mut(session_id)
+            && task.entry_id == user_entry_id
+        {
             task.turn_id.get_or_insert_with(|| turn_id.to_string());
         }
     }
