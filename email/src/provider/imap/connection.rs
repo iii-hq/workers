@@ -15,6 +15,7 @@ use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 use crate::config::{ImapConfig, WorkerConfig};
 use crate::events::dispatcher::EventDispatcher;
+use crate::provider::credential::{Credential, XOAuth2};
 
 use super::Session;
 
@@ -24,10 +25,11 @@ pub async fn open_and_select(
     cfg: &ImapConfig,
     connect_timeout_ms: u64,
 ) -> Result<Session, Error> {
-    let cred = match cfg.credential() {
+    let value = match cfg.credential() {
         Some(cred) => cred,
         None => fetch_credential(account).await?,
     };
+    let cred = Credential::decode(&value, cfg.username.as_deref())?;
     open_and_select_with_cred(account, folder, cfg, connect_timeout_ms, &cred).await
 }
 
@@ -36,17 +38,8 @@ pub async fn open_and_select_with_cred(
     folder: &str,
     cfg: &ImapConfig,
     connect_timeout_ms: u64,
-    cred: &Value,
+    cred: &Credential,
 ) -> Result<Session, Error> {
-    let user = cred
-        .get("username")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| handler_err("E608", "credential missing `username`"))?;
-    let pass = cred
-        .get("password")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| handler_err("E608", "credential missing `password`"))?;
-
     let tcp = tokio::time::timeout(
         Duration::from_millis(connect_timeout_ms),
         TcpStream::connect((cfg.host.as_str(), cfg.port)),
@@ -77,10 +70,7 @@ pub async fn open_and_select_with_cred(
         .map_err(|e| handler_err("E614", &format!("imap TLS handshake failed: {e}")))?;
 
     let client = async_imap::Client::new(stream);
-    let mut session = tokio::time::timeout(timeout, client.login(user, pass))
-        .await
-        .map_err(|_| handler_err("E616", &format!("imap login timed out for {account}")))?
-        .map_err(|(e, _)| handler_err("E616", &format!("imap login failed for {account}: {e}")))?;
+    let mut session = login(client, cred, account, timeout).await?;
 
     let caps = tokio::time::timeout(timeout, session.capabilities())
         .await
@@ -181,6 +171,63 @@ pub async fn run_until_shutdown(
 
         let mut g = attempts.lock().await;
         *g = (*g).saturating_add(1);
+    }
+}
+
+/// Logs `client` in with `cred`: `LOGIN` for a password, `AUTHENTICATE
+/// XOAUTH2` for an OAuth token.
+pub async fn login<T>(
+    mut client: async_imap::Client<T>,
+    cred: &Credential,
+    account: &str,
+    timeout: Duration,
+) -> Result<async_imap::Session<T>, Error>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let timed_out = || handler_err("E616", &format!("imap login timed out for {account}"));
+    match cred {
+        Credential::Password { username, password } => {
+            tokio::time::timeout(timeout, client.login(username, password))
+                .await
+                .map_err(|_| timed_out())?
+                .map_err(|(e, _)| {
+                    handler_err("E616", &format!("imap login failed for {account}: {e}"))
+                })
+        }
+        Credential::OAuth {
+            username,
+            access_token,
+            ..
+        } => {
+            // AUTHENTICATE reads the first response as its continuation, so
+            // the server greeting has to be consumed first.
+            match tokio::time::timeout(timeout, client.read_response()).await {
+                Err(_) => return Err(timed_out()),
+                Ok(Some(Ok(_))) => {}
+                Ok(Some(Err(e))) => {
+                    return Err(handler_err("E614", &format!("imap greeting failed: {e}")));
+                }
+                Ok(None) => {
+                    return Err(handler_err(
+                        "E614",
+                        "imap server closed before its greeting",
+                    ));
+                }
+            }
+            tokio::time::timeout(
+                timeout,
+                client.authenticate("XOAUTH2", XOAuth2::new(username, access_token)),
+            )
+            .await
+            .map_err(|_| timed_out())?
+            .map_err(|(e, _)| {
+                handler_err(
+                    "E616",
+                    &format!("imap XOAUTH2 login failed for {account}: {e}"),
+                )
+            })
+        }
     }
 }
 

@@ -5,15 +5,19 @@ use lettre::{
     message::{
         Attachment as LAttach, Mailbox, Message, MultiPart, SinglePart, header::ContentType,
     },
-    transport::smtp::{AsyncSmtpTransport, authentication::Credentials},
+    transport::smtp::{
+        AsyncSmtpTransport,
+        authentication::{Credentials, DEFAULT_MECHANISMS, Mechanism},
+    },
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::time::Duration;
 
 use crate::config::SmtpConfig;
 use crate::handlers::send::SendReq;
+use crate::provider::credential::Credential;
 
 #[derive(Debug, Deserialize, JsonSchema, Clone)]
 pub struct Attachment {
@@ -34,27 +38,10 @@ pub enum AttachmentSource {
 pub async fn send(
     from: &str,
     cfg: &SmtpConfig,
-    cred: &Value,
+    cred: &Credential,
     req: SendReq,
     timeout_ms: u64,
 ) -> Result<String, Error> {
-    let user = cred
-        .get("username")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            Error::Handler(
-                json!({"code":"E608","message":"credential missing `username`"}).to_string(),
-            )
-        })?;
-    let pass = cred
-        .get("password")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            Error::Handler(
-                json!({"code":"E608","message":"credential missing `password`"}).to_string(),
-            )
-        })?;
-
     let from_mb: Mailbox = from.parse().map_err(|e| {
         Error::Handler(
             json!({"code":"E609","message":format!("invalid from address `{from}`: {e}")})
@@ -101,26 +88,36 @@ pub async fn send(
         Error::Handler(json!({"code":"E609","message":format!("build message: {e}")}).to_string())
     })?;
 
-    let creds = Credentials::new(user.to_string(), pass.to_string());
-    let transport: AsyncSmtpTransport<Tokio1Executor> = if cfg.starttls {
-        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host)
-            .map_err(|e| {
-                Error::Handler(json!({"code":"E609","message":e.to_string()}).to_string())
-            })?
-            .port(cfg.port)
-            .credentials(creds)
-            .timeout(Some(Duration::from_millis(timeout_ms)))
-            .build()
+    let (creds, mechanisms) = match cred {
+        Credential::Password { username, password } => (
+            Credentials::new(username.clone(), password.clone()),
+            DEFAULT_MECHANISMS.to_vec(),
+        ),
+        Credential::OAuth {
+            username,
+            access_token,
+            ..
+        } => (
+            Credentials::new(username.clone(), access_token.clone()),
+            vec![Mechanism::Xoauth2],
+        ),
+    };
+    let builder = if cfg.starttls {
+        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host).map_err(|e| {
+            Error::Handler(json!({"code":"E609","message":e.to_string()}).to_string())
+        })?
     } else {
         // starttls: false → plain SMTP. `builder_dangerous` skips implicit
         // TLS. Operators opting out of starttls are expected to be on a
         // trusted network (loopback / VPN / private VLAN).
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.host)
-            .port(cfg.port)
-            .credentials(creds)
-            .timeout(Some(Duration::from_millis(timeout_ms)))
-            .build()
     };
+    let transport: AsyncSmtpTransport<Tokio1Executor> = builder
+        .port(cfg.port)
+        .credentials(creds)
+        .authentication(mechanisms)
+        .timeout(Some(Duration::from_millis(timeout_ms)))
+        .build();
 
     let response = transport.send(message).await.map_err(|e| {
         Error::Handler(

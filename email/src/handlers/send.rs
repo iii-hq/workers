@@ -5,6 +5,7 @@ use serde_json::json;
 use std::sync::Arc;
 
 use crate::configuration::ConfigCell;
+use crate::provider::credential::Credential;
 use crate::provider::smtp::{Attachment, AttachmentSource};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -96,10 +97,11 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                     }
                 }
 
-                let cred = match smtp_cfg.credential() {
+                let value = match smtp_cfg.credential() {
                     Some(cred) => cred,
                     None => crate::provider::fetch_vault_credential(&iii, &req.account, "smtp").await?,
                 };
+                let cred = Credential::decode(&value, smtp_cfg.username.as_deref())?;
 
                 let message_id = crate::provider::smtp::send(
                     &acct.from, smtp_cfg, &cred, req, cfg.limits.send_timeout_ms,
@@ -111,7 +113,8 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         .description(
             "Send an email via the account's SMTP transport; provide `html`, `text` or both. \
              The SMTP login comes from the account's `smtp.username` / `smtp.password` \
-             configuration, else from `auth::get_token` under provider key `email::<account>`.",
+             configuration, else from `auth::get_token` under provider key `email::<account>` \
+             (a password, or an OAuth access token sent with XOAUTH2).",
         ),
     );
 }
