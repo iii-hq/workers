@@ -728,6 +728,40 @@ async fn ui_assets(client: &IIIClient, base: &str) {
         .expect("GET the removed asset");
     assert_eq!(gone.status().as_u16(), 404);
 
+    // Judge's scoped controls use a selector list inside :is(). Only the
+    // separate, top-level body selector should reach the manifest as a warning.
+    const STYLE: &str = "integration/controls.css";
+    client.register_function(
+        "integration::style-content",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({
+                "content": "[data-iii-ui='judge'] :is(input:not([hidden]), button, select, textarea), body { color: red }"
+            }))
+        }),
+    );
+    let style = observe_asset("style", STYLE, "integration::style-content");
+    active(&style, "the style observer").await;
+    asset_event(&mut tab_events, "set", STYLE).await;
+    let manifest = client
+        .call(CallRequest {
+            function_id: "ade::ui-manifest".into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(2_000),
+        })
+        .await
+        .expect("read the style warnings");
+    let asset = manifest["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|asset| asset["path"] == STYLE)
+        .expect("registered style");
+    let warnings = asset["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].as_str().unwrap().contains("'body'"));
+    style.dispose().await.expect("dispose the style observer");
+
     tab.dispose().await.expect("dispose the tab");
     let _ = first.dispose().await;
     let _ = broken.dispose().await;
