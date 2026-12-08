@@ -143,6 +143,11 @@ impl Mapper {
         &self.last_text
     }
 
+    /// A new run of the same child starts with no text of its own yet.
+    pub fn forget_text(&mut self) {
+        self.last_text.clear();
+    }
+
     /// The turn id its entry ids carry.
     pub fn id(&self) -> &str {
         &self.turn_id

@@ -10,13 +10,16 @@ mod support;
 
 use std::time::Duration;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use acp_client::config::RawConfig;
 use acp_client::runtime::RunTimings;
-use acp_client::subagents::{LOST, child_session_id};
+use acp_client::subagents::{LOST, Subagents, child_session_id};
+use acp_client::transcript::{Mapper, Write};
 use serde_json::{Value, json};
 use support::{
-    HANG, Started, ask_open_echo, boot, boot_with, eventually, fast_run, messages_echo,
-    sessions_echo,
+    FakeHost, HANG, SLOW, Started, ask_open_echo, boot, boot_with, eventually, fast_run,
+    messages_echo, sessions_echo,
 };
 
 /// The conversation's ACP session.
@@ -938,7 +941,7 @@ async fn a_reply_the_child_already_said_is_not_written_again() {
 async fn a_reply_inside_the_childs_earlier_text_is_still_written() {
     let script = json!({"prompts": [{"updates": [
         announce("child-1", "Find"),
-        on("child-1", msg("Checking a.rs and b.rs.")),
+        on("child-1", msg("a.rs and b.rs are affected.")),
         reply("child-1", "a.rs"),
         state("child-1", finished()),
     ]}]});
@@ -947,18 +950,37 @@ async fn a_reply_inside_the_childs_earlier_text_is_still_written() {
     s.completed("s1", "t1").await;
     let id = child("child-1");
     ended(&s, &id).await;
-    assert_eq!(said(&s, &id), "Checking a.rs and b.rs.a.rs");
+    assert_eq!(said(&s, &id), "a.rs and b.rs are affected.a.rs");
 }
 
 #[tokio::test]
-async fn a_child_first_made_as_it_ends_gets_its_card_and_reply() {
+async fn a_resumed_childs_reply_is_written_though_its_last_run_said_the_same() {
+    let again = json!({"sessionUpdate": "session_message", "messageId": "reply-2",
+                       "senderSessionId": "child-1", "recipientSessionId": CONV,
+                       "content": [{"type": "text", "text": "a.rs and b.rs"}]});
     let script = json!({"prompts": [{"updates": [
-        announce("child-1", "Explore"),
-        reply("child-1", "The bug is in a.rs"),
+        announce("child-1", "Find"),
+        on("child-1", msg("a.rs and b.rs")),
+        state("child-1", finished()),
+        reply("child-1", "a.rs and b.rs"),
+        // The resumed run writes no text of its own, only its reply.
+        state("child-1", json!({"state": "running"})),
+        again,
         state("child-1", finished()),
     ]}]});
     let s = start(script, fast_run()).await;
-    // The child's first ensure makes its session but answers too late.
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("child-1");
+    eventually("the child ended twice", || async {
+        statuses(&s, &id).len() == 4
+    })
+    .await;
+    assert_eq!(said(&s, &id), "a.rs and b.rsa.rs and b.rs");
+}
+
+/// The first `session::ensure` of child-1 makes its session but answers too late.
+fn first_ensure_times_out(s: &Started) {
     let made = std::sync::Mutex::new(std::collections::HashSet::new());
     s.host.answer_with("session::ensure", move |payload| {
         let id = payload["session_id"]
@@ -972,6 +994,17 @@ async fn a_child_first_made_as_it_ends_gets_its_card_and_reply() {
         let meta = json!({"session_id": id, "metadata": payload["metadata"]});
         Ok(json!({"session_id": id, "meta": meta, "created": created}))
     });
+}
+
+#[tokio::test]
+async fn a_child_first_made_as_it_ends_gets_its_card_and_reply() {
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        reply("child-1", "The bug is in a.rs"),
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    first_ensure_times_out(&s);
     s.turn("s1", "t1", json!({})).await.unwrap();
     s.completed("s1", "t1").await;
     let id = child("child-1");
@@ -981,6 +1014,39 @@ async fn a_child_first_made_as_it_ends_gets_its_card_and_reply() {
     assert_eq!(
         result_text(&s, "s1", &card_id("child-1")).as_deref(),
         Some("The bug is in a.rs")
+    );
+    // Its own transcript ends with the reply too.
+    let last = s.host.transcript(&id).pop().unwrap()["message"].clone();
+    assert_eq!(last["role"], "assistant", "{last}");
+    assert_eq!(
+        last["content"],
+        json!([{"type": "text", "text": "The bug is in a.rs"}])
+    );
+}
+
+#[tokio::test]
+async fn a_child_first_made_late_takes_the_reply_whose_text_changed_last() {
+    let first = json!({"sessionUpdate": "session_message", "messageId": "reply-a",
+                       "senderSessionId": "child-1", "recipientSessionId": CONV,
+                       "content": [{"type": "text", "text": "a1"}]});
+    let more = json!({"sessionUpdate": "session_message_chunk", "messageId": "reply-a",
+                      "content": {"type": "text", "text": "a2"}});
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        first,
+        reply("child-1", "b"),
+        more,
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    first_ensure_times_out(&s);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("child-1");
+    ended(&s, &id).await;
+    assert_eq!(
+        result_text(&s, "s1", &card_id("child-1")).as_deref(),
+        Some("a1a2")
     );
 }
 
@@ -1045,6 +1111,39 @@ async fn a_child_whose_session_could_not_be_made_is_tried_again() {
     assert_eq!(calls_to(&s, "session::ensure").len(), 1);
     assert_eq!(statuses(&s, &id), [working(), done()]);
     assert_eq!(said(&s, &id), "Looking.");
+    assert_eq!(cards(&s, "s1").len(), 1);
+}
+
+#[tokio::test]
+async fn a_child_reported_again_after_a_failed_read_keeps_its_one_card() {
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, idle(200)).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("the idle stop", || async {
+        s.manager.list().await.agents[0].live_sessions == 0
+    })
+    .await;
+
+    // The next process reports the child twice; the first read of its parent fails.
+    let failed = AtomicBool::new(false);
+    s.host.answer_with("session::get", move |payload| {
+        match failed.swap(true, Ordering::SeqCst) {
+            false => Err("session-manager is restarting".into()),
+            true => Ok(json!({"meta": {"session_id": payload["session_id"]}})),
+        }
+    });
+    s.agent.rewrite(json!({
+        "after": {"session/resume": [state("child-1", json!({"state": "running"})), state("child-1", finished())]},
+        "prompts": [{"updates": [msg("ok")]}],
+    }));
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    let id = child("child-1");
+    assert_eq!(statuses(&s, &id), [working(), done(), done()]);
     assert_eq!(cards(&s, "s1").len(), 1);
 }
 
@@ -1303,12 +1402,11 @@ async fn a_shutdown_does_not_wait_out_the_writes_a_hung_engine_retries() {
     })
     .await;
     for function_id in ["session::set-status", "session::append"] {
-        s.host
-            .answer_with(function_id, |_| Err("the engine hangs".into()));
+        s.host.answer_with(function_id, |_| Err(HANG.into()));
     }
     let started = std::time::Instant::now();
     s.manager.shutdown().await;
-    // The retries alone take seconds.
+    // Each write alone hangs for seconds.
     assert!(
         started.elapsed() < Duration::from_millis(1500),
         "{:?}",
@@ -1331,11 +1429,43 @@ async fn a_shutdown_past_its_deadline_ends_a_parked_process_and_its_writes() {
             .answer_with(function_id, |_| Err("the engine hangs".into()));
     }
     s.manager.shutdown().await;
+    // The stop reached the parked reader before the deadline.
+    assert_eq!(
+        statuses(&s, &child("child-1")),
+        [working(), ("error".into(), Some(LOST.into()))]
+    );
     tokio::time::sleep(Duration::from_millis(100)).await;
     // A process left running would go on retrying its writes.
     let calls = s.host.calls().len();
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert_eq!(s.host.calls().len(), calls);
+}
+
+#[tokio::test]
+async fn a_shutdown_does_not_wait_out_a_parked_process_write_in_flight() {
+    let script = json!({"prompts": [{"updates": [announce("child-1", "Explore")]}]});
+    let run = RunTimings {
+        shutdown: Duration::from_millis(300),
+        ..fast_run()
+    };
+    let s = start(script, run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    for function_id in ["session::set-status", "session::append"] {
+        s.host.answer_with(function_id, |_| Err(HANG.into()));
+    }
+    let started = std::time::Instant::now();
+    s.manager.shutdown().await;
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    // The stop's first write was under way when the deadline cut it.
+    assert_eq!(
+        statuses(&s, &child("child-1")),
+        [working(), ("error".into(), Some(LOST.into()))]
+    );
 }
 
 #[tokio::test]
@@ -1441,4 +1571,171 @@ async fn a_load_drops_the_childrens_replay_and_takes_their_states_after_it() {
     assert_eq!(said(&s, &id), "first words");
     assert_eq!(statuses(&s, &id), [working(), done(), done()]);
     assert_eq!(cards(&s, "s1").len(), 1);
+}
+
+#[tokio::test]
+async fn a_shutdown_waits_for_a_stop_a_turn_found_under_way() {
+    let script = json!({"prompts": [{"updates": [announce("child-1", "Explore")]}]});
+    let run = RunTimings {
+        turn_idle: Some(Duration::from_millis(300)),
+        ..idle(100)
+    };
+    let s = start(script.clone(), run).await;
+    // This process's idle stop waits out its close, which never answers.
+    let mut hung = script;
+    hung["answers"] = json!({"session/close": {"hang": true}});
+    s.agent.rewrite(hung);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("the idle stop began", || async {
+        s.methods().iter().any(|m| m == "session/close")
+    })
+    .await;
+    // The next turn starts a process of its own meanwhile.
+    s.agent
+        .rewrite(json!({"prompts": [{"updates": [msg("ok")]}]}));
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    let id = child("child-1");
+    assert_eq!(statuses(&s, &id), [working()]);
+    s.manager.shutdown().await;
+    assert_eq!(
+        statuses(&s, &id),
+        [working(), ("error".into(), Some(LOST.into()))]
+    );
+}
+
+#[tokio::test]
+async fn a_shutdown_stops_a_parked_process_while_another_conversations_stop_hangs() {
+    let script = json!({"prompts": [{"updates": [announce("child-1", "Explore")]}]});
+    let run = RunTimings {
+        shutdown: Duration::from_secs(1),
+        ..fast_run()
+    };
+    let s = start(script, run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    s.agent.rewrite(
+        json!({"prompts": [{"updates": [announce("child-2", "Check")], "then": "stall"}]}),
+    );
+    s.turn("s2", "t1", json!({})).await.unwrap();
+    let other = child_session_id("s2", "child-2");
+    eventually("the other child works", || async {
+        statuses(&s, &other) == [working()]
+    })
+    .await;
+    // Only the other conversation's writes hang.
+    let hung = other.clone();
+    s.host.answer_with("session::set-status", move |payload| {
+        match payload["session_id"] == hung.as_str() {
+            true => Err(HANG.into()),
+            false => Ok(json!({})),
+        }
+    });
+    s.manager.shutdown().await;
+    assert_eq!(
+        statuses(&s, &child("child-1")),
+        [working(), ("error".into(), Some(LOST.into()))]
+    );
+}
+
+#[tokio::test]
+async fn a_busy_child_between_turns_does_not_hold_off_the_next_turn() {
+    const RETITLES: usize = 600;
+    let retitles: Vec<Value> = (0..RETITLES)
+        .map(|n| {
+            json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+                   "title": format!("Step {n}")})
+        })
+        .collect();
+    let script = json!({"prompts": [
+        {"updates": [announce("child-1", "Explore")], "later_delay_ms": 20, "later": retitles},
+        {"updates": [msg("second")]},
+    ]});
+    let s = start(script, fast_run()).await;
+    // Each retitle is written more slowly than the next one comes.
+    s.host
+        .answer_with("session::patch-meta", |_| Err(SLOW.into()));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("the child is busy", || async {
+        !calls_to(&s, "session::patch-meta").is_empty()
+    })
+    .await;
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    // Not timed: the turn ends before the child's backlog is all handled,
+    // which takes 30 s; waiting for every retitle would end it only then.
+    let completed = || {
+        let mut reports = s.host.reports("s1").into_iter();
+        reports.find(|r| r["turn_id"] == "t2" && r["kind"] == "completed")
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let report = loop {
+        if let Some(report) = completed() {
+            break report;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "t2 never completed");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(report["status"], "completed");
+    assert!(calls_to(&s, "session::patch-meta").len() < RETITLES);
+}
+
+#[tokio::test]
+async fn a_loss_cut_off_before_its_status_is_written_ends_the_child_on_the_next_try() {
+    let host = FakeHost::new();
+    sessions_echo(&host);
+    let mut subagents = Subagents::new(host.clone(), "s1", "acp-fake", Duration::ZERO);
+    let mut mapper = Mapper::new("t1");
+    let announced = announce("child-1", "Explore");
+    subagents
+        .conversation(&announced, Some("t1"), &mut mapper)
+        .await;
+    assert!(subagents.working());
+    // The first loss status hangs, as a shutdown cuts it off.
+    let hung = AtomicBool::new(false);
+    host.answer_with("session::set-status", move |_| {
+        match hung.swap(true, Ordering::SeqCst) {
+            false => Err(HANG.into()),
+            true => Ok(json!({})),
+        }
+    });
+    let cut = tokio::time::timeout(Duration::from_millis(200), subagents.lose(&mut mapper));
+    assert!(cut.await.is_err());
+    subagents.lose(&mut mapper).await;
+    let id = child("child-1");
+    let written: Vec<Value> = host
+        .calls()
+        .into_iter()
+        .filter(|(f, p)| f == "session::set-status" && p["session_id"] == id)
+        .map(|(_, p)| p["status"].clone())
+        .collect();
+    assert_eq!(written, ["working", "error", "error"]);
+    assert!(!subagents.working());
+}
+
+#[tokio::test]
+async fn a_card_result_cut_off_before_it_is_written_is_written_by_the_stop() {
+    let host = FakeHost::new();
+    sessions_echo(&host);
+    let mut subagents = Subagents::new(host.clone(), "s1", "acp-fake", Duration::ZERO);
+    let mut mapper = Mapper::new("t1");
+    let announced = announce("child-1", "Explore");
+    subagents
+        .conversation(&announced, Some("t1"), &mut mapper)
+        .await;
+    let card = card_id("child-1");
+    let result = |w: &Write| matches!(w, Write::AppendResult { call_id, .. } if *call_id == card);
+    // The child ends; the caller is cut off before it writes the card's result.
+    let finish = state("child-1", finished());
+    let writes = subagents
+        .conversation(&finish, Some("t1"), &mut mapper)
+        .await;
+    assert!(writes.iter().any(result));
+    assert!(!subagents.working());
+    let again = subagents.lose(&mut mapper).await;
+    assert_eq!(again.iter().filter(|w| result(w)).count(), 1);
+    // Once the caller wrote it, no stop writes it again.
+    subagents.settled();
+    assert!(subagents.lose(&mut mapper).await.is_empty());
 }

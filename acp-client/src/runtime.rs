@@ -162,6 +162,7 @@ impl Runs {
                 Arc::new(Conversation {
                     key: key.to_string(),
                     live: Mutex::default(),
+                    stopping: Mutex::default(),
                     turn: Mutex::default(),
                 })
             })
@@ -183,12 +184,14 @@ impl Runs {
     }
 }
 
-/// Neither lock is ever held across an await.
+/// No lock is ever held across an await.
 pub(crate) struct Conversation {
     /// The agent's key: a session's harness never changes.
     pub(crate) key: String,
     /// The process while no turn holds it.
     pub(crate) live: Mutex<Option<Parked>>,
+    /// Processes a turn found stopping for being idle, left to finish that.
+    pub(crate) stopping: Mutex<Vec<Parked>>,
     pub(crate) turn: Mutex<Option<TurnHandle>>,
 }
 
@@ -410,13 +413,15 @@ impl Manager {
                 let grace = run.stop_grace;
                 stops.spawn(async move { Live::stop(&mut live, grace).await });
             }
+            // Every aborted turn is done, so no process moves between slots any more.
+            spawn_idle_stops(&all, &mut stops);
             stops.join_all().await;
-            stop_idle(&all).await;
         };
         if timeout(run.shutdown, stops).await.is_err() {
             // A parked process no stop reached yet dies with its task.
             for conv in &all {
                 lock(&conv.live).take();
+                lock(&conv.stopping).clear();
             }
             tracing::warn!(
                 "the agents' last writes did not end in time, so their processes were killed without them"
@@ -518,12 +523,19 @@ impl Manager {
 /// Stops the idle processes of `convs` side by side.
 pub(crate) async fn stop_idle(convs: &[Arc<Conversation>]) {
     let mut stops = JoinSet::new();
+    spawn_idle_stops(convs, &mut stops);
+    stops.join_all().await;
+}
+
+/// The stop of each idle process of `convs`, and of each one still stopping.
+fn spawn_idle_stops(convs: &[Arc<Conversation>], stops: &mut JoinSet<()>) {
     for conv in convs {
-        if let Some(parked) = lock(&conv.live).take() {
+        let parked = lock(&conv.live).take();
+        let stopping = std::mem::take(&mut *lock(&conv.stopping));
+        for parked in parked.into_iter().chain(stopping) {
             stops.spawn(parked.stop());
         }
     }
-    stops.join_all().await;
 }
 
 async fn load_row(host: &dyn Host, session_id: &str) -> Result<Option<SessionRow>, String> {

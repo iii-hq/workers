@@ -31,8 +31,7 @@ use crate::writer::TranscriptWriter;
 pub(crate) struct Parked {
     /// Taken by the turn that wakes the task.
     wake: Option<oneshot::Sender<oneshot::Sender<()>>>,
-    /// `None` once the task was left to finish its stop by itself.
-    task: Option<JoinHandle<()>>,
+    task: JoinHandle<()>,
     /// Closed once the task handed the process over, or began to stop it.
     ended: watch::Receiver<()>,
     /// Where the task leaves the process for the turn that woke it.
@@ -59,11 +58,14 @@ impl Parked {
     }
 
     /// The process the task left for the turn that woke it. A task that is
-    /// stopping the process instead is left to finish that by itself.
-    pub(crate) fn take(mut self) -> Option<Live> {
+    /// stopping the process instead is left in `conv.stopping` to finish
+    /// that, where a shutdown waits for it.
+    pub(crate) fn take(self, conv: &Conversation) -> Option<Live> {
         let live = lock(&self.left).take();
         if live.is_none() {
-            self.task = None;
+            let mut stopping = lock(&conv.stopping);
+            stopping.retain(Parked::is_up);
+            stopping.push(self);
         }
         live
     }
@@ -72,9 +74,7 @@ impl Parked {
     pub(crate) async fn stop(mut self) {
         // A task not woken yet reads the dropped wake as a stop.
         drop(self.wake.take());
-        if let Some(task) = self.task.as_mut() {
-            let _ = task.await;
-        }
+        let _ = (&mut self.task).await;
         // A turn aborted as the task handed it the process left it here.
         let mut left = lock(&self.left).take();
         Live::stop(&mut left, self.grace).await;
@@ -82,15 +82,13 @@ impl Parked {
 
     /// The process is still up.
     pub(crate) fn is_up(&self) -> bool {
-        self.task.as_ref().is_some_and(|task| !task.is_finished())
+        !self.task.is_finished()
     }
 }
 
 impl Drop for Parked {
     fn drop(&mut self) {
-        if let Some(task) = &self.task {
-            task.abort();
-        }
+        self.task.abort();
     }
 }
 
@@ -235,7 +233,7 @@ pub(crate) async fn park(
     ));
     *parked = Some(Parked {
         wake: Some(wake),
-        task: Some(task),
+        task,
         ended,
         left,
         grace: run.stop_grace,
@@ -245,8 +243,8 @@ pub(crate) async fn park(
 /// Reads the agent until a turn takes the process; stops it when woken by
 /// a stop, or once it sat idle for `idle` with no sub-agent working, or
 /// closed its output. A sub-agent the agent never ends holds off the idle
-/// stop only until the agent said nothing for `turn_idle`, the silence a
-/// turn is allowed.
+/// stop only until the agent said nothing for the longer of `idle` and
+/// `turn_idle`.
 async fn read(
     manager: Arc<Manager>,
     conv: Arc<Conversation>,
@@ -335,6 +333,7 @@ pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, messag
             let mapper = &mut live.between.mapper;
             let writes = live.subagents.conversation(&update, None, mapper).await;
             live.between.writer.apply(writes).await;
+            live.subagents.settled();
         }
         _ => live.between.update(&update).await,
     }

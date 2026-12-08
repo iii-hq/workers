@@ -155,7 +155,7 @@ struct Message {
     /// The text written so far: as a child's task, or as a child's reply in
     /// its own transcript.
     written: Option<String>,
-    /// When it was first seen, to drop the oldest.
+    /// When its text last changed, to pick the latest reply and drop the stalest.
     seq: u64,
 }
 
@@ -173,8 +173,13 @@ pub struct Subagents {
     messages: HashMap<(String, String), Message>,
     /// The messages seen so far.
     seen: u64,
-    /// The children whose session could not be made yet.
-    unannounced: HashSet<String>,
+    /// The children whose session could not be made yet: true once
+    /// `session::ensure` itself failed, and may have made it.
+    unannounced: HashMap<String, bool>,
+    /// The card results `end` handed a caller that has not called `settled`
+    /// yet, with the ACP parent whose transcript holds the card: a caller
+    /// cut off before it wrote them leaves them to `lose`.
+    unsettled: Vec<(Option<String>, Write)>,
 }
 
 impl Subagents {
@@ -188,7 +193,8 @@ impl Subagents {
             children: HashMap::new(),
             messages: HashMap::new(),
             seen: 0,
-            unannounced: HashSet::new(),
+            unannounced: HashMap::new(),
+            unsettled: Vec::new(),
         }
     }
 
@@ -264,9 +270,15 @@ impl Subagents {
             _ => vec![],
         };
         t.writer.apply(writes).await;
+        self.settled();
         if let Some(child) = self.children.get_mut(session) {
             child.transcript = Some(t);
         }
+    }
+
+    /// The caller wrote the writes `conversation` or `lose` returned.
+    pub fn settled(&mut self) {
+        self.unsettled.clear();
     }
 
     /// Writes what the children's writers hold, once a batch has passed.
@@ -296,6 +308,21 @@ impl Subagents {
             .map(|(id, _)| id.clone())
             .collect();
         let mut out = Vec::new();
+        // Again, as an append is idempotent: a stop may follow a cut-off write.
+        for (parent, write) in self.unsettled.clone() {
+            let Some(parent) = parent else {
+                out.push(write);
+                continue;
+            };
+            if let Some(t) = self
+                .children
+                .get_mut(&parent)
+                .and_then(|p| p.transcript.as_mut())
+            {
+                t.writer.apply(vec![write]).await;
+                t.writer.flush().await;
+            }
+        }
         for id in working {
             let parent = self.children.get(&id).and_then(|c| c.parent.clone());
             let Some(parent) = parent else {
@@ -307,6 +334,8 @@ impl Subagents {
                 .get_mut(&parent)
                 .and_then(|p| p.transcript.take())
             else {
+                // An aborted stop took the parent's transcript: the status still ends.
+                let _ = self.end(&id, Outcome::Lost, mapper).await;
                 continue;
             };
             let writes = self.end(&id, Outcome::Lost, &mut t.mapper).await;
@@ -338,6 +367,7 @@ impl Subagents {
         let mut out = Vec::new();
         match self.children.get_mut(id) {
             None => {
+                let retried = self.unannounced.contains_key(id);
                 // Not kept when its session could not be made: the next
                 // update tries again.
                 let announced = self.announce(parent, id, update, turn, mapper, &mut out);
@@ -345,6 +375,9 @@ impl Subagents {
                     return out;
                 };
                 self.children.insert(id.to_string(), child);
+                if retried {
+                    out.extend(self.replay_reply(parent, id).await);
+                }
             }
             // Only its parent describes a child.
             Some(child) if child.parent.as_deref() != parent || !child.owned => return out,
@@ -366,6 +399,10 @@ impl Subagents {
                     child.working = true;
                     // Its card told how the first run ended, and keeps that.
                     child.card = None;
+                    // A reply of this run is not the text of the last one.
+                    if let Some(t) = &mut child.transcript {
+                        t.mapper.forget_text();
+                    }
                     set_status(self.host.as_ref(), &child.session_id, "working", None).await;
                 }
             }
@@ -415,7 +452,7 @@ impl Subagents {
         mapper: &mut Mapper,
         out: &mut Vec<Write>,
     ) -> Option<Child> {
-        let retried = self.unannounced.remove(id);
+        let earlier = self.unannounced.remove(id);
         let up = match parent {
             None => Some((self.session_id.clone(), 0)),
             Some(p) => self
@@ -445,11 +482,15 @@ impl Subagents {
         let created = match self.ensure(&child, &parent_session, turn).await {
             Ok(Some(created)) => created,
             Ok(None) => return Some(child),
-            Err(()) => {
-                self.unannounced.insert(id.to_string());
+            Err(made) => {
+                // Once ensure may have made the session, a later failed read does not undo that.
+                self.unannounced
+                    .insert(id.to_string(), made || earlier == Some(true));
                 return None;
             }
         };
+        // After a failed read only, `created` tells a new child from one reported again.
+        let retried = earlier.is_some_and(|made| made || created);
         child.owned = true;
         child.transcript = Some(Transcript {
             mapper: Mapper::new(mapper.id()),
@@ -462,20 +503,6 @@ impl Subagents {
         let state = update.pointer("/state/state").and_then(Value::as_str);
         let over = !retried && matches!(state, Some("idle" | "unknown"));
         child.working = retried || state != Some("unknown");
-        if retried {
-            // Its reply came while it was not known, and was kept unwritten.
-            let on = parent.unwrap_or_default();
-            let replies = self
-                .messages
-                .iter()
-                .filter(|((key, _), m)| key == on && m.sender.as_deref() == Some(id));
-            let replies = replies.map(|(_, m)| (m.seq, text_of(&m.blocks)));
-            // The latest one, as `message` keeps for a known child.
-            let latest = replies
-                .filter(|(_, t)| !t.is_empty())
-                .max_by_key(|(seq, _)| *seq);
-            child.reply = latest.map(|(_, t)| t);
-        }
         if !over {
             set_status(self.host.as_ref(), &child.session_id, "working", None).await;
         }
@@ -503,13 +530,14 @@ impl Subagents {
 
     /// `session::ensure` for the child: `Ok(Some(created))` when the stored
     /// session is this worker's child of `parent`, `Ok(None)` when it is
-    /// another one's or `parent` is gone, `Err` when a call failed.
+    /// another one's or `parent` is gone, `Err(made)` when a call failed,
+    /// `made` when it was `session::ensure`, which may have made it.
     async fn ensure(
         &self,
         child: &Child,
         parent: &str,
         turn: Option<&str>,
-    ) -> Result<Option<bool>, ()> {
+    ) -> Result<Option<bool>, bool> {
         let session_id = &child.session_id;
         // A conversation deleted while its agent works gets no new child,
         // which would be left with no parent to be deleted with.
@@ -522,7 +550,7 @@ impl Subagents {
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(%session_id, %error, "could not read a sub-agent's parent session; its next update tries again");
-                return Err(());
+                return Err(false);
             }
         }
         let name = child.name();
@@ -562,9 +590,30 @@ impl Subagents {
             }
             Err(error) => {
                 tracing::warn!(%session_id, %error, "could not create a sub-agent's session; its next update tries again");
-                Err(())
+                Err(true)
             }
         }
+    }
+
+    /// The latest reply `id` sent its parent while it was not known, kept
+    /// unwritten until now: written as a known child's is.
+    async fn replay_reply(&mut self, parent: Option<&str>, id: &str) -> Vec<Write> {
+        let on = parent.unwrap_or_default();
+        let replies = self.messages.iter().filter(|((key, _), m)| {
+            key == on && m.sender.as_deref() == Some(id) && !text_of(&m.blocks).is_empty()
+        });
+        let Some(latest) = replies
+            .max_by_key(|(_, m)| m.seq)
+            .map(|((_, mid), _)| mid.clone())
+        else {
+            return vec![];
+        };
+        // Filed as a task while its sender was not known: written again as its reply.
+        if let Some(m) = self.messages.get_mut(&(on.to_string(), latest.clone())) {
+            m.written = None;
+        }
+        let replay = json!({"sessionUpdate": "session_message", "messageId": latest});
+        self.message(parent, &replay).await
     }
 
     /// The child `id` ended: its transcript closes, then its status, then
@@ -575,7 +624,6 @@ impl Subagents {
         let Some(child) = self.children.get_mut(id).filter(|c| c.working) else {
             return vec![];
         };
-        child.working = false;
         // Its task and its replies are written; a reply sent later comes whole.
         let mine = |s: &Option<String>| s.as_deref() == Some(id);
         self.messages
@@ -587,6 +635,8 @@ impl Subagents {
         }
         let (status, reason) = outcome.status();
         set_status(host.as_ref(), &child.session_id, status, reason).await;
+        // Only now: an end cut off before its status is written must run again.
+        child.working = false;
         let Some(card) = child.card.as_mut().filter(|c| !c.done) else {
             return vec![];
         };
@@ -597,7 +647,7 @@ impl Subagents {
         let failed = outcome.status().0 == "error";
         let settled = mapper.settle(&card.id, content.clone(), failed);
         // Written in an earlier turn's transcript: its result goes on its own.
-        settled.unwrap_or_else(|| {
+        let writes = settled.unwrap_or_else(|| {
             vec![Write::AppendResult {
                 entry_id: card.entry_id.clone(),
                 call_id: card.id.clone(),
@@ -606,7 +656,14 @@ impl Subagents {
                 details: Value::Null,
                 is_error: failed,
             }]
-        })
+        });
+        let parent = &child.parent;
+        let results = writes
+            .iter()
+            .filter(|w| matches!(w, Write::AppendResult { .. }));
+        let results = results.map(|w| (parent.clone(), w.clone()));
+        self.unsettled.extend(results);
+        writes
     }
 
     /// A `session_message` upsert or chunk on `on` (`None`: the
@@ -655,6 +712,9 @@ impl Subagents {
         if said.is_empty() || m.written.as_deref() == Some(said.as_str()) {
             return vec![];
         }
+        m.seq = seq;
+        // An upsert with content holds the whole text; chunks may hold only its start.
+        let whole = update["sessionUpdate"] == "session_message" && update.get("content").is_some();
         // The message id is stable, so a replay or a restart writes it once.
         let entry_id = format!("e_msg_{}", sanitize(message_id));
         let content = vec![text(&said)];
@@ -672,9 +732,15 @@ impl Subagents {
                     content: content.clone(),
                     stop_reason: StopReason::End,
                 };
+                let (last, reply) = (t.mapper.last_text().trim(), said.trim());
+                // shortcut: a reply in chunks that ends as a strict start of the child's text stays unwritten here (its card shows it); write it in `end` if that turns up.
+                let repeated = match whole {
+                    true => last == reply,
+                    false => last.starts_with(reply),
+                };
                 let writes = match m.written {
                     Some(_) => vec![close],
-                    None if t.mapper.last_text().trim().starts_with(said.trim()) => vec![],
+                    None if repeated => vec![],
                     None => vec![Write::OpenAssistant { entry_id, content }, close],
                 };
                 if !writes.is_empty() {

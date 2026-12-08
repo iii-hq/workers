@@ -224,7 +224,8 @@ impl Turn {
         if let Some(answered) = answered {
             answered.await;
         }
-        *slot = lock(&conv.live).take().and_then(Parked::take);
+        let parked = lock(&conv.live).take();
+        *slot = parked.and_then(|parked| parked.take(conv));
         self.reuse(slot, &cwd).await;
         let live = match slot {
             Some(kept) => kept,
@@ -303,6 +304,7 @@ impl Turn {
     async fn lose(&mut self, live: &mut Live) {
         let writes = live.subagents.lose(&mut self.mapper).await;
         self.write(writes).await;
+        live.subagents.settled();
         live.between.finish().await;
     }
 
@@ -639,8 +641,12 @@ impl Turn {
         let grace = self.timings().stop_grace;
         let live = slot.as_mut().expect("the turn's process is up");
         // Read before the prompt goes out, so the between-turn side's; what
-        // comes after it is this turn's.
-        while let Ok(message) = live.inbound.try_recv() {
+        // comes after it is this turn's. Only what is queued now: a busy
+        // child must not hold off the prompt.
+        for _ in 0..live.inbound.len() {
+            let Ok(message) = live.inbound.try_recv() else {
+                break;
+            };
             between::handle(&self.manager, &self.entry.key, live, message).await;
         }
         live.between.close().await;
@@ -743,8 +749,12 @@ impl Turn {
             }
         };
         // The reader hands over every update that came before the answer
-        // before it resolves the answer.
-        while let Ok(message) = live.inbound.try_recv() {
+        // before it resolves the answer; what a busy child sends after it
+        // must not hold off the turn's end.
+        for _ in 0..live.inbound.len() {
+            let Ok(message) = live.inbound.try_recv() else {
+                break;
+            };
             self.route(live, message).await;
         }
         if kill_at.is_some() {
@@ -843,6 +853,7 @@ impl Turn {
                 let writes = live.subagents.conversation(&update, turn, &mut self.mapper);
                 let writes = writes.await;
                 self.write(writes).await;
+                live.subagents.settled();
             }
             Some("tool_call" | "tool_call_update") if live.between.has_call(&update) => {
                 live.between.update_call(&update).await;

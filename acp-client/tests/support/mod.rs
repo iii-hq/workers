@@ -106,7 +106,8 @@ impl FakeHost {
 
     /// What `Host::call` of `function_id` answers from now on, computed from
     /// the payload; it wins over `answer`. `Err(HANG)` waits out the call's
-    /// timeout first, as a hung engine does.
+    /// timeout first, as a hung engine does; `Err(SLOW)` answers `{}` after
+    /// 50 ms, as a slow one does.
     pub fn answer_with(
         &self,
         function_id: &str,
@@ -214,6 +215,10 @@ impl Host for FakeHost {
             if answer.as_ref().is_err_and(|e| e == HANG) {
                 tokio::time::sleep(Duration::from_millis(timeout_ms)).await;
             }
+            if answer.as_ref().is_err_and(|e| e == SLOW) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                return Ok(json!({}));
+            }
             return answer;
         }
         let mut s = self.state();
@@ -277,6 +282,9 @@ pub fn raw_question(id: &str, session: Option<&str>) -> Value {
 
 /// The `answer_with` error of a call that hangs until its timeout.
 pub const HANG: &str = "hang";
+
+/// The `answer_with` error of a call that answers `{}` 50 ms late.
+pub const SLOW: &str = "slow";
 
 /// Turn timings short enough for a test.
 pub fn fast_run() -> RunTimings {
