@@ -68,7 +68,7 @@ worker keeps no config of its own:
 }
 ```
 
-A gateway in front of several vendors may list all of their models on its `/models`. When that list mixes vendors (some row is `owned_by` Anthropic), discovery keeps only Anthropic's rows; a list where no row names Anthropic is kept whole.
+A gateway in front of several vendors may list all of their models on its `/models`. A row is Anthropic's when its `owned_by` starts with `anthropic`, in any case (so `anthropic-vertex` counts). When the list mixes vendors (some row is Anthropic's), discovery drops the rows another vendor owns and keeps the rest: Anthropic's rows and rows with no owner (`owned_by` missing, empty or not a string). A list where no row is Anthropic's is kept whole.
 
 Worker-side environment variables:
 
