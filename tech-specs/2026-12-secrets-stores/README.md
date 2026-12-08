@@ -55,11 +55,26 @@ worker ──secrets::resolve──▶ secrets ──secrets::backend::<id>::get
   to. Each secret records its own backend, so switching the default affects
   only new secrets, and moving one is explicit:
   `secrets::backend::move {name, to}` (a manager's call, like `access`).
-- **Per record:** `SecretRecord` gains optional `backend` and `backend_ref`
-  (opaque to `secrets`), and `nonce`/`ciphertext` become optional for records
-  whose value lives elsewhere. That changes the file's shape, so
-  `VAULT_VERSION` goes to 2; a worker that only knows version 1 already refuses
-  a newer file rather than misreading it.
+- **Per record:** `SecretRecord` gains optional `backend`, `backend_ref`
+  (opaque to `secrets`) and `backend_version` (the version the backend last
+  reported), and `nonce`/`ciphertext` become optional for records whose value
+  lives elsewhere.
+
+## The file format, and going back
+
+- **Version 1 stays version 1.** A record without `backend` is a `file` record
+  with its `nonce` and `ciphertext`, exactly as today, so a new worker reads
+  every existing `vault.json` unchanged. It writes the file as version 2 only
+  while at least one record's value lives in another backend, and as version 1
+  otherwise. A vault that never uses a backend never changes format.
+- **Version 2 is refused by an older worker** (`VAULT_VERSION` is checked
+  exactly, `src/vault.rs`), rather than misread: a record without `ciphertext`
+  would otherwise look corrupt.
+- **Going back to an older worker:** `secrets::backend::move {name, to: "file"}`
+  for every secret that lives elsewhere (`secrets::status` lists them). Once
+  none does, the next write saves the file as version 1, and an older worker
+  reads it, every change made since included. A backup of `vault.json` taken
+  before the first move is the fallback, without the changes made after it.
 
 ## The backend contract
 
@@ -69,9 +84,12 @@ as `secrets` does:
 | Function | Request → response |
 | --- | --- |
 | `secrets::backend::<id>::get` | `{name, backend_ref}` → `{value, version}` |
-| `secrets::backend::<id>::put` | `{name, value, backend_ref?, expected_version?}` → `{backend_ref, version}`; refuses when `expected_version` no longer matches |
-| `secrets::backend::<id>::remove` | `{name, backend_ref}` → `{removed}` |
+| `secrets::backend::<id>::put` | `{name, value, backend_ref?, expected_version?}` → `{backend_ref, version}`. With `backend_ref` absent it creates a new item. With `expected_version`, it writes only while the item is still at that version |
+| `secrets::backend::<id>::remove` | `{name, backend_ref, expected_version?}` → `{removed}`; with `expected_version`, removes only while the item is still at that version |
 | `secrets::backend::<id>::status` | `{}` → `{ready, reason?}`, `reason` a fixed code (`unauthenticated`, `unreachable`, …), never free text that could name an account or a vault |
+
+A refusal carries one of four codes: `version_mismatch` (the precondition did
+not hold), `not_found`, `denied`, or `unavailable`.
 
 And one function of `secrets`'s:
 
@@ -80,14 +98,17 @@ And one function of `secrets`'s:
 | `secrets::backend::changed` | `{name, token}`: a value changed on the backend's side |
 
 On `changed`, `secrets` checks that `token` is the token of the backend that
-holds `name`, calls `get`, recomputes `hint` and `fingerprint`, and emits
-`secrets::on-changed` with action `rotated` only when the fingerprint changed.
-A worker that is not that backend cannot make consumers refetch.
+holds `name`, calls `get`, and then, under its lock, commits the new `hint`,
+`fingerprint` and `backend_version` only if the record still holds the
+`backend_version` it held before the `get`. Otherwise another write landed
+meanwhile, and it reads again. It emits `secrets::on-changed` with action
+`rotated` only when the fingerprint changed. A worker that is not that backend
+cannot make consumers refetch.
 
 ## Rules
 
-- **Only `secrets` calls a backend's `get`.** A backend checks the
-  engine-stamped caller is the worker `secrets` in its namespace, as
+- **Only `secrets` calls a backend.** On `get`, `put` and `remove` a backend
+  checks the engine-stamped caller is the worker `secrets` in its namespace, as
   `secrets::resolve` checks a consumer (`secrets/src/access.rs`). It inherits
   that check's limit: whoever registers as `secrets` while it is down passes.
   The check could be a small shared crate rather than written in each backend.
@@ -97,12 +118,22 @@ A worker that is not that backend cannot make consumers refetch.
   `src/store.rs`), with a timeout, so a slow backend stalls only the calls that
   need it.
 - **`compare-and-set`** reads with `get` and writes with `put` and the
-  `expected_version` from that read, so a change made in the password manager
-  between the two is refused like any other lost race.
-- **Errors.** One new code, `SECRET_BACKEND_UNAVAILABLE` (backend not
-  registered, not ready, or timed out). A missing item maps to
-  `SECRET_NOT_FOUND`, a refusal to `SECRET_FORBIDDEN`; a backend's own message
-  is never passed through.
+  `expected_version` from that read. A `version_mismatch` is a lost race and
+  answers `swapped: false`, as today, so callers that retry on `false` keep
+  working; a change made in the password manager between the two is one such
+  race.
+- **Creating is decided in `secrets`, under its lock.** A create (`set` of a
+  new name, or `compare-and-set` with `expected: null`) first adds the record,
+  marked pending, under the lock; a second create of the same name sees it and
+  answers as today (`swapped: false`). Then `put` without `backend_ref` creates
+  the item, and the record takes its `backend_ref` and version. If `put` fails,
+  the pending record is removed. A pending record resolves as
+  `SECRET_NOT_FOUND`.
+- **Errors.** One new code, `SECRET_BACKEND_UNAVAILABLE`: backend not
+  registered, not ready, timed out, or `unavailable`. `not_found` maps to
+  `SECRET_NOT_FOUND` and `denied` (the password manager refused the backend)
+  to `SECRET_FORBIDDEN`; `version_mismatch` is the lost race above. A
+  backend's own message is never passed through.
 - **Delete order.** `delete` removes the record, then calls `remove`; a failed
   `remove` is logged with the name and the backend, and leaves an orphaned
   item rather than a secret that resolves to nothing.
@@ -131,11 +162,17 @@ A worker that is not that backend cannot make consumers refetch.
    `secrets`. An item added on the password manager's side becomes a secret
    when someone names it there; a backend may offer its own function that
    lists its items for that.
-2. **`move` copies, checks, switches, then deletes.** `secrets` reads the
-   value from the old backend, `put`s it in the new one, reads it back and
-   compares fingerprints, switches the record, and only then removes the old
-   copy (`file`: drops `nonce` and `ciphertext`). A failure before the switch
-   leaves the secret where it was.
+2. **`move` copies, checks, switches, then deletes, and loses no write.** The
+   record is marked as moving under the lock; while it is, `set` and
+   `compare-and-set` of that name wait for the move, up to its timeout.
+   `secrets` reads the value and its version from the old backend, `put`s it in
+   the new one, and reads it back to compare fingerprints. Under the lock, it
+   switches the record only if the old backend still reports the version it
+   read (a `get` just before). Otherwise, the password manager changed the
+   value meanwhile, so it removes the new copy and starts over. It removes the
+   old copy last, with that version as `expected_version`, so a value written
+   there since is never deleted (`file`: drops `nonce` and `ciphertext`). A
+   failure before the switch leaves the secret where it was.
 3. **`secrets::status` reports backends.** It gains
    `backends: [{id, ready, reason?, count}]`, one entry per registered backend
    and per backend that still holds secrets but is not registered
