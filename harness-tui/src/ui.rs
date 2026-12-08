@@ -42,6 +42,9 @@ pub struct TranscriptCache {
     pub page: usize,
     /// The oldest loaded line is on screen: time to load an older page.
     pub at_top: bool,
+    /// The transcript drew its "working…" line on screen this frame, so
+    /// the status bar leaves the same words out.
+    activity_shown: bool,
 }
 
 fn spinner(app: &App) -> &'static str {
@@ -95,6 +98,8 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
         )),
         rule,
     );
+    // Set by the transcript when it draws its own activity line this frame.
+    app.cache.activity_shown = false;
     match app.view {
         View::Traces => traces::draw(frame, body, &mut app.traces, now_ms()),
         View::Chat => draw_chat(frame, body, app),
@@ -190,7 +195,7 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
     } else {
         left.push(Span::styled("approvals off", theme::faint()));
     }
-    if app.is_working() {
+    if app.is_working() && !app.cache.activity_shown {
         left.push(separator());
         left.push(Span::styled(
             format!(
@@ -1015,6 +1020,8 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     }
     app.scroll = app.scroll.min(max_scroll);
     let top = max_scroll - app.scroll;
+    // The activity line is the last one: on screen only at the bottom.
+    app.cache.activity_shown = app.is_working() && app.scroll == 0;
     app.cache.at_top = top == 0;
 
     let visible: Vec<Line<'static>> = (top..(top + height).min(total))
