@@ -201,6 +201,15 @@ pub struct WorkerConfig {
     /// it is the default, so a harness older than 1.13 still boots on it.
     #[serde(default, skip_serializing_if = "AutocompactConfig::is_default")]
     pub autocompact: AutocompactConfig,
+
+    /// The model new conversations start with on this engine, for every
+    /// device (chat-ux W1.7): the last one picked for a new conversation,
+    /// also set from Settings. The harness does not apply it to sends:
+    /// clients send the model. Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out of the stored entry while
+    /// unset, so an older harness still boots on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<DefaultModel>,
 }
 
 /// [`WorkerConfig::autocompact`]'s mode.
@@ -234,6 +243,20 @@ impl AutocompactConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// [`WorkerConfig::default_model`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultModel {
+    /// The catalogue key `"<provider>::<id>"`, e.g.
+    /// `anthropic::claude-haiku-5-5`. Not checked against the catalogue: a
+    /// model can be offline.
+    pub model: String,
+    /// The thinking level (effort) it starts with; `null` for the model's
+    /// default.
+    #[serde(default)]
+    pub thinking_level: Option<String>,
 }
 
 /// [`WorkerConfig::descriptions`].
@@ -519,6 +542,7 @@ impl Default for WorkerConfig {
             folders_file_path: default_folders_file_path(),
             descriptions: DescriptionsConfig::default(),
             autocompact: AutocompactConfig::default(),
+            default_model: None,
         }
     }
 }

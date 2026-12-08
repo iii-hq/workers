@@ -459,11 +459,10 @@ impl SessionClient {
         &self,
         session_id: &str,
     ) -> Result<Option<Option<i64>>, HarnessError> {
-        Ok(self.meta(session_id).await?.map(|meta| {
-            meta.forked_from
-                .is_some()
-                .then_some(meta.created_at)
-        }))
+        Ok(self
+            .meta(session_id)
+            .await?
+            .map(|meta| meta.forked_from.is_some().then_some(meta.created_at)))
     }
 
     /// When `session::fork` created this session — `Ok(None)` for a session

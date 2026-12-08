@@ -1777,18 +1777,28 @@ mod tests {
             message(value)
         };
         let entries = vec![
-            entry("e1", Some(at(5, json!({"input": 1_000, "output": 100,
-                "cache_read": 400, "cache_write": 50, "cost_usd": 0.02})))),
-            entry("e2", Some(at(6, json!({"input": 2_000, "output": 200, "cost_usd": 0.03})))),
-            entry("e3", Some(at(20, json!({"input": 70, "output": 7, "cost_usd": 0.001})))),
+            entry(
+                "e1",
+                Some(at(
+                    5,
+                    json!({"input": 1_000, "output": 100,
+                "cache_read": 400, "cache_write": 50, "cost_usd": 0.02}),
+                )),
+            ),
+            entry(
+                "e2",
+                Some(at(
+                    6,
+                    json!({"input": 2_000, "output": 200, "cost_usd": 0.03}),
+                )),
+            ),
+            entry(
+                "e3",
+                Some(at(20, json!({"input": 70, "output": 7, "cost_usd": 0.001}))),
+            ),
         ];
-        let (usage, forked, last) = fold_split(
-            UsageAccumulator::default(),
-            None,
-            None,
-            entries,
-            Some(10),
-        );
+        let (usage, forked, last) =
+            fold_split(UsageAccumulator::default(), None, None, entries, Some(10));
         assert_eq!(last.as_deref(), Some("e3"));
         let forked = forked.expect("a fork reports its copied part");
         assert_eq!(

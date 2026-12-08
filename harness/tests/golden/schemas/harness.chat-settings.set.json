@@ -81,12 +81,46 @@
             },
             "description": "The global autocompact setting (chat-projects phase 3): `off` (the default) or `tokens`; `tokens` and `instructions` stay while off."
           },
+          "default_model": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/DefaultModel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model new conversations start with on this engine (chat-ux W1.7). Always present: `null` when unset."
+          },
           "descriptions": {
             "$ref": "#/definitions/DescriptionsSettings"
           }
         },
         "required": [
+          "default_model",
           "descriptions"
+        ],
+        "type": "object"
+      },
+      "DefaultModel": {
+        "additionalProperties": false,
+        "description": "[`WorkerConfig::default_model`].",
+        "properties": {
+          "model": {
+            "description": "The catalogue key `\"<provider>::<id>\"`, e.g. `anthropic::claude-haiku-5-5`. Not checked against the catalogue: a model can be offline.",
+            "type": "string"
+          },
+          "thinking_level": {
+            "default": null,
+            "description": "The thinking level (effort) it starts with; `null` for the model's default.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "model"
         ],
         "type": "object"
       },

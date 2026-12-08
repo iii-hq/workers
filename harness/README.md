@@ -248,6 +248,9 @@ autocompact:                     # the global autocompact setting (harness::chat
   mode: tokens                   # off | tokens
   tokens: 400000                 # 20,000-2,000,000
   instructions: keep the ticket ids  # up to 1,000 characters, sent with every automatic compaction
+default_model:                   # the model new conversations start with on this engine (harness::chat-settings::set changes it); absent: none
+  model: anthropic::claude-haiku-5-5  # the catalogue key <provider>::<id>
+  thinking_level: low            # or null
 sweep_expression: "0 * * * * *"  # cron for the pending-call expiry sweep
 ```
 
@@ -1167,12 +1170,26 @@ on like any call step (the reply stays kept for an empty end). A user
 message read after that reply drops it.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
-{ agent_writes }, autocompact: { mode, tokens?, instructions? } }`;
+{ agent_writes }, autocompact: { mode, tokens?, instructions? },
+default_model: { model, thinking_level } | null }`;
 `harness::chat-settings::set { patch }` merges the patch into the stored
 `harness` configuration on the server (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
+
+`default_model` is the model new conversations start with on this engine, for
+every device: the last one picked for a new conversation, also set from
+Settings. The harness does not apply it to sends (clients send the model).
+The key is always in the answer and in `on-changed`, `null` when unset. `set`
+replaces it whole (`{ "patch": { "default_model": { "model":
+"anthropic::claude-haiku-5-5", "thinking_level": "low" } } }`; a level left
+out is `null`) and `{ "patch": { "default_model": null } }` clears it.
+`bad_setting` refuses a `model` that is not two non-empty parts around `::` or
+is over 200 characters, and a `thinking_level` that is empty or over 32
+characters; neither is checked against the catalogue (a model can be
+offline). A harness older than 1.15 refuses a configuration that holds
+`default_model`.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with

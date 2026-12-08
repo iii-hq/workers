@@ -501,18 +501,11 @@ async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, handles: &Lifecycl
         tracing::info!("harness pending-sweep observer replaced (sweep_expression changed)");
     }
 
-    let chat_settings = crate::functions::chat_settings::ChatSettings::of(&cfg);
-    let chat_settings_changed =
-        crate::functions::chat_settings::ChatSettings::of(&old) != chat_settings;
+    let chat_settings_changed = crate::functions::chat_settings::ChatSettings::changed(&old, &cfg);
     apply_config(cell, cfg).await;
     tracing::info!("harness configuration reloaded");
-    if chat_settings_changed {
-        crate::events::emit_void(
-            iii,
-            crate::functions::chat_settings::ON_CHANGED_FN,
-            json!({ "settings": chat_settings }),
-        )
-        .await;
+    if let Some(event) = chat_settings_changed {
+        crate::events::emit_void(iii, crate::functions::chat_settings::ON_CHANGED_FN, event).await;
     }
 }
 
