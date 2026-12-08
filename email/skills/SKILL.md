@@ -48,8 +48,12 @@ every IMAP login and every `email::send` calls `auth::get_token` against
 
 - Not a mail server — this is a client. Bring your own SMTP and IMAP
   endpoints.
-- Not an OAuth flow runner in 0.1.0 — use app-password style credentials
-  via `harness/auth-credentials` until the OAuth follow-up PR.
+- Not an OAuth flow runner — it logs in with an OAuth access token
+  (`XOAUTH2`) that `auth::get_token` hands it, as
+  `{ type: "oauth", username, access_token, expires_at? }`, and asks again
+  once when the server refuses one. Obtaining and refreshing the token is the
+  vault's job. Password credentials (`{ type: "api_key", username, password }`)
+  work as before.
 - Not a polling fallback — IMAP servers without `IDLE` fail fast with
   `E610` so the failure stays visible instead of silently degrading.
 - Not a credential store — every connect re-fetches the secret from
@@ -190,17 +194,17 @@ envelope.
 | `E605` | Attachment over `limits.max_attachment_bytes` |
 | `E606` | `auth::get_token` upstream call failed |
 | `E607` | No credential stored for the account |
-| `E608` | Credential payload missing `username` / `password` |
+| `E608` | Credential payload missing `username` / `password`, or `username` / `access_token` for an OAuth credential |
 | `E609` | Address parse / MIME build failure |
 | `E610` | IMAP server lacks IDLE — refusing to fall back to polling |
 | `E612` | IMAP `UID SEARCH` failed |
 | `E613` | Folder not in account's `imap.folders` config |
 | `E614` | IMAP connect / TLS handshake failed |
 | `E615` | Plain (non-TLS) IMAP refused |
-| `E616` | IMAP login failed |
+| `E616` | IMAP login failed (an OAuth token from `auth::get_token` is refused only after one fresh token) |
 | `E617` | IMAP `SELECT` failed |
 | `E619` | IMAP body fetch / MIME parse failed |
-| `E620` | SMTP send failed |
+| `E620` | SMTP send failed, including a refused login (an OAuth token from `auth::get_token` is refused only after one fresh token) |
 | `E621` | Response channel close failed |
 | `E622` | Unknown flag name |
 | `E623` | IMAP `STORE` failed |
