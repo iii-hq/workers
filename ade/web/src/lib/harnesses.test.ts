@@ -6,7 +6,6 @@ import {
   getHarnessCatalog,
   harnessEntry,
   harnessPickable,
-  harnessRunsLine,
   harnessStateLabel,
   parseHarnessCatalog,
   refreshHarnessCatalog,
@@ -156,16 +155,6 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     expect(entry).toMatchObject({ id: 'claude-code', name: 'claude-code' })
     expect(entry.capabilities).toEqual(ALL_HARNESS_CAPABILITIES)
     expect(harnessEntry(BUILT_IN_CATALOG, 'iii').name).toBe('iii')
-  })
-
-  it('says who runs a new chat under the composer', () => {
-    const catalog = parseHarnessCatalog(LIST)
-    expect(harnessRunsLine(catalog.harnesses[0])).toBe(
-      'iii runs this chat: the harness worker’s own loop, with this engine’s functions as tools and approvals here.',
-    )
-    expect(harnessRunsLine(catalog.harnesses[1])).toBe(
-      'Fake alpha runs this chat through the fake-alpha worker. iii relays every turn and keeps the transcript.',
-    )
   })
 
   it('reads harness::harnesses::list, and keeps the last answer when a read fails', async () => {

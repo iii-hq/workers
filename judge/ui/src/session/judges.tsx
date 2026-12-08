@@ -1,4 +1,4 @@
-import { IconButton, Switch } from '@iii-dev/console-ui'
+import { Button, IconButton, Switch } from '@iii-dev/console-ui'
 import { Check, Plus, Scale, Search, Settings2, Trash2 } from 'lucide-react'
 import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import type { JudgeProvider, JudgeSettings } from './engine'
@@ -49,9 +49,21 @@ export function judgeSummary(provider: string): string | undefined {
   return JUDGE_NAMES[provider]?.summary
 }
 
-/** What a judge needs — the key it uses, or what it downloads — as the setup wizard says it. */
+/** What a decision model needs — the key it uses, or what it downloads — as the setup wizard says it. */
 export function judgeRuns(provider: string): string | undefined {
   return JUDGE_NAMES[provider]?.runs
+}
+
+/** What the OpenAI judge needs when Codex is signed in here: nothing to paste. */
+export const CODEX_RUNS = 'Uses your ChatGPT plan, through your Codex sign-in'
+
+/**
+ * Whether any judge can answer: `null` while the list is not read (or the
+ * read failed), so nothing is claimed before it is known.
+ */
+export function anyJudgeAnswers(providers: JudgeProvider[] | null, listError: string | null): boolean | null {
+  if (providers === null || listError) return null
+  return providers.some((entry) => !entry.problem)
 }
 
 /** One worker's settings, opened on the picker's settings page. */
@@ -61,7 +73,7 @@ export interface ConfigureTarget {
   description: string
 }
 
-/** A judge worker the picker can take out of the project. */
+/** A decision worker the picker can take out of the project. */
 export interface RemoveTarget {
   provider: string
   /** Its compose entry: `judge-<provider>`. */
@@ -128,7 +140,7 @@ export function JudgeMark({ provider }: { provider?: string }) {
   )
 }
 
-/** A 6px amber dot before the words that say why a judge would not answer. */
+/** A 6px amber dot before the words that say why a decision model would not answer. */
 export function WarningDot() {
   return <span className="judge-ui-session-dot" aria-hidden="true" />
 }
@@ -146,8 +158,8 @@ export function providerTarget(provider: JudgeProvider): ConfigureTarget | undef
 export function settingsTarget(settings: JudgeSettings): ConfigureTarget {
   return {
     configurationId: settings.configurationId,
-    title: 'Judge settings',
-    description: 'The default judge and how local judges load.',
+    title: 'Decision model settings',
+    description: 'The default decision model and how local decision models load.',
   }
 }
 
@@ -163,10 +175,19 @@ function problemLabel(problem: string): string {
  * model its settings name. Only with no default set does a bare Default row
  * stand in. Off is the switch above the list, not a row.
  */
-function judgeRows(providers: JudgeProvider[] | null, settings: JudgeSettings | null, stored: string | undefined): JudgeRow[] {
+function judgeRows(
+  providers: JudgeProvider[] | null,
+  settings: JudgeSettings | null,
+  stored: string | undefined,
+): JudgeRow[] {
   const running = new Map((providers ?? []).map((entry) => [entry.provider, entry]))
   const fallback = settings?.provider
-  const names = [...running.keys()].filter((name) => name !== JUDGE_OFF)
+  // A judge that cannot answer (the hub's built-in Jev with no key) is not a
+  // choice: nobody picked it. It stays listed only as the default or as this
+  // chat's pick, where its warning says what to fix; Add a judge offers its key.
+  const names = [...running.keys()].filter(
+    (name) => name !== JUDGE_OFF && (!running.get(name)?.problem || name === stored || name === fallback),
+  )
   if (stored && stored !== JUDGE_OFF && providers && !running.has(stored)) names.push(stored)
 
   const providerRow = (name: string, isDefault: boolean): JudgeRow => {
@@ -214,7 +235,7 @@ function judgeRows(providers: JudgeProvider[] | null, settings: JudgeSettings | 
         isDefault: true,
         mark: <JudgeMark />,
         label: 'Default',
-        description: 'From judge settings',
+        description: 'From decision model settings',
       }
   return [
     head,
@@ -239,6 +260,11 @@ export interface JudgesPanelProps {
   /** Take a judge's worker out of the project, after asking. */
   onRemove?(target: RemoveTarget): void
   onAdd(): void
+  /**
+   * No judge can answer (none running, or only the hosted default that came
+   * without its key): the list is an empty state whose one button adds one.
+   */
+  empty?: boolean
 }
 
 /**
@@ -257,9 +283,12 @@ export function JudgesPanel({
   onConfigure,
   onRemove,
   onAdd,
+  empty = false,
 }: JudgesPanelProps) {
   const listId = useId()
   const off = stored === JUDGE_OFF
+  // Turned off, the chat has decided it wants none: no call to add one.
+  const showEmpty = empty && !off
   const [filter, setFilter] = useState('')
   // `null` follows the session's choice; typing or hovering pins a row.
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
@@ -329,18 +358,34 @@ export function JudgesPanel({
           the row still lands on it. */}
       <label className="judge-ui-session-toggle" data-off={off || undefined}>
         <span className="judge-ui-session-toggle-copy">
-          <span className="judge-ui-session-option-label">Judge for this chat</span>
+          <span className="judge-ui-session-option-label">Decision model for this chat</span>
           <span className="judge-ui-session-option-description">
             {off ? 'Off: the agent decides on its own' : 'On: answers the agent’s small questions'}
           </span>
         </span>
         <Switch
           checked={!off}
-          aria-label="Judge for this chat"
+          aria-label="Decision model for this chat"
           onChange={(event) => onToggle(event.currentTarget.checked)}
         />
       </label>
-      {showFilter ? (
+      {showEmpty ? (
+        <div className="judge-ui-session-emptystate" role="status">
+          <span className="judge-ui-session-emptystate-media" aria-hidden="true">
+            <Scale size={16} aria-hidden />
+          </span>
+          <span className="judge-ui-session-emptystate-title">No decision model yet</span>
+          <span className="judge-ui-session-emptystate-description">
+            A decision model is a small, fast model that answers the agent’s little decisions: which function to call, how to fix
+            a broken call, what to click on a page.
+          </span>
+          <Button variant="primary" size="sm" onClick={onAdd}>
+            <Plus size={16} aria-hidden />
+            Add a decision model
+          </Button>
+        </div>
+      ) : null}
+      {showFilter && !showEmpty ? (
         <div className="judge-ui-session-filter">
           <Search size={16} aria-hidden />
           <input
@@ -357,8 +402,8 @@ export function JudgesPanel({
             onKeyDown={onFilterKeyDown}
             // biome-ignore lint/a11y/noAutofocus: the menu opened to pick a judge; typing is the fastest way to one
             autoFocus
-            placeholder="Filter judges"
-            aria-label="Filter judges"
+            placeholder="Filter decision models"
+            aria-label="Filter decision models"
             role="combobox"
             aria-expanded="true"
             aria-controls={listId}
@@ -372,6 +417,7 @@ export function JudgesPanel({
       ) : null}
       <div
         ref={listRef}
+        hidden={showEmpty}
         className="judge-ui-session-list"
         style={words.length > 0 && heldListHeight != null ? { flex: '0 1 auto', height: heldListHeight } : undefined}
       >
@@ -385,7 +431,7 @@ export function JudgesPanel({
           className="judge-ui-session-options"
           data-off={off || undefined}
           role={showFilter ? 'listbox' : undefined}
-          aria-label={showFilter ? 'Judges' : undefined}
+          aria-label={showFilter ? 'Decision models' : undefined}
         >
           {visible.map((row) => {
             const selected = isChosen(row)
@@ -457,19 +503,19 @@ export function JudgesPanel({
           })}
         </div>
         {visible.length === 0 && words.length > 0 ? (
-          <p className="judge-ui-session-empty">No judge matches “{filter.trim()}”.</p>
+          <p className="judge-ui-session-empty">No decision model matches “{filter.trim()}”.</p>
         ) : null}
         {providers === null && words.length === 0 ? (
           <p className="judge-ui-session-empty" role="status">
-            Checking judges
+            Checking decision models
           </p>
         ) : null}
         {providers !== null && providers.length === 0 && words.length === 0 ? (
-          <p className="judge-ui-session-empty">No judge running. Add one from the registry.</p>
+          <p className="judge-ui-session-empty">No decision model running. Add one from the registry.</p>
         ) : null}
         {listError ? (
           <p className="judge-ui-session-empty" role="alert">
-            Could not list judges: {listError}
+            Could not list decision models: {listError}
           </p>
         ) : null}
       </div>
@@ -481,15 +527,17 @@ export function JudgesPanel({
             onClick={() => onConfigure(settingsTarget(settings))}
           >
             <Settings2 size={16} aria-hidden />
-            Judge settings
+            Decision model settings
           </button>
         ) : (
           <span />
         )}
-        <button type="button" className="judge-ui-session-foot-action" onClick={onAdd}>
-          <Plus size={16} aria-hidden />
-          Add a judge
-        </button>
+        {showEmpty ? null : (
+          <button type="button" className="judge-ui-session-foot-action" onClick={onAdd}>
+            <Plus size={16} aria-hidden />
+            Add a decision model
+          </button>
+        )}
       </div>
     </>
   )

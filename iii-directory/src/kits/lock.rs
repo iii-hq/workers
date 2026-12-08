@@ -38,7 +38,7 @@ pub const LOCK_VERSION: u32 = 1;
 
 const HEADER: &str = "# kits.lock — kits installed in this project by iii-directory.\n\
 # Commit this file. Edit kits with `iii call directory::download-kit` or the\n\
-# ADE (Directory → Kits), not by hand.\n";
+# ADE (Agents & Skills → Kits), not by hand.\n";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KitsLock {

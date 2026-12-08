@@ -19,8 +19,8 @@ import {
   ShadcnDropdownMenuGroup,
   ShadcnDropdownMenuItem,
   ShadcnDropdownMenuTrigger,
-  ShadcnKbd,
   ShadcnInput,
+  ShadcnKbd,
   ShadcnKbdGroup,
   ShadcnTabs,
   ShadcnTabsContent,
@@ -32,7 +32,19 @@ import {
 } from '@iii-dev/console-ui'
 import { AGENT_SYMBOL_OPTIONS, AgentSymbol } from '@iii-dev/console-ui/agent-symbol'
 import { copyText } from '@iii-dev/console-ui/format'
-import { Check, ChevronDown, ChevronRight, Copy, CopyPlus, Ellipsis, Pencil, Search, Trash2, X } from 'lucide-react'
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  CopyPlus,
+  Ellipsis,
+  Layers,
+  Pencil,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AGENT_STARTERS, type AgentStarter, applyStarter, matchedStarter } from './agent-starters'
@@ -398,7 +410,9 @@ function EditIdentityDialog({
         >
           <ShadcnDialogHeader>
             <ShadcnDialogTitle>Edit agent</ShadcnDialogTitle>
-            <ShadcnDialogDescription>The name and the line shown wherever this agent is picked.</ShadcnDialogDescription>
+            <ShadcnDialogDescription>
+              The name and the line shown wherever this agent is picked.
+            </ShadcnDialogDescription>
           </ShadcnDialogHeader>
           <div className="dir-identity-fields">
             <div className="dir-field">
@@ -1197,6 +1211,7 @@ export function AgentForm(ctx: FormContext) {
     onCancel,
     onRemove,
     onDuplicate,
+    onUseAsBase,
     entryKey,
   } = ctx
   const skills = readFrontmatterStringList(draft, 'skills').values
@@ -1212,6 +1227,27 @@ export function AgentForm(ctx: FormContext) {
   const modelCatalog = useCatalog(host, fetchModels)
   const agentCatalog = useCatalog(host, fetchAgents)
   const derived = useMemo(() => slugify(nameValue), [nameValue])
+  // A new agent that builds on another shows what it builds on: the base's
+  // instructions as chats will get them, read here, never edited from here.
+  const [baseInstructions, setBaseInstructions] = useState<string | null>(null)
+  useEffect(() => {
+    if (!creating || !extendsId) {
+      setBaseInstructions(null)
+      return
+    }
+    let cancelled = false
+    host.iii
+      .call<{ system_prompt?: string }>('directory::agents::get', { id: extendsId })
+      .then((out) => {
+        if (!cancelled) setBaseInstructions(typeof out?.system_prompt === 'string' ? out.system_prompt.trim() : null)
+      })
+      .catch(() => {
+        if (!cancelled) setBaseInstructions(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [host, creating, extendsId])
   const [tab, setTab] = useState<AgentTab>('overview')
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -1260,7 +1296,9 @@ export function AgentForm(ctx: FormContext) {
   }
   const setHidden = (next: boolean) => {
     const current = draftRef.current
-    commitDraft(next ? setFrontmatterField(current, 'hidden', 'true', true) : withoutFrontmatterFields(current, ['hidden']))
+    commitDraft(
+      next ? setFrontmatterField(current, 'hidden', 'true', true) : withoutFrontmatterFields(current, ['hidden']),
+    )
   }
   const setComposerPlaceholder = (next: string) => {
     commitDraft(withComposerPlaceholder(draftRef.current, next))
@@ -1518,7 +1556,10 @@ export function AgentForm(ctx: FormContext) {
               : 'Session default',
             control: modelControl,
           },
-          skills: { value: skills.length ? countLabel(skills.length, { one: 'skill', other: 'skills' }) : 'None', control: skillsPicker },
+          skills: {
+            value: skills.length ? countLabel(skills.length, { one: 'skill', other: 'skills' }) : 'None',
+            control: skillsPicker,
+          },
           functions: {
             value: functions.length ? countLabel(functions.length, { one: 'function', other: 'functions' }) : 'None',
             control: functionsPicker,
@@ -1527,6 +1568,8 @@ export function AgentForm(ctx: FormContext) {
             value: extendsId ? (parentOptions.find((row) => row.id === extendsId)?.name ?? extendsId) : 'None',
             control: basedOnControl,
           },
+          baseName: extendsId ? (parentOptions.find((row) => row.id === extendsId)?.name ?? extendsId) : null,
+          baseInstructions: extendsId ? baseInstructions : null,
           chat: {
             value:
               [composerPlaceholder.trim() ? 'example set' : '', hidden ? 'hidden' : ''].filter(Boolean).join(' · ') ||
@@ -1578,6 +1621,20 @@ export function AgentForm(ctx: FormContext) {
               filePath={`agents/${entryKey}.md`}
               onApply={applyIdentity}
             />
+            {onUseAsBase ? (
+              // A new agent that builds on this one: its instructions, skills
+              // and functions come along, and the new one adds to them.
+              <ShadcnButton
+                variant="outline"
+                size="sm"
+                className="dir-agent-base"
+                title="Start a new agent that builds on this one"
+                onClick={onUseAsBase}
+              >
+                <Layers aria-hidden />
+                Use as base
+              </ShadcnButton>
+            ) : null}
             <ShadcnDropdownMenu>
               <ShadcnDropdownMenuTrigger
                 render={
@@ -1700,6 +1757,10 @@ function AgentCreateView({
     skills: CreateOptionSpec
     functions: CreateOptionSpec
     basedOn: CreateOptionSpec
+    /** The agent this one builds on, by name; `null` for none. */
+    baseName: string | null
+    /** What the base tells every chat, to read; `null` while unknown or with no base. */
+    baseInstructions: string | null
     chat: { value: ReactNode; composerExample: ReactNode; hidden: ReactNode }
   }
 }) {
@@ -1777,6 +1838,15 @@ function AgentCreateView({
         <div className="dir-create-column">
           {step === 'identity' ? (
             <section className="dir-create-panel" aria-label="Identity">
+              {options.baseName ? (
+                <p className="dir-create-base" role="note">
+                  <Layers aria-hidden />
+                  <span>
+                    Builds on <strong>{options.baseName}</strong>. Its instructions, skills and functions come along;
+                    what you add here goes on top. Change it under Setup.
+                  </span>
+                </p>
+              ) : null}
               <div className="dir-create-identity">
                 {avatar}
                 <div className="dir-create-fields">
@@ -1843,7 +1913,9 @@ function AgentCreateView({
 
               <div className="dir-create-section-head">
                 <h3 className="dir-create-section-title">Or start from a template</h3>
-                <p className="dir-create-section-lead">Fills the name, the icon and the instructions. Edit anything after.</p>
+                <p className="dir-create-section-lead">
+                  Fills the name, the icon and the instructions. Edit anything after.
+                </p>
               </div>
               <div className="dir-create-starters">
                 {AGENT_STARTERS.map((option) => (
@@ -1878,8 +1950,28 @@ function AgentCreateView({
                 <span className="dir-create-label-aside">Markdown</span>
               </div>
               <p className="dir-field-help" id={`${fieldId}-instructions-hint`}>
-                What every chat with this agent follows: its role, how it works, what it avoids.
+                {options.baseName
+                  ? `${options.baseName}’s instructions run first. Add what this agent does differently, or leave this empty to run them alone.`
+                  : 'What every chat with this agent follows: its role, how it works, what it avoids.'}
               </p>
+              {options.baseName && options.baseInstructions ? (
+                // The prompt this agent starts from, in full: nobody should
+                // have to leave the form to see what they are adding to.
+                <details className="dir-create-option dir-create-baseprompt">
+                  <summary className="dir-create-option-summary">
+                    <span className="dir-create-option-label">{options.baseName}’s instructions</span>
+                    <span className="dir-create-option-value">
+                      {countLabel(options.baseInstructions.split(/\r?\n/).length, { one: 'line', other: 'lines' })} ·
+                      read only
+                    </span>
+                    <ChevronRight aria-hidden className="dir-create-option-chevron" />
+                  </summary>
+                  {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region has to take the keyboard, or its text past the fold is out of reach */}
+                  <pre className="dir-create-baseprompt-text" tabIndex={0}>
+                    {options.baseInstructions}
+                  </pre>
+                </details>
+              ) : null}
               <textarea
                 ref={instructionsRef}
                 id={`${fieldId}-instructions`}
@@ -1922,7 +2014,11 @@ function AgentCreateView({
                 >
                   {options.functions.control}
                 </CreateOption>
-                <CreateOption label="Based on" value={options.basedOn.value} hint="Start from another agent and add to it.">
+                <CreateOption
+                  label="Based on"
+                  value={options.basedOn.value}
+                  hint="Start from another agent and add to it."
+                >
                   {options.basedOn.control}
                 </CreateOption>
                 <CreateOption label="In the chat" value={options.chat.value}>

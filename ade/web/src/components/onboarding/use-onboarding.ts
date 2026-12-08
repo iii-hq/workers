@@ -679,8 +679,12 @@ export function useOnboarding(
 
   const judgeInstalled = snapshot.installed.has(JUDGE_HUB_WORKER)
 
+  /** The newest snapshot, for a caller still on an older render. */
+  const latest = useCallback(() => snapshotRef.current, [])
+
   return {
     snapshot,
+    latest,
     scanning,
     refresh: rescan,
     activity,

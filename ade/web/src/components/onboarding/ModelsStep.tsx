@@ -18,6 +18,7 @@ import {
 import { cn } from '@/lib/utils'
 import { fetchRegistryProviders } from '@/lib/workers-registry'
 import { Button, Checkbox } from './controls'
+import { DetectedProviders, detectedProviders } from './DetectedProviders'
 import { ProviderMark } from './ProviderMark'
 import {
   CommandLine,
@@ -58,6 +59,45 @@ const ROUTER_KEY_STORES = ['vault', 'env'] as const
  * nothing to type.
  */
 export function ModelsStep({
+  onboarding,
+  onBack,
+  onNext,
+}: {
+  onboarding: OnboardingController
+  onBack: () => void
+  onNext: () => void
+}) {
+  // Decided once the first scan has answered, then kept: a provider that
+  // connects (or blinks while it re-registers) must not swap the screen.
+  const [view, setView] = useState<'detected' | 'choose' | null>(null)
+  const { snapshot } = onboarding
+  const ready = snapshot.tools !== null && snapshot.waitingFor.length === 0
+  const detected = ready ? detectedProviders(snapshot) : null
+  useEffect(() => {
+    if (view !== null || !ready) return
+    setView(detected ? 'detected' : 'choose')
+  }, [view, ready, detected])
+  if (view === 'detected' && detected) {
+    return (
+      <DetectedProviders
+        onboarding={onboarding}
+        setup={detected}
+        onBack={onBack}
+        onNext={onNext}
+        onChoose={() => setView('choose')}
+      />
+    )
+  }
+  return (
+    <ProviderChooser onboarding={onboarding} onBack={onBack} onNext={onNext} />
+  )
+}
+
+/**
+ * The full provider list, for a machine with nothing found (or someone who
+ * wants another provider than the one found).
+ */
+export function ProviderChooser({
   onboarding,
   onBack,
   onNext,
@@ -315,7 +355,7 @@ export function ModelsStep({
       }
     >
       <StepHeader
-        title="Connect a model"
+        title="Connect a provider"
         lead="Bring a subscription you already use, or connect with an API key."
         action={
           <ScanButton

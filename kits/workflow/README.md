@@ -117,7 +117,7 @@ Creating a project waits for a person unless the session's approval mode or rule
 iii call directory::download-kit kit=iii/workflow apply=true --timeout-ms 1200000
 ```
 
-A reply that is a plan instead of an install has warnings or decisions: review and apply it in the ADE under Directory → Kits, or with `iii call directory::kits::apply plan_id=<plan_id> --timeout-ms 1200000`.
+A reply that is a plan instead of an install has warnings or decisions: review and apply it in the ADE under Agents & Skills → Kits, or with `iii call directory::kits::apply plan_id=<plan_id> --timeout-ms 1200000`.
 
 To pin a model, add `model: <provider>::<model>` to `agents/workflow-impl.md` or `agents/workflow-verifier.md` (optional: `agents/workflow-worker.md`). To change the models a run picks by itself, edit the table in `agents/workflow-models.md`. Kit updates keep your edits. A project that edited `agents/workflow.md` must merge its edits on the update to 0.1.29: most of that file's text moved to `agents/workflow-run.md`.
 

@@ -163,6 +163,10 @@ iii.observe(
 - `ade/design-system` — the iii Schematic design system: tokens, surface
   ramp, typography, radius, elevation, motion, the canonical components, and
   the one numbers table the other two skills link to.
+- `ade/iii-node` (with `ade/iii-node/configuration`) and `ade/patterns` — a
+  Node worker scaffolded from `worker-node-ade` with its public and admin
+  pages, and record-page recipes; preloaded by the `ade-worker-builder`
+  profile, which ships in `agents/` beside `agent-profile-creator`.
 
 The migration of the remaining worker UIs onto the shared package is tracked
 in `docs/plans/2026-09-16-worker-ui-migration.md`.

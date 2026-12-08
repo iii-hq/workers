@@ -140,7 +140,11 @@ pub struct LifecycleRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub once: Option<bool>,
     /// Lifetime delivery budget; the observer is removed on its Nth delivery.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "max_fires"
+    )]
     pub max_fires: Option<u64>,
     /// Relative deadline: the observer stops this many milliseconds after it
     /// was created (the only deadline form). Set it on every wake except a
@@ -151,8 +155,20 @@ pub struct LifecycleRequest {
     // (verify-wake-fix-1/-4: models sent months-old round numbers);
     // `deny_unknown_fields` turns it into a field-naming error instead of a
     // silently dropped deadline.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "expires_in_ms"
+    )]
     pub expires_in_ms: Option<i64>,
+}
+
+fn max_fires<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    crate::timer::whole_number(d, "max_fires", "a whole number")
+}
+
+fn expires_in_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    crate::timer::whole_number(d, "expires_in_ms", "a whole number of milliseconds")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -458,6 +474,7 @@ fn is_harness_event(function_id: &str) -> bool {
 fn agent_call_forbidden(function_id: &str) -> bool {
     function_id.starts_with("harness::delete-session-tree")
         || function_id == crate::ask_store::ANSWER_ID
+        || function_id == crate::ask_store::DISMISS_ID
         || function_id == "kanban::question::answer"
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
@@ -1544,10 +1561,22 @@ fn resolved_expires_at(lifecycle: Option<&LifecycleRequest>, now_ms: i64) -> Opt
 /// normalized to its effective value; `serde_json::Value` equality is
 /// key-order-insensitive, so semantically identical requests always match.
 fn registration_dedup_key(req: &ObserveRequest, once: bool) -> Value {
+    // A timer's deadline is compared as parsed: `600000.0` and `600000` are one request.
+    let mut args = req.args.clone();
+    if req.function_id == crate::timer::ON_TIMER_FN
+        && let Ok(timer) = serde_json::from_value::<crate::timer::TimerRequestArgs>(args.clone())
+        && let Some(fields) = args.as_object_mut()
+    {
+        for (key, ms) in [("at", timer.at), ("in_ms", timer.in_ms)] {
+            if let Some(ms) = ms {
+                fields.insert(key.into(), ms.into());
+            }
+        }
+    }
     json!({
         "function_id": req.function_id,
         "namespace": req.namespace,
-        "args": req.args,
+        "args": args,
         "filters": req.filters,
         "label": req.label,
         "action": req.action,
@@ -2579,6 +2608,23 @@ pub(crate) mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("not both"), "got: {err}");
+
+        // A whole-number float resolves like the integer; a fractional one is refused.
+        let mut float = mk(json!({ "in_ms": 2_440_000.0 }), None);
+        resolve_timer_request(&mut float).unwrap();
+        let at = float.args["at"].as_i64().unwrap();
+        assert!((at - now - 2_440_000).abs() < 5_000, "got {at}");
+        let mut abs = mk(json!({ "at": (now + 60_000) as f64 }), None);
+        resolve_timer_request(&mut abs).unwrap();
+        assert_eq!(abs.args["at"], json!(now + 60_000));
+        let err = resolve_timer_request(&mut mk(json!({ "in_ms": 1500.5 }), None))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`in_ms`"), "got: {err}");
+        let err = resolve_timer_request(&mut mk(json!({ "in_ms": 1e30 }), None))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`in_ms`"), "got: {err}");
 
         // Other functions pass through untouched.
         let mut cron = req(json!({
@@ -3740,6 +3786,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn lifecycle_integers_accept_whole_number_floats() {
+        let parse = |lifecycle: Value| {
+            serde_json::from_value::<ObserveRequest>(json!({
+                "function_id": STATE_ON_CHANGED_FN,
+                "lifecycle": lifecycle
+            }))
+        };
+        let l = parse(json!({ "expires_in_ms": 600_000.0, "max_fires": 3.0 }))
+            .unwrap()
+            .lifecycle
+            .unwrap();
+        assert_eq!((l.expires_in_ms, l.max_fires), (Some(600_000), Some(3)));
+        let l = parse(json!({ "expires_in_ms": 600_000, "max_fires": null }))
+            .unwrap()
+            .lifecycle
+            .unwrap();
+        assert_eq!((l.expires_in_ms, l.max_fires), (Some(600_000), None));
+        assert_eq!(parse(json!({})).unwrap().lifecycle.unwrap().max_fires, None);
+
+        let err = parse(json!({ "expires_in_ms": 0.5 }))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`expires_in_ms`"), "{err}");
+        let err = parse(json!({ "max_fires": 2.5 })).unwrap_err().to_string();
+        assert!(err.contains("`max_fires`"), "{err}");
+        // A float reads over the field's own range: 2^63 fits `max_fires`, 2^64 does not.
+        let l = parse(json!({ "max_fires": 9_223_372_036_854_775_808.0_f64 }))
+            .unwrap()
+            .lifecycle
+            .unwrap();
+        assert_eq!(l.max_fires, Some(1 << 63));
+        assert!(parse(json!({ "max_fires": 18_446_744_073_709_551_616.0_f64 })).is_err());
+        assert!(parse(json!({ "expires_in_ms": 9_223_372_036_854_775_808.0_f64 })).is_err());
+        let err = parse(json!({ "max_fires": -1 })).unwrap_err().to_string();
+        assert!(err.contains("`max_fires`"), "{err}");
+    }
+
+    #[test]
     fn event_action_must_be_non_empty_text() {
         assert!(validate_event_action(None).is_ok());
         assert!(validate_event_action(Some("new Explorer message received")).is_ok());
@@ -3750,6 +3834,27 @@ pub(crate) mod tests {
                 "action": 7
             }))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn the_dedup_key_reads_a_timer_float_as_its_integer() {
+        let timer = |args: Value| {
+            let r = req(json!({ "function_id": crate::timer::ON_TIMER_FN, "args": args }));
+            registration_dedup_key(&r, true)
+        };
+        // A retry that writes the same deadline as an integer is the same request.
+        assert_eq!(
+            timer(json!({ "in_ms": 600_000.0 })),
+            timer(json!({ "in_ms": 600_000 }))
+        );
+        assert_eq!(
+            timer(json!({ "at": 1_700_000_000_000.0_f64 })),
+            timer(json!({ "at": 1_700_000_000_000_i64 }))
+        );
+        assert_ne!(
+            timer(json!({ "in_ms": 600_000 })),
+            timer(json!({ "in_ms": 600_001 }))
         );
     }
 

@@ -52,6 +52,9 @@ pub fn initialize_params() -> Value {
             "terminal": false,
             "auth": {"terminal": true},
             "elicitation": {"form": {}},
+            // ACP's sub-agents: an agent that knows it shows its own
+            // sub-agents as child sessions; one that does not ignores it.
+            "subagents": {},
         },
         "clientInfo": {"name": "iii-acp-client", "version": env!("CARGO_PKG_VERSION")},
     })

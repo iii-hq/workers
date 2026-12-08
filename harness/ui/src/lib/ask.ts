@@ -137,6 +137,55 @@ export function splitQuestion(text: string): { lead: string; detail: string } {
   return { lead: trimmed, detail: '' }
 }
 
+/** Fewest `;`-separated parts before a one-paragraph detail reads as a list. */
+const LIST_MIN_PARTS = 3
+
+/** Brackets a list item must close; code split at `;` leaves them open. */
+const BRACKETS: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
+
+/** Whether every bracket in `text` closes in order. */
+function balanced(text: string): boolean {
+  const open: string[] = []
+  for (const char of text) {
+    if (char === '(' || char === '[' || char === '{') open.push(char)
+    else if (char in BRACKETS && open.pop() !== BRACKETS[char]) return false
+  }
+  return open.length === 0
+}
+
+/** Statement syntax no inventory item carries: assignment and comparison,
+ *  blocks, arrows, `&&` / `||`, `++` and an empty call `()`. (`<area>` is
+ *  an inventory placeholder, so angle brackets are fine.) */
+const CODE_TOKENS = /[={}]|&&|\|\||\+\+|\(\)/
+
+/**
+ * The detail as lines. Agents often pack an inventory into one paragraph
+ * ("You get: a.md; b.md x14; c.md, all in ~/x"), which clamps to a wall of
+ * paths. Three or more `;`-separated parts become one line each, a leading
+ * "Label:" its own line.
+ *
+ * Code keeps its semicolons: `for (i = 0; i < n; i++)` or `a = 1; b = 2;
+ * c = 3` must not turn into bullets. So a list needs every part to close its
+ * brackets and carry no statement syntax, and anything in backticks stays
+ * prose. Text the agent already broke into lines stays as it is (code
+ * usually ends its lines with one `;`; an inventory packs several into one).
+ */
+export function detailLines(detail: string): { label: string; items: string[] } | null {
+  if (detail.includes('\n') || detail.includes('`')) return null
+  const parts = detail
+    .split(/;\s+/)
+    .map((part) => part.trim().replace(/;$/, ''))
+    .filter(Boolean)
+  if (parts.length < LIST_MIN_PARTS) return null
+  if (parts.some((part) => !balanced(part) || CODE_TOKENS.test(part))) return null
+  const labelled = /^([^:]{1,40}):\s+(\S.*)$/.exec(parts[0])
+  if (labelled) {
+    parts[0] = labelled[2]
+    return { label: `${labelled[1]}:`, items: parts }
+  }
+  return { label: '', items: parts }
+}
+
 /**
  * What the card holds for one question; `formatAnswer` takes one per
  * question, by position.
@@ -163,12 +212,30 @@ export interface AskSelection {
  *  harness tells the model what it means (ask.rs `AWAITING_TEXT`). */
 export const SKIPPED_ANSWER = '(skipped)'
 
+/** Longest question lead a dismissal names, in characters. */
+const DISMISS_LEAD_MAX = 120
+
+/** The question itself, without the context after it: up to the first `?`
+ *  that more text follows, whitespace collapsed, at most `DISMISS_LEAD_MAX`
+ *  characters. */
+function questionLead(question: string): string {
+  const flat = question.split(/\s+/).filter(Boolean).join(' ')
+  const at = flat.indexOf('? ')
+  const lead = [...(at === -1 ? flat : flat.slice(0, at + 1))]
+  if (lead.length <= DISMISS_LEAD_MAX) return lead.join('')
+  return `${lead.slice(0, DISMISS_LEAD_MAX - 1).join('').trimEnd()}…`
+}
+
 /**
- * The message Dismiss sends instead of answers. The model learns from the
- * ask result that a dismissal may arrive, so this reads as that notice.
+ * The message "Let the agent decide" sends instead of answers. It names the
+ * card's questions, so an agent with several cards open knows which one the
+ * person left to it. The harness builds the same text (ask_store.rs
+ * `dismiss_text`) when the card has an ask entry; keep the two in step.
  */
-export const DISMISS_TEXT =
-  'I dismissed your questions without answering them. Go on with your best judgement; ask again later only if you really must.'
+export function dismissText(view: Pick<AskView, 'questions'>): string {
+  const lines = view.questions.map((q) => `- ${q.header.trim()}: "${questionLead(q.question)}"\n`).join('')
+  return `I dismissed your question card without answering it:\n${lines}Go on with your best judgement on these; ask again later only if you really must.`
+}
 
 export function recommendedSelection(question: AskQuestionView): AskSelection {
   return { picked: question.options.filter((option) => option.recommended).map((option) => option.label) }

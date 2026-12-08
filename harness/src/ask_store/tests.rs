@@ -19,6 +19,7 @@ struct Store {
     calls: Vec<String>,
     withdrawn: Option<Value>,
     metadata: Option<Value>,
+    statuses: Vec<Value>,
     /// What `acp-fake::harness::answer` answers; null answers an error.
     worker_answer: Value,
     worker_answers: Vec<Value>,
@@ -140,7 +141,11 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         json!({"entry_id":data["entry_id"]})
                     }
                     "session::messages" => json!({"messages":[]}),
-                    "session::set-status" | "session::set-meta" => json!({}),
+                    "session::set-status" => {
+                        db.statuses.push(data.clone());
+                        json!({})
+                    }
+                    "session::set-meta" => json!({}),
                     "harness::turn" => json!({}),
                     "acp-fake::harness::answer" => {
                         db.worker_answers.push(data.clone());
@@ -472,6 +477,142 @@ async fn withdrawal_cancels_deadline_and_cannot_close_another_session() {
 }
 
 #[tokio::test]
+async fn dismissal_tells_the_agent_nothing_and_releases_the_wait_after_the_last_question() {
+    let (deps, db, server) = fixture().await;
+    let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    record.ask_step = Some(record.step);
+    crate::state::put_turn(&deps.iii, &record, 1000)
+        .await
+        .unwrap();
+    // Any class may be dismissed silently, a security question included.
+    let sensitive = request(json!({"about":{"class":"security"}, "expires_in_min":1}));
+    accept(&deps, "s", "t", "q1", &sensitive).await.unwrap();
+    accept(&deps, "s", "t", "q2", &request(json!({})))
+        .await
+        .unwrap();
+    let by = || AnswerBy {
+        channel: Channel::Chat,
+        user: None,
+    };
+    let dismiss_one = |question: &str| DismissRequest {
+        session_id: "s".into(),
+        question_id: question.into(),
+        by: by(),
+    };
+
+    let first = dismiss(&deps, dismiss_one("q1")).await.unwrap();
+    assert_eq!(first.state, AskState::Dismissed);
+    assert_eq!(first.outcome, Some(Outcome::Dismissed));
+    assert_eq!(first.answer_text, None);
+    assert!(!deps.ask_timers.is_armed("ask-expiry:s/q1"));
+    // Only q1 closed; q2 still waits, so the turn still ends on a question.
+    assert_eq!(get(&deps, "s", "q2").await.unwrap().state, AskState::Open);
+    let turn = |deps: &Deps| {
+        let deps = deps.clone();
+        async move {
+            crate::state::get_turn_unhydrated(&deps.iii, "s", 1000)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    assert_eq!(turn(&deps).await.ask_step, Some(record.step));
+    assert!(db.lock().unwrap().statuses.is_empty());
+
+    dismiss(&deps, dismiss_one("q2")).await.unwrap();
+    assert_eq!(turn(&deps).await.ask_step, None);
+    let statuses = db.lock().unwrap().statuses.clone();
+    assert_eq!(statuses.len(), 1, "{statuses:?}");
+    assert_eq!(statuses[0]["status"], "done");
+    assert!(
+        statuses[0]
+            .get("reason")
+            .is_none_or(|reason| reason.is_null()),
+        "{statuses:?}"
+    );
+
+    // Nothing reached the agent, and a closed question stays closed.
+    assert!(db.lock().unwrap().sends.is_empty());
+    assert_eq!(db.lock().unwrap().events.len(), 2);
+    assert!(dismiss(&deps, dismiss_one("q1")).await.is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_dismissed_settlement_for_the_ending_turn_releases_the_wait() {
+    // A card with no ask entry (asked before entries existed): only a
+    // settlement records its dismissal, with the turn that asked.
+    let (deps, db, server) = fixture().await;
+    let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    record.ask_step = Some(record.step);
+    crate::state::put_turn(&deps.iii, &record, 1000)
+        .await
+        .unwrap();
+    let settle = |turn_id: Option<&str>, outcome: &str| {
+        serde_json::from_value::<crate::functions::ask_settle::SettleRequest>(json!({
+            "session_id": "s", "question_id": "legacy", "outcome": outcome, "turn_id": turn_id,
+        }))
+        .unwrap()
+    };
+    let ask_step = |deps: &Deps| {
+        let deps = deps.clone();
+        async move {
+            crate::state::get_turn_unhydrated(&deps.iii, "s", 1000)
+                .await
+                .unwrap()
+                .unwrap()
+                .ask_step
+        }
+    };
+    // Another turn's card, the card's own buttons (no turn id) and an
+    // answer leave the wait alone.
+    for req in [
+        settle(Some("an-earlier-turn"), "dismissed"),
+        settle(None, "dismissed"),
+        settle(Some(&record.turn_id), "answered"),
+    ] {
+        crate::functions::ask_settle::settle(&deps, req)
+            .await
+            .unwrap();
+        assert_eq!(ask_step(&deps).await, Some(record.step));
+    }
+    assert!(db.lock().unwrap().statuses.is_empty());
+    // A new-style question still open keeps it waiting too.
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    crate::functions::ask_settle::settle(&deps, settle(Some(&record.turn_id), "dismissed"))
+        .await
+        .unwrap();
+    assert_eq!(ask_step(&deps).await, Some(record.step));
+    // Once nothing is open, dismissing the ending turn's card releases it.
+    withdraw(
+        &deps,
+        WithdrawRequest {
+            session_id: "s".into(),
+            question_id: "q".into(),
+        },
+    )
+    .await
+    .unwrap();
+    crate::functions::ask_settle::settle(&deps, settle(Some(&record.turn_id), "dismissed"))
+        .await
+        .unwrap();
+    assert_eq!(ask_step(&deps).await, None);
+    let statuses = db.lock().unwrap().statuses.clone();
+    assert_eq!(statuses.len(), 1, "{statuses:?}");
+    assert_eq!(statuses[0]["status"], "done");
+    assert!(db.lock().unwrap().sends.is_empty());
+    server.abort();
+}
+
+#[tokio::test]
 async fn missing_session_does_not_get_recreated_by_an_answer() {
     let (deps, db, server) = fixture().await;
     accept(&deps, "s", "t", "q", &request(json!({})))
@@ -523,6 +664,29 @@ fn structured_answers_match_the_chat_formatter_and_reject_invalid_answers() {
     assert!(answer_text(&entry, &answers[..3]).is_err());
 }
 
+/// The same cases as harness/ui `lib/ask.test.ts` `dismissText`: the two
+/// must build the same text.
+#[test]
+fn a_dismissal_names_the_cards_questions() {
+    let questions: Vec<crate::ask::AskQuestion> = serde_json::from_value(json!([
+        {"header":"Colour","question":"Which colour?  It sets the theme.\nPick one.","options":[{"label":"Red"},{"label":"Blue"}]},
+        {"header":" Days ","question":"Pick days","options":[{"label":"Mon"},{"label":"Tue"}]},
+        {"header":"Long","question":"x".repeat(130),"options":[{"label":"A"},{"label":"B"}]},
+    ]))
+    .unwrap();
+    assert_eq!(
+        dismiss_text(&questions),
+        format!(
+            "I dismissed your question card without answering it:\n\
+             - Colour: \"Which colour?\"\n\
+             - Days: \"Pick days\"\n\
+             - Long: \"{}…\"\n\
+             Go on with your best judgement on these; ask again later only if you really must.",
+            "x".repeat(119)
+        )
+    );
+}
+
 #[test]
 fn dismissal_only_allows_the_three_approved_classes() {
     let req = response("s", "q");
@@ -537,7 +701,7 @@ fn dismissal_only_allows_the_three_approved_classes() {
         entry.about.class = class;
         assert_eq!(
             reserve(&entry, dismiss()).unwrap().answer_text.as_deref(),
-            Some(DISMISS_TEXT)
+            Some(dismiss_text(&entry.questions).as_str())
         );
     }
     for class in [
@@ -745,7 +909,10 @@ async fn purge_preserves_reserved_answers_and_dismissals_as_not_delivered() {
         );
         if event["question_id"] == "dismissed" {
             assert_eq!(event["state"], "dismissed");
-            assert_eq!(event["answer_text"], DISMISS_TEXT);
+            assert_eq!(
+                event["answer_text"],
+                dismiss_text(&request(json!({})).questions)
+            );
         } else {
             assert_eq!(event["state"], "answered");
             assert_eq!(event["answer_text"], "Builds: Isolate");

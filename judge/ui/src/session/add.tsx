@@ -1,7 +1,8 @@
 import { Button, Skeleton, uiClasses } from '@iii-dev/console-ui'
 import { Check, Plus, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { type ConfigureTarget, JudgeMark, judgeName, judgeRuns, judgeSummary } from './judges'
+import { CODEX_JUDGE } from './engine'
+import { CODEX_RUNS, type ConfigureTarget, JudgeMark, judgeName, judgeRuns, judgeSummary } from './judges'
 
 /**
  * The public registry's `evaluation` tag, which every judge provider publishes
@@ -46,10 +47,20 @@ export interface AddJudgePanelProps {
   /** Providers registered on the engine now (`judge-<provider>` answering). */
   registered: ReadonlySet<string>
   adds: ReadonlyMap<string, AddState>
-  /** Settings of registered providers, by provider: an added judge links to them. */
+  /** Settings of registered providers, by provider: an added decision model links to them. */
   targets: ReadonlyMap<string, ConfigureTarget>
+  /**
+   * Registered decision models that cannot answer yet, by provider, with why (a
+   * hosted decision model that came without its key): listed here too, so the way to
+   * make one answer is on the same page as the way to add another.
+   */
+  problems?: ReadonlyMap<string, string>
+  /** Codex is signed in here: the OpenAI judge can answer with it, no key. */
+  codex?: boolean
   onAdd(worker: string): void
   onConfigure(target: ConfigureTarget): void
+  /** Answer with the Codex sign-in: adds the judge when it is not running. */
+  onUseCodex?(worker: string): void
 }
 
 /**
@@ -58,7 +69,16 @@ export interface AddJudgePanelProps {
  * tap to add. Adding runs `compose::add`; the row follows it until the new
  * judge registers, then offers its settings — a hosted judge needs a key.
  */
-export function AddJudgePanel({ registered, adds, targets, onAdd, onConfigure }: AddJudgePanelProps) {
+export function AddJudgePanel({
+  registered,
+  adds,
+  targets,
+  problems,
+  codex = false,
+  onAdd,
+  onConfigure,
+  onUseCodex,
+}: AddJudgePanelProps) {
   const [registry, setRegistry] = useState<{ judges: RegistryJudge[] | null; error: boolean }>({
     judges: null,
     error: false,
@@ -77,16 +97,29 @@ export function AddJudgePanel({ registered, adds, targets, onAdd, onConfigure }:
     return () => controller.abort()
   }, [attempt])
 
-  // What is installed stays off this page; a judge added from here stays
-  // listed so its progress and outcome remain visible.
-  const rows = (registry.judges ?? []).filter((judge) => adds.has(judge.name) || !registered.has(judge.provider))
+  // What is installed and answering stays off this page; a judge added from
+  // here stays listed so its progress and outcome remain visible, and so
+  // does one that is installed but cannot answer yet. The registry does not
+  // have to answer for those: they are listed from the engine.
+  const known = new Set((registry.judges ?? []).map((judge) => judge.provider))
+  const waiting: RegistryJudge[] = [...(problems?.keys() ?? [])]
+    .filter((provider) => !known.has(provider))
+    .map((provider) => ({ name: `judge-${provider}`, provider, version: null, description: null }))
+  const rows = [...waiting, ...(registry.judges ?? [])]
+    .filter((judge) => adds.has(judge.name) || !registered.has(judge.provider) || problems?.has(judge.provider))
+    // The judge that needs nothing typed leads.
+    .sort((a, b) => Number(viaCodex(b)) - Number(viaCodex(a)))
   const everythingInstalled = (registry.judges?.length ?? 0) > 0 && rows.length === 0
+
+  function viaCodex(judge: RegistryJudge): boolean {
+    return codex && judge.provider === CODEX_JUDGE && onUseCodex !== undefined
+  }
 
   return (
     <>
       <div className="judge-ui-session-scroll">
         {registry.judges === null ? (
-          <div className="judge-ui-session-card" role="status" aria-busy="true" aria-label="Loading judges">
+          <div className="judge-ui-session-card" role="status" aria-busy="true" aria-label="Loading decision models">
             {[0, 1, 2].map((row) => (
               <div key={row} className="judge-ui-session-add-row">
                 <Skeleton className="judge-ui-session-skeleton-mark" />
@@ -98,7 +131,7 @@ export function AddJudgePanel({ registered, adds, targets, onAdd, onConfigure }:
               </div>
             ))}
           </div>
-        ) : registry.error ? (
+        ) : registry.error && rows.length === 0 ? (
           <div className="judge-ui-session-notice">
             <p>The workers registry is unreachable right now.</p>
             <Button variant="pill" size="sm" onClick={() => setAttempt((n) => n + 1)}>
@@ -108,16 +141,24 @@ export function AddJudgePanel({ registered, adds, targets, onAdd, onConfigure }:
         ) : rows.length === 0 ? (
           <p className="judge-ui-session-notice">
             {everythingInstalled
-              ? 'Every judge in the registry is already installed.'
-              : 'The registry lists no judge workers.'}
+              ? 'Every decision model in the registry is already installed.'
+              : 'The registry lists no decision workers.'}
           </p>
         ) : (
-          <ul className="judge-ui-session-card" aria-label="Judges in the workers registry">
+          <ul className="judge-ui-session-card" aria-label="Decision models in the workers registry">
             {rows.map((judge) => {
               const add = adds.get(judge.name)
-              const target = add?.kind === 'done' ? targets.get(judge.provider) : undefined
+              const problem = registered.has(judge.provider) ? problems?.get(judge.provider) : undefined
+              const through = viaCodex(judge)
+              // Its settings: once an add from here landed, or when it runs but cannot answer.
+              const target = add?.kind === 'done' || problem ? targets.get(judge.provider) : undefined
+              const runs = through ? CODEX_RUNS : judgeRuns(judge.provider)
               return (
-                <li key={judge.name} className="judge-ui-session-add-row" data-failed={add?.kind === 'failed' || undefined}>
+                <li
+                  key={judge.name}
+                  className="judge-ui-session-add-row"
+                  data-failed={add?.kind === 'failed' || undefined}
+                >
                   <JudgeMark provider={judge.provider} />
                   <span className="judge-ui-session-add-copy">
                     <span className="judge-ui-session-add-title">
@@ -126,28 +167,37 @@ export function AddJudgePanel({ registered, adds, targets, onAdd, onConfigure }:
                     <span className="judge-ui-session-add-description">
                       {judgeSummary(judge.provider) ?? judge.description ?? judge.name}
                     </span>
-                    {judgeRuns(judge.provider) ? (
-                      <span className="judge-ui-session-add-runs">{judgeRuns(judge.provider)}</span>
-                    ) : null}
+                    {runs ? <span className="judge-ui-session-add-runs">{runs}</span> : null}
                     {add?.kind === 'failed' ? (
                       <span className="judge-ui-session-error" role="alert">
                         {add.error}
                       </span>
                     ) : null}
                   </span>
-                  {target ? (
+                  {add?.kind === 'adding' ? (
+                    <span className="judge-ui-session-status" role="status" title={add.note}>
+                      <RefreshCw size={16} aria-hidden className={uiClasses.spin} />
+                      {add.note ? 'Waiting for Compose' : 'Adding'}
+                    </span>
+                  ) : through && (problem || !registered.has(judge.provider)) ? (
+                    // Nothing to type: one tap adds it (when it is not running) and points it at Codex.
+                    <Button
+                      variant="pill"
+                      size="sm"
+                      aria-label={`${add?.kind === 'failed' ? 'Retry' : 'Use'} ${judgeName(judge.provider)} with your ChatGPT plan`}
+                      onClick={() => onUseCodex?.(judge.name)}
+                    >
+                      {add?.kind === 'failed' ? <RefreshCw size={16} aria-hidden /> : <Plus size={16} aria-hidden />}
+                      {add?.kind === 'failed' ? 'Retry' : 'Use'}
+                    </Button>
+                  ) : target ? (
                     <Button variant="pill" size="sm" onClick={() => onConfigure(target)}>
-                      Configure
+                      {problem ? 'Add key' : 'Configure'}
                     </Button>
                   ) : add?.kind === 'done' ? (
                     <span className="judge-ui-session-status">
                       <Check size={16} aria-hidden />
                       Added
-                    </span>
-                  ) : add?.kind === 'adding' ? (
-                    <span className="judge-ui-session-status" role="status" title={add.note}>
-                      <RefreshCw size={16} aria-hidden className={uiClasses.spin} />
-                      {add.note ? 'Waiting for Compose' : 'Adding'}
                     </span>
                   ) : (
                     <Button
@@ -167,7 +217,10 @@ export function AddJudgePanel({ registered, adds, targets, onAdd, onConfigure }:
         )}
       </div>
       <p className="judge-ui-session-hint">
-        Adds the worker to this project with <code>compose::add</code>. A hosted judge needs its key once it is added.
+        Adds the worker to this project with <code>compose::add</code>.{' '}
+        {codex
+          ? 'With Codex signed in, Decisions needs no key; other hosted decision models need theirs once added.'
+          : 'A hosted decision model needs its key once it is added.'}
       </p>
     </>
   )

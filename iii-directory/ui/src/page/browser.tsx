@@ -122,6 +122,8 @@ export interface FormContext extends ExtraFieldsContext {
   onRemove?: () => void
   /** Copy the open entry to `<id>-copy` and open the copy. */
   onDuplicate?: () => void
+  /** Start a new entry that builds on the open one (`extends: <id>`). */
+  onUseAsBase?: () => void
 }
 
 export interface BrowserAdapter {
@@ -147,6 +149,11 @@ export interface BrowserAdapter {
   filePath?: (id: string) => string
   /** Offer "Duplicate" (a create of the open file under `<id>-copy`). */
   duplicate?: boolean
+  /**
+   * The frontmatter key a new entry names its base with (`extends`): offers
+   * "Use as base", a create that starts with the open entry in that key.
+   */
+  baseKey?: string
   /** The entry's key is a slug SEPARATE from its free-text display name
       (agents: the id is the file stem, frontmatter `name` is display
       only). The id is derived from the name (slugified) at create time. */
@@ -503,6 +510,26 @@ export function CollectionBrowser({
       resetDocState()
     })
   }, [setStoredDraft, guardDirty, adapter])
+
+  /** A new entry that builds on the open one: the create flow, with the
+      open entry already named as its base. Nothing is written until Create. */
+  const startFromBase = useCallback(() => {
+    const base = loaded?.key
+    const baseKey = adapter.baseKey
+    if (!base || !baseKey || creating) return
+    guardDirty(() => {
+      const template = setFrontmatterField(adapter.newTemplate ?? NEW_TEMPLATE, baseKey, base, true)
+      setStoredDraft(null)
+      setCreating(true)
+      setSelected(null)
+      setLoaded({
+        key: '',
+        content: adapter.newTemplateStartsClean ? template : '',
+      })
+      setDraft(template)
+      resetDocState()
+    })
+  }, [setStoredDraft, guardDirty, adapter, loaded, creating])
 
   const appliedOpenRef = useRef(0)
   useEffect(() => {
@@ -874,6 +901,7 @@ export function CollectionBrowser({
                 onCancel: creating ? goBack : undefined,
                 onRemove: canDelete ? remove : undefined,
                 onDuplicate: adapter.duplicate && adapter.create && !creating && !duplicating ? duplicate : undefined,
+                onUseAsBase: adapter.baseKey && adapter.create && !creating ? startFromBase : undefined,
               })}
         </div>
       </>

@@ -206,14 +206,6 @@ export function harnessStateLabel(
   }
 }
 
-/** The line under a new chat's composer: who runs it. */
-export function harnessRunsLine(entry: HarnessEntry): string {
-  if (entry.id === DEFAULT_HARNESS_ID) {
-    return 'iii runs this chat: the harness worker’s own loop, with this engine’s functions as tools and approvals here.'
-  }
-  return `${entry.name} runs this chat through the ${entry.worker} worker. iii relays every turn and keeps the transcript.`
-}
-
 // ── The store ───────────────────────────────────────────────────────────────
 
 let current: HarnessCatalog = BUILT_IN_CATALOG

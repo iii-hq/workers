@@ -1,4 +1,5 @@
 pub mod agent_path;
+mod between;
 pub mod builtin;
 pub mod cache;
 pub mod config;
@@ -15,6 +16,7 @@ pub mod reconcile;
 pub mod report;
 pub mod rpc;
 pub mod runtime;
+pub mod subagents;
 pub mod task;
 pub mod transcript;
 pub mod turn;

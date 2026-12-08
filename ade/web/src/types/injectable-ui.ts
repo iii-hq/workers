@@ -300,6 +300,12 @@ export interface PaletteSource {
   prefix?: string
   /** Fewest characters before the source is asked without its prefix. Default 1. */
   minQuery?: number
+  /**
+   * Answer a typed query in the unfiltered palette too, beside pages and
+   * commands. For a small inventory people look up by name (agents, skills);
+   * a large one (tables, files) stays behind its prefix. Default false.
+   */
+  bare?: boolean
   search(
     query: string,
     context: PaletteSearchContext,

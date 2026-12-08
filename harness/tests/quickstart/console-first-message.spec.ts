@@ -48,8 +48,10 @@ async function sendExactMessage(page: Page, chat: Locator, prompt: string, marke
   await expect(assistant).toContainText(modelId)
 }
 
-async function persistedChat(page: Page, titlePrefix: RegExp, sessionId: string) {
-  await page.getByRole('button', { name: titlePrefix }).first().click()
+// The sidebar title is a heading the chat's model writes after the first ask,
+// so the row is found by its session id, not by the prompt's opening words.
+async function persistedChat(page: Page, sessionId: string) {
+  await page.locator(`[data-conversation-id="${sessionId}"]`).first().click()
   const chat = page.locator(`[data-chat-session-id="${sessionId}"]`)
   await expect(chat).toHaveAttribute('data-chat-session-hydrated', 'true')
   return chat
@@ -107,7 +109,7 @@ test('switches from Sonnet 5.5 to Luna and starts a new Luna chat', async ({ pag
   await expect(secondChat).toHaveAttribute('data-chat-session-hydrated', 'true')
 
   await page.reload()
-  const reloadedFirst = await persistedChat(page, /^open reply with exactly quickstart_an/i, firstSessionId)
+  const reloadedFirst = await persistedChat(page, firstSessionId)
   await expect(
     reloadedFirst.locator('[data-message-role="user"]', {
       hasText: ANTHROPIC_PROMPT,
@@ -125,7 +127,7 @@ test('switches from Sonnet 5.5 to Luna and starts a new Luna chat', async ({ pag
   await expect(reloadedSwitch).toHaveCount(1)
   await expect(reloadedSwitch).toContainText(OPENAI_MODEL_ID)
 
-  const reloadedSecond = await persistedChat(page, /^open reply with exactly quickstart_op/i, secondSessionId)
+  const reloadedSecond = await persistedChat(page, secondSessionId)
   await expect(
     reloadedSecond.locator('[data-message-role="user"]', {
       hasText: OPENAI_NEW_CHAT_PROMPT,

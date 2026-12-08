@@ -66,7 +66,7 @@ pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an obs
 
 pub const ASK_ID: &str = "harness::ask";
 pub const ASK_DESC: &str = "Ask the user for a decision between discrete options: 1-4 questions, 2-4 options each; \
-     the UI adds a free-text \"Other\" choice, so do not include one. The questions are shown \
+     the UI adds a free-text \"Something else\" choice, so do not include one. The questions are shown \
      as a clickable card in the chat and stay open while you do other work. The answer arrives as a \
      user message (one `Header: answer` line per question; a skipped question reads `(skipped)`, and \
      a dismissed card sends a notice instead of answers), so do not repeat the questions in \
@@ -343,6 +343,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::ask_store::ANSWER_ID,
         "Answer a durable ask; only human console/operator calls may answer.",
         |d, r| async move { crate::ask_store::answer(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::ask_store::DISMISS_ID,
+        "Dismiss a stale ask without telling the agent; only human console/operator calls may dismiss.",
+        |d, r| async move { crate::ask_store::dismiss(&d, r).await },
     );
     register(
         iii,

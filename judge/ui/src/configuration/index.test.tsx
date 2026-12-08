@@ -21,6 +21,7 @@ vi.mock('@iii-dev/console-ui', () => ({
     </div>
   ),
   SettingsList: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  uiClasses: { spin: 'spin' },
   SettingsSection: ({ title, description, action, children }: { title: string; description: string; action?: ReactNode; children: ReactNode }) => (
     <section>
       <h2>{title}</h2>
@@ -165,7 +166,10 @@ describe('JudgeRoutingForm', () => {
     const { container, onChange, iii } = await mount('${JUDGE_CONFIGURATION}')
     expect(container.textContent).toContain('single value')
     expect(onChange).not.toHaveBeenCalled()
-    expect(iii.call).toHaveBeenCalledTimes(1)
+    // Reads only: the judges running, and whether a hosted one holds a key.
+    for (const [id] of iii.call.mock.calls) {
+      expect(String(id)).toMatch(/^(engine::functions::list|judge-[a-z0-9-]+::status)$/)
+    }
   })
 
   it('shows a provider known only by its configuration id as registered and toggles preload_all', async () => {
