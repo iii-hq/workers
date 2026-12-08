@@ -5,9 +5,10 @@
 //! `engine_url` is intentionally NOT here — it is bootstrap (you need it to
 //! reach the configuration worker), so it stays on the `--url` CLI flag.
 //!
-//! The GitHub token is referenced in the seed as `${GH_TOKEN}`; the
-//! configuration worker env-expands it before this worker ever sees the value,
-//! so the secret never lives in the repo or on the wire in plaintext form.
+//! The GitHub token is best a `secret://NAME` reference, resolved through the
+//! `secrets` worker and re-read when it changes (see [`crate::token`]). The seed's
+//! `${GH_TOKEN}` is expanded by [`Config::load`] from this worker's
+//! environment, and the expanded value is what the configuration entry holds.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -20,10 +21,11 @@ pub struct Config {
     pub webhooks: crate::webhooks::WebhookConfig,
     /// Path to the `gh` binary. Empty = resolve `gh` on PATH.
     pub gh_executable: String,
-    /// GitHub token set as GH_TOKEN on every child gh process. Seed as
-    /// `${GH_TOKEN}` so the configuration worker env-expands it; empty = the
-    /// child inherits the worker's environment (ambient `gh auth login` state
-    /// or an already-exported GH_TOKEN).
+    /// GitHub token set as GH_TOKEN on every child gh process: a
+    /// `secret://NAME` or `env://NAME` reference resolved through the secrets
+    /// worker and re-read when it changes (this worker must be among its consumers), or
+    /// the token itself. Empty = the child inherits the worker's environment
+    /// (ambient `gh auth login` state or an already-exported GH_TOKEN).
     pub token: String,
     /// Timeout applied when a call does not pass `timeout_ms`, in ms.
     pub default_timeout_ms: u64,

@@ -579,7 +579,8 @@ fn spec<Req: JsonSchema, Resp: JsonSchema>(
 
 /// The full wire-surface catalog, in registration order. Golden-tested in
 /// `tests/schemas.rs`; keep in lockstep with [`register_all`].
-/// `github::on-config-change` is internal and deliberately not listed.
+/// `github::on-config-change` and `github::on-secret-change` are internal and
+/// deliberately not listed.
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<pr::ListRequest, ValueResponse>(pr::LIST_ID, pr::LIST_DESC),
