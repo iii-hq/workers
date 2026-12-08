@@ -571,9 +571,9 @@ mod tests {
 
     #[test]
     fn an_unsupported_diagram_type_shows_its_source_under_a_note() {
-        let body = "kanban\n  Todo";
+        let body = "quadrantChart\n  title Reach";
         let mut expected =
-            vec![" mermaid · not drawn: unsupported diagram type: kanban".to_string()];
+            vec![" mermaid · not drawn: unsupported diagram type: quadrantChart".to_string()];
         expected.extend(as_code(body));
         assert_eq!(plain(&fenced("mermaid", body), 80), expected);
     }
