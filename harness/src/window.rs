@@ -414,6 +414,35 @@ mod tests {
         window.candidate.iter().map(|(id, _)| id.as_str()).collect()
     }
 
+    /// chat-ux W1.3: the `command` row a `/compact` leaves, and the
+    /// compaction's notices, never reach the model.
+    #[test]
+    fn command_row_is_not_sent_to_the_model() {
+        let entries = [
+            msg("u1", user("Add per-hook retry policies.")),
+            msg("a1", reply("Done.")),
+            custom(
+                "e_idem_msg-1",
+                crate::compaction::COMMAND_ROW,
+                crate::compaction::command_data(
+                    "/compact keep the retry decisions",
+                    Some("keep the retry decisions"),
+                    "cmp_1",
+                ),
+            ),
+            custom(
+                "e_cmp_1_started",
+                "notice",
+                json!({ "reason": "compacting", "message": "compacting the conversation…" }),
+            ),
+            msg("u2", user("Now the queue.")),
+        ];
+        let w = build("s_test", &entries, 0, None, None);
+        assert_eq!(ids(&w), ["u1", "a1", "u2"]);
+        let text = serde_json::to_string(&w.candidate).unwrap();
+        assert!(!text.contains("/compact"), "{text}");
+    }
+
     #[test]
     fn historical_blank_replies_are_skipped_and_function_only_replies_are_replayed() {
         let mut assistant = empty_assistant("p", "m");

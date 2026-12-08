@@ -740,6 +740,7 @@ pub async fn at_turn_end(deps: &Deps, session: &SessionClient, record: &mut Turn
         account: record.account.as_ref().map(|account| account.id.clone()),
         context_before: Some(before),
         stop_turn: Some(record.turn_id.clone()),
+        force: false,
     };
     let outcome = Box::pin(crate::compaction::run(deps, request, compaction_id)).await;
     record.compacting = None;

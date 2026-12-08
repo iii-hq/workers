@@ -3,6 +3,14 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "force": {
+        "default": null,
+        "description": "Compact even when the conversation still fits: everything but the last exchange is summarised. A conversation of one exchange still ends `empty`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "instructions": {
         "default": null,
         "description": "Guidance for the summariser: what to keep, drop, or emphasise. Steers this compaction only.",

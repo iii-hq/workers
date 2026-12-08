@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
@@ -15,6 +15,7 @@ use crate::ids;
 use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
 use crate::turn_loop;
+use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::model::{Model, ProviderDefaults, ThinkingLevel};
 use crate::types::output::OutputContract;
@@ -133,6 +134,11 @@ pub struct SendOptions {
     /// Per-turn override of the validation-retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_validation_retries: Option<u32>,
+    /// Only with a `/compact` message: compact even when the conversation
+    /// still fits, keeping only the last exchange verbatim. Ignored on a
+    /// prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<bool>,
 }
 
 /// Session create/ensure options applied when this send creates the session.
@@ -416,6 +422,17 @@ fn is_ask_idempotency_key(key: &str) -> bool {
     key.starts_with("ask:") || key.starts_with("ask-expiry:")
 }
 
+/// The text a person typed, as the `command` row keeps it.
+fn message_text(message: &MessageInput) -> String {
+    match message {
+        MessageInput::Text(text) => text.trim().to_string(),
+        MessageInput::Message(message) => match message.as_ref() {
+            AgentMessage::User(user) => ContentBlock::join_text(&user.content).trim().to_string(),
+            _ => String::new(),
+        },
+    }
+}
+
 /// The `/compact` command, whatever client typed it.
 fn compact_command(message: &MessageInput) -> Option<crate::compaction::Command> {
     match message {
@@ -462,11 +479,28 @@ async fn start_compaction(
         None,
     )?;
     let compaction_id = ids::new_compaction_id();
+    // The person's command stays in the transcript as a `command` row, under
+    // the sender's `e_idem_` id so its optimistic row reconciles into it;
+    // the model never reads it (window.rs). The start notice has its own id.
     let entry_id = req
         .idempotency_key
         .as_deref()
         .map(ids::idem_user_entry_id)
-        .unwrap_or_else(|| ids::compaction_started_entry_id(&compaction_id));
+        .unwrap_or_else(|| ids::compaction_command_entry_id(&compaction_id));
+    deps.session()
+        .await
+        .append_custom(
+            &session_id,
+            crate::compaction::COMMAND_ROW,
+            crate::compaction::command_data(
+                &message_text(&req.message),
+                command.instructions.as_deref(),
+                &compaction_id,
+            ),
+            &entry_id,
+            Some(&json!({ "compaction_id": compaction_id })),
+        )
+        .await?;
     // No turn starts: answer with the session's current one.
     let turn_id = prev
         .map(|record| record.turn_id)
@@ -482,8 +516,12 @@ async fn start_compaction(
     }
     let request = crate::compaction::Request {
         instructions: command.instructions,
-        entry_id: Some(entry_id.clone()),
         mark_working: true,
+        force: req
+            .options
+            .as_ref()
+            .and_then(|options| options.force)
+            .unwrap_or(false),
         ..crate::compaction::Request::command(session_id.clone(), model, provider)
     };
     let background = deps.clone();
@@ -4311,6 +4349,38 @@ mod tests {
             icon: None,
             color: None,
         }
+    }
+
+    /// chat-ux W1.4: `options.force` belongs to `/compact`; on a prompt it
+    /// starts an ordinary turn and is frozen nowhere.
+    #[test]
+    fn force_ignored_on_a_prompt() {
+        let req: SendRequest = serde_json::from_value(serde_json::json!({
+            "session_id": "s_1", "message": "Explain the retry policy.",
+            "options": { "force": true }
+        }))
+        .unwrap();
+        assert_eq!(req.options.as_ref().and_then(|o| o.force), Some(true));
+        assert!(
+            compact_command(&req.message).is_none(),
+            "a prompt, not the command"
+        );
+        let options = build_options(
+            &WorkerConfig::default(),
+            &req,
+            "claude-haiku-5-5".into(),
+            Some("anthropic".into()),
+            None,
+            crate::prompt::DEFAULT,
+        );
+        let frozen = serde_json::to_value(&options).unwrap();
+        assert!(frozen.get("force").is_none(), "{frozen}");
+        // The command itself takes it.
+        let command: SendRequest = serde_json::from_value(serde_json::json!({
+            "session_id": "s_1", "message": "/compact", "options": { "force": true }
+        }))
+        .unwrap();
+        assert!(compact_command(&command.message).is_some());
     }
 
     fn agent_send_request(options: SendOptions) -> SendRequest {

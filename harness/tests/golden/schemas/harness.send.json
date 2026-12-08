@@ -139,6 +139,13 @@
               "null"
             ]
           },
+          "force": {
+            "description": "Only with a `/compact` message: compact even when the conversation still fits, keeping only the last exchange verbatim. Ignored on a prompt.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "functions": {
             "anyOf": [
               {
