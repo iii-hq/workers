@@ -174,6 +174,17 @@ pub struct VmBootArgs {
     /// exec-idleness alone, as before.
     #[arg(long)]
     pub net_activity_file: Option<String>,
+
+    /// File that gets one JSON line per DNS query, TCP connection and UDP
+    /// flow of the guest once a policy is set (only meaningful with
+    /// `--network`; see `iii-network/src/observe.rs`).
+    #[arg(long)]
+    pub net_events_file: Option<String>,
+
+    /// File that holds the network policy as JSON. The daemon writes it
+    /// (`sandbox::network::set`) while the VM runs.
+    #[arg(long)]
+    pub net_policy_file: Option<String>,
 }
 
 /// One `--mount host:guest` CLI arg, expanded into the virtiofs attach plan.
@@ -949,6 +960,8 @@ fn boot_vm(
         if args.network {
             let net_cfg = iii_network::NetworkConfig {
                 activity_file: args.net_activity_file.clone().map(std::path::PathBuf::from),
+                events_file: args.net_events_file.clone().map(std::path::PathBuf::from),
+                policy_file: args.net_policy_file.clone().map(std::path::PathBuf::from),
                 ..Default::default()
             };
             let mut network = iii_network::SmoltcpNetwork::new(net_cfg, args.slot);

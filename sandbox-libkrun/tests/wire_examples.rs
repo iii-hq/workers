@@ -13,7 +13,7 @@
 
 use iii_sdk::protocol::StreamChannelRef;
 use iii_shell_proto::{FsEntry, FsMatch, FsSedFileResult};
-use sandbox_libkrun::sandbox_daemon::{catalog, create, exec, fs, list, run, stop};
+use sandbox_libkrun::sandbox_daemon::{catalog, create, exec, fs, list, network, run, stop};
 use sandbox_libkrun::wire::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -169,6 +169,8 @@ fn operation_schemas_match_the_contract() {
         "fs::sed" => fs::sed::SedRequest, fs::sed::SedResponse;
         "fs::write" => fs::write::WriteRequest, fs::write::WriteResponse;
         "fs::read" => fs::read::ReadRequest, fs::read::ReadResponse;
+        "network::set" => network::NetworkSetRequest, network::NetworkSetResponse;
+        "network::events" => network::NetworkEventsRequest, network::NetworkEventsResponse;
     };
     let mut suffixes: Vec<&str> = ops.iter().map(|(s, ..)| *s).collect();
     suffixes.sort();
@@ -332,6 +334,32 @@ fn replies_carry_required_fields() {
                 mode: String::new(),
                 mtime: 0,
             }),
+            "network::set" => value(network::NetworkSetResponse {
+                sandbox_id: String::new(),
+                policy: network::NetworkPolicy::default(),
+            }),
+            "network::events" => value(network::NetworkEventsResponse {
+                events: vec![
+                    network::NetworkEvent::Dns(network::DnsQuery {
+                        at_ms: 0,
+                        name: String::new(),
+                        record_type: String::new(),
+                        answers: vec![],
+                        mode: network::NetworkMode::Allow,
+                    }),
+                    network::NetworkEvent::Tcp(network::NetworkFlow {
+                        at_ms: 0,
+                        address: std::net::Ipv4Addr::UNSPECIFIED.into(),
+                        port: 0,
+                        name: None,
+                        to: network::FlowPeer::Host,
+                        action: network::FlowAction::Allowed,
+                        mode: network::NetworkMode::Allow,
+                    }),
+                ],
+                next: 0,
+                dropped: 0,
+            }),
             other => panic!("no zero-valued reply for sandbox::{other}"),
         };
         let schema = &op["response"];
@@ -344,7 +372,7 @@ fn constants_match_the_contract() {
     let fixture: serde_json::Map<String, Value> = serde_json::from_str(FIXTURE).unwrap();
     let version = serde_json::to_value(ContractVersion::CURRENT).unwrap();
     assert_eq!(version, fixture["ContractVersion"]);
-    assert_eq!((CONTRACT_MAJOR, CONTRACT_MINOR), (1, 4));
+    assert_eq!((CONTRACT_MAJOR, CONTRACT_MINOR), (1, 5));
     assert_eq!(
         fixture["AdapterInfo"]["features"],
         json!([
@@ -353,7 +381,8 @@ fn constants_match_the_contract() {
             FEATURE_LOGS_FROM_END,
             FEATURE_BUILD,
             FEATURE_BINARY,
-            FEATURE_PRUNE
+            FEATURE_PRUNE,
+            FEATURE_NETWORK_POLICY
         ])
     );
     assert_eq!(FEATURE_BUILD, "worker.build");

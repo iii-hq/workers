@@ -136,6 +136,12 @@ pub(crate) fn vm_boot_args(params: &BootParams, rootfs_lower: &Path) -> Vec<OsSt
         // traffic reads as idle and is reaped mid-service.
         args.push("--net-activity-file".into());
         args.push(crate::sandbox_daemon::registry::net_activity_path(&params.shell_sock).into());
+        // The files of `sandbox::network::*`: with no policy file the stack
+        // lets everything through and records nothing.
+        args.push("--net-events-file".into());
+        args.push(crate::sandbox_daemon::registry::net_events_path(&params.shell_sock).into());
+        args.push("--net-policy-file".into());
+        args.push(crate::sandbox_daemon::registry::net_policy_path(&params.shell_sock).into());
     }
     // Env values go on stdin (`env_stdin_frame`), never argv, where `ps`
     // shows them to every local user (MOT-5492).

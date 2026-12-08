@@ -11,6 +11,7 @@ pub mod events;
 pub mod exec;
 pub mod fs;
 pub mod list;
+pub mod network;
 pub mod overlay;
 pub mod reaper;
 pub mod registry;
@@ -114,8 +115,9 @@ use crate::sandbox_daemon::config::{SandboxConfig, parse_config};
 use crate::sandbox_daemon::errors::{Payload, SandboxErrorWire};
 use crate::wire::{
     AdapterInfo, AdapterInfoRequest, ContractVersion, FEATURE_BINARY, FEATURE_BUILD, FEATURE_LEASE,
-    FEATURE_LOGS_FROM_END, FEATURE_PRUNE, FEATURE_SCOPED_AUTH, WORKER_BUILD, WORKER_DESTROY,
-    WORKER_LOGS, WORKER_PREPARE, WORKER_START, WORKER_STATUS, WORKER_STOP,
+    FEATURE_LOGS_FROM_END, FEATURE_NETWORK_POLICY, FEATURE_PRUNE, FEATURE_SCOPED_AUTH,
+    WORKER_BUILD, WORKER_DESTROY, WORKER_LOGS, WORKER_PREPARE, WORKER_START, WORKER_STATUS,
+    WORKER_STOP,
 };
 use crate::worker_vm::WorkerVms;
 
@@ -251,7 +253,8 @@ pub fn register_all(
             stopper,
         ),
     ];
-    refs.extend(fs::register_all(iii, registry, fs_runner));
+    refs.extend(fs::register_all(iii, registry.clone(), fs_runner));
+    refs.extend(register_sandbox_network(iii, registry));
     let vms = Arc::new(WorkerVms::from_env());
     refs.extend([
         register_worker_op(
@@ -363,7 +366,12 @@ pub fn adapter_info() -> AdapterInfo {
 /// The reply in the overlay rootfs mode or not: only overlay can boot a build,
 /// so only it advertises `worker.build`.
 fn adapter_info_for(overlay: bool) -> AdapterInfo {
-    let mut features = vec![FEATURE_SCOPED_AUTH, FEATURE_LEASE, FEATURE_LOGS_FROM_END];
+    let mut features = vec![
+        FEATURE_SCOPED_AUTH,
+        FEATURE_LEASE,
+        FEATURE_LOGS_FROM_END,
+        FEATURE_NETWORK_POLICY,
+    ];
     // A destroy without prune keeps the data for a start with build to boot on,
     // which only the overlay mode does.
     if overlay {
@@ -528,6 +536,67 @@ fn register_sandbox_stop(
     )
 }
 
+fn register_sandbox_network(
+    iii: &iii_sdk::IIIClient,
+    registry: Arc<crate::sandbox_daemon::SandboxRegistry>,
+) -> [FunctionRef; 2] {
+    let set = {
+        let registry = registry.clone();
+        iii.register_function(
+            "sandbox-libkrun::network::set",
+            RegisterFunction::new_async(move |req: Payload<network::NetworkSetRequest>| {
+                let registry = registry.clone();
+                async move {
+                    let req = req.decode()?;
+                    let sid = req.sandbox_id.clone();
+                    let start = std::time::Instant::now();
+                    let result = network::handle_set(req, &registry).await;
+                    log_handler_result(
+                        "sandbox-libkrun::network::set",
+                        Some(&sid),
+                        &result,
+                        start.elapsed().as_millis() as u64,
+                    );
+                    result.map_err(|e| SandboxErrorWire(e).into())
+                }
+            })
+            .description(
+                "Set the policy of a sandbox's outbound network: `allow` lets everything \
+                 through; `observe` refuses every connection but `open_ports` of the host, and \
+                 answers A queries with addresses in 198.18.0.0/15. `forwards` send a TCP \
+                 destination to a port on the host's loopback. From the first call on, the \
+                 guest's DNS queries, TCP connections and UDP flows are recorded. S001 for a \
+                 sandbox created without `network: true`.",
+            ),
+        )
+    };
+    let events = iii.register_function(
+        "sandbox-libkrun::network::events",
+        RegisterFunction::new_async(move |req: Payload<network::NetworkEventsRequest>| {
+            let registry = registry.clone();
+            async move {
+                let req = req.decode()?;
+                let sid = req.sandbox_id.clone();
+                let start = std::time::Instant::now();
+                let result = network::handle_events(req, &registry).await;
+                log_handler_result(
+                    "sandbox-libkrun::network::events",
+                    Some(&sid),
+                    &result,
+                    start.elapsed().as_millis() as u64,
+                );
+                result.map_err(|e| SandboxErrorWire(e).into())
+            }
+        })
+        .description(
+            "Read what a sandbox's guest tried to reach since the first network::set, after \
+             event `after`; pass the reply's `next` as `after` to read only newer events. \
+             `dropped` counts the events past the cap that were not kept.",
+        ),
+    );
+    [set, events]
+}
+
 fn register_sandbox_list(
     iii: &iii_sdk::IIIClient,
     registry: Arc<crate::sandbox_daemon::SandboxRegistry>,
@@ -681,6 +750,8 @@ mod registration_tests {
             "fs::sed",
             "fs::write",
             "fs::read",
+            "network::set",
+            "network::events",
             "adapter::info",
             "worker::prepare",
             WORKER_BUILD,
@@ -762,7 +833,8 @@ mod registration_tests {
             ),
             ("sandbox-libkrun", env!("CARGO_PKG_VERSION"), CONTRACT_MAJOR)
         );
-        // iii-compose installs ADAPTER_RANGE "^0.5" for contract 1.4, so releases stay 0.5.x.
+        // iii-compose installs ADAPTER_RANGE "^0.5" for contract 1.4 and later, so releases
+        // stay 0.5.x.
         assert_eq!(
             (
                 env!("CARGO_PKG_VERSION_MAJOR"),
@@ -770,7 +842,7 @@ mod registration_tests {
             ),
             ("0", "5")
         );
-        assert_eq!((i.contract.major, i.contract.minor), (1, 4));
+        assert_eq!((i.contract.major, i.contract.minor), (1, 5));
         // What `iii sandbox run` and `iii sandbox build` refuse an adapter without.
         assert_eq!(
             adapter_info_for(true).features,
@@ -778,6 +850,7 @@ mod registration_tests {
                 "worker.scoped_auth",
                 "worker.lease",
                 "worker.logs_from_end",
+                "network.policy",
                 "worker.build",
                 "worker.binary",
                 "worker.prune"
@@ -792,7 +865,12 @@ mod registration_tests {
     fn the_legacy_mode_does_not_advertise_worker_build() {
         assert_eq!(
             adapter_info_for(false).features,
-            ["worker.scoped_auth", "worker.lease", "worker.logs_from_end"]
+            [
+                "worker.scoped_auth",
+                "worker.lease",
+                "worker.logs_from_end",
+                "network.policy"
+            ]
         );
     }
 

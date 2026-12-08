@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.5.2
+
+Sandbox contract 1.5: the network policy of a sandbox, and the record of what
+its guest tries to reach. `adapter::info` advertises `network.policy` in both
+rootfs modes.
+
+### Added
+
+- **`network::set`.** Sets the policy of a sandbox created with
+  `network: true` (S001 for any other): `allow` lets everything through;
+  `observe` refuses every connection but `open_ports` of the host, and answers
+  each `A` query with an address in 198.18.0.0/15, so no query leaves the host
+  and the guest goes on to connect. `forwards` send a TCP destination (a name
+  the guest resolves, or an IPv4 address, and a port) to a port on the host's
+  loopback, in both modes. A new policy applies to connections that start
+  after it.
+- **`network::events`.** From the first `network::set` on, each DNS query, TCP
+  connection and UDP flow of the guest (one UDP event per destination and
+  second), with the name it looked up, the address and port, `host` or
+  `outside`, and `allowed`, `refused` or `forwarded`. Events are numbered from
+  1; `after` reads only newer ones. A sandbox keeps 50,000 events; `dropped`
+  counts the ones past that.
+
 ## 0.5.0
 
 Sandbox contract 1.4: binary packages in VMs, a build's `base_image`, and a
