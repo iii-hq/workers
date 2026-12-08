@@ -412,6 +412,68 @@ fn rel_path_inside_root() {
     assert_eq!(absolute("a.ts", None), "a.ts");
 }
 
+/// The model's paths are normalized: `src/./a.ts`, `src//a.ts` and
+/// `src/lib/../a.ts` are one row with `src/a.ts`; a path that leaves the
+/// folder has no `rel_path`.
+#[test]
+fn dot_segments_and_double_slashes_are_one_row() {
+    let read = |entry: &str, id: &str, file: &str, at: i64| {
+        [
+            call(entry, id, "coder::read-file", json!({ "path": file }), at),
+            result(
+                &format!("{entry}r"),
+                id,
+                "coder::read-file",
+                // Capped: the arguments name the file.
+                json!({ "result_capped": { "original_bytes": 9, "max_bytes": 1 } }),
+                false,
+                at + 10,
+            ),
+        ]
+    };
+    let items: Vec<Value> = [
+        read("e_1", "c1", "src/./a.ts", 1_000),
+        read("e_2", "c2", "src/a.ts", 2_000),
+        read("e_3", "c3", "src//a.ts", 3_000),
+        read("e_4", "c4", &format!("{ROOT}/src/lib/../a.ts"), 4_000),
+        read("e_5", "c5", "../x", 5_000),
+        read("e_6", "c6", "../../etc/hosts", 6_000),
+    ]
+    .concat();
+    let rows = own_rows(&items);
+    let a: Vec<_> = rows.iter().filter(|r| r.path.ends_with("/a.ts")).collect();
+    assert_eq!(a.len(), 1, "{rows:?}");
+    assert_eq!(a[0].path, path("src/a.ts"));
+    assert_eq!(a[0].rel_path.as_deref(), Some("src/a.ts"));
+    assert_eq!(a[0].count, 4);
+    let x = rows.iter().find(|r| r.path.ends_with("/x")).unwrap();
+    assert_eq!(x.path, "/home/demo/work/acme/x");
+    assert_eq!(x.rel_path, None, "outside the folder");
+    let hosts = rows.iter().find(|r| r.path.ends_with("hosts")).unwrap();
+    assert_eq!(hosts.path, "/home/demo/work/etc/hosts");
+    assert_eq!(hosts.rel_path, None);
+
+    assert_eq!(normalize("/a/./b//c/../d"), "/a/b/d");
+    assert_eq!(normalize("/../.."), "/");
+    assert_eq!(normalize("../a/./b"), "../a/b");
+    assert_eq!(normalize("a/.."), ".");
+    assert_eq!(normalize(""), "");
+    assert_eq!(relative("../x", Some(ROOT)), None);
+    assert_eq!(relative(&format!("{ROOT}/../x"), Some(ROOT)), None);
+    assert_eq!(
+        relative(&format!("{ROOT}/../api/a.ts"), Some(ROOT)).as_deref(),
+        Some("a.ts")
+    );
+    assert_eq!(
+        relative(&format!("{ROOT}/a.ts"), Some(&format!("{ROOT}/"))).as_deref(),
+        Some("a.ts")
+    );
+    assert_eq!(
+        relative("/etc/hosts", Some("/")).as_deref(),
+        Some("etc/hosts")
+    );
+}
+
 #[test]
 fn counts_from_change_diff() {
     assert_eq!(line_counts("a\nb\nc\n", "a\nb\nc\n"), (0, 0));

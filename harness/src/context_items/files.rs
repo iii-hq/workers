@@ -363,24 +363,60 @@ pub fn touches(
     result_touches(function, details).unwrap_or_else(|| from_args.to_vec())
 }
 
-/// `path` made absolute against the conversation's folder.
-pub fn absolute(path: &str, root: Option<&str>) -> String {
-    match root {
-        Some(root) if !path.starts_with('/') && !root.is_empty() => {
-            let rel = path.strip_prefix("./").unwrap_or(path);
-            format!("{}/{rel}", root.trim_end_matches('/'))
+/// `path` with empty and `.` components dropped and each `..` folded into
+/// the component before it, as text (symlinks are not resolved): one file,
+/// one key. A `..` above `/` stays at `/`; one above the start of a relative
+/// path is kept. An empty path stays empty.
+pub fn normalize(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
+    let rooted = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => match parts.last() {
+                Some(&last) if last != ".." => {
+                    parts.pop();
+                }
+                _ if rooted => {}
+                _ => parts.push(".."),
+            },
+            other => parts.push(other),
         }
-        _ => path.to_string(),
+    }
+    let joined = parts.join("/");
+    if rooted {
+        format!("/{joined}")
+    } else if joined.is_empty() {
+        ".".to_string()
+    } else {
+        joined
     }
 }
 
-/// `path` relative to `root`, when inside it.
+/// `path` made absolute against the conversation's folder, normalized.
+pub fn absolute(path: &str, root: Option<&str>) -> String {
+    match root {
+        Some(root) if !path.starts_with('/') && !root.is_empty() && !path.is_empty() => {
+            normalize(&format!("{root}/{path}"))
+        }
+        _ => normalize(path),
+    }
+}
+
+/// `path` relative to `root`, when inside it (both normalized); `None` for
+/// the folder itself and for a path outside it.
 pub fn relative(path: &str, root: Option<&str>) -> Option<String> {
-    let root = root.filter(|r| !r.is_empty())?.trim_end_matches('/');
-    path.strip_prefix(root)?
-        .strip_prefix('/')
-        .filter(|rel| !rel.is_empty())
-        .map(str::to_string)
+    let root = normalize(root.filter(|r| !r.is_empty())?);
+    let path = normalize(path);
+    let rest = if root == "/" {
+        path.strip_prefix('/')?
+    } else {
+        path.strip_prefix(root.as_str())?.strip_prefix('/')?
+    };
+    (!rest.is_empty() && !rest.split('/').any(|part| part == "..")).then(|| rest.to_string())
 }
 
 // ── line counts (pure) ──
