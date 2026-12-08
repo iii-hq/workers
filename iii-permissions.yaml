@@ -649,6 +649,9 @@ rules:
   - tailscale::lock::status
   - tailscale::accounts::list
   - tailscale::metrics
+  - tailscale::devices::list
+  - tailscale::devices::get
+  - tailscale::devices::routes::list
   # Read-only code surface (coder::*, now served by the shell worker).
   # Mutating ops (create/update/move/delete-file) stay approval-gated, and so
   # does coder::scaffold-worker: it writes a whole worker package, so it has

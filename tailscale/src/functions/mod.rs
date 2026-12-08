@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod devices;
 pub mod files;
 pub mod node;
 pub mod peers;
@@ -81,6 +82,26 @@ macro_rules! register_fn {
 }
 pub(crate) use register_fn;
 
+/// Registers a tailnet admin API function: the handler gets the shared [`crate::api::Api`].
+macro_rules! register_api_fn {
+    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $handler:path) => {{
+        let api = $api.clone();
+        $iii.register_function(
+            $id,
+            iii_sdk::RegisterFunction::new_async(move |input: $input| {
+                let api = api.clone();
+                async move {
+                    $handler(&api, input)
+                        .await
+                        .map_err(iii_sdk::errors::Error::Handler)
+                }
+            })
+            .description($desc),
+        );
+    }};
+}
+pub(crate) use register_api_fn;
+
 pub fn catalog() -> Vec<FunctionSpec> {
     let mut specs = Vec::new();
     specs.extend(node::catalog());
@@ -88,6 +109,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     specs.extend(share::catalog());
     specs.extend(files::catalog());
     specs.extend(admin::catalog());
+    specs.extend(devices::catalog());
     specs
 }
 
@@ -97,6 +119,12 @@ pub fn register_all(iii: &IIIClient, config: SharedConfig) {
     share::register(iii, &config);
     files::register(iii, &config);
     admin::register(iii, &config);
+
+    let api = std::sync::Arc::new(crate::api::Api::new(
+        config,
+        crate::api::engine(iii.clone()),
+    ));
+    devices::register(iii, &api);
 }
 
 pub(crate) async fn run_output(config: &WorkerConfig, args: &[&str]) -> Result<Vec<u8>, String> {

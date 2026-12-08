@@ -30,7 +30,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Tailscale",
-        "description": "Local Console target, CLI path, default HTTPS port, public Funnel policy, and command timeout.",
+        "description": "Local Console target, CLI path, default HTTPS port, public Funnel policy, command timeout, and how to reach the tailnet admin API.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });
