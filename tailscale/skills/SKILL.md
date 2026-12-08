@@ -1,17 +1,19 @@
 ---
 name: tailscale
 description: >-
-  Operate this host's Tailscale node from iii: connectivity and peers, routes
-  and exit nodes, preferences, Taildrop file transfer, HTTPS certificates,
-  publishing local services or the Console to the tailnet (Serve) or the
-  internet (Funnel), accounts, tailnet lock, updates. Use it for anything a
-  person would otherwise do with the `tailscale` CLI or the Tailscale app.
+  Operate this host's Tailscale node and administer the whole tailnet from iii:
+  connectivity and peers, exit nodes and preferences, Serve and Funnel,
+  Taildrop, certificates, and through the admin API every device
+  and its routes. Use it for anything a person
+  would otherwise do with the `tailscale` CLI, the Tailscale app or the admin
+  console.
 ---
 
 # tailscale
 
 The tailscale worker drives the installed `tailscale` CLI on the Console host
-and exposes its whole surface as typed functions, plus a Console page. Every
+and exposes its whole surface as typed functions, plus a Console page; its
+tailnet functions use Tailscale's admin API and act on every device. Every
 function returns structured data with keys, secrets, and capability maps
 stripped; every command that changes network reachability or node behaviour
 is approval-gated. Requires Tailscale installed on the host; most functions
@@ -38,11 +40,12 @@ unless `serve::reset` is called with `confirm=true`.
 - A person wants to send a file to another device or collect files from the
   Taildrop inbox, get an HTTPS certificate for this node, switch accounts,
   check tailnet lock, or update the client.
+- A person wants a device approved, tagged or removed, or its routes enabled.
 
 ## Boundaries
 
 - Read functions (`status`, `peers::list`, `netcheck`, `ping`, `whois`,
-  `dns::*`, `prefs::get`, `serve::list`, `exit-node::list`, …) are allowed by
+  `dns::status`, `prefs::get`, `serve::list`, `devices::list`, …) are allowed by
   default. Everything else changes the node or the network and is
   approval-gated; do not chain approvals for a person, ask once per action.
 - Never publish anything publicly (`mode: funnel`) without the person's
@@ -59,6 +62,7 @@ unless `serve::reset` is called with `confirm=true`.
   path; `file::send` paths and `cert` output paths must be absolute.
 - The worker does not run `tailscale ssh`, `nc`, or `web`, and it does not
   edit the tailnet policy file.
+- Tag and route changes can cut devices off, the person's own included.
 
 ## Functions
 
@@ -100,3 +104,8 @@ Administration:
 - `tailscale::update` — update the client, or `dry_run=true` to see what would change.
 - `tailscale::bugreport` — a shareable diagnostic identifier for Tailscale support.
 - `tailscale::metrics` — client metrics in Prometheus text format.
+
+Tailnet (admin API):
+
+- `tailscale::devices::list` / `tailscale::devices::get` / `tailscale::devices::routes::list` — every device: owner, OS, tags, online, last seen, key expiry, routes and exit node.
+- `tailscale::devices::authorize` / `tailscale::devices::delete` / `tailscale::devices::expire` / `tailscale::devices::rename` / `tailscale::devices::tags::set` / `tailscale::devices::ip::set` / `tailscale::devices::key-expiry::set` / `tailscale::devices::routes::set` — approve, remove or expire a device; change its name, tags, IPv4 or key expiry; enable its subnet routes or exit node.

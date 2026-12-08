@@ -30,3 +30,6 @@ rules:
   - tailscale::lock::status
   - tailscale::accounts::list
   - tailscale::metrics
+  - tailscale::devices::list
+  - tailscale::devices::get
+  - tailscale::devices::routes::list

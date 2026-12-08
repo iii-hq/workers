@@ -1,0 +1,153 @@
+{
+  "description": "One device of the tailnet by id, as devices::list describes it.",
+  "function_id": "tailscale::devices::get",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "device": {
+        "description": "Device id from devices::list.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "device"
+    ],
+    "title": "DeviceInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "A device as the control plane knows it. Public node and machine keys are left out.",
+    "properties": {
+      "addresses": {
+        "description": "Tailscale IP addresses.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "advertised_routes": {
+        "description": "Routes it advertises (subnets, and 0.0.0.0/0 + ::/0 when offering an exit node).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "authorized": {
+        "description": "Whether the device is authorized on the tailnet.",
+        "type": "boolean"
+      },
+      "blocks_incoming_connections": {
+        "description": "Whether it refuses incoming connections (shields up).",
+        "type": "boolean"
+      },
+      "client_version": {
+        "description": "Tailscale client version.",
+        "type": "string"
+      },
+      "connected": {
+        "description": "Whether the device is connected to the control plane now.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "created": {
+        "description": "When the device was added (RFC 3339).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "enabled_routes": {
+        "description": "Advertised routes an admin has enabled.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "exit_node_enabled": {
+        "description": "Whether it is an enabled exit node others can use.",
+        "type": "boolean"
+      },
+      "expires": {
+        "description": "When its key expires (RFC 3339); absent when expiry is disabled.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "hostname": {
+        "description": "Host name the device reports.",
+        "type": "string"
+      },
+      "id": {
+        "description": "Stable node id; pass it as `device` to the other functions.",
+        "type": "string"
+      },
+      "is_external": {
+        "description": "Whether the device is shared in from another tailnet.",
+        "type": "boolean"
+      },
+      "key_expiry_disabled": {
+        "description": "Whether key expiry is disabled.",
+        "type": "boolean"
+      },
+      "last_seen": {
+        "description": "When the device was last seen (RFC 3339).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "name": {
+        "description": "MagicDNS name (FQDN).",
+        "type": "string"
+      },
+      "offers_exit_node": {
+        "description": "Whether it offers to be an exit node.",
+        "type": "boolean"
+      },
+      "os": {
+        "description": "Operating system.",
+        "type": "string"
+      },
+      "tags": {
+        "description": "Tags (`tag:…`); a tagged device belongs to its tags, not a user.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "update_available": {
+        "description": "Whether a client update is available.",
+        "type": "boolean"
+      },
+      "user": {
+        "description": "Owner's login name (for a tagged device, the user who tagged it).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "addresses",
+      "advertised_routes",
+      "authorized",
+      "blocks_incoming_connections",
+      "client_version",
+      "enabled_routes",
+      "exit_node_enabled",
+      "hostname",
+      "id",
+      "is_external",
+      "key_expiry_disabled",
+      "name",
+      "offers_exit_node",
+      "os",
+      "tags",
+      "update_available",
+      "user"
+    ],
+    "title": "Device",
+    "type": "object"
+  }
+}
