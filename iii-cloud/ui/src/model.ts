@@ -232,6 +232,7 @@ const PLAIN: Record<string, string> = {
   PROJECT_EXISTS: 'This repository already has a project in that team. Open that one instead.',
 }
 const PLAIN_DETAIL: Record<string, string> = {
+  WORKTREE_PATH_TAKEN: 'Remove or rename that folder, or let your agent edit this folder instead.',
   GH_NOT_LOGGED_IN: 'Run gh auth login in a terminal, then try again.',
   BROWSER_SIGN_IN_UNAVAILABLE: 'Use an API key below. Browser sign-in arrives with the next iii cloud release.',
   MERGE_IN_PROGRESS: 'Your agent can finish it in its copy, then check again. Nothing was checked.',
@@ -252,6 +253,8 @@ const OWN_WORDS = new Set([
   'OWN_BRANCH_TAKEN',
   'BRANCH_NOT_MOVED',
   'INVALID_REQUEST',
+  'PROJECT_EXISTS',
+  'NO_GITHUB_REMOTE',
 ])
 /**
  * `values::save`, per value: what happened to it, after "Not saved." (`LOCAL_NOT_SAVED` comes with a saved one:
@@ -286,7 +289,9 @@ export const missingWorker = (message: string) => {
 export const plainMessage = (e: { code: string; message: string }) => {
   const missing = missingWorker(e.message)
   if (missing) return missing
-  const m = e.message.replace(new RegExp(`^(?:${e.code}|[A-Z][A-Z0-9_]{3,}):\\s*`), '')
+  const m = e.message
+    .replace(new RegExp(`^(?:${e.code}|[A-Z][A-Z0-9_]{3,}):\\s*`), '')
+    .replace(/\s*\(os error \d+\)/g, '')
   const raw = /\n|stderr|\bgh:|\bfatal:|\bexit (?:status|code)\b|^\s*at\s/i.test(m) || m.length > 200 || !m.trim()
   if (PLAIN[e.code] && (raw || !OWN_WORDS.has(e.code))) return PLAIN[e.code]
   if (!raw) return m

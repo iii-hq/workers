@@ -351,6 +351,8 @@ export const LOCKED_WHY = 'The page is out of date or signed out. Sign in or ref
 export const useLocked = (host: Host, status: Status) => useStale(host) || signInRequired(status)
 
 const LONG = 20 * 60_000
+/** Calls that read GitHub and fetch, or make the agent's copy: a large repository takes over a minute. */
+const SLOW_SETUP = ['iii-cloud::project::create', 'iii-cloud::project::create_environment', 'iii-cloud::project::use']
 /** `check` is answered within the worker's 240 s; just over 300 s is the page's wait. */
 const CHECK_WAIT = 305_000
 
@@ -398,7 +400,14 @@ export function useActions(host: Host) {
       }
       try {
         const out = await host.iii.call<T>(id, payload, {
-          timeoutMs: id === 'iii-cloud::check' ? CHECK_WAIT : id === 'iii-cloud::deploy' ? LONG : 60_000,
+          timeoutMs:
+            id === 'iii-cloud::check'
+              ? CHECK_WAIT
+              : id === 'iii-cloud::deploy'
+                ? LONG
+                : SLOW_SETUP.includes(id)
+                  ? 180_000
+                  : 60_000,
         })
         // The pick was for this first check; a refused one (below) keeps it for the retry.
         if (isCheck) hubOf(host).setPickedManifest(checkEnv, null)

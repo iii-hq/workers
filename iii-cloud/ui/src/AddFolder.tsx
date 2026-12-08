@@ -108,7 +108,7 @@ export function FolderStep({
                     <>
                       <Mono>{tilde(f.path)}</Mono>
                       <span className="iii-cloud-add-repo">
-                        {f.repository ? `${f.repository}${f.branch ? ` · ${f.branch}` : ''}` : 'no remote'}
+                        {f.repository ? `${f.repository}${f.branch ? ` · ${f.branch}` : ''}` : 'needs a GitHub remote'}
                       </span>
                     </>
                   }
@@ -128,7 +128,10 @@ export function FolderStep({
               description="Type another path or Browse. If the path above is the project itself, use it as it is."
               action={
                 data && !reading
-                  ? { label: `Use ${where.replace(/\/+$/, '')}`, onClick: () => onPick(where.replace(/\/+$/, '')) }
+                  ? {
+                      label: `Use ${where.replace(/\/+$/, '') || '/'}`,
+                      onClick: () => onPick(where.replace(/\/+$/, '') || '/'),
+                    }
                   : undefined
               }
             />
@@ -144,7 +147,14 @@ export function FolderStep({
 }
 
 /** The git command that puts a repository in a folder. */
-export const cloneCommand = (repository: string, dir: string) => `git clone https://github.com/${repository} ${dir}`
+export const cloneCommand = (repository: string, dir: string) =>
+  `git clone https://github.com/${repository} ${shellPath(dir)}`
+/** A path as a shell reads it: quoted when it has a space or another special character, `~/` kept outside the quotes. */
+const shellPath = (dir: string) => {
+  if (/^[\w@%+=:,./~-]*$/.test(dir)) return dir
+  const home = dir.startsWith('~/') ? '~/' : ''
+  return `${home}'${dir.slice(home.length).replace(/'/g, "'\\''")}'`
+}
 
 /** A project in iii cloud (Ov15): the teams' projects, and for one the folder it is worked on in. */
 export function CloudStep({
