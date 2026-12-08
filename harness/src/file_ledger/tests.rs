@@ -291,6 +291,17 @@ impl Data {
                 self.state.insert((scope, key), p["value"].clone());
                 json!({ "ok": true })
             }
+            "state::delete" => {
+                self.state.remove(&(scope, key));
+                json!({ "ok": true })
+            }
+            "state::list" => Value::Array(
+                self.state
+                    .iter()
+                    .filter(|((s, _), _)| *s == scope)
+                    .map(|(_, value)| value.clone())
+                    .collect(),
+            ),
             "session::get" => self
                 .sessions
                 .get(p["session_id"].as_str().unwrap_or_default())
@@ -574,4 +585,52 @@ async fn ledger_survives_compaction() {
     .await;
     assert_eq!(fake.calls_to("session::append").len(), 2);
     assert!(step_notice(deps, &session, &turn("t_3"), 1).await.is_some());
+}
+
+/// The writers map keeps the newest 5,000 by `at_ms`; the rest are dropped.
+#[test]
+fn writers_past_the_newest_are_dropped() {
+    let writers: Vec<Writer> = (0..5)
+        .map(|i| writer("s_main", 100 + i, &format!("/w/{i}")))
+        .collect();
+    assert!(writers_past(writers.clone(), 5).is_empty());
+    let dropped = writers_past(writers, 3);
+    let paths: Vec<&str> = dropped.iter().map(|w| w.path.as_str()).collect();
+    assert_eq!(paths, ["/w/1", "/w/0"], "the oldest go");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_writers_map_is_capped() {
+    let fake = Fake::new().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        for i in 0..(WRITERS_KEPT as i64 + 3) {
+            let path = format!("/w/{i}");
+            data.state.insert(
+                (WRITERS_SCOPE.to_string(), writer_key(&path)),
+                serde_json::to_value(writer("s_main", 1_000 + i, &path)).unwrap(),
+            );
+        }
+    }
+    prune_writers(&fake.deps, 2_000).await;
+    let data = fake.data.lock().unwrap();
+    let kept: Vec<&Value> = data
+        .state
+        .iter()
+        .filter(|((scope, _), _)| scope == WRITERS_SCOPE)
+        .map(|(_, value)| value)
+        .collect();
+    assert_eq!(kept.len(), WRITERS_KEPT);
+    for gone in ["/w/0", "/w/1", "/w/2"] {
+        assert!(
+            !data
+                .state
+                .contains_key(&(WRITERS_SCOPE.to_string(), writer_key(gone))),
+            "{gone}"
+        );
+    }
+    assert!(
+        data.state
+            .contains_key(&(WRITERS_SCOPE.to_string(), writer_key("/w/3")))
+    );
 }

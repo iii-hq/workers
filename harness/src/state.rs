@@ -906,7 +906,7 @@ fn is_deletion_scope(scope: &str) -> bool {
 
 /// Tolerate the two `state::list` shapes seen across engines: a bare array of
 /// values, or `{ "values": [...] }` / `{ "items": [...] }` / a key→value map.
-fn parse_list<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<T> {
+pub(crate) fn parse_list<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<T> {
     let candidates: Vec<&Value> = match v {
         Value::Array(items) => items.iter().collect(),
         Value::Object(map) => {

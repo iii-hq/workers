@@ -7,7 +7,8 @@
 //!   `mtime` of each entry). A subagent keeps its own.
 //! - **Writers.** Harness-wide, `harness_file_writers/<sha256(path)>` →
 //!   `{session_id, at_ms, path}`, after every successful write call a session
-//!   of this harness makes.
+//!   of this harness makes. The map keeps the 5,000 newest (by `at_ms`): the
+//!   first write after the start, and every 200th after it, drops the rest.
 //! - **The check.** At a turn's first step, and before a `coder::update-file`
 //!   to a ledger path: one `coder::read-file` with `stat: true` per entry over
 //!   the 50 newest ledger paths. A newer `mtime` is a change, unless this
@@ -42,6 +43,10 @@ pub const FILE_CHANGED: &str = "file-changed";
 pub const STAT_BATCH: usize = 50;
 /// Paths a ledger keeps (the most recently read).
 pub const LEDGER_FILES: usize = 200;
+/// Writers the writers map keeps (the newest, by `at_ms`).
+pub const WRITERS_KEPT: usize = 5_000;
+/// Writes between two prunes of the writers map.
+const WRITERS_PRUNE_EVERY: u64 = 200;
 /// How far an mtime may run past this tree's own write and still be it.
 const OWN_WRITE_SLACK_MS: i64 = 2_000;
 const STAT_TIMEOUT_MS: u64 = 10_000;
@@ -261,6 +266,43 @@ fn writer_key(path: &str) -> String {
     format!("{:x}", Sha256::digest(path.as_bytes()))
 }
 
+/// The writers past the newest `kept` (by `at_ms`), to drop.
+pub fn writers_past(mut writers: Vec<Writer>, kept: usize) -> Vec<Writer> {
+    if writers.len() <= kept {
+        return Vec::new();
+    }
+    writers.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| a.path.cmp(&b.path)));
+    writers.split_off(kept)
+}
+
+/// Whether this write prunes the writers map: the first after the start,
+/// then every [`WRITERS_PRUNE_EVERY`]th.
+fn prune_due() -> bool {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % WRITERS_PRUNE_EVERY == 0
+}
+
+/// Drop the writers past the newest [`WRITERS_KEPT`]. Best effort.
+async fn prune_writers(deps: &Deps, timeout: u64) {
+    let listed = match crate::state::state_list(&deps.iii, WRITERS_SCOPE, timeout).await {
+        Ok(listed) => listed,
+        Err(error) => {
+            tracing::debug!(%error, "could not list the file writers");
+            return;
+        }
+    };
+    let writers: Vec<Writer> = crate::state::parse_list(&listed);
+    for writer in writers_past(writers, WRITERS_KEPT) {
+        let key = writer_key(&writer.path);
+        if let Err(error) =
+            crate::state::state_delete(&deps.iii, WRITERS_SCOPE, &key, timeout).await
+        {
+            tracing::debug!(%error, "could not drop an old file writer");
+            return;
+        }
+    }
+}
+
 fn notice_entry_id(turn_id: &str, change: &Change) -> String {
     let seed = format!("{}\n{}", change.path, change.mtime_ms);
     let hash = format!("{:x}", Sha256::digest(seed.as_bytes()));
@@ -364,6 +406,9 @@ pub async fn record_result(
         {
             tracing::debug!(session_id, path = %path, %error, "could not record a file writer");
         }
+    }
+    if prune_due() {
+        prune_writers(deps, timeout).await;
     }
 }
 
