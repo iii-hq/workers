@@ -38,10 +38,11 @@ fn worktree_failed(e: CloudError) -> CloudError {
 /// in any case, or an SSH alias named the usual way (`github.com-work`, `github-work`).
 pub fn parse_remote(url: &str) -> Option<String> {
     let url = url.trim();
-    let (host, path) = match url.split_once("://") {
+    // An SSH alias (`github.com-work` in ~/.ssh/config) exists only where SSH reads the host.
+    let (host, path, ssh) = match url.split_once("://") {
         Some((scheme, rest)) => {
-            let schemes = ["https", "http", "ssh", "git", "git+ssh"];
-            if !schemes.contains(&scheme.to_ascii_lowercase().as_str()) {
+            let scheme = scheme.to_ascii_lowercase();
+            if !["https", "http", "ssh", "git", "git+ssh"].contains(&scheme.as_str()) {
                 return None;
             }
             let (authority, path) = rest.split_once('/')?;
@@ -50,18 +51,17 @@ pub fn parse_remote(url: &str) -> Option<String> {
             if !port.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            (host, path)
+            (host, path, scheme.ends_with("ssh"))
         }
         None => {
             let (left, path) = url.split_once(':')?;
-            (left.rsplit_once('@').map_or(left, |(_, h)| h), path)
+            (left.rsplit_once('@').map_or(left, |(_, h)| h), path, true)
         }
     };
     let host = host.to_ascii_lowercase();
     let github = host == "github.com"
         || host == "www.github.com"
-        || host.starts_with("github.com-")
-        || host.starts_with("github-");
+        || (ssh && (host.starts_with("github.com-") || host.starts_with("github-")));
     if !github {
         return None;
     }
