@@ -456,7 +456,8 @@ fn forbidden_unprefixed_step(
     {
         return Some(
             "harness/turn-control functions are not supported in a pipe — steps run with \
-             worker authority, which would bypass the agent-level deny on them",
+             worker authority, which would bypass the agent-level deny on them. Call \
+             harness::spawn and other harness functions directly, as their own function call.",
         );
     }
     // The harness hook stamps the caller's session and folder onto a direct
@@ -698,7 +699,9 @@ const MAX_LISTED_PROBLEMS: usize = 32;
 
 /// Longest text echoed for one listed problem. Problems carry caller-chosen
 /// function ids, so each item is cut to this length to keep a refusal bounded.
-const MAX_PROBLEM_CHARS: usize = 240;
+/// Room for the longest reason (the harness one, with its hint to call it
+/// directly) after a step's prefix.
+const MAX_PROBLEM_CHARS: usize = 320;
 
 /// The one refusal for a request: the count first, then the first problems, so
 /// the caller can fix them in a single resend. The count covers every problem;
@@ -1112,6 +1115,24 @@ mod tests {
 
     fn parse(v: Value) -> Result<PipeRequest, String> {
         serde_json::from_value(v).map_err(|e| e.to_string())
+    }
+
+    /// chat-ux W3.2: an agent that put `harness::spawn` in a pipe is told to
+    /// call it directly, not just that it was refused.
+    #[test]
+    fn harness_step_refusal_says_call_directly() {
+        for function in ["harness::spawn", "harness::send", "run::start"] {
+            let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
+            let error = validate(&req).unwrap_err();
+            assert!(error.contains("turn-control"), "{function}: {error}");
+            assert!(
+                error.contains(
+                    "Call harness::spawn and other harness functions directly, as their own \
+                     function call."
+                ),
+                "{function}: {error}"
+            );
+        }
     }
 
     #[test]
