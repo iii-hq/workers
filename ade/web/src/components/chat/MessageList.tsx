@@ -30,6 +30,7 @@ import {
 import {
   firstRendered,
   rawRedactor,
+  rowSummaryOf,
   useFunctionCallRenderers,
 } from '@/components/function-call/renderer-registry'
 import {
@@ -2101,7 +2102,9 @@ function FunctionCallGroup({
       item.kind === 'function-call' &&
       !item.message.running &&
       !item.message.pendingApproval &&
-      isErrorOutput(item.message.output),
+      // The same two signs the row's own status reads.
+      (isErrorOutput(item.message.output) ||
+        rowSummaryOf(renderers, item.message)?.failed === true),
   ).length
   // Mounting settled means the window brought it back or history landed:
   // nothing in it is arriving, so nothing in it animates in.

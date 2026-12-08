@@ -796,7 +796,7 @@ export function FunctionCallCard({
     ? 'pending'
     : running
       ? 'running'
-      : errored
+      : errored || summary?.failed
         ? 'error'
         : 'done'
   // The line under the title: what the row needs from the reader, or why
