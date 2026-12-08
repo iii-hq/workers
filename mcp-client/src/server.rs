@@ -55,7 +55,7 @@ use crate::resources::{self, list_id, read_id, resource_wanted, templates_id};
 use crate::stdio::{self, ChildGuard, LogLine, RestartPolicy, StderrRing};
 use crate::translate::{
     BlockCtx, CallFailure, ServerSecrets, cap_blocks, failure_text, prompt_result, read_result,
-    scrub, strip_args, tool_result,
+    scrub, strip_args, tool_result, view_result,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -431,8 +431,20 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 fn client_config() -> ClientConfig {
+    // MCP Apps: a server may leave a tool's view out for a client that does not say it takes them.
+    let mut capabilities = ClientCapabilities::default();
+    capabilities.extensions = Some(
+        [(
+            "io.modelcontextprotocol/ui".to_string(),
+            serde_json::Map::from_iter([(
+                "mimeTypes".to_string(),
+                json!([crate::reconcile::VIEW_MIME]),
+            )]),
+        )]
+        .into(),
+    );
     ClientConfig::new(
-        ClientCapabilities::default(),
+        capabilities,
         Implementation::new("iii-mcp-client", env!("CARGO_PKG_VERSION")),
     )
     .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
@@ -2419,6 +2431,19 @@ impl Server {
                     move |p: Peer<RoleClient>| async move { p.read_resource(params.clone()).await };
                 let result = self.send(conn, call, read, None).await?;
                 Ok(read_result(&wire(result), uri, &ctx))
+            }
+            Target::UiRead => {
+                let Some(Value::String(uri)) = args.get("uri") else {
+                    return Err("invalid_argument: uri must be a string".into());
+                };
+                if !uri.starts_with("ui://") {
+                    return Err("invalid_argument: uri must be a ui:// address".into());
+                }
+                let params = &ReadResourceRequestParams::new(uri.clone());
+                let read =
+                    move |p: Peer<RoleClient>| async move { p.read_resource(params.clone()).await };
+                let result = self.send(conn, call, read, None).await?;
+                view_result(&wire(result), uri)
             }
             Target::Prompt { name } => {
                 let params = &GetPromptRequestParams::new(name.clone())

@@ -146,7 +146,9 @@ The sign-in waits 10 minutes; `mcp-client::login::cancel` drops it. After you si
 
 **The redirect URI to register** with a provider that needs a fixed one is `http://127.0.0.1:<http worker port>/mcp-client/oauth/callback`, port 3111 unless the [http worker](https://github.com/iii-hq/workers/blob/main/http/README.md) is configured otherwise. `mcp-client::servers::list` returns the exact value as `callback_url`.
 
-**When the browser is on another machine**, it cannot reach that address. Sign in anyway, then paste the whole address the browser ended on into the MCP client page, or call:
+**When people sign in from other machines,** set `III_MCP_CLIENT_PUBLIC_URL` in the worker's environment to the origin their browsers reach the http worker at, such as `https://engine.example.com:3111` (https, or http on a loopback host; no path). The redirect URI becomes `<that origin>/mcp-client/oauth/callback`, the browser comes straight back to the engine, and nothing is pasted. A value that is not such an origin is ignored with a warning. The provider never calls that address, so it may be one only your own network reaches.
+
+**When the browser is on another machine** and no public URL is set, it cannot reach that address. Sign in anyway, then paste the whole address the browser ended on into the MCP client page, or call:
 
 ```bash
 iii call mcp-client::login::complete --json '{"callback_url": "<the address the browser ended on>"}'
@@ -180,6 +182,17 @@ An entry with `command`, and optionally `args`, `env` and `cwd`, starts a local 
 - The last 500 stderr lines, each cut at 4 KiB, are kept with the entry's secrets replaced by `[redacted]`. `mcp-client::process::logs` returns them, and `mcp-client::servers::list` shows the process under `process`: its pid, its last exit, the failed starts counted against the budget and the time of the next start.
 - `III_MCP_CLIENT_STDIO=off` in the worker's environment rejects every stdio entry as `config_error`.
 - The children are not killed when the worker itself is SIGKILLed. A server that exits when its stdin closes goes with it; any other keeps running until it is stopped by hand.
+
+## Views and typed results
+
+The worker announces the [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) extension (`io.modelcontextprotocol/ui`), so a server offers its tools' views.
+
+- A tool's `_meta.ui` becomes the function's metadata `ui`, as the server wrote it (`resourceUri`, a `ui://` address, and `visibility`); the older flat `ui/resourceUri` is read too. A tool with a view also gets `ui_read`, naming the function that hands the view out.
+- A server with a view gets `mcp::<server>::ui::read` (metadata `internal: true`): given a `ui://` address, it answers `{uri, mimeType, text, _meta}` with the view's whole HTML, up to 5 MiB, and refuses anything that is not `text/html;profile=mcp-app`. It is for whatever shows views to people, an MCP door or a page; agents read resources with `resources::read`.
+- A tool result keeps `structuredContent` and `_meta` beside `content`, each when it fits in 120 KiB.
+- A tool with an `outputSchema` has it as the `structuredContent` of its `response_format`, its `$defs` at the root.
+
+The worker does not show views itself, and a tool the server marks `visibility: ["app"]` (for its views only) is still an ordinary function here: its metadata says so, and keeping it from agents is the approval policy's business.
 
 ## Resources and prompts
 

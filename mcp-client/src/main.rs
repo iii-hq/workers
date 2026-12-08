@@ -60,6 +60,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             ..InitOptions::default()
         },
     ));
+    // Where the browser comes back after a sign-in: without it, the address
+    // is 127.0.0.1, which a browser on another machine must paste back.
+    if let Ok(value) = std::env::var("III_MCP_CLIENT_PUBLIC_URL") {
+        match mcp_client::auth::public_url_from(&value) {
+            Ok(base) => mcp_client::auth::set_public_url(base),
+            Err(why) => tracing::warn!("{why}; sign-ins use 127.0.0.1"),
+        }
+    }
     let manager = Manager::new(
         EngineHost::new(iii.clone()),
         ManagerOptions {

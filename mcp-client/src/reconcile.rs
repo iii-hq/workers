@@ -14,6 +14,56 @@ pub fn tool_response_format() -> Value {
     json!({"type": "object", "properties": {"content": {"type": "array"}}, "required": ["content"]})
 }
 
+/// The response format of a tool: `content`, and `structuredContent` typed by
+/// the tool's `outputSchema` when it declares one.
+pub fn typed_response_format(output_schema: Option<&Value>) -> Value {
+    let Some(schema) = output_schema.and_then(Value::as_object) else {
+        return tool_response_format();
+    };
+    let mut schema = schema.clone();
+    schema.remove("$schema");
+    // `$defs` move to the root, where the schema's `#/$defs/...` references now point.
+    let defs = schema.remove("$defs");
+    let mut format = json!({
+        "type": "object",
+        "properties": {"content": {"type": "array"}, "structuredContent": schema},
+        "required": ["content"]
+    });
+    if let Some(defs) = defs {
+        format["$defs"] = defs;
+    }
+    format
+}
+
+/// The MIME type of an MCP Apps view (`io.modelcontextprotocol/ui`).
+pub const VIEW_MIME: &str = "text/html;profile=mcp-app";
+
+/// The function that hands out a server's views, for a door or page that shows them.
+pub fn ui_read_id(server: &str) -> String {
+    format!("mcp::{server}::ui::read")
+}
+
+/// A tool's MCP Apps `_meta.ui` (its view's `ui://` address and who may call
+/// it), with the older flat `ui/resourceUri` folded in; `None` without one.
+pub fn ui_of(meta: Option<&Value>) -> Option<Value> {
+    let meta = meta?.as_object()?;
+    let mut ui = meta
+        .get("ui")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if !ui.contains_key("resourceUri")
+        && let Some(uri) = meta.get("ui/resourceUri")
+    {
+        ui.insert("resourceUri".into(), uri.clone());
+    }
+    let is_view = |uri: &Value| uri.as_str().is_some_and(|u| u.starts_with("ui://"));
+    if ui.get("resourceUri").is_some_and(|uri| !is_view(uri)) {
+        ui.remove("resourceUri");
+    }
+    (!ui.is_empty()).then_some(Value::Object(ui))
+}
+
 pub fn function_id(server: &str, name: &str) -> String {
     format!("mcp::{server}::{name}")
 }
@@ -60,6 +110,9 @@ pub struct ToolInfo {
     pub description: Option<String>,
     pub input_schema: Value,
     pub annotations: Option<Value>,
+    pub output_schema: Option<Value>,
+    #[serde(rename = "_meta")]
+    pub meta: Option<Value>,
 }
 
 /// What a registered function calls on the server.
@@ -71,6 +124,7 @@ pub enum Target {
     ResourceRead,
     ResourceTemplates,
     Prompt { name: String },
+    UiRead,
 }
 
 #[derive(Clone)]
@@ -91,6 +145,7 @@ pub fn tool_wanted(
     let prefix = format!("mcp__{server}__");
     let mut wanted = WantedSet::new();
     let mut skipped = Vec::new();
+    let mut views = false;
     for tool in tools {
         let id = function_id(server, &tool.name);
         let fails = check_name(&prefix, &tool.name)
@@ -115,12 +170,20 @@ pub fn tool_wanted(
         if let Some(annotations) = &tool.annotations {
             mcp["annotations"] = annotations.clone();
         }
+        let mut metadata = json!({ "mcp": mcp });
+        if let Some(ui) = ui_of(tool.meta.as_ref()) {
+            if ui.get("resourceUri").is_some() {
+                metadata["ui_read"] = json!(ui_read_id(server));
+                views = true;
+            }
+            metadata["ui"] = ui;
+        }
         let def = FunctionDef {
             id: id.clone(),
             description: tool.description.clone().unwrap_or_default(),
             request_format,
-            response_format: tool_response_format(),
-            metadata: json!({ "mcp": mcp }),
+            response_format: typed_response_format(tool.output_schema.as_ref()),
+            metadata,
         };
         let target = Target::Tool {
             name: tool.name.clone(),
@@ -140,6 +203,39 @@ pub fn tool_wanted(
         };
         let target = Target::Instructions;
         wanted.insert(id, Wanted { def, target });
+    }
+    if views {
+        let id = ui_read_id(server);
+        let def = FunctionDef {
+            id: id.clone(),
+            description: format!(
+                "The HTML of one of the `{server}` MCP server's views (MCP Apps), by its ui:// address, for a door or page that shows it."
+            ),
+            request_format: json!({
+                "type": "object",
+                "properties": {"uri": {"type": "string", "description": "The view's ui:// address"}},
+                "required": ["uri"],
+                "additionalProperties": false
+            }),
+            response_format: json!({
+                "type": "object",
+                "properties": {
+                    "uri": {"type": "string"},
+                    "mimeType": {"type": "string"},
+                    "text": {"type": "string"},
+                    "_meta": {"type": "object"}
+                },
+                "required": ["uri", "mimeType", "text"]
+            }),
+            metadata: json!({"mcp": {"server": server, "views": true}, "internal": true}),
+        };
+        wanted.insert(
+            id,
+            Wanted {
+                def,
+                target: Target::UiRead,
+            },
+        );
     }
     (wanted, skipped)
 }
@@ -260,6 +356,80 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    #[test]
+    fn an_output_schema_types_structured_content_with_its_defs_at_the_root() {
+        let schema = json!({"$schema": "x", "type": "object", "properties": {"item": {"$ref": "#/$defs/Item"}}, "$defs": {"Item": {"type": "string"}}});
+        assert_eq!(
+            typed_response_format(Some(&schema)),
+            json!({
+                "type": "object",
+                "properties": {
+                    "content": {"type": "array"},
+                    "structuredContent": {"type": "object", "properties": {"item": {"$ref": "#/$defs/Item"}}}
+                },
+                "required": ["content"],
+                "$defs": {"Item": {"type": "string"}}
+            })
+        );
+        assert_eq!(typed_response_format(None), tool_response_format());
+    }
+
+    #[test]
+    fn a_tool_with_a_view_keeps_it_and_brings_the_server_s_view_reader() {
+        let list = tools(json!([
+            {
+                "name": "create_view",
+                "inputSchema": {"type": "object"},
+                "_meta": {"ui": {"resourceUri": "ui://excalidraw/mcp-app.html"}}
+            },
+            {
+                "name": "save_checkpoint",
+                "inputSchema": {"type": "object"},
+                "_meta": {"ui": {"visibility": ["app"]}}
+            },
+            {
+                "name": "old_style",
+                "inputSchema": {"type": "object"},
+                "_meta": {"ui/resourceUri": "ui://excalidraw/old.html"}
+            },
+            {
+                "name": "not_a_view",
+                "inputSchema": {"type": "object"},
+                "_meta": {"ui": {"resourceUri": "https://example.com/x.html"}}
+            }
+        ]));
+        let (wanted, _) = tool_wanted("excalidraw", &list, false);
+        assert_eq!(
+            wanted["mcp::excalidraw::create_view"].def.metadata,
+            json!({
+                "mcp": {"server": "excalidraw", "tool": "create_view"},
+                "ui": {"resourceUri": "ui://excalidraw/mcp-app.html"},
+                "ui_read": "mcp::excalidraw::ui::read"
+            })
+        );
+        assert_eq!(
+            wanted["mcp::excalidraw::save_checkpoint"].def.metadata,
+            json!({"mcp": {"server": "excalidraw", "tool": "save_checkpoint"}, "ui": {"visibility": ["app"]}})
+        );
+        assert_eq!(
+            wanted["mcp::excalidraw::old_style"].def.metadata["ui"],
+            json!({"resourceUri": "ui://excalidraw/old.html"})
+        );
+        assert_eq!(
+            wanted["mcp::excalidraw::not_a_view"].def.metadata,
+            json!({"mcp": {"server": "excalidraw", "tool": "not_a_view"}})
+        );
+        let reader = &wanted["mcp::excalidraw::ui::read"];
+        assert_eq!(reader.target, Target::UiRead);
+        assert_eq!(reader.def.metadata["internal"], json!(true));
+        let (plain, _) = tool_wanted(
+            "linear",
+            &tools(json!([{"name": "a", "inputSchema": {"type": "object"}}])),
+            false,
+        );
+        assert!(!plain.contains_key("mcp::linear::ui::read"));
+    }
+
     fn def(id: &str, description: &str) -> FunctionDef {
         FunctionDef {
             id: id.into(),
@@ -355,7 +525,12 @@ mod tests {
                 "additionalProperties": false
             })
         );
-        assert_eq!(save.def.response_format, tool_response_format());
+        assert_eq!(
+            save.def.response_format,
+            typed_response_format(Some(
+                &json!({"type": "object", "properties": {"id": {"type": "string"}}})
+            ))
+        );
         assert_eq!(
             save.def.metadata,
             json!({"mcp": {"server": "linear", "tool": "save_issue", "title": "Save issue", "annotations": {"readOnlyHint": false, "title": "Save"}}})

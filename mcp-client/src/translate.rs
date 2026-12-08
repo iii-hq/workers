@@ -427,7 +427,53 @@ pub fn tool_result(result: &Value, ctx: &BlockCtx) -> Result<Value, String> {
     {
         blocks.push(text_block(sc.to_string()));
     }
-    Ok(json!({"content": cap_blocks(blocks, TOOL_CUT_HINT)}))
+    let mut out = json!({"content": cap_blocks(blocks, TOOL_CUT_HINT)});
+    // The result as data, and what the server put beside it, kept whole when they fit:
+    // a view reads them, and `structuredContent` is what an `outputSchema` describes.
+    for key in ["structuredContent", "_meta"] {
+        if let Some(value) = result.get(key).filter(|v| v.is_object())
+            && escaped_len(&value.to_string(), 1) <= CAP_BYTES
+        {
+            out[key] = value.clone();
+        }
+    }
+    Ok(out)
+}
+
+/// The largest view handed out: views are whole HTML documents, often with
+/// their scripts inline (Excalidraw's is about 450 KB).
+pub const VIEW_CAP_BYTES: usize = 5 * 1024 * 1024;
+
+/// A view (an MCP Apps `ui://` resource) as a door or page shows it: the item
+/// read at `uri`, whole, with its `_meta`. Anything else is refused.
+pub fn view_result(result: &Value, uri: &str) -> Result<Value, String> {
+    let items = array(result, "contents");
+    let item = items
+        .iter()
+        .find(|i| str_field(i, "uri") == Some(uri))
+        .ok_or_else(|| format!("no_view: the server returned nothing at {uri}"))?;
+    let mime: String = str_field(item, "mimeType")
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if mime != crate::reconcile::VIEW_MIME {
+        return Err(format!("no_view: {uri} is not an MCP Apps view"));
+    }
+    let text = str_field(item, "text")
+        .ok_or_else(|| format!("no_view: {uri} came without its HTML as text"))?;
+    if text.len() > VIEW_CAP_BYTES {
+        return Err(format!(
+            "no_view: {uri} is {} bytes, more than the {VIEW_CAP_BYTES} handed out",
+            text.len()
+        ));
+    }
+    let mut out = json!({"uri": uri, "mimeType": crate::reconcile::VIEW_MIME, "text": text});
+    if let Some(meta) = item.get("_meta").filter(|v| v.is_object()) {
+        out["_meta"] = meta.clone();
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -662,18 +708,50 @@ mod tests {
     }
 
     #[test]
-    fn tool_result_is_one_content_shape_or_an_error() {
+    fn a_view_is_read_whole_with_its_meta_and_nothing_else_passes() {
+        let uri = "ui://excalidraw/mcp-app.html";
+        let read = json!({"contents": [{"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": "<html>", "_meta": {"ui": {"csp": {"resourceDomains": ["https://esm.sh"]}}}}]});
+        assert_eq!(
+            view_result(&read, uri),
+            Ok(
+                json!({"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": "<html>", "_meta": {"ui": {"csp": {"resourceDomains": ["https://esm.sh"]}}}})
+            )
+        );
+        let big = "x".repeat(VIEW_CAP_BYTES / 2);
+        let read = json!({"contents": [{"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": big}]});
+        assert_eq!(
+            view_result(&read, uri).unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .len(),
+            VIEW_CAP_BYTES / 2
+        );
+        let plain = json!({"contents": [{"uri": uri, "mimeType": "text/html", "text": "<html>"}]});
+        assert!(view_result(&plain, uri).unwrap_err().starts_with("no_view"));
+        assert!(
+            view_result(&json!({"contents": []}), uri)
+                .unwrap_err()
+                .starts_with("no_view")
+        );
+        let other = json!({"contents": [{"uri": "ui://other/x.html", "mimeType": "text/html;profile=mcp-app", "text": "<html>"}]});
+        assert!(view_result(&other, uri).unwrap_err().starts_with("no_view"));
+        let spaced = json!({"contents": [{"uri": uri, "mimeType": "text/html; profile=MCP-APP", "text": "<html>"}]});
+        assert!(view_result(&spaced, uri).is_ok());
+    }
+
+    #[test]
+    fn tool_result_is_content_with_its_data_beside_it_or_an_error() {
         let c = ctx();
         assert_eq!(
             tool_result(
-                &json!({"content": [text("hi")], "structuredContent": {"a": 1}}),
+                &json!({"content": [text("hi")], "structuredContent": {"a": 1}, "_meta": {"m": 2}}),
                 &c
             ),
-            Ok(json!({"content": [text("hi")]}))
+            Ok(json!({"content": [text("hi")], "structuredContent": {"a": 1}, "_meta": {"m": 2}}))
         );
         assert_eq!(
             tool_result(&json!({"content": [], "structuredContent": {"a": 1}}), &c),
-            Ok(json!({"content": [text("{\"a\":1}")]}))
+            Ok(json!({"content": [text("{\"a\":1}")], "structuredContent": {"a": 1}}))
         );
         assert_eq!(tool_result(&json!({}), &c), Ok(json!({"content": []})));
         assert_eq!(
