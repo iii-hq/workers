@@ -90,23 +90,83 @@ fn encode_form_params(params: &Value) -> String {
     pairs.join("&")
 }
 
-/// Call a Slack method with the configured **bot** token.
+/// Which configured token a call sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenKind {
+    Bot,
+    User,
+}
+
+impl TokenKind {
+    /// The configuration field holding this token.
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::Bot => "bot_token",
+            Self::User => "user_token",
+        }
+    }
+}
+
+/// The token a typed call sends: the user token when the caller asks to act as
+/// the user or when no bot token is configured, else the bot token.
+pub fn choose(has_bot: bool, use_user_token: bool) -> TokenKind {
+    if use_user_token || !has_bot {
+        TokenKind::User
+    } else {
+        TokenKind::Bot
+    }
+}
+
+/// Call a Slack method for a typed function: as the user when `use_user_token`, else as
+/// the bot, or as the user when there is no bot token (see [`choose`]).
+pub async fn call_as(
+    deps: &Deps,
+    method: &str,
+    params: Value,
+    use_user_token: bool,
+) -> Result<Value, Error> {
+    let cfg = deps.cfg().await;
+    call_with(
+        deps,
+        &cfg,
+        choose(cfg.has_bot(), use_user_token),
+        method,
+        params,
+    )
+    .await
+}
+
+/// Call a Slack method with the configured **bot** token (the bridge's calls).
 pub async fn call(deps: &Deps, method: &str, params: Value) -> Result<Value, Error> {
     let cfg = deps.cfg().await;
-    let token = token(deps, method, "bot_token", Some(&cfg.bot_token)).await?;
-    let token = token.ok_or_else(|| Error::Handler("slack: bot_token is not configured".into()))?;
-    let base = cfg.api_base().map_err(Error::Handler)?;
-    call_with_token(deps, &base, method, params, &token, cfg.timeout_ms).await
+    call_with(deps, &cfg, TokenKind::Bot, method, params).await
 }
 
 /// Call a Slack method with the configured **user** token (`xoxp-`). Used by
 /// methods that bot tokens cannot perform (e.g. `search.messages`).
 pub async fn call_user(deps: &Deps, method: &str, params: Value) -> Result<Value, Error> {
     let cfg = deps.cfg().await;
-    let Some(token) = token(deps, method, "user_token", cfg.user_token.as_deref()).await? else {
-        return Err(Error::Handler(format!(
-            "slack {method}: requires a user_token (xoxp-) in configuration"
-        )));
+    call_with(deps, &cfg, TokenKind::User, method, params).await
+}
+
+async fn call_with(
+    deps: &Deps,
+    cfg: &crate::config::WorkerConfig,
+    kind: TokenKind,
+    method: &str,
+    params: Value,
+) -> Result<Value, Error> {
+    let configured = match kind {
+        TokenKind::Bot => Some(cfg.bot_token.as_str()),
+        TokenKind::User => cfg.user_token.as_deref(),
+    };
+    let Some(token) = token(deps, method, kind.field(), configured).await? else {
+        return Err(Error::Handler(match kind {
+            TokenKind::Bot => format!("slack {method}: bot_token is not configured"),
+            TokenKind::User => {
+                format!("slack {method}: requires a user_token (xoxp-) in configuration")
+            }
+        }));
     };
     let base = cfg.api_base().map_err(Error::Handler)?;
     call_with_token(deps, &base, method, params, &token, cfg.timeout_ms).await
@@ -183,9 +243,15 @@ pub async fn call_with_token(
     Ok(payload)
 }
 
-/// Run `auth.test` and return the parsed identity.
+/// Run `auth.test` with the bot token and return the parsed identity.
 pub async fn auth_test(deps: &Deps) -> Result<crate::deps::Identity, Error> {
-    let v = call(deps, "auth.test", serde_json::json!({})).await?;
+    auth_test_with(deps, TokenKind::Bot).await
+}
+
+/// Run `auth.test` with one configured token and return the parsed identity.
+pub async fn auth_test_with(deps: &Deps, kind: TokenKind) -> Result<crate::deps::Identity, Error> {
+    let cfg = deps.cfg().await;
+    let v = call_with(deps, &cfg, kind, "auth.test", serde_json::json!({})).await?;
     Ok(identity(&v))
 }
 
@@ -265,5 +331,13 @@ mod tests {
                 "types=public_channel%2Cprivate_channel",
             ]
         );
+    }
+
+    #[test]
+    fn the_user_token_is_chosen_when_asked_or_when_there_is_no_bot() {
+        assert_eq!(choose(true, false), TokenKind::Bot);
+        assert_eq!(choose(true, true), TokenKind::User);
+        assert_eq!(choose(false, false), TokenKind::User);
+        assert_eq!(choose(false, true), TokenKind::User);
     }
 }

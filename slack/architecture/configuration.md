@@ -7,8 +7,8 @@ nothing is committed as a static `config.yaml` (defaults live in
 
 | Field | Description |
 |---|---|
-| `bot_token` | **Required.** Slack bot token (`xoxb-`). Env-expandable: `"${SLACK_BOT_TOKEN}"`, or `secret://NAME` / `env://NAME`. |
-| `user_token` | Optional user token (`xoxp-`); required only by `slack::search::messages`. Accepts `secret://NAME` / `env://NAME`. |
+| `bot_token` | Slack bot token (`xoxb-`). Required unless `user_token` is set; the bridge needs it. Env-expandable: `"${SLACK_BOT_TOKEN}"`, or `secret://NAME` / `env://NAME`. |
+| `user_token` | Slack user token (`xoxp-`). Required unless `bot_token` is set. Used by `slack::search::messages`, by calls with `use_user_token: true` (`as_user` on `slack::call`), and by every call when there is no bot token. Accepts `secret://NAME` / `env://NAME`. |
 | `app_token` | Optional app-level token (`xapp-`); turns on Socket Mode. Accepts `secret://NAME` / `env://NAME`. |
 | `signing_secret` | Required to enable the inbound bridge (HMAC verify). Accepts `secret://NAME` / `env://NAME`. |
 | `api_base_url` | Slack Web API root: `https://slack.com/api` (default) or `https://slack-gov.com/api`; `http://` on a loopback host only when the process sets `SLACK_ALLOW_LOOPBACK_API=1` (a local stand-in for tests; no configuration value can allow it). Takes `${VAR}` templates; the result is checked. Anything else is refused at boot and on reload, so a resolved token cannot be sent to another host. |
@@ -56,9 +56,23 @@ never falls back to another token; a malformed reference (or one whose name
 looks like a pasted token) is not echoed. The secret must list `slack` among its
 consumers.
 
+## Which token a call sends
+
+A typed function or `slack::call` sends the bot token, or the user token when it
+is called with `use_user_token: true` (on `slack::call`: `as_user: true`) or no
+bot token is configured
+(`clients::slack::choose`). The bridge's own calls always send the bot token.
+`validate()` (boot and every reload) requires at least one of the two.
+
 ## Bridge enablement and reload
 
-`bridge_enabled()` is true only when both `signing_secret` and `public_base_url`
-are set. Toggling `public_base_url` observes `http::on-request` for the HTTP
+`bridge_enabled()` is true only when a bot token is set and either `app_token`
+or both `signing_secret` and `public_base_url` are set. A transport configured
+without a bot token is reported by `bridge_blocked()`: logged on boot and reload,
+and returned by `slack::config-status` as `bridge_disabled_reason`. Toggling `public_base_url` observes `http::on-request` for the HTTP
 routes, or disposes those observers, on reload (`ingress::apply`); all other
-fields are read from the live snapshot per call.
+fields are read from the live snapshot per call. `ingress::apply` refreshes the
+identity with `auth.test` first and then reconciles the transports under a lock
+from the configuration as it is at that point, so an apply that started before
+a reload cannot undo it. Without a bot token the bridge observers return at
+once and drop the session's stream state, without calling Slack.

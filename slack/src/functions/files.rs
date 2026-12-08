@@ -62,6 +62,10 @@ pub struct UploadReq {
     pub initial_comment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_ts: Option<String>,
+    /// Upload with the configured user token (`xoxp-`), as that person, instead
+    /// of the bot. Default false; with no `bot_token` the user token is used.
+    #[serde(default)]
+    pub use_user_token: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -89,10 +93,11 @@ async fn upload(deps: &Deps, req: UploadReq) -> Result<UploadResponse, Error> {
     };
 
     // 1. reserve an upload URL
-    let reserve = slack::call(
+    let reserve = slack::call_as(
         deps,
         "files.getUploadURLExternal",
         json!({ "filename": req.filename, "length": bytes.len() }),
+        req.use_user_token,
     )
     .await?;
     let upload_url = reserve
@@ -140,10 +145,11 @@ async fn upload(deps: &Deps, req: UploadReq) -> Result<UploadResponse, Error> {
     if let Some(t) = req.thread_ts {
         complete.insert("thread_ts".into(), json!(t));
     }
-    slack::call(
+    slack::call_as(
         deps,
         "files.completeUploadExternal",
         Value::Object(complete),
+        req.use_user_token,
     )
     .await?;
 

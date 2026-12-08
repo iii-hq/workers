@@ -4,11 +4,23 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "as_user": {
+        "description": "Slack's own `chat.delete` parameter, passed through unchanged (to choose the token, use `use_user_token`).",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "channel": {
         "type": "string"
       },
       "ts": {
         "type": "string"
+      },
+      "use_user_token": {
+        "default": false,
+        "description": "Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)",
+        "type": "boolean"
       }
     },
     "required": [

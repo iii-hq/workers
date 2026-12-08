@@ -34,14 +34,17 @@ pub struct ModelRef {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerConfig {
-    /// Slack bot token (`xoxb-`). Falls back to the worker process's
-    /// `SLACK_BOT_TOKEN` env var when blank; also supports `"${SLACK_BOT_TOKEN}"`,
-    /// or `secret://NAME` to read it from the secrets worker on each use.
+    /// Slack bot token (`xoxb-`). Required unless `user_token` is set; the bridge
+    /// needs it. Falls back to the worker process's `SLACK_BOT_TOKEN` env var when
+    /// blank; also supports `"${SLACK_BOT_TOKEN}"`, or `secret://NAME` to read it
+    /// from the secrets worker on each use.
     #[serde(default)]
     pub bot_token: String,
 
-    /// Optional Slack user token (`xoxp-`). Required only by `slack::search::messages`.
-    /// Falls back to `SLACK_USER_TOKEN` when unset/blank. Accepts `secret://NAME`.
+    /// Slack user token (`xoxp-`). Required unless `bot_token` is set. Used by
+    /// `slack::search::messages`, by any function called with `use_user_token: true`,
+    /// and by every function when there is no `bot_token`. Falls back to
+    /// `SLACK_USER_TOKEN` when unset/blank. Accepts `secret://NAME`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_token: Option<String>,
 
@@ -284,17 +287,48 @@ impl WorkerConfig {
         schema
     }
 
-    /// Returns an error when `bot_token` is empty or `api_base_url` is not an
-    /// accepted API root — used at boot and on hot-reload. A `secret://` reference
-    /// counts as set; whether it resolves is checked when it is used.
+    /// Returns an error when neither `bot_token` nor `user_token` is set, or
+    /// `api_base_url` is not an accepted API root — used at boot and on
+    /// hot-reload. A `secret://` reference counts as set; whether it resolves is
+    /// checked when it is used.
     pub fn validate(&self) -> Result<(), String> {
-        if self.bot_token.trim().is_empty() {
+        if !self.has_bot() && !self.has_user() {
             return Err(format!(
-                "bot_token must be a non-empty string (set `bot_token` in configuration or export {BOT_TOKEN_ENV})"
+                "set bot_token or user_token (or both) in configuration, or export {BOT_TOKEN_ENV} or {USER_TOKEN_ENV}"
             ));
         }
         api_base(&self.api_base_url).map_err(|e| format!("api_base_url: {e}"))?;
         Ok(())
+    }
+
+    /// A bot token is configured (literal or reference).
+    pub fn has_bot(&self) -> bool {
+        !self.bot_token.trim().is_empty()
+    }
+
+    /// A user token is configured (literal or reference).
+    pub fn has_user(&self) -> bool {
+        self.user_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty())
+    }
+
+    /// Why a configured bridge transport stays off, if it does: the bridge
+    /// posts, streams and approves as the bot, so it needs a bot token.
+    pub fn bridge_blocked(&self) -> Option<&'static str> {
+        (!self.has_bot() && self.bridge_transport_configured())
+            .then_some("the bridge needs a bot_token; it stays off while only a user_token is set")
+    }
+
+    fn bridge_transport_configured(&self) -> bool {
+        self.app_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty())
+            || (self
+                .signing_secret
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+                && self.public_base_url().is_some())
     }
 
     /// The validated Slack Web API root, without a trailing slash.
@@ -302,18 +336,22 @@ impl WorkerConfig {
         api_base(&self.api_base_url).map_err(|e| format!("api_base_url: {e}"))
     }
 
-    /// Socket Mode is active when an app-level token (`xapp-`) is configured.
-    /// It dials out to Slack, so no public URL or signing secret is needed.
+    /// Socket Mode is active when an app-level token (`xapp-`) and a bot token
+    /// are configured. It dials out to Slack, so no public URL or signing secret
+    /// is needed.
     pub fn socket_enabled(&self) -> bool {
-        self.app_token
-            .as_deref()
-            .is_some_and(|t| !t.trim().is_empty())
+        self.has_bot()
+            && self
+                .app_token
+                .as_deref()
+                .is_some_and(|t| !t.trim().is_empty())
     }
 
-    /// The HTTP/events inbound bridge is enabled when a signing secret and a
-    /// public engine URL are configured. Socket Mode takes precedence.
+    /// The HTTP/events inbound bridge is enabled when a bot token, a signing
+    /// secret and a public engine URL are configured. Socket Mode takes precedence.
     pub fn http_bridge_enabled(&self) -> bool {
-        !self.socket_enabled()
+        self.has_bot()
+            && !self.socket_enabled()
             && self
                 .signing_secret
                 .as_deref()
@@ -468,6 +506,41 @@ mod tests {
     #[test]
     fn validate_rejects_empty_token() {
         assert!(WorkerConfig::default().validate().is_err());
+        let blank = WorkerConfig {
+            bot_token: "  ".into(),
+            user_token: Some(" ".into()),
+            ..WorkerConfig::default()
+        };
+        assert!(blank.validate().is_err());
+    }
+
+    #[test]
+    fn a_user_token_alone_is_enough_but_keeps_the_bridge_off() {
+        let cfg = WorkerConfig {
+            user_token: Some("secret://SLACK_USER_TOKEN".into()),
+            app_token: Some("xapp-1".into()),
+            signing_secret: Some("s".into()),
+            public_base_url: Some("https://engine.example".into()),
+            ..WorkerConfig::default()
+        };
+        assert!(cfg.validate().is_ok());
+        assert!(!cfg.has_bot());
+        assert!(!cfg.socket_enabled());
+        assert!(!cfg.http_bridge_enabled());
+        assert!(!cfg.bridge_enabled());
+        assert!(cfg.bridge_blocked().is_some());
+
+        let no_transport = WorkerConfig {
+            user_token: Some("xoxp".into()),
+            ..WorkerConfig::default()
+        };
+        assert!(no_transport.bridge_blocked().is_none());
+        let with_bot = WorkerConfig {
+            bot_token: "xoxb".into(),
+            ..cfg.clone()
+        };
+        assert!(with_bot.bridge_blocked().is_none());
+        assert!(with_bot.bridge_enabled());
     }
 
     #[test]

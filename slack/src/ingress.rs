@@ -30,15 +30,30 @@ const ROUTE_READY_WAIT: Duration = Duration::from_secs(10);
 /// Reconcile both inbound transports to the current config, and refresh the
 /// cached Slack identity (the bot user id the bridge needs for mention handling).
 pub async fn apply(deps: &Arc<Deps>) {
-    match crate::clients::slack::auth_test(deps).await {
-        Ok(id) => *deps.identity.write().await = Some(id),
-        Err(e) => {
-            // Keep the last-known-good identity: a transient auth.test failure on
-            // reload must not blind mention/self detection. An explicit token
-            // problem surfaces via `slack::config-status` (which does clear it).
-            tracing::warn!(error = %e, "failed to refresh Slack identity (keeping cached)");
+    let cfg = deps.cfg().await;
+    if !cfg.has_bot() {
+        // The bridge acts as the bot: with only a user token it stays off.
+        *deps.identity.write().await = None;
+        if let Some(reason) = cfg.bridge_blocked() {
+            tracing::warn!(reason, "slack bridge stays off");
+        }
+    } else {
+        match crate::clients::slack::auth_test(deps).await {
+            Ok(id) => *deps.identity.write().await = Some(id),
+            Err(e) => {
+                // Keep the last-known-good identity: a transient auth.test failure on
+                // reload must not blind mention/self detection. An explicit token
+                // problem surfaces via `slack::config-status` (which does clear it).
+                tracing::warn!(error = %e, "failed to refresh Slack identity (keeping cached)");
+            }
         }
     }
+    // Reconcile from the configuration as it is now, not the snapshot taken
+    // before auth.test: a reload that landed meanwhile (say, one adding an
+    // app_token during boot) must not be undone by this older apply. Applies
+    // are serialized, and each reads the configuration under the lock, so
+    // whichever runs last reconciles to the newest configuration.
+    let _apply = deps.ingress_apply.lock().await;
     let cfg = deps.cfg().await;
     reconcile_socket(deps, cfg.socket_enabled()).await;
     reconcile_http(deps, cfg.http_bridge_enabled()).await;
