@@ -84,6 +84,11 @@ carries the mode, the permission mode, running sub-agents, observers,
 queued messages and context use; the hint line below it changes with the
 focus.
 
+A ```` ```mermaid ```` fence is drawn as a text diagram once it closes. It
+shows its source instead, under a faint `mermaid · not drawn: <reason>`
+line, when its type is unsupported, it does not parse, it is over 20 KB or
+the drawing is wider than the window.
+
 ## What it covers
 
 | Feature | Functions |
@@ -120,7 +125,7 @@ console, images, provider configuration forms and voice.
 | `src/folder.rs` | The folder's last conversation, looked up at startup |
 | `src/app/keys.rs` | Key handling: vim modes, operators, panes, the `:` command line |
 | `src/ui.rs` | Drawing, with a per-width line cache for the transcript |
-| `src/markdown.rs`, `src/text.rs` | Markdown rendering and word wrap |
+| `src/markdown.rs`, `src/mermaid.rs`, `src/text.rs` | Markdown rendering, mermaid diagrams and word wrap |
 | `src/composer.rs` | The multi-line message editor: vim motions and undo |
 | `src/traces.rs` | The trace explorer |
 
