@@ -189,6 +189,13 @@ export function CloudPage({
         ) : null}
       </PageBody>
     )
+    // Home keeps the agent of the selected environment one press away, as its places do.
+    if (route.at === 'start' && status.project?.environment)
+      body = (
+        <WithMiniChat host={host} status={status} go={go}>
+          {body}
+        </WithMiniChat>
+      )
   }
 
   // Add a project on a phone (canvas Ov19): its step bar is the top, the worker's own header gives way.

@@ -20,6 +20,7 @@ use crate::types::*;
 pub const CONNECT_ID: &str = "iii-cloud::connect";
 pub const STATUS_ID: &str = "iii-cloud::status";
 pub const FOLDERS_ID: &str = "iii-cloud::folders";
+pub const CLONE_ID: &str = "iii-cloud::clone";
 pub const RESOLVE_ID: &str = "iii-cloud::project::resolve";
 pub const USE_ID: &str = "iii-cloud::project::use";
 pub const FORGET_ID: &str = "iii-cloud::project::forget";
@@ -66,6 +67,7 @@ pub const CONNECT_DESC: &str = "Sign in with the browser (the person types a cod
 pub const STATUS_DESC: &str = "The stored state: connection, project, latest check, run, secrets, pull request and deploy. refresh re-reads the checkout, the pull request, the variables and the deployments.";
 pub const RESOLVE_DESC: &str = "Read the local folder and find its project and environment in iii cloud. While a project with a workspace is selected, the folder is kept as status.candidate, not selected: project::use selects it.";
 pub const FOLDERS_DESC: &str = "The page's own: the folders of one folder under the home folder (default: the one that holds the project in use, else ~/workspaces), each with its GitHub repository and branch when it is a git repository. Add a project lists them to pick a folder from.";
+pub const CLONE_DESC: &str = "The page's own: git clone a GitHub repository (owner/name) into a new folder under the home folder, the command Add a project shows for a project not on this machine yet.";
 pub const USE_DESC: &str = "Select the environment and prepare a worktree for you to work in.";
 pub const FORGET_DESC: &str = "The page's own: take a project off this machine. Only what is in iii cloud stays: its row on Home, the worker's records of its environments, its local runs, the worktrees this worker made and their iii-cloud/ branches are deleted; the person's checkout stays. Without confirm nothing is deleted and the answer lists what would be, unsaved work included. Agents never call it.";
 pub const CREATE_PROJECT_DESC: &str = "The page's own: import the repository as a new cloud project with its first environment, on the person's explicit choice, then select it (while another project is selected, it becomes status.candidate instead). Agents never call it.";
@@ -145,6 +147,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<DisconnectRequest, Connection>(DISCONNECT_ID, DISCONNECT_DESC),
         spec::<StatusRequest, Status>(STATUS_ID, STATUS_DESC),
         spec::<FoldersRequest, Folders>(FOLDERS_ID, FOLDERS_DESC),
+        spec::<CloneRequest, Cloned>(CLONE_ID, CLONE_DESC),
         spec::<ResolveRequest, Project>(RESOLVE_ID, RESOLVE_DESC),
         spec::<UseRequest, Project>(USE_ID, USE_DESC),
         spec::<ProjectForget, ProjectForgotten>(FORGET_ID, FORGET_DESC),
@@ -328,6 +331,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         FOLDERS_DESC,
         false,
         |c, r: FoldersRequest| async move { crate::project::folders(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        CLONE_ID,
+        CLONE_DESC,
+        false,
+        |c, r: CloneRequest| async move { crate::project::clone(&c, r).await },
     );
     register(
         iii,

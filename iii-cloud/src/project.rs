@@ -142,6 +142,72 @@ pub async fn folders_under(ctx: &Ctx, home: &Path, request: FoldersRequest) -> R
     })
 }
 
+/// `iii-cloud::clone`: `git clone https://github.com/<repository> <path>`, the command the page
+/// shows under "Not cloned yet?", into a new folder under the home folder.
+pub async fn clone(_ctx: &Ctx, request: CloneRequest) -> Res<Cloned> {
+    let home = std::env::var_os("HOME").ok_or_else(|| CloudError::invalid("no home folder"))?;
+    clone_under(Path::new(&home), request).await
+}
+
+/// `clone`, with `home` as the home folder.
+pub async fn clone_under(home: &Path, request: CloneRequest) -> Res<Cloned> {
+    let repository = parse_remote(&format!("https://github.com/{}", request.repository.trim()))
+        .ok_or_else(|| CloudError::invalid("repository must be owner/name"))?;
+    let home = home
+        .canonicalize()
+        .map_err(|_| CloudError::invalid("no home folder"))?;
+    let asked = under_home(&home, request.path.trim().trim_end_matches('/'));
+    // The folder is new, so only its parent can be resolved: that one must be under home.
+    let name = asked
+        .file_name()
+        .filter(|n| *n != "." && *n != "..")
+        .ok_or_else(|| CloudError::invalid("path must name a new folder"))?;
+    let dest = asked
+        .parent()
+        .and_then(|p| p.canonicalize().ok())
+        .filter(|p| p.starts_with(&home) && p.is_dir())
+        .ok_or_else(|| {
+            CloudError::invalid("path must be a new folder inside a folder under your home folder")
+        })?
+        .join(name);
+    let url = format!("https://github.com/{repository}");
+    let dest_arg = dest.to_string_lossy().into_owned();
+    let out = tool::run(
+        "git",
+        &["clone", "--", &url, &dest_arg],
+        None,
+        None,
+        "TOOL_MISSING",
+    )
+    .await?;
+    if !out.ok() {
+        let why = out
+            .stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("fatal:"))
+            .unwrap_or(out.stderr.trim())
+            .to_string();
+        tracing::warn!(error = %why, "git clone failed");
+        let message = if why.contains("already exists") {
+            format!("There is already a folder at {dest_arg}. Use it, or pick another path.")
+        } else if why.contains("could not read Username")
+            || why.contains("Authentication failed")
+            || why.contains("not found")
+        {
+            format!(
+                "git could not read {repository} from GitHub. Sign git in to GitHub (for example `gh auth setup-git`), or run the command in a terminal."
+            )
+        } else {
+            format!("Couldn't clone {repository}. Run the command in a terminal to see why.")
+        };
+        return Err(
+            CloudError::new("CLONE_FAILED", message).with_fix(Some(crate::error::cut(&why, 300)))
+        );
+    }
+    Ok(Cloned { path: dest_arg })
+}
+
 /// `~` and `~/x` as typed on the page, under `home`; any other path as it is.
 fn under_home(home: &Path, path: &str) -> PathBuf {
     match path {

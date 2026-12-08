@@ -128,6 +128,24 @@ pub struct Folder {
     pub branch: Option<String>,
 }
 
+/// `iii-cloud::clone` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CloneRequest {
+    /// `owner/name` on GitHub.
+    pub repository: String,
+    /// The folder to clone into, under the home folder: absolute, or starting with `~/`. Its
+    /// parent must exist; the folder itself must not, or be empty.
+    pub path: String,
+}
+
+/// The folder `iii-cloud::clone` made.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Cloned {
+    /// Absolute.
+    pub path: String,
+}
+
 /// `iii-cloud::project::resolve` input.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -477,6 +495,11 @@ pub struct HandoffRequest {
     /// (get it production-ready).
     #[serde(default)]
     pub mode: Option<AutoMode>,
+    /// `text` is the person's own words (the mini chat), not the page's request: the agent does
+    /// what they ask, and the worker sends no "continue" and runs no check of its own when a
+    /// turn ends.
+    #[serde(default)]
+    pub own_words: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -840,6 +863,13 @@ pub struct Handoff {
     /// (told without a send: the agent was working, the cap was reached, a wake was armed).
     #[serde(default)]
     pub person_check_sent: Option<String>,
+    /// The person's own words lead it (the mini chat, or the page's message rewritten before
+    /// it was sent): no "continue" and no check of the worker's own when a turn ends.
+    #[serde(default)]
+    pub own_words: bool,
+    /// The text the page gave, to tell whether the person rewrote it before sending.
+    #[serde(default)]
+    pub page_text: Option<String>,
 }
 
 impl Handoff {

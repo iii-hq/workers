@@ -3,11 +3,12 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, EmptyState, IconButton, SearchField, Select, Skeleton, TerminalCommandLine } from '@iii-dev/console-ui'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { AddRow, PathField, Where } from './AddParts'
 import { type Listed, ReadFailure, type useAccountProjects, useFolders } from './AddProject'
-import { plainMessage, plural, tilde } from './model'
+import { plainMessage, plural, tilde, workerError } from './model'
 import { Mono, Notice, SectionCard, Spinner } from './parts'
 import type { Place } from './Start'
 import type { Status } from './types'
@@ -170,6 +171,9 @@ export function CloudStep({
   const [q, setQ] = useState('')
   const [open, setOpen] = useState<string | null>(null)
   const [dir, setDir] = useState('')
+  // The clone Run started, and its refusal, in the panel of the project it was for.
+  const [cloning, setCloning] = useState(false)
+  const [cloneError, setCloneError] = useState<{ id: string; message: string } | null>(null)
   // The ones to choose first, then those already on this machine (Ov15), by name inside each; one without a repository last.
   const rank = (p: Listed) => (places.some((pl) => pl.cp === p.id) ? 1 : p.repository ? 0 : 2)
   const shown = account.projects
@@ -183,6 +187,20 @@ export function CloudStep({
   const choose = (p: Listed) => {
     setOpen(open === p.id ? null : p.id)
     setDir(`${usual}/${label(p).split('/').pop()}`)
+  }
+  // Run: the worker runs the clone shown, then the folder is used as "Use this folder" does.
+  const runClone = async (p: Listed) => {
+    const path = dir.trim()
+    setCloning(true)
+    setCloneError(null)
+    try {
+      await host.iii.call('iii-cloud::clone', { repository: p.repository, path }, { timeoutMs: 600_000 })
+      onUse(p, path)
+    } catch (err) {
+      setCloneError({ id: p.id, message: plainMessage(workerError(err, errorCode(err), errorMessage(err))) })
+    } finally {
+      setCloning(false)
+    }
   }
   return (
     <>
@@ -255,7 +273,7 @@ export function CloudStep({
                       <PathField host={host} label={`Folder of ${label(p)}`} value={dir} onChange={setDir}>
                         <Button
                           variant="primary"
-                          disabled={!!reading || !dir.trim()}
+                          disabled={cloning || !!reading || !dir.trim()}
                           onClick={() => onUse(p, dir.trim())}
                         >
                           {reading ? <Spinner /> : null}
@@ -264,9 +282,24 @@ export function CloudStep({
                       </PathField>
                       {refusal?.id === p.id ? refusal.node : null}
                       <span className="iii-cloud-desc">
-                        Not cloned yet? Run this in a terminal, then use the folder:
+                        Not cloned yet? Run clones it here and uses the folder, or copy it into a terminal:
                       </span>
-                      <TerminalCommandLine command={cloneCommand(p.repository, dir)} copy />
+                      <TerminalCommandLine
+                        command={cloneCommand(p.repository, dir)}
+                        copy
+                        chips={
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={cloning || !!reading || !dir.trim()}
+                            onClick={() => void runClone(p)}
+                          >
+                            {cloning ? <Spinner /> : null}
+                            Run
+                          </Button>
+                        }
+                      />
+                      {cloneError?.id === p.id ? <Notice variant="warn" headline={cloneError.message} /> : null}
                     </div>
                   ) : null}
                 </AddRow>

@@ -44,6 +44,8 @@ export async function handOff(
     problems?: string[]
     /** For `auto`: what the person chose. */
     mode?: AutoMode
+    /** `text` is the person's own words (the mini chat): the agent does what they ask, and is not pushed on to the check. */
+    own?: boolean
   } = {},
 ): Promise<boolean> {
   const compose = host.chat?.compose
@@ -90,6 +92,7 @@ export async function handOff(
       ...(more.candidate ? { candidate: true } : {}),
       ...(more.problems?.length ? { problem_ids: more.problems } : {}),
       ...(kind === 'auto' && more.mode ? { mode: more.mode } : {}),
+      ...(more.own ? { own_words: true } : {}),
       // A click leaves the message in the chat for the person to send (they may change the model first).
       ...(more.auto ? {} : { draft: true }),
     })
