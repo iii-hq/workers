@@ -628,6 +628,15 @@ fn outgoing_message_id(key: Option<String>) -> String {
     key.unwrap_or_else(|| format!("msg-{}", Uuid::new_v4()))
 }
 
+/// The `session` block of a send. session-manager stores it only when the
+/// send creates the session, so every send can carry it: the folder it
+/// records is the one the conversation was started in, which is how a later
+/// start in that folder finds it again (the console records the same
+/// `fs_scope`).
+fn session_init(cwd: &str) -> Value {
+    json!({ "metadata": { "surface": "tui", "fs_scope": { "root": cwd } } })
+}
+
 fn err(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
@@ -1844,7 +1853,7 @@ impl App {
             "session_id": session_id,
             "message": text,
             "idempotency_key": message_id,
-            "session": { "metadata": { "surface": "tui" } },
+            "session": session_init(&self.cwd),
         });
         // Cloned into the send: the store keeps them for later messages.
         let attached = self.images_for(&text);
@@ -3474,6 +3483,15 @@ mod tests {
             function_id: "shell::exec".to_string(),
             arguments: Value::Null,
         }
+    }
+
+    #[test]
+    fn a_new_session_records_the_folder_it_was_started_in() {
+        let init = session_init("/home/me/project");
+        assert_eq!(
+            init,
+            json!({ "metadata": { "surface": "tui", "fs_scope": { "root": "/home/me/project" } } })
+        );
     }
 
     #[test]
