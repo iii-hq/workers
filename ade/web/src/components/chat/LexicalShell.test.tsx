@@ -23,9 +23,13 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { FunctionEntry } from '@/lib/functions'
 import { allowsWhileTyping } from '@/hooks/use-keybindings'
+import type { FunctionEntry } from '@/lib/functions'
 import { saveSendKey } from '@/lib/send-key'
+import {
+  expandSlashInvocations,
+  setDynamicSlashEntries,
+} from '@/lib/slash-commands'
 import { LexicalShell } from './LexicalShell'
 import { $exportComposerMarkdown } from './lexical/composer-markdown'
 
@@ -33,6 +37,12 @@ vi.mock('@/lib/iii-client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   // The / palette fetches skills when it opens; keep that fetch pending.
   getIiiClient: () => new Promise(() => {}),
+}))
+
+const harnessCommands = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/slash-commands', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  fetchHarnessCommands: harnessCommands,
 }))
 
 let container: HTMLDivElement
@@ -86,10 +96,13 @@ async function renderComposer({
   onHistoryNav,
   functionEntries,
   slashCompact,
+  slashHarness,
 }: {
   disabled?: boolean
   /** Offer `/compact` in the `/` menu; the shell's default (yes) when absent. */
   slashCompact?: boolean
+  /** The chat's harness; iii when absent. */
+  slashHarness?: string
   content?: () => void
   /** The `@` menu's catalog; none by default. */
   functionEntries?: FunctionEntry[]
@@ -110,6 +123,7 @@ async function renderComposer({
         onHistoryNav={onHistoryNav}
         functionEntries={functionEntries}
         slashCompact={slashCompact}
+        slashHarness={slashHarness}
         initialContent={(instance) => {
           editor = instance
           content()
@@ -542,6 +556,88 @@ describe('composer keyboard submission with a typeahead', () => {
     await pressEnter(editable, {})
 
     expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  describe("another harness's / menu", () => {
+    beforeEach(() => {
+      harnessCommands.mockReset()
+      harnessCommands.mockResolvedValue([
+        { command: '/review', description: 'Review the changes', text: true },
+        { command: '/compact', description: 'the agent compacts', text: true },
+      ])
+    })
+
+    it("lists the harness's commands, and a pick is plain text", async () => {
+      const { editor, editable, onSubmit } = await renderComposer({
+        slashHarness: 'acp-codex',
+        slashCompact: false,
+        content: () => $paragraph('/rev'),
+      })
+      await settle()
+      expect(harnessCommands).toHaveBeenCalledWith('acp-codex')
+      expect(document.body.textContent).toContain('Review the changes')
+      await pressEnter(editable, {})
+      await settle()
+
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(markdown(editor).trim()).toBe('/review')
+      const types = editor.getEditorState().read(() =>
+        $getRoot()
+          .getAllTextNodes()
+          .map((n) => n.getType()),
+      )
+      expect(types).not.toContain('slash-command')
+    })
+
+    it("offers the agent's own /compact where iii's is not", async () => {
+      await renderComposer({
+        slashHarness: 'acp-claude',
+        slashCompact: false,
+        content: () => $paragraph('/comp'),
+      })
+      await settle()
+      expect(document.body.textContent).toContain('the agent compacts')
+      expect(document.body.textContent).not.toContain('summarise this session')
+    })
+
+    it('a / that matches none of them sends on Enter', async () => {
+      const { editable, onSubmit } = await renderComposer({
+        slashHarness: 'acp-codex',
+        slashCompact: false,
+        content: () => $paragraph('/zzz'),
+      })
+      await settle()
+      await pressEnter(editable, {})
+
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves the skills another composer offered expandable', async () => {
+      setDynamicSlashEntries([{ command: '/skill:foo', description: 'Foo' }])
+      await renderComposer({
+        slashHarness: 'acp-claude',
+        content: () => $paragraph('/rev'),
+      })
+      await settle()
+      expect(document.body.textContent).toContain('Review the changes')
+
+      const [expansion] = await expandSlashInvocations(
+        '/skill:foo do x',
+        new Set(['foo']),
+      )
+      expect(expansion?.status).toBe('attached')
+      setDynamicSlashEntries(null)
+    })
+
+    it('an iii chat never asks a harness', async () => {
+      await renderComposer({
+        slashHarness: 'iii',
+        content: () => $paragraph('/comp'),
+      })
+      await settle()
+      expect(document.body.textContent).toContain('summarise this session')
+      expect(harnessCommands).not.toHaveBeenCalled()
+    })
   })
 
   it('Enter sends an @ query that matches nothing', async () => {

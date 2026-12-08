@@ -4627,6 +4627,7 @@ export function ChatView({
                 agentPicker={agentPicker}
                 harnessPicker={harnessPicker}
                 harnessControls={harnessControls}
+                harness={harnessUi ? harnessId : undefined}
                 modelProviders={
                   ownModelList ? ownModels.presentProviders : undefined
                 }

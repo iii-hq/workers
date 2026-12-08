@@ -1,4 +1,4 @@
-//! The answers of `acp-<key>::harness::describe` and `::models`, built from
+//! The answers of `acp-<key>::harness::describe`, `::models` and `::commands`, built from
 //! the agent's cached probe alone: they never start a process.
 
 use serde_json::{Map, Value, json};
@@ -139,6 +139,29 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
         })
         .collect();
     json!({"providers": [group], "models": rows})
+}
+
+/// The agent's slash commands, names without the slash; none when none are known.
+pub fn commands(cache: Option<&AgentCache>) -> Value {
+    let rows: Vec<Value> = cache
+        .and_then(|c| c.available_commands.as_ref())
+        .into_iter()
+        .flatten()
+        .filter_map(|command| {
+            let name = command.get("name")?.as_str()?.trim_start_matches('/');
+            if name.is_empty() {
+                return None;
+            }
+            let description = command.get("description").and_then(Value::as_str);
+            let mut row = json!({"name": name, "description": description.unwrap_or("")});
+            let hint = command.get("input").and_then(|i| i.get("hint"));
+            if let Some(hint) = hint.and_then(Value::as_str) {
+                row["input_hint"] = json!(hint);
+            }
+            Some(row)
+        })
+        .collect();
+    json!({"commands": rows})
 }
 
 /// The agent's effort values the harness can parse, in the agent's order.
@@ -483,6 +506,28 @@ mod tests {
         assert_eq!(
             models(&entry(), None),
             json!({"providers": [{"id": "acp-antigravity", "display_name": "Antigravity"}], "models": []})
+        );
+    }
+
+    #[test]
+    fn commands_answer_the_agents_last_list_without_slashes() {
+        assert_eq!(commands(None), json!({"commands": []}));
+        let mut cache = probed();
+        assert_eq!(commands(Some(&cache)), json!({"commands": []}));
+        cache.absorb_update(&json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "review", "description": "Review the changes", "input": null},
+            {"name": "/init", "description": "Write AGENTS.md", "input": {"hint": "what to cover"}},
+            {"name": "", "description": "no name"},
+            {"description": "no name either"},
+            {"name": "bare"},
+        ]}));
+        assert_eq!(
+            commands(Some(&cache)),
+            json!({"commands": [
+                {"name": "review", "description": "Review the changes"},
+                {"name": "init", "description": "Write AGENTS.md", "input_hint": "what to cover"},
+                {"name": "bare", "description": ""},
+            ]})
         );
     }
 }

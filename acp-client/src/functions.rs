@@ -101,6 +101,15 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
         ),
         wanted(
             entry,
+            "commands",
+            "The slash commands this ACP agent last reported: {commands: [{name, description, input_hint?}]}, names without the slash; empty when none are known.".to_string(),
+            no_fields(),
+            handler(manager, &entry.key, |m, key, _| async move {
+                m.commands(&key).await
+            }),
+        ),
+        wanted(
+            entry,
             "turn",
             format!("Start one turn of {} in a Chat session.", entry.name),
             // Derived without `deny_unknown_fields`, so `_caller_worker_id` passes.

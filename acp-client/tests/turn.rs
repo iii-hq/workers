@@ -139,6 +139,41 @@ async fn usage_is_reported_as_progress() {
     );
 }
 
+fn commands(names: &[&str]) -> Value {
+    let list: Vec<Value> = names
+        .iter()
+        .map(|n| json!({"name": n, "description": n.to_uppercase()}))
+        .collect();
+    json!({"sessionUpdate": "available_commands_update", "availableCommands": list})
+}
+
+async fn command_names(s: &Started) -> Value {
+    let answer = s.host.invoke("acp-fake::harness::commands", json!({}));
+    let answer = answer.await.unwrap();
+    answer["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_slash_commands_follow_the_agents_updates_in_a_turn_and_between_turns() {
+    let script = json!({"prompts": [
+        {"updates": [commands(&["review"]), msg("ok")], "later_delay_ms": 300, "later": [commands(&["review", "init"])]},
+    ]});
+    let s = boot(script, json!({}), fast_run()).await;
+    assert_eq!(command_names(&s).await, json!([]));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert_eq!(command_names(&s).await, json!(["review"]));
+    eventually("the update between turns is cached", || async {
+        command_names(&s).await == json!(["review", "init"])
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn the_prompt_carries_text_and_images_and_drops_files() {
     let file = json!({"type": "file", "attachment_id": "a1", "name": "n.txt", "mime": "text/plain", "size": 3});
