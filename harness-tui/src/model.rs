@@ -298,6 +298,9 @@ pub enum Item {
     },
     Notice {
         key: String,
+        /// The persisted entry it reports on. A stop notice's key is
+        /// `<entry>#stop`, apart from the reply's own text block.
+        entry_id: String,
         text: String,
         tone: Tone,
     },
@@ -322,6 +325,7 @@ impl Item {
             Self::Text { key, .. } | Self::Thinking { key, .. } => {
                 key.rsplit_once('#').map_or(key.as_str(), |(id, _)| id)
             }
+            Self::Notice { entry_id, .. } => entry_id,
             _ => self.key(),
         }
     }
@@ -585,6 +589,7 @@ pub fn build_items(entries: &[Entry], turn_active: bool) -> Vec<Item> {
                     if !names.is_empty() {
                         items.push(Item::Notice {
                             key: entry.entry_id.clone(),
+                            entry_id: entry.entry_id.clone(),
                             text: names.join(" · "),
                             tone: Tone::Info,
                         });
@@ -726,6 +731,7 @@ fn custom_item(entry_id: &str, kind: &str, data: &Value, fallback: &str) -> Opti
     };
     Some(Item::Notice {
         key: entry_id.to_string(),
+        entry_id: entry_id.to_string(),
         text,
         tone,
     })
@@ -748,6 +754,7 @@ fn stop_notice(entry_id: &str, message: &Value) -> Option<Item> {
     };
     Some(Item::Notice {
         key: format!("{entry_id}#stop"),
+        entry_id: entry_id.to_string(),
         text,
         tone,
     })
@@ -995,6 +1002,20 @@ mod tests {
         );
         let items = build_items(&[received], false);
         assert!(items.iter().any(|i| i.contains_entry("e-photo")));
+    }
+
+    #[test]
+    fn a_stop_notice_keeps_its_entry_id_apart_from_its_key() {
+        let stopped = entry(
+            "e1",
+            json!({"role":"assistant","stop_reason":"aborted","content":[{"type":"text","text":"half"}]}),
+        );
+        let items = build_items(&[stopped], false);
+        let notice = items.iter().find(|i| matches!(i, Item::Notice { .. }));
+        assert_eq!(
+            notice.map(|n| (n.key(), n.entry_id())),
+            Some(("e1#stop", "e1"))
+        );
     }
 
     #[test]
