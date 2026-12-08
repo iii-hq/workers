@@ -124,7 +124,9 @@ comments.
 `kanban::ticket::lookup` confirms many keys in one call, as a chat does for
 every `KAN-n` in a reply: up to 100 keys, any case, answer the tickets that
 exist (canonical key, id, title, `status` and its column's `status_label`,
-priority, assignee, `created_at`) and the keys that name none. A deleted
+priority, assignee, `created_at`) in the order first asked, each once, and
+the keys that name none in `missing`, exactly as asked (a blank one too). A
+ticket's id is accepted as a key. A deleted
 ticket is `missing` unless `include_deleted`, which answers it with
 `deleted_at`. More than 100 keys is `invalid_request`:
 
@@ -751,8 +753,11 @@ cd kanban
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
-# the event functions' hooks against an engine (skipped when none answers)
-III_ENGINE_WS_URL=ws://127.0.0.1:49134 III_E2E_REQUIRE=1 cargo test --test e2e_events
+# the event functions' hooks against a throwaway engine (`iii --config` with
+# only iii-worker-manager, on a free port): they create tickets and register
+# kanban and harness ids there, so never point them at an engine that runs a
+# real kanban. No default URL: unset, they skip.
+III_ENGINE_WS_URL=ws://127.0.0.1:<port> III_E2E_REQUIRE=1 cargo test --test e2e_events
 ```
 
 `build.rs` runs both builds when `ui/dist` or `native-ui/dist` is missing or

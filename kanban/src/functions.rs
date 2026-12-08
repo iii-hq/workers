@@ -639,7 +639,9 @@ pub struct SessionLinks {
 pub struct TicketLookup {
     /// The tickets found, in the order their keys were first asked for, each once.
     pub tickets: Vec<LookupTicket>,
-    /// The keys, as asked (trimmed), that name no ticket (or a deleted one without `include_deleted`).
+    /// The keys, exactly as asked (a blank one too), that name no ticket (or a deleted one without
+    /// `include_deleted`): each once, its first spelling, keys equal but for case and surrounding
+    /// spaces being one.
     pub missing: Vec<String>,
 }
 
@@ -1092,19 +1094,17 @@ pub fn ticket_lookup_view(
         .map(|ticket| (ticket.key.to_lowercase(), ticket))
         .collect();
     let mut seen = std::collections::HashSet::new();
+    let mut missed = std::collections::HashSet::new();
     let mut lookup = TicketLookup {
         tickets: Vec::new(),
         missing: Vec::new(),
     };
     for asked in &input.keys {
-        let asked = asked.trim();
-        if asked.is_empty() {
-            continue;
-        }
+        let key = asked.trim();
         let found = by_key
-            .get(&asked.to_lowercase())
+            .get(&key.to_lowercase())
             .copied()
-            .or_else(|| board.tickets.get(asked))
+            .or_else(|| board.tickets.get(key))
             .filter(|ticket| input.include_deleted || ticket.deleted_at.is_none());
         match found {
             Some(ticket) => {
@@ -1127,12 +1127,8 @@ pub fn ticket_lookup_view(
                 }
             }
             None => {
-                if !lookup
-                    .missing
-                    .iter()
-                    .any(|missing| missing.eq_ignore_ascii_case(asked))
-                {
-                    lookup.missing.push(asked.to_string());
+                if missed.insert(key.to_lowercase()) {
+                    lookup.missing.push(asked.clone());
                 }
             }
         }
@@ -1416,14 +1412,9 @@ async fn sessions_links(ctx: Arc<Ctx>, input: SessionLinksInput) -> Result<Sessi
         &crate::session_links::LinksFilter {
             project_id,
             ticket_id,
-            session_id: input.session_id.filter(|id| !id.trim().is_empty()),
-            session_ids: input.session_ids.map(|ids| {
-                ids.into_iter()
-                    .map(|id| id.trim().to_string())
-                    .filter(|id| !id.is_empty())
-                    .collect()
-            }),
-        },
+            ..Default::default()
+        }
+        .with_sessions(input.session_id, input.session_ids),
     );
     Ok(SessionLinks {
         count: links.len() as u64,
@@ -1714,7 +1705,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::ticket::lookup",
-        "Confirm many ticket keys in one call: keys (1 to 100, KAN-1, case-insensitive) answer the tickets that exist, each once, with the canonical key, id, title, status (column id) and status_label (its name on the board), priority, assignee and created_at, and missing: the keys, as asked, that name no ticket. A soft-deleted ticket is missing unless include_deleted, which answers it with deleted_at. No keys or more than 100 is invalid_request. kanban::ticket::get reads one ticket in full.",
+        "Confirm many ticket keys in one call: keys (1 to 100, KAN-1, case-insensitive) answer the tickets that exist, each once, with the canonical key, id, title, status (column id) and status_label (its name on the board), priority, assignee and created_at, and missing: the keys, exactly as asked (a blank one too), that name no ticket, each once. A soft-deleted ticket is missing unless include_deleted, which answers it with deleted_at. No keys or more than 100 is invalid_request. kanban::ticket::get reads one ticket in full.",
         ticket_lookup,
     );
     register(

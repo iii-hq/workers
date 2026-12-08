@@ -5,9 +5,12 @@
 //!
 //! Each test boots the worker's event functions and catalog in-process on one
 //! connection (the owner, with its board in a temp folder) and observes them
-//! from another (the consumer). Without an engine at `III_ENGINE_WS_URL`
-//! (default `ws://127.0.0.1:49134`) the tests skip; `III_E2E_REQUIRE=1` makes
-//! them fail instead.
+//! from another (the consumer). They run only against the engine
+//! `III_ENGINE_WS_URL` names, which must be a throwaway one: the tests create
+//! tickets and register kanban and harness function ids there, so an engine
+//! that runs a real kanban gets them. There is no default URL. Unset, or with
+//! nothing listening there, the tests skip; `III_E2E_REQUIRE=1` makes them
+//! fail instead.
 
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -24,13 +27,15 @@ use iii_sdk::{
 };
 use serde_json::{Value, json};
 
-const DEFAULT_WS_URL: &str = "ws://127.0.0.1:49134";
-
 /// Both tests register the same function ids; one runs at a time.
 static ENGINE_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn ws_url() -> String {
-    std::env::var("III_ENGINE_WS_URL").unwrap_or_else(|_| DEFAULT_WS_URL.to_string())
+/// The engine the tests run against: `III_ENGINE_WS_URL`, set explicitly.
+fn ws_url() -> Option<String> {
+    std::env::var("III_ENGINE_WS_URL")
+        .ok()
+        .map(|url| url.trim().to_string())
+        .filter(|url| !url.is_empty())
 }
 
 /// Whether anything accepts connections at the engine URL's host and port.
@@ -49,25 +54,25 @@ fn listening(url: &str) -> bool {
         .any(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok())
 }
 
-fn skip_or_fail() -> Option<Arc<IIIClient>> {
+fn skip_or_fail(why: &str) -> Option<Arc<IIIClient>> {
     if std::env::var("III_E2E_REQUIRE").is_ok() {
-        panic!("e2e requires a running iii engine at {}", ws_url());
+        panic!("e2e requires a throwaway iii engine: {why}");
     }
-    eprintln!(
-        "[skip] no iii engine reachable at {}; set III_E2E_REQUIRE=1 to fail instead",
-        ws_url()
-    );
+    eprintln!("[skip] {why}; set III_E2E_REQUIRE=1 to fail instead");
     None
 }
 
 /// A connection under its own worker name, or `None` (skip) when no engine
 /// answers and `III_E2E_REQUIRE` is unset.
 async fn connect(name: &str) -> Option<Arc<IIIClient>> {
-    if !listening(&ws_url()) {
-        return skip_or_fail();
+    let Some(url) = ws_url() else {
+        return skip_or_fail("III_ENGINE_WS_URL is not set (there is no default engine)");
+    };
+    if !listening(&url) {
+        return skip_or_fail(&format!("no iii engine reachable at {url}"));
     }
     let iii = Arc::new(register_worker(
-        &ws_url(),
+        &url,
         InitOptions {
             metadata: Some(WorkerMetadata {
                 name: name.to_string(),
@@ -91,7 +96,7 @@ async fn connect(name: &str) -> Option<Arc<IIIClient>> {
         }
     }
     iii.shutdown_async().await;
-    skip_or_fail()
+    skip_or_fail(&format!("the iii engine at {url} did not answer"))
 }
 
 /// The kanban worker as `main` boots it, minus the configuration worker and

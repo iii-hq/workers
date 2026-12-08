@@ -101,7 +101,10 @@ fn lookup_missing() {
     let answer = ticket_lookup_view(
         &board,
         &config,
-        &lookup(&["KAN-9", " kan-1 ", "kan-9", "", "BUG-1"], false),
+        &lookup(
+            &["KAN-9", " kan-1 ", "kan-9", "", "BUG-1", "  ", " kan-77 "],
+            false,
+        ),
     )
     .unwrap();
     assert_eq!(
@@ -112,8 +115,63 @@ fn lookup_missing() {
             .collect::<Vec<_>>(),
         ["KAN-1"]
     );
-    // As asked (trimmed), once per key whatever its case; a blank key is no key.
-    assert_eq!(answer.missing, ["KAN-9", "BUG-1"]);
+    // Exactly as asked, a blank key too; once per key whatever its case and spaces,
+    // in its first spelling.
+    assert_eq!(answer.missing, ["KAN-9", "", "BUG-1", " kan-77 "]);
+}
+
+#[test]
+fn lookup_first_asked_order_and_duplicates() {
+    let (board, config) = acme();
+    let kan1 = board
+        .tickets
+        .values()
+        .find(|t| t.key == "KAN-1")
+        .unwrap()
+        .id
+        .clone();
+    let answer = ticket_lookup_view(
+        &board,
+        &config,
+        &lookup(
+            &["KAN-2", "kan-1", "KAN-2", "kan-2", &kan1, " KAN-1 "],
+            false,
+        ),
+    )
+    .unwrap();
+    // The order keys were first asked in; a ticket asked again (by key, case or id) is not repeated.
+    assert_eq!(
+        answer
+            .tickets
+            .iter()
+            .map(|t| t.key.as_str())
+            .collect::<Vec<_>>(),
+        ["KAN-2", "KAN-1"]
+    );
+    assert!(answer.missing.is_empty());
+}
+
+#[test]
+fn lookup_deleted_by_uuid() {
+    let (board, config) = acme();
+    let kan3 = board
+        .tickets
+        .values()
+        .find(|t| t.key == "KAN-3")
+        .unwrap()
+        .id
+        .clone();
+    let live = ticket_lookup_view(&board, &config, &lookup(&[&kan3], false)).unwrap();
+    assert!(live.tickets.is_empty());
+    assert_eq!(live.missing, std::slice::from_ref(&kan3));
+    let all = ticket_lookup_view(&board, &config, &lookup(&[&kan3], true)).unwrap();
+    assert!(all.missing.is_empty());
+    assert_eq!(all.tickets[0].key, "KAN-3");
+    assert_eq!(all.tickets[0].id, kan3);
+    assert_eq!(
+        all.tickets[0].deleted_at.as_deref(),
+        Some("2026-12-08T10:05:00.000Z")
+    );
 }
 
 #[test]

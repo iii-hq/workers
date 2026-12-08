@@ -149,6 +149,26 @@ pub struct LinksFilter {
     pub session_ids: Option<Vec<String>>,
 }
 
+impl LinksFilter {
+    /// The sessions a request names: a blank `session_id` is none; `session_ids`
+    /// keeps its entries trimmed, blank ones dropped (a list of blanks only matches
+    /// nothing, as an empty one does).
+    pub fn with_sessions(
+        mut self,
+        session_id: Option<String>,
+        session_ids: Option<Vec<String>>,
+    ) -> Self {
+        self.session_id = session_id.filter(|id| !id.trim().is_empty());
+        self.session_ids = session_ids.map(|ids| {
+            ids.into_iter()
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .collect()
+        });
+        self
+    }
+}
+
 pub fn links(board: &Board, filter: &LinksFilter) -> Vec<SessionLink> {
     board
         .tickets

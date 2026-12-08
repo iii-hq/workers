@@ -243,6 +243,48 @@ async fn links_for_many_sessions() {
     assert!(links(&board, &family(&[])).is_empty());
     assert_eq!(links(&board, &LinksFilter::default()).len(), 4);
 
+    // As a request gives them: session_id and session_ids together are the union;
+    // blank entries are dropped, the rest trimmed.
+    let request = |session_id: Option<&str>, session_ids: &[&str]| {
+        LinksFilter::default().with_sessions(
+            session_id.map(String::from),
+            Some(session_ids.iter().map(|id| id.to_string()).collect()),
+        )
+    };
+    let union = links(
+        &board,
+        &request(
+            Some("someone-else"),
+            &["chat-main-sub-1", "", "  ", " chat-main "],
+        ),
+    );
+    let pairs: Vec<(&str, &str)> = union
+        .iter()
+        .map(|row| (row.ticket_key.as_str(), row.session_id.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("KAN-1", "chat-main"),
+            ("KAN-2", "chat-main-sub-1"),
+            ("KAN-3", "someone-else"),
+        ]
+    );
+    // Blanks only match nothing, as an empty list does; with session_id, that one.
+    assert!(links(&board, &request(None, &["", " "])).is_empty());
+    let alone = links(&board, &request(Some("someone-else"), &["", " "]));
+    assert_eq!(alone.len(), 1);
+    assert_eq!(alone[0].session_id, "someone-else");
+    // A blank session_id is no filter at all.
+    assert_eq!(
+        links(
+            &board,
+            &LinksFilter::default().with_sessions(Some(" ".into()), None)
+        )
+        .len(),
+        4
+    );
+
     // The probe: session_ids is declared in the request schema, capped at 50.
     let schema = serde_json::to_value(schemars::schema_for!(
         iii_kanban::functions::SessionLinksInput
