@@ -50,7 +50,8 @@ pub struct SearchRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Relation {
-    /// Spawned by an agent (metadata `spawned_by` or `parent_session_id`).
+    /// Spawned by an agent (metadata `spawned_by`, what `roots: true` leaves
+    /// out).
     Subagent,
     /// A side chat of a conversation (metadata `side_chat_of`).
     SideChat,
@@ -80,18 +81,21 @@ pub struct SearchHit {
     /// The best-matching message, when the messages answered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<Snippet>,
-    /// The conversation this session belongs to: a subagent's
-    /// `parent_session_id`, a side chat's `side_chat_of`; null for a root.
+    /// The conversation this session belongs to: metadata
+    /// `parent_session_id`, else `side_chat_of`; null when it has neither.
     pub parent_session_id: Option<String>,
     /// The conversation at the top of this session's tree, to group hits
     /// under: metadata `root_session_id`, else the parents walked up to
     /// eight levels, else the session itself.
     pub root_session_id: String,
-    /// `subagent` or `side_chat`; absent for a root.
+    /// `subagent` when the metadata has `spawned_by`, else `side_chat` when
+    /// it has `side_chat_of`; absent otherwise (a root, or a child with
+    /// neither mark, whose `parent_session_id` may still be set).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation: Option<Relation>,
-    /// How many of the session's messages hold every query word; absent for
-    /// a title-only hit.
+    /// How many of the session's messages hold every query word as a whole
+    /// word or a word's start (typo matches are not counted); absent for a
+    /// title-only hit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub match_count: Option<u32>,
 }
@@ -104,21 +108,24 @@ fn meta_str<'a>(meta: &'a SessionMeta, key: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
-/// A session's parent conversation and how it relates to it. A subagent
-/// whose metadata has `spawned_by` but no `parent_session_id` is a subagent
-/// with no known parent.
+/// A session's parent conversation (metadata `parent_session_id`, else
+/// `side_chat_of`) and how it relates to it: `subagent` when the metadata has
+/// `spawned_by` (the mark `roots: true` reads), else `side_chat` when it has
+/// `side_chat_of`, else none.
 pub fn parent_of(meta: &SessionMeta) -> (Option<&str>, Option<Relation>) {
-    if let Some(parent) = meta_str(meta, "parent_session_id") {
-        return (Some(parent), Some(Relation::Subagent));
-    }
-    if let Some(conversation) = meta_str(meta, "side_chat_of") {
-        return (Some(conversation), Some(Relation::SideChat));
-    }
+    let parent = meta_str(meta, "parent_session_id").or_else(|| meta_str(meta, "side_chat_of"));
     let spawned = meta
         .metadata
         .as_ref()
         .is_some_and(|metadata| metadata.contains_key("spawned_by"));
-    (None, spawned.then_some(Relation::Subagent))
+    let relation = if spawned {
+        Some(Relation::Subagent)
+    } else if meta_str(meta, "side_chat_of").is_some() {
+        Some(Relation::SideChat)
+    } else {
+        None
+    };
+    (parent, relation)
 }
 
 /// The conversation at the top of `meta`'s tree: its metadata

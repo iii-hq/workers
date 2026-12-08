@@ -2559,6 +2559,23 @@ mod tests {
         let wire = serde_json::to_value(child_hit).expect("serialize");
         assert_eq!(wire["relation"], "subagent");
 
+        // A parent without `spawned_by` or `side_chat_of`: no relation, the
+        // parent still named; `roots: true` keeps it, as before.
+        let linked = session_with(
+            &service,
+            "Linked notes",
+            serde_json::json!({"parent_session_id": root}),
+            &["the linked tsconfig notes"],
+        )
+        .await;
+        let hits = search_in(&service, "linked tsconfig", None, None).await;
+        let linked_hit = hit(&hits, &linked);
+        assert_eq!(linked_hit.parent_session_id.as_deref(), Some(root.as_str()));
+        assert_eq!(linked_hit.root_session_id, root);
+        assert_eq!(linked_hit.relation, None);
+        let wire = serde_json::to_value(linked_hit).expect("serialize");
+        assert!(wire.get("relation").is_none(), "{wire}");
+
         // `roots: true` still leaves the subagents out.
         let roots = service
             .search(SearchRequest {
@@ -2571,8 +2588,45 @@ mod tests {
             .await
             .expect("search")
             .results;
-        assert_eq!(roots.len(), 1);
-        assert_eq!(roots[0].session_id, root);
+        let ids: Vec<&str> = roots.iter().map(|hit| hit.session_id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.contains(&root.as_str()) && ids.contains(&linked.as_str()));
+    }
+
+    /// A ← B ← C with B deleted: C's walk stops at its unknown parent, so C
+    /// is its own root (A is out of reach) and still names B as its parent.
+    #[tokio::test]
+    async fn middle_ancestor_deleted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let a = session_with(&service, "A", serde_json::json!({}), &["start"]).await;
+        let b = session_with(
+            &service,
+            "B",
+            serde_json::json!({"parent_session_id": a, "spawned_by": "agent"}),
+            &["middle"],
+        )
+        .await;
+        let c = session_with(
+            &service,
+            "C",
+            serde_json::json!({"parent_session_id": b, "spawned_by": "agent"}),
+            &["the walrus at the bottom"],
+        )
+        .await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        assert_eq!(hit(&hits, &c).root_session_id, a);
+        service
+            .delete(DeleteRequest {
+                session_id: b.clone(),
+            })
+            .await
+            .expect("delete");
+        let hits = search_in(&service, "walrus", None, None).await;
+        let c_hit = hit(&hits, &c);
+        assert_eq!(c_hit.root_session_id, c);
+        assert_eq!(c_hit.parent_session_id.as_deref(), Some(b.as_str()));
+        assert_eq!(c_hit.relation, Some(search_fn::Relation::Subagent));
     }
 
     #[tokio::test]
@@ -2720,13 +2774,22 @@ mod tests {
                 "node is fine",
                 "Node 26: the TSCONFIG target stays",
                 "tsconfig node, once more",
+                "the tsconfg nodes",
             ],
         )
         .await;
+        // Whole words and word starts count ("nodes" for "node"); a typo
+        // ("tsconfg") does not.
         let hits = search_in(&service, "tsconfig node", None, None).await;
         assert_eq!(hit(&hits, &id).match_count, Some(2));
         let hits = search_in(&service, "tsconfig", None, None).await;
         assert_eq!(hit(&hits, &id).match_count, Some(3));
+        let hits = search_in(&service, "nod", None, None).await;
+        assert_eq!(hit(&hits, &id).match_count, Some(4));
+        // A content hit by typos alone counts none.
+        let typo = session_with(&service, "x", serde_json::json!({}), &["the walrsu plan"]).await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        assert_eq!(hit(&hits, &typo).match_count, Some(0));
 
         // A title-only hit has none.
         let titled = session_with(&service, "walrus plans", serde_json::json!({}), &["hi"]).await;

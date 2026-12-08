@@ -154,13 +154,16 @@ rebuilt when the session's `updated_at` or `message_count` moves or this
 instance writes to its transcript.
 
 Each hit also says where it sits, so a client can nest sub-agents and side
-chats under their conversation: `parent_session_id` (a sub-agent's
-`metadata.parent_session_id`, a side chat's `metadata.side_chat_of`; `null`
-for a root), `root_session_id` (the metadata `root_session_id`, else the
-topmost session reached by walking those parents up to eight levels, else
-the hit itself), and `relation`, `subagent` or `side_chat` (absent for a
-root). A message match adds `match_count`, how many of the session's
-messages hold every query word, and the snippet's `created_at` (ms).
+chats under their conversation: `parent_session_id` (`metadata.parent_session_id`,
+else `metadata.side_chat_of`; `null` when it has neither), `root_session_id`
+(the metadata `root_session_id`, else the topmost session reached by walking
+those parents up to eight levels, a deleted parent or a cycle ending the walk
+where it is, else the hit itself), and `relation`: `subagent` when the
+metadata has `spawned_by` (the mark `roots: true` reads), else `side_chat`
+when it has `side_chat_of`, else absent. A message match adds `match_count`,
+how many of the session's messages hold every query word as a whole word or
+a word's start (typo matches are not counted), and the snippet's
+`created_at` (ms).
 
 `origin` (for example `{"memory_bank": "notes"}`) narrows the search to
 the messages a stamp covers, before ranking and `limit`: an assistant
@@ -372,7 +375,7 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 ```
 
 The @engine scenarios register their own session-manager surface on the engine
-they reach (`III_ENGINE_WS_URL`, default `ws://127.0.0.1:49134`), so they skip
+`III_ENGINE_WS_URL` names (no default: unset, they skip), so they skip
 an engine that already runs session-manager, or whose workers or functions
 cannot be listed, rather than write into its store: point them at a bare engine
 on a free port. The check is repeated before every @engine scenario (a

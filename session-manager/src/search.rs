@@ -227,8 +227,9 @@ pub struct DocMatch {
     pub title_ranges: Vec<Range16>,
     /// Absent when the title alone answered the query.
     pub snippet: Option<Snippet>,
-    /// How many messages hold every query word (each by any strength);
-    /// absent when the title alone answered the query.
+    /// How many messages hold every query word as a whole word or a word's
+    /// start (typo matches are not counted); absent when the title alone
+    /// answered the query.
     pub match_count: Option<u32>,
 }
 
@@ -355,12 +356,13 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
         if count == 0 {
             continue;
         }
-        if count == query.terms.len() {
+        let strong = covered.iter().all(|s| *s >= Some(Strength::Prefix));
+        if strong {
             match_count = match_count.saturating_add(1);
         }
         let rank = if has_phrase(&per_word, query.terms.len()) {
             3
-        } else if covered.iter().all(|s| *s >= Some(Strength::Prefix)) {
+        } else if strong {
             2
         } else if count == query.terms.len() {
             1
