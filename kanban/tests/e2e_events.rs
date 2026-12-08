@@ -934,3 +934,83 @@ async fn dispatch_keeps_questions_in_progress_and_parks_stops_on_events_and_at_b
     );
     owner.shutdown_async().await;
 }
+
+/// chat-ux #17 over the engine: `kanban::ticket::lookup` confirms keys in any
+/// case and refuses more than 100 as `invalid_request`; `kanban::sessions::links`
+/// declares `session_ids` in its request schema (the apps' probe) and refuses
+/// more than 50.
+#[tokio::test]
+async fn lookup_and_session_ids_over_the_engine() {
+    let _slot = ENGINE_SLOT.lock().await;
+    let Some(owner) = connect("kanban-e2e-lookup-owner").await else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    boot_owner(&owner, folder.path());
+    let Some(consumer) = connect("kanban-e2e-lookup-consumer").await else {
+        owner.shutdown_async().await;
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let key = create_ticket(&consumer, "Warehouse retry policy").await;
+
+    let found = call(
+        &consumer,
+        "kanban::ticket::lookup",
+        json!({ "keys": [key.to_lowercase(), "KAN-999"] }),
+    )
+    .await;
+    assert_eq!(found["tickets"][0]["key"], key.as_str());
+    assert_eq!(found["tickets"][0]["status_label"], "Backlog");
+    assert_eq!(found["missing"], json!(["KAN-999"]));
+
+    let keys: Vec<String> = (1..=101).map(|n| format!("KAN-{n}")).collect();
+    let refused = consumer
+        .call(CallRequest {
+            function_id: "kanban::ticket::lookup".to_string(),
+            payload: json!({ "keys": keys }),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+        .unwrap_err();
+    match refused {
+        Error::Remote { code, .. } => assert_eq!(code, "invalid_request"),
+        other => panic!("expected a remote error, got {other}"),
+    }
+
+    let info = call(
+        &consumer,
+        "engine::functions::info",
+        json!({ "function_ids": ["kanban::sessions::links"] }),
+    )
+    .await;
+    assert!(
+        info.to_string().contains("\"session_ids\""),
+        "session_ids is declared: {info}"
+    );
+    let links = call(
+        &consumer,
+        "kanban::sessions::links",
+        json!({ "session_ids": ["chat-1", "chat-1-sub"] }),
+    )
+    .await;
+    assert_eq!(links, json!({ "links": [], "count": 0 }));
+    let sessions: Vec<String> = (0..51).map(|n| format!("s{n}")).collect();
+    let refused = consumer
+        .call(CallRequest {
+            function_id: "kanban::sessions::links".to_string(),
+            payload: json!({ "session_ids": sessions }),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+        .unwrap_err();
+    match refused {
+        Error::Remote { code, .. } => assert_eq!(code, "invalid_request"),
+        other => panic!("expected a remote error, got {other}"),
+    }
+
+    consumer.shutdown_async().await;
+    owner.shutdown_async().await;
+}

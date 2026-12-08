@@ -121,6 +121,28 @@ iii call kanban::ticket::move --json '{"id":"KAN-1","status":"in_review","actor"
 tickets that mention it, found by key (`KAN-12`) in titles, descriptions and
 comments.
 
+`kanban::ticket::lookup` confirms many keys in one call, as a chat does for
+every `KAN-n` in a reply: up to 100 keys, any case, answer the tickets that
+exist (canonical key, id, title, `status` and its column's `status_label`,
+priority, assignee, `created_at`) and the keys that name none. A deleted
+ticket is `missing` unless `include_deleted`, which answers it with
+`deleted_at`. More than 100 keys is `invalid_request`:
+
+```bash
+iii call kanban::ticket::lookup --json '{"keys":["kan-1","KAN-2","KAN-9"]}'
+```
+
+```json
+{"tickets": [
+  {"key": "KAN-1", "id": "…", "title": "Warehouse retry policy", "status": "backlog",
+   "status_label": "Backlog", "priority": "high", "created_at": "2026-12-08T10:00:00.000Z"},
+  {"key": "KAN-2", "id": "…", "title": "deliverWithRetry respects retryable()", "status": "in_progress",
+   "status_label": "In progress", "priority": "medium", "assignee": "backend-engineer",
+   "created_at": "2026-12-08T10:00:00.000Z"}
+ ],
+ "missing": ["KAN-9"]}
+```
+
 `kanban::activity::list` takes optional `ticket_id`, `types`, `since` and
 `limit`. With a ticket it returns that ticket's history oldest first. Without
 `ticket_id` it returns activity across the whole board newest first, which is
@@ -133,13 +155,16 @@ the call's baggage; the activity entry a write appends carries them as
 the console board, cron, a workflow — carries neither.
 `kanban::sessions::links` turns that into one row per ticket and session
 (first and latest change, how many, the latest kind, actor and turn),
-filtered by `project_id` (id or name; `""` = no project), `ticket_id` or
-`session_id`. The console's Tree view uses it to put every session that worked
-a ticket under that ticket, whatever the session is called:
+filtered by `project_id` (id or name; `""` = no project), `ticket_id`,
+`session_id`, or `session_ids` (up to 50 sessions at once, such as a
+conversation and its subagents; each row names its `session_id`). The
+console's Tree view uses it to put every session that worked a ticket under
+that ticket, whatever the session is called:
 
 ```bash
 iii call kanban::sessions::links project_id="Usage-based billing"
 iii call kanban::sessions::links ticket_id=KAN-45
+iii call kanban::sessions::links --json '{"session_ids":["chat-7f3a","chat-7f3a-sub-1"]}'
 ```
 
  Pass `actor` on writes and `author` on comments: the timeline

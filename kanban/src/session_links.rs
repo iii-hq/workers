@@ -145,6 +145,8 @@ pub struct LinksFilter {
     pub ticket_id: Option<String>,
     /// One session's tickets.
     pub session_id: Option<String>,
+    /// Several sessions' tickets, together with `session_id` when both are set. `Some(empty)` matches nothing.
+    pub session_ids: Option<Vec<String>>,
 }
 
 pub fn links(board: &Board, filter: &LinksFilter) -> Vec<SessionLink> {
@@ -160,10 +162,14 @@ pub fn links(board: &Board, filter: &LinksFilter) -> Vec<SessionLink> {
         })
         .flat_map(ticket_links)
         .filter(|link| {
-            filter
-                .session_id
-                .as_deref()
-                .is_none_or(|id| link.session_id == id)
+            if filter.session_id.is_none() && filter.session_ids.is_none() {
+                return true;
+            }
+            filter.session_id.as_deref() == Some(link.session_id.as_str())
+                || filter
+                    .session_ids
+                    .as_deref()
+                    .is_some_and(|ids| ids.contains(&link.session_id))
         })
         .collect()
 }
