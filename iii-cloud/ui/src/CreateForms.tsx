@@ -108,7 +108,7 @@ export function NewProjectFields({
                 ? pullRequestWay(branch)
                 : narrow
                   ? 'Not production: your agent can deploy it after the check.'
-                  : 'Not production: after the check passes, your agent can deploy it for you. Add production later with New environment.'}
+                  : 'Not production: after the check passes, your agent can deploy it for you.'}
           </p>
         </>
       ) : null}

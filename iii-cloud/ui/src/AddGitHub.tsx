@@ -5,7 +5,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { Bot, ExternalLink, Lock, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { AddPage } from './AddParts'
 import { cloudWrite } from './api'
 import { workerError } from './model'
@@ -28,6 +28,7 @@ export function GitHubStep({
   onAgent,
   onCheck,
   onBack,
+  failed,
 }: {
   host: Host
   status: Status
@@ -44,6 +45,8 @@ export function GitHubStep({
   onAgent: () => void
   onCheck: () => void
   onBack: () => void
+  /** The page's own refusal (a read again that failed): shown here, the only screen on. */
+  failed?: ReactNode
 }) {
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState<WorkerError | null>(null)
@@ -60,6 +63,7 @@ export function GitHubStep({
         `/teams/${team}/github/install`,
       )
       if (out?.install_url) window.open(out.install_url, '_blank', 'noopener,noreferrer')
+      else setError(workerError(null, 'CLOUD_ERROR', ''))
     } catch (err) {
       setError(workerError(err, errorCode(err), errorMessage(err)))
     } finally {
@@ -98,6 +102,7 @@ export function GitHubStep({
           </span>
         )}
         {error ? <ErrorPanel error={error} /> : null}
+        {failed}
         <span className="iii-cloud-add-gh-note">{`Giving access needs an Owner or Admin of ${owner} on GitHub.`}</span>
         <span className="iii-cloud-add-gh-chip">
           <RefreshCw aria-hidden />

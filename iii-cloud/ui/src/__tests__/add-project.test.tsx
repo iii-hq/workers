@@ -124,7 +124,31 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
     expect(detail('Compose file')?.note).toBe('None found in this folder yet')
     expect(text()).not.toContain('worker-compose.yaml')
     expect(go()?.disabled).toBe(true)
-    expect(note()).toContain('No compose file was found yet. Add one, push it to GitHub, then press Read again.')
+    expect(note()).toContain('No compose file iii cloud can run is in this folder yet. Add one, then press Read again.')
+  })
+
+  it("a new project's files are iii cloud's list of the default branch: the bar says to push there", async () => {
+    const none = { ...notImported, importable: { ...notImported.importable!, manifests: [] } }
+    await mount({ ...base, project: none, compose_files: [], check: null }, ctx({ at: 'setup', step: 'confirm' }))
+    expect(detail('Compose file')?.note).toBe('None on main on GitHub yet')
+    expect(note()).toContain('No compose file iii cloud can run is on main on GitHub yet. Push one to main')
+    expect(btn('Read again')).toBeTruthy()
+  })
+
+  it('files iii cloud cannot take say why on the row, and Read again is there', async () => {
+    const yml = {
+      path: 'worker-compose.yml',
+      choosable: false,
+      suggested_environment: null,
+      issue: 'NOT_WORKER_COMPOSE',
+    }
+    await mount(
+      { ...base, project: { ...notImported, importable: null }, compose_files: [yml], check: null },
+      ctx({ at: 'setup', step: 'confirm' }),
+    )
+    expect(detail('Compose file')?.note).toBe('worker-compose.yml: not a worker-compose*.yaml')
+    expect(btn('Read again')).toBeTruthy()
+    expect(go()?.disabled).toBe(true)
   })
 
   it('Read again reads the folder once more and keeps the review on screen', async () => {
@@ -542,6 +566,13 @@ describe('step 2: iii cloud cannot see the repository on GitHub (Ov17)', () => {
     expect(of(h, 'iii-cloud::project::resolve')).toEqual([{ path: unseen.path }])
     await click(btn('Check now'))
     expect(of(h, 'iii-cloud::project::resolve')).toHaveLength(2)
+  })
+
+  it('a read again that fails says so on this screen', async () => {
+    const down = Object.assign(new Error('iii cloud is not answering.'), { code: 'CLOUD_ERROR' })
+    await open({ 'iii-cloud::project::resolve': down })
+    await click(btn('Check now'))
+    expect(text()).toContain('iii cloud had a problem. Try again in a moment.')
   })
 
   it('without an agent chat the agent button waits and says why; Back goes to step 1', async () => {

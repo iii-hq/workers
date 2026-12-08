@@ -244,6 +244,9 @@ export function AddFlow({
   const ownFile = env ? manifestOf(env) : project?.environment?.manifest
   const file = pickFile(view, manifest, ownFile)
   const files = appFiles(view)
+  // No file iii cloud can run: a new project's are iii cloud's list of the default branch on GitHub, else this folder's.
+  const noFile = (creatingProject && !file) || (creatingEnv && !file && !manifestOf(envList[0]))
+  const fromGitHub = !!project?.importable
   const importChoice =
     (project?.importable?.manifests.length ?? 0) > 1 && file
       ? { path: file.path, environment: file.suggested_environment }
@@ -272,8 +275,8 @@ export function AddFlow({
               ? envProblem
               : !creatingProject && !creatingEnv && !env
                 ? 'Pick an environment first.'
-                : (creatingProject && !file) || (creatingEnv && !file && !manifestOf(envList[0]))
-                  ? 'No compose file was found yet. Add one, push it to GitHub, then press Read again.'
+                : noFile
+                  ? `No compose file iii cloud can run ${fromGitHub ? `is on ${base} on GitHub` : 'is in this folder'} yet. ${fromGitHub ? `Push one to ${base}` : 'Add one'}, then press Read again.`
                   : null
   const busy = !!actions.busy || checking
 
@@ -447,6 +450,7 @@ export function AddFlow({
         onAgent={() => void handOff(host, status, 'import', undefined, importChoice, undefined, { candidate: adding })}
         onCheck={recheck}
         onBack={toStepOne}
+        failed={errors}
       />
     )
 
@@ -497,7 +501,11 @@ export function AddFlow({
         .join(' · ')
     : fileValue
       ? `The file ${env?.name ?? 'the environment'} deploys from`
-      : 'None found in this folder yet'
+      : files.length
+        ? files.map((f) => `${f.path}: ${fileNote(f, false, false)}`).join(' · ')
+        : fromGitHub
+          ? `None on ${base} on GitHub yet`
+          : 'None found in this folder yet'
   const onBranch = `${project.checkout.branch ?? 'a detached HEAD'}${project.checkout.ahead ? ` · ${plural(project.checkout.ahead, 'commit')} ahead of ${base}` : ''}`
   const copyNote = `Your folder stays as it is${changed ? `: the ${plural(changed, 'uncommitted change')} ${changed === 1 ? 'is' : 'are'} not in the copy` : ''}.${secrets ? ` ${secrets}` : ''}`
   const needsTeam = !project.team && project.teams.length > 0
@@ -770,13 +778,13 @@ export function AddFlow({
               changeLabel="Change compose file"
               onChange={files.length > 1 ? toggle('file') : undefined}
               action={
-                files.length === 0 ? (
+                noFile ? (
                   <StepLink disabled={!!actions.busy} onClick={reread}>
                     Read again
                   </StepLink>
                 ) : undefined
               }
-              note={narrow && files.length > 0 ? undefined : fileNoteText}
+              note={narrow && !noFile ? undefined : fileNoteText}
             >
               {fileValue ? <Mono>{fileValue}</Mono> : <span className="iii-cloud-faint">None</span>}
             </DetailRow>
