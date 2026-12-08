@@ -111,6 +111,8 @@ async fn the_full_loop_through_login_complete() {
         ("srv".to_string(), State::Ready)
     );
     assert_eq!(as_mock.registrations().await, 1);
+    // A loopback callback keeps rmcp's native client.
+    assert_eq!(as_mock.registered().await[0]["application_type"], "native");
     let bodies = as_mock.token_requests().await;
     assert_eq!(bodies.len(), 1, "{bodies:?}");
     assert!(
@@ -833,6 +835,9 @@ async fn with_a_public_url_every_sign_in_returns_there_and_completes_from_the_ro
         .query_pairs()
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
+    let registered = as_mock.registered().await;
+    assert_eq!(registered[0]["application_type"], "web", "{registered:?}");
+    assert_eq!(registered[0]["redirect_uris"], json!([PUBLIC]));
     let reply = handle_callback(&m, &*host, CallbackRequest { query_params }).await;
     assert_eq!(reply.status_code, 200);
     assert!(m.wait_for("srv", State::Ready, WAIT).await);

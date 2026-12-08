@@ -2850,6 +2850,12 @@ impl Manager {
         let redirect_uri = self.redirect_uri(self.host.http_port().await);
         let mut request =
             AuthorizationRequest::new(&redirect_uri).with_client_name("iii mcp-client");
+        // A self-registered client with an https callback is a web client: OIDC
+        // Dynamic Client Registration lets a native one use only custom schemes
+        // and loopback http, rmcp's default.
+        if redirect_uri.starts_with("https://") {
+            request = request.with_application_type("web");
+        }
         request = match &http.auth {
             Auth::OAuth { scopes, .. } if !scopes.is_empty() => request.with_scopes(scopes),
             // The challenge's scope is then the default.

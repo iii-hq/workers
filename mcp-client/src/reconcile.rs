@@ -20,10 +20,20 @@ pub fn typed_response_format(output_schema: Option<&Value>) -> Value {
     let Some(schema) = output_schema.and_then(Value::as_object) else {
         return tool_response_format();
     };
+    // Nested under `structuredContent`, a reference to the schema's own root
+    // (`#`, `#/properties/...`) would point at the response instead. Only
+    // references into `$defs` or `definitions` survive, once those move to
+    // the root; any other keeps the plain format rather than a wrong one.
+    if !local_refs(&Value::Object(schema.clone()))
+        .iter()
+        .all(|r| r.starts_with("#/$defs/") || r.starts_with("#/definitions/"))
+    {
+        return tool_response_format();
+    }
     let mut schema = schema.clone();
     schema.remove("$schema");
-    // `$defs` move to the root, where the schema's `#/$defs/...` references now point.
     let defs = schema.remove("$defs");
+    let definitions = schema.remove("definitions");
     let mut format = json!({
         "type": "object",
         "properties": {"content": {"type": "array"}, "structuredContent": schema},
@@ -32,7 +42,31 @@ pub fn typed_response_format(output_schema: Option<&Value>) -> Value {
     if let Some(defs) = defs {
         format["$defs"] = defs;
     }
+    if let Some(definitions) = definitions {
+        format["definitions"] = definitions;
+    }
     format
+}
+
+/// Every `$ref` in `schema` that points into the same document.
+fn local_refs(schema: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![schema];
+    while let Some(node) = stack.pop() {
+        match node {
+            Value::Object(map) => {
+                if let Some(Value::String(r)) = map.get("$ref")
+                    && r.starts_with('#')
+                {
+                    found.push(r.clone());
+                }
+                stack.extend(map.values());
+            }
+            Value::Array(items) => stack.extend(items),
+            _ => {}
+        }
+    }
+    found
 }
 
 /// The MIME type of an MCP Apps view (`io.modelcontextprotocol/ui`).
@@ -392,6 +426,26 @@ mod tests {
             })
         );
         assert_eq!(typed_response_format(None), tool_response_format());
+    }
+
+    #[test]
+    fn an_output_schema_whose_references_would_break_keeps_the_plain_format() {
+        // Recursive through its own root: nested, `#` would mean the response.
+        let tree = json!({"type": "object", "properties": {"children": {"type": "array", "items": {"$ref": "#"}}}});
+        assert_eq!(typed_response_format(Some(&tree)), tool_response_format());
+        let pointer = json!({"type": "object", "properties": {"a": {"type": "string"}, "b": {"$ref": "#/properties/a"}}});
+        assert_eq!(
+            typed_response_format(Some(&pointer)),
+            tool_response_format()
+        );
+        // Draft-07 `definitions` move to the root like `$defs`.
+        let draft7 = json!({"type": "object", "properties": {"item": {"$ref": "#/definitions/Item"}}, "definitions": {"Item": {"type": "string"}}});
+        let format = typed_response_format(Some(&draft7));
+        assert_eq!(format["definitions"], json!({"Item": {"type": "string"}}));
+        assert_eq!(
+            format["properties"]["structuredContent"]["properties"]["item"],
+            json!({"$ref": "#/definitions/Item"})
+        );
     }
 
     #[test]
