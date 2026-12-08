@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 
+use crate::images::PastedImage;
 use crate::model::{
     AgentInfo, Approval, Entry, ModelInfo, ProviderInfo, SessionMeta, SkillInfo, StatusReport,
     TailPage, TreeNode,
@@ -147,6 +148,12 @@ pub enum Reply {
         /// Applies only if no later read or confirmed write superseded it.
         generation: u64,
         result: Outcome<String>,
+    },
+    /// Pasted images read and prepared off the UI thread, in paste order,
+    /// and the notice for what could not be attached.
+    Images {
+        images: Vec<PastedImage>,
+        problem: Option<String>,
     },
     /// `session::fork` answered with the new session's id.
     Forked(Outcome<String>),

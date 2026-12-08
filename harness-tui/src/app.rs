@@ -5,6 +5,7 @@ mod field;
 mod keys;
 mod modes;
 mod outbox;
+mod paste;
 mod sessions;
 
 use std::collections::{HashMap, HashSet};
@@ -25,6 +26,7 @@ use self::sessions::SessionBook;
 use crate::composer::Composer;
 use crate::engine::{Engine, SLOW_CALL_TIMEOUT_MS, Subscription, session_filter};
 use crate::event::{AppEvent, ModeWrite, Reply, Topic};
+use crate::images::{self, MAX_IMAGES_PER_MESSAGE, PastedImage};
 use crate::model::{
     AgentInfo, Approval, AskLookup, AskQuestion, ContextReport, Entry, Item, ModelInfo,
     ProviderInfo, QueuedMessage, SessionList, SessionMeta, SkillInfo, StatusReport, TailPage, Tone,
@@ -401,6 +403,13 @@ pub struct App {
 
     pub composer: Composer,
     history: Vec<String>,
+    /// Pasted images by placeholder number, kept for the process's life:
+    /// the field and every message it becomes carry only `[Image #N]`.
+    images: HashMap<u32, PastedImage>,
+    /// The number the next pasted image takes.
+    next_image: u32,
+    /// A clipboard or pasted-file read is in flight.
+    reading_images: bool,
 
     pub models: Vec<ModelInfo>,
     pub providers: Vec<ProviderInfo>,
@@ -684,6 +693,9 @@ impl App {
             fetching: HashSet::new(),
             composer: Composer::default(),
             history: Vec::new(),
+            images: HashMap::new(),
+            next_image: 1,
+            reading_images: false,
             models: Vec::new(),
             providers: Vec::new(),
             agents: Vec::new(),
@@ -1536,12 +1548,15 @@ impl App {
         // The queue shown is the engine's: it is reloaded once the edit
         // answers, never rewritten here.
         self.end_queued_edit();
+        // `harness::edit_queued` takes the structured message too: the
+        // images the new text names go with it, as with a send.
+        let message = images::user_message(&text, &self.images_for(&text), Vec::new(), now_ms());
         let engine = self.engine.clone();
         self.spawn(async move {
             let result = engine
                 .call(
                     "harness::edit_queued",
-                    json!({ "session_id": session_id, "entry_id": entry_id, "message": text }),
+                    json!({ "session_id": session_id, "entry_id": entry_id, "message": message }),
                 )
                 .await
                 .map(|_| ())
@@ -1553,6 +1568,22 @@ impl App {
                 result,
             }
         });
+    }
+
+    /// The pasted images the placeholders of `text` name, to go out with
+    /// it, resolved only now so that every path a message takes carries
+    /// text. Images past the cap stay text, with a notice.
+    fn images_for(&mut self, text: &str) -> Vec<PastedImage> {
+        let (attached, left_out) = images::attachable(text, &self.images);
+        if left_out > 0 {
+            self.notify(
+                format!(
+                    "Only {MAX_IMAGES_PER_MESSAGE} images go with one message: {left_out} more stay as text"
+                ),
+                Tone::Warn,
+            );
+        }
+        attached
     }
 
     /// Enter on the draft: a command, or a message.
@@ -1815,6 +1846,8 @@ impl App {
             "idempotency_key": message_id,
             "session": { "metadata": { "surface": "tui" } },
         });
+        // Cloned into the send: the store keeps them for later messages.
+        let attached = self.images_for(&text);
 
         let explicit = self
             .model
@@ -1910,11 +1943,9 @@ impl App {
                     ),
                 }));
             }
-            if !skill_blocks.is_empty() {
-                let mut content = vec![json!({ "type": "text", "text": text })];
-                content.extend(skill_blocks);
-                request["message"] = json!({ "role": "user", "content": content, "timestamp": now_ms() });
-            }
+            // Images and skills go with the text in one structured message;
+            // with neither it stays the plain string.
+            request["message"] = images::user_message(&text, &attached, skill_blocks, now_ms());
             Reply::Prepared {
                 session_id,
                 message_id,
@@ -3392,6 +3423,7 @@ impl App {
                 }
                 Err(e) => self.notify(e, Tone::Error),
             },
+            Reply::Images { images, problem } => self.attach_images(images, problem),
             Reply::Done(Ok(message)) => {
                 if !message.is_empty() {
                     self.notify(message, Tone::Info);

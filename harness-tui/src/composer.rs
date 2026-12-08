@@ -123,6 +123,20 @@ impl Composer {
         }
     }
 
+    /// Insert an image's placeholder at the cursor, after a space when the
+    /// cursor follows a non-blank character, so it never glues onto a word.
+    pub fn insert_placeholder(&mut self, placeholder: &str) {
+        let glued = self
+            .cursor
+            .checked_sub(1)
+            .and_then(|i| self.chars.get(i))
+            .is_some_and(|c| !c.is_whitespace());
+        if glued {
+            self.insert_at(self.cursor, " ");
+        }
+        self.insert_at(self.cursor, placeholder);
+    }
+
     /// Backspace in the message field. An `[Image #N]` placeholder right
     /// before the cursor goes whole: half of one names no image, and what is
     /// left would reach the model as plain text.
@@ -540,6 +554,28 @@ mod tests {
         assert_eq!(
             (composer.text(), composer.cursor()),
             ("ab\ncd".to_string(), 4)
+        );
+    }
+
+    #[test]
+    fn a_placeholder_after_a_word_gets_a_space() {
+        let mut composer = at("look", 4);
+        composer.insert_placeholder("[Image #1]");
+        assert_eq!(
+            (composer.text(), composer.cursor()),
+            ("look [Image #1]".to_string(), 15)
+        );
+    }
+
+    #[test]
+    fn a_placeholder_after_a_blank_or_at_the_start_gets_none() {
+        let mut composer = at("a ", 2);
+        composer.insert_placeholder("[Image #1]");
+        let mut empty = Composer::default();
+        empty.insert_placeholder("[Image #2]");
+        assert_eq!(
+            (composer.text(), empty.text()),
+            ("a [Image #1]".to_string(), "[Image #2]".to_string())
         );
     }
 

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use serde_json::json;
 
+use super::paste::is_image_paste;
 use super::{
     App, ComposerOwner, ConfirmAction, Decision, EFFORTS, Focus, Mode, PERMISSION_MODES, Popup,
     Purpose, View, alt, approval_key, ctrl,
@@ -412,6 +413,10 @@ impl App {
         if self.ask_key(key) {
             return;
         }
+        if is_image_paste(key) {
+            self.paste_clipboard_image();
+            return;
+        }
         let newline = (key.code == KeyCode::Enter
             && (alt(key) || key.modifiers.contains(KeyModifiers::SHIFT)))
             || (ctrl(key) && key.code == KeyCode::Char('j'));
@@ -628,6 +633,11 @@ impl App {
 
     fn normal_key(&mut self, key: &KeyEvent) {
         if self.ask_key(key) {
+            return;
+        }
+        if is_image_paste(key) {
+            self.pending.clear();
+            self.paste_clipboard_image();
             return;
         }
         if ctrl(key) {
