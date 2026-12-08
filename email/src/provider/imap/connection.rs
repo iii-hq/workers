@@ -19,19 +19,32 @@ use crate::provider::credential::{Credential, LoginError, XOAuth2, login_with_re
 
 use super::Session;
 
+/// A logged-in session with `folder` selected.
+pub struct Opened {
+    pub session: Session,
+    /// Unix seconds the access token it logged in with stops being valid,
+    /// when it logged in with one whose store said.
+    pub expires_at: Option<i64>,
+}
+
 pub async fn open_and_select(
     account: &str,
     folder: &str,
     cfg: &ImapConfig,
     connect_timeout_ms: u64,
-) -> Result<Session, Error> {
+) -> Result<Opened, Error> {
     login_with_refresh(
         account,
         cfg.credential(),
         cfg.username.as_deref(),
         || fetch_credential(account),
         |cred| async move {
-            open_and_select_with_cred(account, folder, cfg, connect_timeout_ms, &cred).await
+            let session =
+                open_and_select_with_cred(account, folder, cfg, connect_timeout_ms, &cred).await?;
+            Ok(Opened {
+                session,
+                expires_at: cred.expires_at(),
+            })
         },
     )
     .await
@@ -148,10 +161,10 @@ pub async fn run_until_shutdown(
         )
         .await
         {
-            Ok(s) => {
+            Ok(opened) => {
                 let mut g = attempts.lock().await;
                 *g = 0;
-                s
+                opened.session
             }
             Err(e) => {
                 tracing::warn!(

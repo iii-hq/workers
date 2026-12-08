@@ -18,11 +18,25 @@ use crate::configuration::ConfigCell;
 /// separate task per (account, folder) and holds its own connection — these
 /// pool entries are for synchronous request/response work only.
 pub struct ImapPool {
-    sessions: DashMap<(String, String), Arc<Mutex<Option<Session>>>>,
+    sessions: DashMap<(String, String), Arc<Mutex<Option<Pooled>>>>,
     cfg: ConfigCell,
 }
 
 pub type Session = async_imap::Session<TlsStream<TcpStream>>;
+
+/// A pooled session and when the access token it logged in with expires.
+struct Pooled {
+    session: Session,
+    expires_at: Option<i64>,
+}
+
+/// A pooled session is reopened this long before its access token expires,
+/// since a server may end the session once the token is no longer valid.
+const TOKEN_EXPIRY_MARGIN_SECS: i64 = 60;
+
+fn expiring(expires_at: Option<i64>, now: i64) -> bool {
+    expires_at.is_some_and(|at| at <= now.saturating_add(TOKEN_EXPIRY_MARGIN_SECS))
+}
 
 impl ImapPool {
     pub fn new(cfg: ConfigCell) -> Self {
@@ -73,33 +87,57 @@ impl ImapPool {
             .clone();
 
         let mut guard = slot.lock_owned().await;
+        let now = chrono::Utc::now().timestamp();
+        if guard.as_ref().is_some_and(|p| expiring(p.expires_at, now)) {
+            *guard = None;
+        }
         if guard.is_none() {
-            *guard = Some(
-                connection::open_and_select(
-                    account,
-                    folder,
-                    imap_cfg,
-                    cfg.limits.imap_connect_timeout_ms,
-                )
-                .await?,
-            );
+            let opened = connection::open_and_select(
+                account,
+                folder,
+                imap_cfg,
+                cfg.limits.imap_connect_timeout_ms,
+            )
+            .await?;
+            *guard = Some(Pooled {
+                session: opened.session,
+                expires_at: opened.expires_at,
+            });
         }
         Ok(SessionGuard { guard })
     }
 }
 
 pub struct SessionGuard {
-    guard: OwnedMutexGuard<Option<Session>>,
+    guard: OwnedMutexGuard<Option<Pooled>>,
 }
 
 impl SessionGuard {
     pub fn session(&mut self) -> &mut Session {
-        self.guard.as_mut().expect("session populated on acquire")
+        &mut self
+            .guard
+            .as_mut()
+            .expect("session populated on acquire")
+            .session
     }
 
     /// Mark the underlying session as dead so the next `acquire` opens a fresh
     /// one. Call after any error that suggests the socket is no longer healthy.
     pub fn poison(&mut self) {
         *self.guard = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expiring;
+
+    #[test]
+    fn a_session_is_reopened_shortly_before_its_token_expires() {
+        let now = 1_900_000_000;
+        assert!(!expiring(None, now), "a password session never expires");
+        assert!(!expiring(Some(now + 3600), now));
+        assert!(expiring(Some(now + 30), now));
+        assert!(expiring(Some(now - 1), now));
     }
 }
