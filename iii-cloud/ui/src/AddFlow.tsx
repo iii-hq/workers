@@ -191,15 +191,16 @@ export function AddFlow({
   const noAccess = creatingProject && project?.github_access === false && !project.cloud_project
   // One return to the window fires `visibilitychange` and `focus`: one read at a time.
   const rechecking = useRef(false)
-  // The folder read again, the screen and the picks kept. The team only when the person picked one (the project
-  // has it then): another team may hold the authorization.
+  // The folder read again, the screen and the picks kept. The project on screen by its id (every team's list, so
+  // it stays listed); with none, the team only when the person picked one (the project has it then): another team
+  // may hold the authorization.
   const reread = () => {
     if (!project || actions.busy || rechecking.current) return
     rechecking.current = true
     void actions
       .call<Project>('resolve', 'iii-cloud::project::resolve', {
         path: project.path,
-        ...(project.team ? { team_id: project.team.id } : {}),
+        ...(cp ? { cloud_project_id: cp.id } : project.team ? { team_id: project.team.id } : {}),
       })
       .then((out) => (out === null ? undefined : hubOf(host).refresh(false)))
       .finally(() => {
@@ -247,6 +248,8 @@ export function AddFlow({
   // No file iii cloud can run: a new project's are iii cloud's list of the default branch on GitHub, else this folder's.
   const noFile = (creatingProject && !file) || (creatingEnv && !file && !manifestOf(envList[0]))
   const fromGitHub = !!project?.importable
+  // iii cloud reads GitHub's default branch: named only when the folder knows it (`base` falls back to main).
+  const ghBranch = project?.default_branch ?? "the repository's default branch"
   const importChoice =
     (project?.importable?.manifests.length ?? 0) > 1 && file
       ? { path: file.path, environment: file.suggested_environment }
@@ -276,7 +279,7 @@ export function AddFlow({
               : !creatingProject && !creatingEnv && !env
                 ? 'Pick an environment first.'
                 : noFile
-                  ? `No compose file iii cloud can run ${fromGitHub ? `is on ${base} on GitHub` : 'is in this folder'} yet. ${fromGitHub ? `Push one to ${base}` : 'Add one'}, then press Read again.`
+                  ? `No compose file iii cloud can run ${fromGitHub ? `is on ${ghBranch} on GitHub` : 'is in this folder'} yet. ${fromGitHub ? `Push one to ${ghBranch}` : 'Add one'}, then press Read again.`
                   : null
   const busy = !!actions.busy || checking
 
@@ -504,7 +507,7 @@ export function AddFlow({
       : files.length
         ? files.map((f) => `${f.path}: ${fileNote(f, false, false)}`).join(' · ')
         : fromGitHub
-          ? `None on ${base} on GitHub yet`
+          ? `None on ${ghBranch} on GitHub yet`
           : 'None found in this folder yet'
   const onBranch = `${project.checkout.branch ?? 'a detached HEAD'}${project.checkout.ahead ? ` · ${plural(project.checkout.ahead, 'commit')} ahead of ${base}` : ''}`
   const copyNote = `Your folder stays as it is${changed ? `: the ${plural(changed, 'uncommitted change')} ${changed === 1 ? 'is' : 'are'} not in the copy` : ''}.${secrets ? ` ${secrets}` : ''}`

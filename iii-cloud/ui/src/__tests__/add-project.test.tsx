@@ -133,6 +133,33 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
     expect(detail('Compose file')?.note).toBe('None on main on GitHub yet')
     expect(note()).toContain('No compose file iii cloud can run is on main on GitHub yet. Push one to main')
     expect(btn('Read again')).toBeTruthy()
+    // A default branch the folder does not know is not guessed.
+    await mount(
+      { ...base, project: { ...none, default_branch: null }, compose_files: [], check: null },
+      ctx({ at: 'setup', step: 'confirm' }, 2),
+    )
+    expect(detail('Compose file')?.note).toBe("None on the repository's default branch on GitHub yet")
+    expect(note()).toContain("Push one to the repository's default branch, then press Read again.")
+  })
+
+  it('Read again on a project iii cloud has keeps that project: read by its id, not by a team', async () => {
+    const b = boards['setup-existing']
+    const s = b.status
+    const p = { ...s.project!, environment: null, environments: [] }
+    const h = await mount(
+      {
+        ...s,
+        project: { ...p, cloud_projects: p.cloud_projects?.map((c) => ({ ...c, environments: [] })) },
+        compose_files: [],
+      },
+      ctx(b.context),
+      cloudAnswers(b.cloud!),
+    )
+    const before = of(h, 'iii-cloud::project::resolve').length
+    await click(btn('Read again'))
+    expect(of(h, 'iii-cloud::project::resolve').slice(before)).toEqual([
+      { path: p.path, cloud_project_id: p.cloud_projects![0].id },
+    ])
   })
 
   it('files iii cloud cannot take say why on the row, and Read again is there', async () => {
