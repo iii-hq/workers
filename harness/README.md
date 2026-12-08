@@ -762,9 +762,14 @@ the call as a turn's would be (a side chat uses its lock's); see
 
 Every device watching the session learns about it, not only the one that asked:
 
-- a `notice` row "compacting the conversation…" lands when it starts — under
-  the send's `e_idem_<idempotency_key>` id, so the sender's optimistic
-  `/compact` row turns into it;
+- the person's command stays as a `command` row under the send's
+  `e_idem_<idempotency_key>` id (the sender's optimistic `/compact` row turns
+  into it), written only for a compaction that starts; a `notice` row
+  "compacting the conversation…" with its own id lands when it starts. A
+  `/compact` sent while another compaction of the session runs writes no
+  command row: its `busy` notice takes the `e_idem_` id instead. A retry with
+  the same key whose first send wrote its row is answered as a duplicate
+  (`deduplicated: true`), even when the idempotency record was lost;
 - a `/compact` send shows the session `working` / "compacting context" while it
   runs (a live turn keeps its own status line);
 - it ends with one row: the `compaction` record (the marker), or a `notice`

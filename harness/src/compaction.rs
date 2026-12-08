@@ -341,34 +341,61 @@ enum Summarised {
     Cancelled,
 }
 
-/// Run one compaction to completion. Never fails: whatever goes wrong becomes
-/// the outcome every client is told about.
-pub async fn run(deps: &Deps, req: Request, compaction_id: String) -> Outcome {
-    let session = deps.session().await;
-    let cfg = deps.cfg().await;
-    let outcome_entry = ids::compaction_outcome_entry_id(&compaction_id);
-    // The whole context before: what the caller measured, else the stored
-    // snapshot (plus its last output, which the next request carries).
-    // Every notice of this compaction carries it.
-    let context_before = match req.context_before {
+/// The whole context before: what the caller measured, else the stored
+/// snapshot (plus its last output, which the next request carries). Every
+/// notice of a compaction carries it.
+async fn context_before(deps: &Deps, req: &Request, timeout_ms: u64) -> Option<u64> {
+    match req.context_before {
         Some(tokens) => Some(tokens),
-        None => context_snapshot::get(&deps.iii, &req.session_id, cfg.session_timeout_ms)
+        None => context_snapshot::get(&deps.iii, &req.session_id, timeout_ms)
             .await
             .ok()
             .flatten()
             .map(|snapshot| crate::autocompact::measure(&snapshot)),
+    }
+}
+
+/// Run one compaction to completion. Never fails: whatever goes wrong becomes
+/// the outcome every client is told about.
+pub async fn run(deps: &Deps, req: Request, compaction_id: String) -> Outcome {
+    match deps.compactions.begin(&req.session_id, &compaction_id) {
+        Some(running) => run_claimed(deps, req, compaction_id, running).await,
+        None => run_busy(deps, req, compaction_id).await,
+    }
+}
+
+/// The answer when another compaction of the session runs: a `busy`
+/// outcome, under the caller's row when it names one (`/compact`'s, which
+/// then has no command row), else the outcome row.
+pub async fn run_busy(deps: &Deps, req: Request, compaction_id: String) -> Outcome {
+    let session = deps.session().await;
+    let cfg = deps.cfg().await;
+    let entry = req
+        .entry_id
+        .clone()
+        .unwrap_or_else(|| ids::compaction_outcome_entry_id(&compaction_id));
+    let outcome = Outcome {
+        context_before: context_before(deps, &req, cfg.session_timeout_ms).await,
+        ..outcome(&req, &compaction_id, Status::Busy, ALREADY_RUNNING.into())
     };
+    finish(deps, &session, outcome, Vec::new(), entry).await
+}
+
+/// [`run`] for a caller that claimed the session already
+/// ([`Compactions::begin`]).
+pub async fn run_claimed(
+    deps: &Deps,
+    req: Request,
+    compaction_id: String,
+    running: Running,
+) -> Outcome {
+    let session = deps.session().await;
+    let cfg = deps.cfg().await;
+    let outcome_entry = ids::compaction_outcome_entry_id(&compaction_id);
+    let context_before = context_before(deps, &req, cfg.session_timeout_ms).await;
     let outcome = |status, message| Outcome {
         context_before,
         ..outcome(&req, &compaction_id, status, message)
-    };
-    let Some(running) = deps.compactions.begin(&req.session_id, &compaction_id) else {
-        // A caller's own row (`harness::compact` names none; `/compact`'s is
-        // its command row, which stays) is never overwritten: the answer
-        // takes the outcome row.
-        let entry = req.entry_id.clone().unwrap_or(outcome_entry);
-        let outcome = outcome(Status::Busy, ALREADY_RUNNING.into());
-        return finish(deps, &session, outcome, Vec::new(), entry).await;
     };
     let started_entry = req
         .entry_id

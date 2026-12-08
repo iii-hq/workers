@@ -815,6 +815,23 @@ impl SessionClient {
         Ok(resp.get("revision").and_then(Value::as_u64).unwrap_or(0))
     }
 
+    /// The stored entry `entry_id` (any kind, custom ones included), `None`
+    /// when the session or the entry is unknown.
+    pub async fn entry(
+        &self,
+        session_id: &str,
+        entry_id: &str,
+    ) -> Result<Option<Value>, HarnessError> {
+        let resp = self
+            .call(
+                "session::get-message",
+                json!({ "session_id": session_id, "entry_id": entry_id,
+                        "include_image_data": false }),
+            )
+            .await?;
+        Ok(resp.get("entry").filter(|entry| !entry.is_null()).cloned())
+    }
+
     /// An entry's revision (0 when it is gone): every `update_message` moves it.
     pub async fn revision(&self, session_id: &str, entry_id: &str) -> Result<u64, HarnessError> {
         let resp = self

@@ -493,35 +493,40 @@ async fn start_compaction(
         .as_deref()
         .map(ids::idem_user_entry_id)
         .unwrap_or_else(|| ids::compaction_command_entry_id(&compaction_id));
-    deps.session()
-        .await
-        .append_custom(
-            &session_id,
-            crate::compaction::COMMAND_ROW,
-            crate::compaction::command_data(
-                &message_text(&req.message),
-                command.instructions.as_deref(),
-                &compaction_id,
-            ),
-            &entry_id,
-            Some(&json!({ "compaction_id": compaction_id })),
-        )
-        .await?;
-    // No turn starts: answer with the session's current one.
-    let turn_id = prev
-        .map(|record| record.turn_id)
-        .unwrap_or_else(|| compaction_id.clone());
-    if let Some(key) = &req.idempotency_key {
-        let record = IdemRecord {
-            session_id: session_id.clone(),
-            turn_id: turn_id.clone(),
-            entry_id: entry_id.clone(),
-            ts: AgentMessage::now_ms(),
-        };
-        let _ = crate::state::put_idem(&deps.iii, key, &record, cfg.session_timeout_ms).await;
+    let session = deps.session().await;
+    // A retry whose first send wrote its row but not its idempotency record:
+    // the row is there, so this is the same command, already answered.
+    let existing = match req.idempotency_key {
+        Some(_) => session
+            .entry(&session_id, &entry_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(session_id, %error, "could not look for the /compact row");
+                None
+            }),
+        None => None,
+    };
+    if let Some(existing) = existing {
+        let turn_id = prev.map(|record| record.turn_id).unwrap_or_else(|| {
+            existing["custom"]["data"]["compaction_id"]
+                .as_str()
+                .unwrap_or(&compaction_id)
+                .to_string()
+        });
+        remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
+        return Ok(SendResponse {
+            session_id,
+            turn_id,
+            accepted: true,
+            merged: None,
+            queued: None,
+            deduplicated: Some(true),
+            reasoning: None,
+            compaction: None,
+        });
     }
     let request = crate::compaction::Request {
-        instructions: command.instructions,
+        instructions: command.instructions.clone(),
         mark_working: true,
         force: req
             .options
@@ -530,13 +535,52 @@ async fn start_compaction(
             .unwrap_or(false),
         ..crate::compaction::Request::command(session_id.clone(), model, provider)
     };
+    // No turn starts: answer with the session's current one.
+    let turn_id = prev
+        .map(|record| record.turn_id)
+        .unwrap_or_else(|| compaction_id.clone());
     let background = deps.clone();
     let id = compaction_id.clone();
-    tokio::spawn(async move {
-        // The account is resolved in the background: tmux may take a while.
-        let request = request.on_conversation_account(&background).await;
-        crate::compaction::run(&background, request, id).await;
-    });
+    // The command row is written only for a compaction that starts. One
+    // already running answers `busy` under the command's id instead, so the
+    // sender's optimistic row becomes that notice.
+    match deps.compactions.begin(&session_id, &compaction_id) {
+        Some(running) => {
+            let written = session
+                .append_custom(
+                    &session_id,
+                    crate::compaction::COMMAND_ROW,
+                    crate::compaction::command_data(
+                        &message_text(&req.message),
+                        command.instructions.as_deref(),
+                        &compaction_id,
+                    ),
+                    &entry_id,
+                    Some(&json!({ "compaction_id": compaction_id })),
+                )
+                .await;
+            if let Err(error) = written {
+                drop(running);
+                return Err(error);
+            }
+            remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
+            tokio::spawn(async move {
+                // The account is resolved in the background: tmux may take a while.
+                let request = request.on_conversation_account(&background).await;
+                crate::compaction::run_claimed(&background, request, id, running).await;
+            });
+        }
+        None => {
+            remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
+            let request = crate::compaction::Request {
+                entry_id: Some(entry_id.clone()),
+                ..request
+            };
+            tokio::spawn(async move {
+                crate::compaction::run_busy(&background, request, id).await;
+            });
+        }
+    }
     Ok(SendResponse {
         session_id,
         turn_id,
@@ -550,6 +594,30 @@ async fn start_compaction(
             entry_id,
         }),
     })
+}
+
+/// The idempotency record of a `/compact` send, so a retry is answered as a
+/// duplicate. Best effort: a retry that misses it finds the row instead.
+async fn remember_compact_send(
+    deps: &Deps,
+    req: &SendRequest,
+    session_id: &str,
+    turn_id: &str,
+    entry_id: &str,
+) {
+    let Some(key) = &req.idempotency_key else {
+        return;
+    };
+    let record = IdemRecord {
+        session_id: session_id.to_string(),
+        turn_id: turn_id.to_string(),
+        entry_id: entry_id.to_string(),
+        ts: AgentMessage::now_ms(),
+    };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    if let Err(error) = crate::state::put_idem(&deps.iii, key, &record, timeout).await {
+        tracing::warn!(session_id, %error, "the /compact send's idempotency record was not written");
+    }
 }
 
 /// Ensure the session, persist the message, and seed/merge the turn.

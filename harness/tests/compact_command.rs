@@ -263,6 +263,25 @@ impl Stack {
         );
         let w = world.clone();
         stubs.register_function(
+            "session::get-message",
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let world = w.lock().unwrap();
+                    let found = world
+                        .appended
+                        .iter()
+                        .find(|p| p["entry_id"] == payload["entry_id"])
+                        .map(|p| {
+                            json!({ "entry": { "kind": "custom", "id": p["entry_id"],
+                                               "custom": p["custom"] } })
+                        });
+                    Ok::<_, iii_sdk::Error>(found.unwrap_or(Value::Null))
+                }
+            }),
+        );
+        let w = world.clone();
+        stubs.register_function(
             "session::set-status",
             RegisterFunction::new_async(move |payload: Value| {
                 let w = w.clone();
@@ -739,8 +758,9 @@ async fn a_live_turns_pending_call_stays_verbatim_and_keeps_its_status_line() {
     assert!(world.statuses.is_empty(), "{:?}", world.statuses);
 }
 
-/// A second `/compact` while one runs keeps its command row and answers on
-/// its own outcome row (chat-ux W1.3: the row is never overwritten).
+/// A second `/compact` while one runs starts nothing, so it writes no
+/// command row: its `busy` answer goes under the command's id, where the
+/// sender's optimistic row becomes that notice. Nothing is overwritten.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn busy_outcome_does_not_overwrite_the_row() {
     let Some(stack) = Stack::new(idle_world(ok_reply(Some(4)))).await else {
@@ -767,24 +787,72 @@ async fn busy_outcome_does_not_overwrite_the_row() {
             .iter()
             .filter(|p| p["entry_id"] == "e_idem_msg-b")
             .collect();
-        assert_eq!(rows.len(), 1, "the command row is written once");
-        assert_eq!(rows[0]["custom"]["custom_type"], "command");
-        let answer = custom_of(&world, &format!("e_{}_outcome", second.compaction_id));
         assert_eq!(
-            answer["data"]["message"],
+            rows.len(),
+            1,
+            "one row under the command's id: the busy answer"
+        );
+        assert_eq!(rows[0]["custom"]["custom_type"], "notice");
+        assert_eq!(rows[0]["custom"]["data"]["reason"], "compaction_busy");
+        assert_eq!(
+            rows[0]["custom"]["data"]["message"],
             "compaction skipped — this conversation is already being compacted; its result will appear here."
         );
-        assert_eq!(answer["data"]["context_before"], 480_900);
+        assert_eq!(rows[0]["custom"]["data"]["context_before"], 480_900);
+        let commands = world
+            .appended
+            .iter()
+            .filter(|p| p["custom"]["custom_type"] == "command")
+            .count();
         assert_eq!(
-            first_done[0]["entry_ids"],
-            json!([format!("e_{}_outcome", second.compaction_id)])
+            commands, 1,
+            "only the compaction that started has a command row"
         );
+        assert_eq!(first_done[0]["entry_ids"], json!(["e_idem_msg-b"]));
     }
     *stack.gate.lock().unwrap() = None;
     gate.notify_one();
     let all = stack.completions(2).await;
     assert_eq!(all[1]["status"], "ok");
     assert_eq!(stack.world().compact_requests.len(), 1);
+}
+
+/// chat-ux review: a retry whose first send wrote its command row but not
+/// its idempotency record is the same command: answered as a duplicate, no
+/// second compaction, no second row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_compact_whose_record_was_lost_is_a_duplicate() {
+    let Some(stack) = Stack::new(idle_world(ok_reply(Some(4)))).await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let first = stack.send("/compact", "msg-lost").await;
+    assert!(first.compaction.is_some());
+    stack.completions(1).await;
+    // The idempotency record never landed.
+    let removed = stack
+        .world()
+        .state
+        .remove("harness_idem/msg-lost")
+        .is_some();
+    assert!(removed, "the first send wrote its record");
+    let again = stack.send("/compact", "msg-lost").await;
+    assert_eq!(again.deduplicated, Some(true));
+    assert!(again.compaction.is_none());
+    assert_eq!(again.turn_id, first.turn_id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let world = stack.world();
+    assert_eq!(world.compact_requests.len(), 1, "no second compaction");
+    let rows = world
+        .appended
+        .iter()
+        .filter(|p| p["entry_id"] == "e_idem_msg-lost")
+        .count();
+    assert_eq!(rows, 1);
+    assert!(
+        world.state.contains_key("harness_idem/msg-lost"),
+        "the record is written again"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
