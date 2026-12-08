@@ -59,6 +59,13 @@ fn waits_for_paste(in_flight: &[u64], generation: u64) -> bool {
     in_flight.contains(&generation)
 }
 
+/// Whether a send waiting since field generation `waiting` waits in the
+/// field as it is `now`: only then does Ctrl-C cancel it instead of acting
+/// on the field.
+pub(super) fn waits_here(waiting: Option<u64>, now: u64) -> bool {
+    waiting == Some(now)
+}
+
 /// What an Enter waiting for a paste does when a read answers.
 #[derive(Debug, PartialEq, Eq)]
 enum AfterPaste {
@@ -419,6 +426,26 @@ mod tests {
         assert_eq!(
             (next, composer.text()),
             (AfterPaste::Cancel, "sent before".to_string())
+        );
+    }
+
+    #[test]
+    fn ctrl_c_cancels_a_send_waiting_in_this_field_only() {
+        let mut field = Field::default();
+        let mut composer = draft("my draft");
+        let waiting = Some(field.generation());
+        let here = waits_here(waiting, field.generation());
+        // Then a queued edit takes the field: Ctrl-C is for the edit.
+        field.begin_edit(
+            &mut composer,
+            "e1".to_string(),
+            Some("s".to_string()),
+            "queued",
+        );
+        let after_edit = waits_here(waiting, field.generation());
+        assert_eq!(
+            (here, after_edit, waits_here(None, field.generation())),
+            (true, false, false)
         );
     }
 

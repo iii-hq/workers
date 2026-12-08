@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use serde_json::json;
 
-use super::paste::is_image_paste;
+use super::paste::{is_image_paste, waits_here};
 use super::{
     App, ComposerOwner, ConfirmAction, Decision, EFFORTS, Focus, Mode, PERMISSION_MODES, Popup,
     Purpose, View, alt, approval_key, ctrl,
@@ -225,7 +225,9 @@ impl App {
         if self.command_line.take().is_some() || self.popup.take().is_some() {
             return;
         }
-        if self.submit_waiting.take().is_some() {
+        // Only a send waiting in the field as it is now; a stale wait is
+        // dropped and Ctrl-C acts on the field as usual.
+        if waits_here(self.submit_waiting.take(), self.field.generation()) {
             self.notify(
                 "Send cancelled; the pasted image still goes into the field",
                 Tone::Info,
