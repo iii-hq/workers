@@ -55,15 +55,29 @@ impl PolicyClient for IIIClient {
         payload: Value,
         timeout_ms: u64,
     ) -> Result<Value, String> {
-        self.call(CallRequest {
+        let client = self.clone();
+        let request = CallRequest {
             function_id: function_id.to_string(),
             payload,
             action: None,
             timeout_ms: Some(timeout_ms),
-        })
-        .await
-        .map_err(|e| e.to_string())
+        };
+        detached(async move { client.call(request).await.map_err(|e| e.to_string()) }).await
     }
+}
+
+/// Run `call` as a task of its own and wait for it. A caller that stops
+/// waiting (the gate, at the end of its budget) drops only the wait: the task
+/// still runs to the SDK's own deadline, whose timeout branch removes the
+/// SDK's waiting reply. Dropping the SDK's future instead would leave that
+/// reply registered until an answer came.
+pub(crate) async fn detached<F>(call: F) -> Result<Value, String>
+where
+    F: Future<Output = Result<Value, String>> + Send + 'static,
+{
+    tokio::spawn(call)
+        .await
+        .map_err(|e| format!("the policy call's task ended: {e}"))?
 }
 
 /// One call, as the policy sees it.
@@ -120,12 +134,11 @@ pub enum PolicyVerdict {
     },
 }
 
-/// How much later than the client's own timer the gate stops waiting.
-const BACKSTOP: Duration = Duration::from_millis(250);
-
-/// Ask the policy about one call. The budget goes to the client, whose own
-/// timer ends the call and drops its waiting reply; this one, a little later,
-/// is the backstop, so a client that never answers still ends in a deny.
+/// Ask the policy about one call. The gate waits `timeout_ms` and no longer,
+/// so a client that never answers ends in a deny within the budget. The
+/// budget also goes to the client, whose call runs detached
+/// ([`detached`]) and ends at its own deadline even after the gate stopped
+/// waiting.
 pub async fn consult(
     client: &dyn PolicyClient,
     policy: &PolicyConfig,
@@ -134,7 +147,7 @@ pub async fn consult(
     let payload = serde_json::to_value(request).expect("PolicyRequest serializes");
     let budget = Duration::from_millis(policy.timeout_ms);
     let asked = client.ask(&policy.function_id, payload, policy.timeout_ms);
-    match tokio::time::timeout(budget + BACKSTOP, asked).await {
+    match tokio::time::timeout(budget, asked).await {
         Ok(Ok(reply)) => parse_reply(reply, &policy.function_id),
         Ok(Err(error)) => PolicyVerdict::Unavailable { error },
         Err(_elapsed) => PolicyVerdict::Unavailable {
@@ -225,6 +238,66 @@ mod tests {
     use super::*;
     use crate::redact::{ARGS_EXCERPT_LEN_CAP, MAX_REDACT_DEPTH};
     use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A slow start, then no answer: the gate stops waiting at its budget and
+    /// no later, and the call it stopped waiting for still runs on to its own
+    /// deadline, which is where the SDK removes its waiting reply.
+    #[tokio::test(start_paused = true)]
+    async fn a_detached_call_outlives_the_wait_and_ends_at_its_own_deadline() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ended);
+        let call = detached(async move {
+            // Setting up the request takes longer than the whole budget.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            // Then the SDK's own deadline passes with no answer.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            flag.store(true, Ordering::SeqCst);
+            Err("timed out".to_string())
+        });
+        let started = tokio::time::Instant::now();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), call)
+                .await
+                .is_err()
+        );
+        assert_eq!(started.elapsed(), Duration::from_millis(200));
+        assert!(!ended.load(Ordering::SeqCst));
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(
+            ended.load(Ordering::SeqCst),
+            "the call ran on to its own deadline"
+        );
+    }
+
+    /// `consult` waits exactly `timeout_ms` for a client that never answers.
+    #[tokio::test(start_paused = true)]
+    async fn consult_waits_exactly_its_budget() {
+        struct Silent;
+        #[async_trait]
+        impl PolicyClient for Silent {
+            async fn ask(&self, _: &str, _: Value, _: u64) -> Result<Value, String> {
+                detached(async {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    Err("timed out".to_string())
+                })
+                .await
+            }
+        }
+        let policy = PolicyConfig {
+            function_id: "p::check".into(),
+            timeout_ms: 2_000,
+        };
+        let args = json!({});
+        let request = PolicyRequest::new("mail::send", None, "s_1", &args);
+        let started = tokio::time::Instant::now();
+        assert!(matches!(
+            consult(&Silent, &policy, &request).await,
+            PolicyVerdict::Unavailable { .. }
+        ));
+        assert_eq!(started.elapsed(), Duration::from_millis(2_000));
+    }
 
     #[test]
     fn allow_and_needs_approval_map_directly() {

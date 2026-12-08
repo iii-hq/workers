@@ -819,8 +819,9 @@ reading of "don't know"; only the strings count, never a map such as `{"allow": 
 into a hold. **Transport failures and timeouts fail closed** to `deny` (`gate_unavailable`) — a
 crashed policy worker must not wave calls through *or* pile up unattended holds. The policy's
 `reason` and `rule_id` reach the model on one line, clipped to 256 code points; a transport error
-stays in the gate's log, and the model reads only that the policy did not answer. The policy call
-carries `timeout_ms` as its own deadline, and the gate stops waiting 250 ms later.
+stays in the gate's log, and the model reads only that the policy did not answer. The gate waits
+`timeout_ms` and no longer; the policy call carries the same deadline and runs as a task of its
+own, so it still ends at that deadline, dropping its waiting reply, after the gate stopped waiting.
 
 `approval::evaluate` runs the same ladder, with one difference: a policy `allow` reports
 `needs_approval`. A probe's arguments are a placeholder or an observer's binding, not those of the

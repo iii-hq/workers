@@ -44,6 +44,8 @@ testkit = []
 # (which link the lib) so `cargo test` works without `--all-features`.
 approval-gate = { path = ".", features = ["testkit"] }
 harness = { path = "../harness" }
+# A paused clock for the policy timeout tests; no crate beyond tokio's own.
+tokio = { version = "1", features = ["test-util"] }
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

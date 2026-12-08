@@ -153,8 +153,9 @@ rule (the policy function's id when the reply has none usable) and `reason`
 goes into the message the model sees, both put on one line and clipped to
 256 characters. A failed or timed-out call tells the model only that the
 policy did not answer; the error goes to the gate's log. Unknown reply
-fields are ignored. The policy gets `timeout_ms` as its call's own deadline,
-and the gate stops waiting 250 ms after that. `approval::evaluate` asks the
+fields are ignored. The gate waits `timeout_ms` and no longer; the policy call
+gets the same deadline and runs as a task of its own, so it still ends there
+and drops its waiting reply after the gate has stopped waiting. `approval::evaluate` asks the
 policy the same way, so keep a policy free of side effects; for a probe, a
 policy `allow` counts as `needs_approval`, since a probe's arguments (a
 placeholder, an observer's binding) are not those of the call that will run,
