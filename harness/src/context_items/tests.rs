@@ -281,7 +281,8 @@ fn caps_mark_the_lists_truncated() {
         Truncated {
             links: Some(true),
             attachments: Some(true),
-            images: Some(true)
+            images: Some(true),
+            files: None,
         }
     );
     let (.., truncated) = lists(&[say("e", "user", "https://a.example.com")], json!({}));

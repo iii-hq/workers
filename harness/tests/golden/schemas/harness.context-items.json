@@ -61,6 +61,149 @@
         ],
         "type": "object"
       },
+      "ChangedBy": {
+        "description": "The conversation that changed a file the agent had read.",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "FileBy": {
+        "description": "A subagent that touched a file.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "FileItem": {
+        "properties": {
+          "actions": {
+            "description": "`read`, `created`, `edited`, `deleted` or `moved`: distinct, in the order first seen.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "added": {
+            "description": "Lines added and removed by the edits and creations, when every one of their changes is still in the ide's journal.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "by": {
+            "description": "The subagents that touched it (empty when only this conversation did).",
+            "items": {
+              "$ref": "#/definitions/FileBy"
+            },
+            "type": "array"
+          },
+          "changed_by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ChangedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who changed it, when another conversation of this harness did."
+          },
+          "count": {
+            "description": "Calls that touched it.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "entry_id": {
+            "description": "The newest entry of this conversation that touched it (for a file only a subagent touched: the subagent's result in this conversation).",
+            "type": "string"
+          },
+          "from": {
+            "description": "For a moved file: where it came from (the newest move).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "own": {
+            "description": "This conversation itself touched it.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Absolute path on the engine's computer.",
+            "type": "string"
+          },
+          "read_at_ms": {
+            "description": "When it was last read.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "rel_path": {
+            "description": "`path` relative to the conversation's folder, when inside it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "removed": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stale": {
+            "description": "It changed since the agent last read it ([`crate::file_ledger`]).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "actions",
+          "by",
+          "count",
+          "entry_id",
+          "last_at_ms",
+          "own",
+          "path"
+        ],
+        "type": "object"
+      },
       "ImageItem": {
         "properties": {
           "attachment_id": {
@@ -285,6 +428,15 @@
               "null"
             ]
           },
+          "files": {
+            "description": "The files left out past the first 200: how many.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "images": {
             "type": [
               "boolean",
@@ -305,6 +457,13 @@
       "attachments": {
         "items": {
           "$ref": "#/definitions/AttachmentItem"
+        },
+        "type": "array"
+      },
+      "files": {
+        "description": "What the conversation and its subagents read, created, edited, deleted or moved, newest first (chat-ux W2.1).",
+        "items": {
+          "$ref": "#/definitions/FileItem"
         },
         "type": "array"
       },
@@ -356,6 +515,7 @@
     },
     "required": [
       "attachments",
+      "files",
       "generated_at_ms",
       "images",
       "links",

@@ -35,6 +35,7 @@ pub mod discovery;
 pub mod engine_events;
 pub mod error;
 pub mod events;
+pub mod file_ledger;
 pub mod filesystem_grants;
 pub mod filesystem_scope;
 pub mod folders;

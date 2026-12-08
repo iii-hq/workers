@@ -9,6 +9,9 @@
 //! `message_count` (LRU of 64 sessions), keeps what each entry contributed, so
 //! a later call scans only the entries added since (plus the last one, which
 //! may have been streaming).
+//!
+//! `files` (chat-ux W2.1) comes from the same scan, over this conversation
+//! and its subagents ([`files`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -26,7 +29,8 @@ use crate::error::HarnessError;
 pub const CONTEXT_ITEMS_ID: &str = "harness::context-items";
 pub const CONTEXT_ITEMS_DESC: &str = "Internal control-plane: what a conversation gathered, newest first — its subagents, \
      pull requests (with their state when the github worker is present), links, attachments and \
-     images sent and received, and its side chats — for the context pane.";
+     images sent and received, its side chats, and the files it and its subagents read, created, \
+     edited, deleted or moved — for the context pane.";
 
 pub const MAX_LINKS: usize = 200;
 pub const MAX_ATTACHMENTS: usize = 100;
@@ -43,6 +47,8 @@ const PR_BUDGET: Duration = Duration::from_secs(3);
 const PR_READS: usize = 20;
 /// Descendants counted per subagent before stopping.
 const DESCENDANTS_CAP: usize = 1000;
+/// Subagent transcripts scanned for `files` (the most recently active).
+const FILES_SESSIONS: usize = 32;
 /// Session metadata key: the PRs the user dismissed from the pane (the ADE's).
 pub const DISMISSED_PRS_KEY: &str = "context_dismissed_prs";
 
@@ -163,6 +169,9 @@ pub struct Truncated {
     pub attachments: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
+    /// The files left out past the first 200: how many.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -176,6 +185,9 @@ pub struct ContextItemsResponse {
     pub attachments: Vec<AttachmentItem>,
     pub images: Vec<ImageItem>,
     pub side_chats: Vec<SideChatItem>,
+    /// What the conversation and its subagents read, created, edited,
+    /// deleted or moved, newest first (chat-ux W2.1).
+    pub files: Vec<files::FileItem>,
     pub truncated: Truncated,
 }
 
@@ -275,14 +287,26 @@ struct WrittenFile {
     size: Option<u64>,
 }
 
+/// A file call waiting for its result: the host write's files (for
+/// attachments) and the files its arguments name.
+#[derive(Debug, Clone, PartialEq)]
+struct PendingCall {
+    written: Vec<WrittenFile>,
+    function: Option<files::FileFunction>,
+    touches: Vec<files::Touch>,
+}
+
 /// What one transcript entry contributes.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct EntryItems {
     entry_id: String,
+    /// The message's time.
+    at_ms: i64,
     links: Vec<LinkHit>,
     prs: Vec<PrHit>,
     attachments: Vec<AttachmentItem>,
     images: Vec<ImageItem>,
+    files: Vec<files::Touch>,
 }
 
 impl EntryItems {
@@ -291,6 +315,7 @@ impl EntryItems {
             && self.prs.is_empty()
             && self.attachments.is_empty()
             && self.images.is_empty()
+            && self.files.is_empty()
     }
 }
 
@@ -375,8 +400,8 @@ fn block_text(block: &Value) -> Option<&str> {
 }
 
 /// Extract one transcript item (a `session::messages-range` item). `pending`
-/// carries write calls from an assistant entry to their results.
-fn scan_entry(item: &Value, pending: &mut HashMap<String, Vec<WrittenFile>>) -> EntryItems {
+/// carries file calls from an assistant entry to their results.
+fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> EntryItems {
     let entry_id = item
         .get("entry_id")
         .and_then(Value::as_str)
@@ -389,6 +414,10 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, Vec<WrittenFile>>) -> 
     let Some(message) = item.get("message") else {
         return out;
     };
+    out.at_ms = message
+        .get("timestamp")
+        .and_then(Value::as_i64)
+        .unwrap_or_default();
     let role = message
         .get("role")
         .and_then(Value::as_str)
@@ -469,7 +498,7 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, Vec<WrittenFile>>) -> 
 
     match role {
         "assistant" => {
-            // Write calls wait for their results; call arguments are never
+            // File calls wait for their results; call arguments are never
             // scanned for links.
             for block in content {
                 if block.get("type").and_then(Value::as_str) != Some("function_call") {
@@ -482,11 +511,24 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, Vec<WrittenFile>>) -> 
                     .unwrap_or_default();
                 let arguments = block.get("arguments").cloned().unwrap_or(Value::Null);
                 let (target, payload) = call_target(function_id, &arguments);
-                if is_write_call(&target) {
-                    let files = written_files(&payload);
-                    if !files.is_empty() {
-                        pending.insert(id.to_string(), files);
-                    }
+                let written = if is_write_call(&target) {
+                    written_files(&payload)
+                } else {
+                    Vec::new()
+                };
+                let function = files::file_function(&target);
+                let touches = function
+                    .map(|function| files::arg_touches(function, &payload))
+                    .unwrap_or_default();
+                if !written.is_empty() || function.is_some() {
+                    pending.insert(
+                        id.to_string(),
+                        PendingCall {
+                            written,
+                            function,
+                            touches,
+                        },
+                    );
                 }
             }
         }
@@ -519,10 +561,17 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, Vec<WrittenFile>>) -> 
                 .get("function_call_id")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if let Some(files) = pending.remove(call_id)
+            let call = pending.remove(call_id);
+            if let Some(call) = &call
+                && let Some(function) = call.function
+            {
+                let details = message.get("details").unwrap_or(&Value::Null);
+                out.files = files::touches(function, &call.touches, details, is_error);
+            }
+            if let Some(call) = call
                 && !is_error
             {
-                for file in files {
+                for file in call.written {
                     let name = file
                         .path
                         .rsplit('/')
@@ -560,10 +609,10 @@ struct SessionIndex {
     last_entry_id: Option<String>,
     /// Entries that contributed something, oldest first.
     entries: Vec<EntryItems>,
-    /// Write calls still waiting for their results.
-    pending: HashMap<String, Vec<WrittenFile>>,
+    /// File calls still waiting for their results.
+    pending: HashMap<String, PendingCall>,
     /// `pending` as it was before `last_entry_id` was scanned.
-    pending_before_last: HashMap<String, Vec<WrittenFile>>,
+    pending_before_last: HashMap<String, PendingCall>,
 }
 
 impl SessionIndex {
@@ -935,14 +984,55 @@ async fn children(
         .collect())
 }
 
+/// A subagent of the conversation, at any depth, for `files`: who it is and
+/// the entry of this conversation its work points to.
+#[derive(Debug, Clone)]
+struct Descendant {
+    summary: SessionSummary,
+    by: files::FileBy,
+    /// The spawn's result in this conversation (of its top-level subagent).
+    link_entry_id: Option<String>,
+}
+
+/// A subagent's name for `by`: its display name, else its title.
+fn subagent_name(child: &SessionSummary) -> Option<String> {
+    child
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get("subagent_display"))
+        .and_then(|d| d.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| (!child.title.trim().is_empty()).then(|| child.title.clone()))
+}
+
+/// The entry the spawn of `child` returned in its parent.
+fn spawn_entry_id(child: &SessionSummary) -> Option<String> {
+    Some(crate::ids::function_result_entry_id(
+        child.meta_str("parent_turn_id")?,
+        child.meta_str("function_call_id")?,
+    ))
+}
+
+/// The direct subagents (newest first), and every descendant met on the way.
 async fn subagents(
     session: &SessionClient,
     session_id: &str,
-) -> Result<Vec<SubagentItem>, HarnessError> {
+) -> Result<(Vec<SubagentItem>, Vec<Descendant>), HarnessError> {
     let mut direct = children(session, session_id).await?;
     direct.sort_by_key(|child| std::cmp::Reverse(child.created_at));
     let mut out = Vec::with_capacity(direct.len());
+    let mut descendants = Vec::new();
     for child in &direct {
+        let link_entry_id = spawn_entry_id(child);
+        descendants.push(Descendant {
+            summary: child.clone(),
+            by: files::FileBy {
+                session_id: child.session_id.clone(),
+                name: subagent_name(child),
+            },
+            link_entry_id: link_entry_id.clone(),
+        });
         let mut count = 0u64;
         let mut queue = VecDeque::from([child.session_id.clone()]);
         let mut seen = HashSet::new();
@@ -952,12 +1042,94 @@ async fn subagents(
             }
             for grandchild in children(session, &id).await? {
                 count += 1;
-                queue.push_back(grandchild.session_id);
+                queue.push_back(grandchild.session_id.clone());
+                descendants.push(Descendant {
+                    by: files::FileBy {
+                        session_id: grandchild.session_id.clone(),
+                        name: subagent_name(&grandchild),
+                    },
+                    summary: grandchild,
+                    link_entry_id: link_entry_id.clone(),
+                });
             }
         }
         out.push(subagent_item(child, count));
     }
-    Ok(out)
+    Ok((out, descendants))
+}
+
+// ── files ──
+
+/// The file hits of one scanned transcript: this conversation's (`by`
+/// `None`), or a subagent's, pointing at its spawn in this conversation.
+fn file_hits(
+    index: &SessionIndex,
+    by: Option<&files::FileBy>,
+    link: Option<&str>,
+) -> Vec<files::Hit> {
+    index
+        .entries
+        .iter()
+        .flat_map(|entry| {
+            entry.files.iter().map(move |touch| files::Hit {
+                touch: touch.clone(),
+                at_ms: entry.at_ms,
+                entry_id: link.unwrap_or(&entry.entry_id).to_string(),
+                by: by.cloned(),
+            })
+        })
+        .collect()
+}
+
+/// The `files` rows: this conversation's scan, its subagents' (the
+/// [`FILES_SESSIONS`] most recently active), the shell's turn log, the
+/// change counts known by now and the read ledger's stale paths.
+async fn files_of(
+    deps: &Deps,
+    session: &SessionClient,
+    summary: &SessionSummary,
+    index: &SessionIndex,
+    mut descendants: Vec<Descendant>,
+) -> (Vec<files::FileItem>, Option<u32>) {
+    let id = summary.session_id.as_str();
+    let mut hits = file_hits(index, None, None);
+    descendants.sort_by_key(|d| std::cmp::Reverse(d.summary.updated_at));
+    for descendant in descendants.iter().take(FILES_SESSIONS) {
+        let child_id = descendant.summary.session_id.as_str();
+        match refresh(
+            session,
+            &descendant.summary,
+            deps.context_items.take(child_id),
+        )
+        .await
+        {
+            Ok(child_index) => {
+                hits.extend(file_hits(
+                    &child_index,
+                    Some(&descendant.by),
+                    descendant.link_entry_id.as_deref(),
+                ));
+                deps.context_items.put(child_id, child_index);
+            }
+            Err(error) => {
+                tracing::debug!(session_id = child_id, %error, "could not scan a subagent for files");
+            }
+        }
+    }
+    let root = summary
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY))
+        .and_then(|scope| scope.get("root"))
+        .and_then(Value::as_str)
+        .filter(|root| !root.is_empty())
+        .map(str::to_string);
+    let (counts, turn_files, stale) = tokio::join!(
+        files::read_change_counts(deps, &hits),
+        files::read_turn_files(deps, id),
+        crate::file_ledger::stale_paths(deps, id),
+    );
+    files::rows(hits, &turn_files, root.as_deref(), &counts, &stale)
 }
 
 // ── side chats ──
@@ -1145,13 +1317,15 @@ pub async fn handle(
         .await?
         .ok_or_else(|| HarnessError::InvalidRequest(format!("session {id} does not exist")))?;
     let index = refresh(&session, &summary, deps.context_items.take(id)).await?;
-    let (mut pull_requests, links, attachments, images, truncated) =
+    let (mut pull_requests, links, attachments, images, mut truncated) =
         aggregate(&index, summary.metadata.as_ref());
-    deps.context_items.put(id, index);
-    let subagents = subagents(&session, id).await.unwrap_or_else(|error| {
+    let (subagents, descendants) = subagents(&session, id).await.unwrap_or_else(|error| {
         tracing::warn!(session_id = id, %error, "could not list the subagents");
-        Vec::new()
+        (Vec::new(), Vec::new())
     });
+    let (files, files_left) = files_of(deps, &session, &summary, &index, descendants).await;
+    truncated.files = files_left;
+    deps.context_items.put(id, index);
     let side_chats = side_chats(&session, id).await.unwrap_or_else(|error| {
         tracing::warn!(session_id = id, %error, "could not list the side chats");
         Vec::new()
@@ -1167,9 +1341,12 @@ pub async fn handle(
         attachments,
         images,
         side_chats,
+        files,
         truncated,
     })
 }
+
+pub mod files;
 
 #[cfg(test)]
 mod tests;
