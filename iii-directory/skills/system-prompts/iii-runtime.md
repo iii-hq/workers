@@ -75,9 +75,8 @@ start this in the background before the call:
 `iii observe state::on-changed --filter '{"input.scope":{"$eq":"agent_tasks"},"input.key":{"$eq":"<session id>"}}' --once --timeout-ms <ms>`.
 When it exits 124, read `iii call state::get scope=agent_tasks key=<session id>` once: an
 outcome written before the observer started is there. Whichever gave you the outcome, the
-observer or that read, use it only when its `task` is the text you sent and its
-`updated_at_ms` is after your call, as a reused session keeps its last task's outcome;
-otherwise the task is still running, so observe again. Decide before you start how long the
+observer or that read, use it only when its `task` is the text you sent, as a reused
+session keeps its last task's outcome; otherwise the task is still running, so observe again. Decide before you start how long the
 task may take, and stop when that time is over: a task whose worker restarted writes no
 outcome, so report it as unknown then.
 Full contract: `iii call directory::skills::get id=agent-delegation`.
