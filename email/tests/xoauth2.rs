@@ -1,8 +1,9 @@
 //! Logging in with an OAuth access token (`XOAUTH2`) and with a password,
 //! against small fake IMAP and SMTP servers on loopback that speak the
 //! exchange the way Gmail documents it: a refused token draws an error
-//! continuation (`+` / `334`) that the client answers with an empty line,
-//! then `NO` / `535`.
+//! continuation (`+` / `334`), then `NO` / `535` once the client answers it
+//! with an empty line. On IMAP the worker answers it; on SMTP lettre gives up
+//! and closes the connection instead, which the fake allows.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -123,7 +124,11 @@ async fn fake_imap<S: AsyncRead + AsyncWrite + Unpin>(io: S, seen: Seen) {
             io.read_line(&mut response).await.unwrap();
             let decoded = decode(&response);
             seen.push(decoded.clone());
-            if token_of(&decoded) == GOOD {
+            if token_of(&decoded) == "malformed" {
+                io.write_all(format!("{tag} BAD invalid SASL response\r\n").as_bytes())
+                    .await
+                    .unwrap();
+            } else if token_of(&decoded) == GOOD {
                 io.write_all(format!("{tag} OK AUTHENTICATE completed\r\n").as_bytes())
                     .await
                     .unwrap();
@@ -177,10 +182,19 @@ async fn imap_refused_token_is_e616_after_answering_the_error_challenge() {
 }
 
 #[tokio::test]
+async fn imap_bad_is_a_failure_not_a_refusal() {
+    let seen = Seen::default();
+    match imap_login(&oauth("malformed"), &seen).await {
+        Err(LoginError::Failed(e)) => assert_eq!(code(&e), "E616"),
+        other => panic!("expected a failure, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn imap_asks_for_a_fresh_token_once_when_one_is_refused() {
     let seen = Seen::default();
     let (fetch, left) = token_store(&["stale-token", GOOD]);
-    login_with_refresh("acct", None, None, fetch, |cred| {
+    login_with_refresh("acct", "E699", None, None, fetch, |cred| {
         let seen = seen.clone();
         async move { imap_login(&cred, &seen).await }
     })
@@ -318,7 +332,7 @@ async fn smtp_send(port: u16, cred: &Credential, subject: &str) -> Result<String
         "Me <me@example.com>",
         &smtp_cfg(port),
         cred,
-        message(subject),
+        &message(subject),
         5_000,
     )
     .await
@@ -363,7 +377,7 @@ async fn smtp_password_login_is_unchanged() {
 async fn smtp_asks_for_a_fresh_token_once_and_sends_the_mail_once() {
     let (port, auths, delivered) = fake_smtp(Refusal::Challenge).await;
     let (fetch, left) = token_store(&["stale-token", GOOD]);
-    login_with_refresh("acct", None, None, fetch, |cred| async move {
+    login_with_refresh("acct", "E699", None, None, fetch, |cred| async move {
         smtp_send(port, &cred, "hi").await
     })
     .await
@@ -382,7 +396,7 @@ async fn smtp_asks_for_a_fresh_token_once_and_sends_the_mail_once() {
 async fn smtp_fails_with_e620_when_the_fresh_token_is_refused_too() {
     let (port, auths, delivered) = fake_smtp(Refusal::Direct).await;
     let (fetch, left) = token_store(&["stale-token", "also-stale", GOOD]);
-    let err = login_with_refresh("acct", None, None, fetch, |cred| async move {
+    let err = login_with_refresh("acct", "E699", None, None, fetch, |cred| async move {
         smtp_send(port, &cred, "hi").await
     })
     .await

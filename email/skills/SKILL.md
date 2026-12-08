@@ -50,8 +50,9 @@ every IMAP login and every `email::send` calls `auth::get_token` against
   endpoints.
 - Not an OAuth flow runner — it logs in with an OAuth access token
   (`XOAUTH2`) that `auth::get_token` hands it, as
-  `{ type: "oauth", username, access_token, expires_at? }`, and asks again
-  once when the server refuses one. Obtaining and refreshing the token is the
+  `{ type: "oauth", username, access_token, expires_at? }`, never sends one
+  past `expires_at`, and asks `auth::get_token` once more when one is refused
+  or about to expire. Obtaining and refreshing the token is the
   vault's job. Password credentials (`{ type: "api_key", username, password }`)
   work as before.
 - Not a polling fallback — IMAP servers without `IDLE` fail fast with
@@ -201,10 +202,10 @@ envelope.
 | `E613` | Folder not in account's `imap.folders` config |
 | `E614` | IMAP connect / TLS handshake failed |
 | `E615` | Plain (non-TLS) IMAP refused |
-| `E616` | IMAP login failed (an OAuth token from `auth::get_token` is refused only after one fresh token) |
+| `E616` | IMAP login failed (an OAuth token from `auth::get_token`: expired or refused, and no fresh token worked) |
 | `E617` | IMAP `SELECT` failed |
 | `E619` | IMAP body fetch / MIME parse failed |
-| `E620` | SMTP send failed, including a refused login (an OAuth token from `auth::get_token` is refused only after one fresh token) |
+| `E620` | SMTP send failed, including a refused login (an OAuth token from `auth::get_token`: expired or refused, and no fresh token worked) |
 | `E621` | Response channel close failed |
 | `E622` | Unknown flag name |
 | `E623` | IMAP `STORE` failed |

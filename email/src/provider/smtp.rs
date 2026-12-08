@@ -39,7 +39,7 @@ pub async fn send(
     from: &str,
     cfg: &SmtpConfig,
     cred: &Credential,
-    req: SendReq,
+    req: &SendReq,
     timeout_ms: u64,
 ) -> Result<String, LoginError> {
     let from_mb: Mailbox = from.parse().map_err(|e| {
@@ -78,7 +78,7 @@ pub async fn send(
         body_part
     } else {
         let mut mp = MultiPart::mixed().multipart(into_multipart(body_part));
-        for a in req.attachments {
+        for a in &req.attachments {
             mp = mp.singlepart(build_attachment_part(a)?);
         }
         mp
@@ -119,12 +119,17 @@ pub async fn send(
         .timeout(Some(Duration::from_millis(timeout_ms)))
         .build();
 
+    // A password login keeps the error it always had; only a token can be
+    // renewed, so only a token login tells a refusal apart.
+    let oauth = cred.is_oauth();
     let response = transport.send(message).await.map_err(|e| {
-        let refused = is_refused_login(&e);
-        let err = Error::Handler(
-            json!({"code":"E620","message":format!("smtp send failed: {e}")}).to_string(),
-        );
-        if refused {
+        let message = if oauth && is_xoauth2_error_challenge(&e) {
+            "smtp XOAUTH2 login refused: the server answered with an error challenge".to_string()
+        } else {
+            format!("smtp send failed: {e}")
+        };
+        let err = Error::Handler(json!({"code":"E620","message":message}).to_string());
+        if oauth && is_refused_login(&e) {
             LoginError::Refused(err)
         } else {
             LoginError::Failed(err)
@@ -142,15 +147,20 @@ pub async fn send(
     Ok(message_id)
 }
 
-/// Whether the server refused the login itself: a `530`/`534`/`535` reply
-/// (RFC 4954 §6), or, for `XOAUTH2`, the `334` error challenge Gmail and
-/// Outlook send first for a bad token, which lettre declines to answer with
-/// this client error. Both happen during `AUTH`, before any mail is handed
+/// Whether the server refused the login itself: a `534`/`535` reply
+/// (RFC 4954 §6), or the `334` error challenge Gmail sends first for a bad
+/// `XOAUTH2` token. Both happen during `AUTH`, before any mail is handed
 /// over, so trying again cannot send a message twice.
 fn is_refused_login(e: &lettre::transport::smtp::Error) -> bool {
     let code = e.status().map(|c| c.to_string());
-    matches!(code.as_deref(), Some("530" | "534" | "535"))
-        || (e.is_client() && e.to_string().contains("does not expect a challenge"))
+    matches!(code.as_deref(), Some("534" | "535")) || is_xoauth2_error_challenge(e)
+}
+
+/// lettre's `XOAUTH2` does not answer a `334` challenge; it gives up with this
+/// client error, which during an `XOAUTH2` login only `AUTH` can raise. The loopback test of a
+/// refused token fails if lettre changes the wording.
+fn is_xoauth2_error_challenge(e: &lettre::transport::smtp::Error) -> bool {
+    e.is_client() && e.to_string().contains("does not expect a challenge")
 }
 
 fn parse_addr(field: &str, addr: &str) -> Result<Mailbox, Error> {
@@ -194,7 +204,7 @@ fn into_multipart(mp: MultiPart) -> MultiPart {
     mp
 }
 
-fn build_attachment_part(a: Attachment) -> Result<SinglePart, Error> {
+fn build_attachment_part(a: &Attachment) -> Result<SinglePart, Error> {
     let ct: ContentType = a.content_type.parse().map_err(|e| {
         Error::Handler(
             json!({
@@ -206,7 +216,7 @@ fn build_attachment_part(a: Attachment) -> Result<SinglePart, Error> {
     })?;
     // E626 distinguishes "malformed base64 payload" from E605 which is
     // reserved for size-limit violations.
-    let bytes = match a.source {
+    let bytes = match &a.source {
         AttachmentSource::Base64(s) => B64.decode(s.as_bytes()).map_err(|e| {
             Error::Handler(
                 json!({"code":"E626","message":format!("attachment `{}` base64 decode failed: {e}", a.filename)}).to_string(),
@@ -214,5 +224,5 @@ fn build_attachment_part(a: Attachment) -> Result<SinglePart, Error> {
         })?,
     };
 
-    Ok(LAttach::new(a.filename).body(bytes, ct))
+    Ok(LAttach::new(a.filename.clone()).body(bytes, ct))
 }

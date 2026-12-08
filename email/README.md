@@ -171,19 +171,27 @@ two shapes:
   IMAP logs in with `LOGIN`, SMTP with `PLAIN` or `LOGIN`.
 - An OAuth access token: `{ "type": "oauth", "username": "...",
   "access_token": "...", "expires_at": 1767225600 }` (`"oauth2"` is accepted
-  as the type too; `expires_at` is Unix seconds and optional). IMAP logs in
-  with `AUTHENTICATE XOAUTH2` and SMTP with `XOAUTH2`, which Gmail
-  (scope `https://mail.google.com/`) and Microsoft 365 support. Without
-  `username` the token logs in as the transport's configured `username`.
+  as the type too; `expires_at`, Unix seconds, is optional; a store that
+  answers `{ "credential": { ... } }` is unwrapped). IMAP logs in with `AUTHENTICATE XOAUTH2` and SMTP
+  with `XOAUTH2`, which Gmail (scope `https://mail.google.com/`) and Microsoft
+  365 support. Without `username` the token logs in as the transport's
+  configured `username`.
 
 An access token is short-lived, so the worker never keeps one: every new IMAP
 session (pooled read, or an `IDLE` supervisor's reconnect) and every
 `email::send` asks `auth::get_token` again. When the server refuses a token,
-the worker asks once more and retries with the answer; a second refusal fails
-with `E616` (IMAP) or `E620` (SMTP). A pooled read session whose token is a
-minute from `expires_at` is reopened before it is used. The vault is
-responsible for answering with a token that is still valid, refreshing it
-when it is not; this worker runs no OAuth flow.
+or the token is within a minute of its `expires_at`, the worker asks
+`auth::get_token` once more and logs in with the answer if it is a different
+token that has not expired. Otherwise a token that is still valid is used for
+the time it has left, a refused one fails, and an expired one is never sent;
+the login then fails with `E616` (IMAP) or `E620` (SMTP). A failed second
+`auth::get_token` call counts as no fresh token. A pooled read session whose
+token is a minute from `expires_at` is reopened before it is used (or, when
+the store had nothing fresher, kept until the token expires); an `IDLE`
+session is not, and if the server ends it when the token expires, the
+supervisor reconnects with a fresh one. Keeping the token valid,
+by refreshing it when `auth::get_token` is called, is the vault's job; this
+worker runs no OAuth flow and holds no refresh token.
 
 For Gmail without OAuth, generate an app password at
 https://myaccount.google.com/apppasswords — the worker accepts both spaced
@@ -331,10 +339,10 @@ cargo test --all-features
 | `E613` | Folder not in account's `imap.folders` config |
 | `E614` | IMAP connect / TLS handshake failed |
 | `E615` | Plain (non-TLS) IMAP refused |
-| `E616` | IMAP login failed (for an OAuth token from `auth::get_token`: refused again after one fresh token) |
+| `E616` | IMAP login failed (for an OAuth token from `auth::get_token`: expired or refused, and no fresh token worked) |
 | `E617` | IMAP `SELECT` failed |
 | `E619` | IMAP body fetch / MIME parse failed |
-| `E620` | SMTP send failed, including a refused login (for an OAuth token from `auth::get_token`: refused again after one fresh token) |
+| `E620` | SMTP send failed, including a refused login (for an OAuth token from `auth::get_token`: expired or refused, and no fresh token worked) |
 | `E621` | Response channel close failed |
 | `E622` | Unknown flag name |
 | `E623` | IMAP `STORE` failed |

@@ -8,7 +8,7 @@ use crate::configuration::ConfigCell;
 use crate::provider::credential::login_with_refresh;
 use crate::provider::smtp::{Attachment, AttachmentSource};
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct SendReq {
     pub account: String,
     pub to: Vec<String>,
@@ -100,16 +100,15 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                 let timeout_ms = cfg.limits.send_timeout_ms;
                 let message_id = login_with_refresh(
                     &req.account,
+                    "E620",
                     smtp_cfg.credential(),
                     smtp_cfg.username.as_deref(),
                     || crate::provider::fetch_vault_credential(&iii, &req.account, "smtp"),
                     |cred| {
-                        let req = req.clone();
+                        let req = &req;
                         async move {
-                            crate::provider::smtp::send(
-                                &acct.from, smtp_cfg, &cred, req, timeout_ms,
-                            )
-                            .await
+                            crate::provider::smtp::send(&acct.from, smtp_cfg, &cred, req, timeout_ms)
+                                .await
                         }
                     },
                 )

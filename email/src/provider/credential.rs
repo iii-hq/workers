@@ -25,11 +25,17 @@ pub enum Credential {
 
 impl Credential {
     /// Decodes `{ "type": "oauth", "username", "access_token", "expires_at"? }`
-    /// (`"oauth2"` is accepted too) as an OAuth credential; any other payload
-    /// is read as before, as `{ "username", "password" }`. An OAuth payload
-    /// without `username` logs in as `fallback_username`, the transport's
-    /// configured `username`.
+    /// (`"oauth2"` is accepted too; `expires_at` in Unix seconds) as an OAuth
+    /// credential; any other payload is read as before, as `{ "username",
+    /// "password" }`. A store that wraps the credential as
+    /// `{ "credential": { … } }` is unwrapped. An OAuth payload without
+    /// `username` logs in as `fallback_username`, the transport's configured
+    /// `username`.
     pub fn decode(value: &Value, fallback_username: Option<&str>) -> Result<Self, Error> {
+        let value = value
+            .get("credential")
+            .filter(|c| c.is_object())
+            .unwrap_or(value);
         let field = |name: &str| value.get(name).and_then(Value::as_str);
         let kind = field("type").unwrap_or_default();
         if kind.eq_ignore_ascii_case("oauth") || kind.eq_ignore_ascii_case("oauth2") {
@@ -43,7 +49,9 @@ impl Credential {
             return Ok(Self::OAuth {
                 username: username.to_string(),
                 access_token: access_token.to_string(),
-                expires_at: value.get("expires_at").and_then(Value::as_i64),
+                expires_at: value
+                    .get("expires_at")
+                    .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))),
             });
         }
         let username = field("username").ok_or_else(|| missing("username"))?;
@@ -69,6 +77,23 @@ impl Credential {
             Self::OAuth { expires_at, .. } => *expires_at,
             Self::Password { .. } => None,
         }
+    }
+
+    fn access_token(&self) -> Option<&str> {
+        match self {
+            Self::OAuth { access_token, .. } => Some(access_token),
+            Self::Password { .. } => None,
+        }
+    }
+
+    /// Whether the store says the token is no longer valid at `now`.
+    pub fn expired(&self, now: i64) -> bool {
+        self.expires_at().is_some_and(|at| at <= now)
+    }
+
+    /// Whether the token expires within [`TOKEN_EXPIRY_MARGIN_SECS`] of `now`.
+    pub fn expiring(&self, now: i64) -> bool {
+        expiring(self.expires_at(), now)
     }
 }
 
@@ -145,14 +170,29 @@ impl From<LoginError> for Error {
     }
 }
 
+/// A token this close to its `expires_at` is renewed before it is used: a
+/// server may end a session once the token expires, so a session opened with
+/// it would not last.
+pub const TOKEN_EXPIRY_MARGIN_SECS: i64 = 60;
+
+/// Whether a token with `expires_at` is within the margin of `now`.
+fn expiring(expires_at: Option<i64>, now: i64) -> bool {
+    expires_at.is_some_and(|at| at <= now.saturating_add(TOKEN_EXPIRY_MARGIN_SECS))
+}
+
 /// Runs `login` with the account's configured credential when it has one,
-/// else with what `fetch` (its `auth::get_token` lookup) returns. An access
-/// token is short-lived: when the server refuses one that `fetch` supplied,
-/// `fetch` is asked once more and `login` retried with the answer; a second
-/// refusal is returned. Passwords and configured credentials are never
-/// retried.
+/// else with what `fetch` (its `auth::get_token` lookup) returns.
+///
+/// An access token from `fetch` is short-lived, and the store is expected to
+/// renew it when asked. When a token is refused, or is within a minute of its
+/// `expires_at`, `fetch` is asked once more and `login` runs with the answer
+/// if it is a different token that has not expired. Otherwise a token that
+/// is still valid is used for what it has left; a refused one returns the
+/// refusal, and an expired one, which is never sent, fails with `code`.
+/// Passwords and configured credentials are tried once.
 pub async fn login_with_refresh<T, F, FFut, L, LFut>(
     account: &str,
+    code: &str,
     configured: Option<Value>,
     fallback_username: Option<&str>,
     mut fetch: F,
@@ -170,20 +210,62 @@ where
         None => fetch().await?,
     };
     let cred = Credential::decode(&value, fallback_username)?;
-    let refreshable = from_store && cred.is_oauth();
-    match login(cred).await {
-        Ok(done) => Ok(done),
-        Err(LoginError::Refused(e)) if refreshable => {
-            tracing::info!(
-                account = %account,
-                error = %e,
-                "access token refused; asking auth::get_token for a fresh one"
-            );
-            let cred = Credential::decode(&fetch().await?, fallback_username)?;
-            login(cred).await.map_err(Error::from)
-        }
-        Err(e) => Err(e.into()),
+    if !(from_store && cred.is_oauth()) {
+        return login(cred).await.map_err(Error::from);
     }
+
+    let refused = if cred.expiring(unix_now()) {
+        tracing::info!(account = %account, "stored access token expires within a minute; asking for a fresh one");
+        None
+    } else {
+        match login(cred.clone()).await {
+            Ok(done) => return Ok(done),
+            Err(LoginError::Failed(e)) => return Err(e),
+            Err(LoginError::Refused(e)) => {
+                tracing::info!(account = %account, error = %e, "access token refused; asking for a fresh one");
+                Some(e)
+            }
+        }
+    };
+
+    // A failed second ask is no worse than no fresh token: the token in hand
+    // may still work, and a refusal is the error worth returning.
+    let fresh = match fetch().await {
+        Ok(value) => Credential::decode(&value, fallback_username)
+            .inspect_err(|e| {
+                tracing::warn!(account = %account, error = %e, "auth::get_token answered with an unreadable credential");
+            })
+            .ok(),
+        Err(e) => {
+            tracing::warn!(account = %account, error = %e, "asking auth::get_token again failed");
+            None
+        }
+    };
+    let now = unix_now();
+    if let Some(fresh) = fresh
+        && fresh.access_token() != cred.access_token()
+        && !fresh.expired(now)
+    {
+        return login(fresh).await.map_err(Error::from);
+    }
+    tracing::info!(account = %account, "auth::get_token has no fresh access token");
+    match refused {
+        Some(e) => Err(e),
+        None if !cred.expired(now) => login(cred).await.map_err(Error::from),
+        None => Err(Error::Handler(
+            json!({
+                "code": code,
+                "message": format!(
+                    "the access token for `email::{account}` has expired and auth::get_token has no fresh one"
+                ),
+            })
+            .to_string(),
+        )),
+    }
+}
+
+fn unix_now() -> i64 {
+    chrono::Utc::now().timestamp()
 }
 
 fn missing(field: &str) -> Error {
@@ -299,26 +381,37 @@ mod tests {
         assert_eq!(lettre, raw);
     }
 
+    /// What one `login_with_refresh` run did.
+    struct Run {
+        result: Result<&'static str, Error>,
+        asks: usize,
+        tried: Vec<Credential>,
+    }
+
     /// Runs `login_with_refresh` against a stub `auth::get_token` that
-    /// answers with `stored` (one value per ask) and a login that answers
-    /// with `outcomes` (one per attempt). Returns the result, the number of
-    /// asks, and the credentials each attempt got.
+    /// answers with `stored` (one value per ask) and a login that answers with `outcomes` (one per attempt).
     async fn run(
         configured: Option<Value>,
         stored: Vec<Value>,
         outcomes: Vec<fn() -> LoginError>,
-    ) -> (Result<&'static str, Error>, usize, Vec<Credential>) {
+    ) -> Run {
         let asks = std::cell::Cell::new(0);
         let tried = std::cell::RefCell::new(Vec::new());
         let mut outcomes = outcomes.into_iter();
         let result = login_with_refresh(
             "acct",
+            "E699",
             configured,
             Some("configured@example.com"),
             || {
                 let value = stored[asks.get()].clone();
                 asks.set(asks.get() + 1);
-                std::future::ready(Ok(value))
+                // A stored `"unavailable"` stands for a failed call.
+                std::future::ready(if value == "unavailable" {
+                    Err(test_error("E606"))
+                } else {
+                    Ok(value)
+                })
             },
             |cred| {
                 tried.borrow_mut().push(cred);
@@ -330,15 +423,27 @@ mod tests {
             },
         )
         .await;
-        (result, asks.get(), tried.into_inner())
+        Run {
+            result,
+            asks: asks.get(),
+            tried: tried.into_inner(),
+        }
+    }
+
+    fn tokens(tried: &[Credential]) -> Vec<&str> {
+        tried.iter().filter_map(Credential::access_token).collect()
+    }
+
+    fn test_error(code: &str) -> Error {
+        Error::Handler(json!({"code": code, "message": "from the test"}).to_string())
     }
 
     fn refused() -> LoginError {
-        LoginError::Refused(missing("refused-for-test"))
+        LoginError::Refused(test_error("REFUSED"))
     }
 
     fn failed() -> LoginError {
-        LoginError::Failed(missing("failed-for-test"))
+        LoginError::Failed(test_error("FAILED"))
     }
 
     fn token(t: &str) -> Value {
@@ -347,30 +452,102 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_stored_token_is_fetched_again_once() {
-        let (result, asks, tried) =
-            run(None, vec![token("old"), token("new")], vec![refused]).await;
-        assert_eq!(result.unwrap(), "logged in");
-        assert_eq!(asks, 2);
-        let tokens: Vec<_> = tried
-            .iter()
-            .map(|c| match c {
-                Credential::OAuth { access_token, .. } => access_token.as_str(),
-                Credential::Password { .. } => unreachable!(),
-            })
-            .collect();
-        assert_eq!(tokens, ["old", "new"]);
+        let run = run(None, vec![token("old"), token("new")], vec![refused]).await;
+        assert_eq!(run.result.unwrap(), "logged in");
+        assert_eq!(run.asks, 2);
+        assert_eq!(tokens(&run.tried), ["old", "new"]);
     }
 
     #[tokio::test]
     async fn a_second_refusal_is_returned() {
-        let (result, asks, tried) = run(
+        let run = run(
             None,
             vec![token("old"), token("new"), token("unused")],
             vec![refused, refused],
         )
         .await;
-        assert!(result.is_err());
-        assert_eq!((asks, tried.len()), (2, 2));
+        assert!(run.result.is_err());
+        assert_eq!((run.asks, run.tried.len()), (2, 2));
+    }
+
+    #[tokio::test]
+    async fn the_same_token_again_is_not_sent_again() {
+        let run = run(None, vec![token("old"), token("old")], vec![refused]).await;
+        assert_eq!(code(run.result.unwrap_err()), "REFUSED");
+        assert_eq!((run.asks, run.tried.len()), (2, 1));
+    }
+
+    fn expiring_at(t: &str, at: i64) -> Value {
+        json!({"type": "oauth", "username": "u", "access_token": t, "expires_at": at})
+    }
+
+    #[tokio::test]
+    async fn an_expired_token_is_never_sent() {
+        let renewed = run(None, vec![expiring_at("old", 1), token("new")], vec![]).await;
+        assert_eq!(renewed.result.unwrap(), "logged in");
+        assert_eq!(tokens(&renewed.tried), ["new"]);
+
+        let stale = run(
+            None,
+            vec![expiring_at("old", 1), expiring_at("older", 2)],
+            vec![],
+        )
+        .await;
+        assert_eq!(code(stale.result.unwrap_err()), "E699");
+        assert!(stale.tried.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_token_about_to_expire_is_renewed_first() {
+        let soon = unix_now() + 30;
+        let renewed = run(None, vec![expiring_at("old", soon), token("new")], vec![]).await;
+        assert_eq!(renewed.result.unwrap(), "logged in");
+        assert_eq!((renewed.asks, tokens(&renewed.tried)), (2, vec!["new"]));
+
+        // No fresh one: the old token is still valid, so it is used.
+        let kept = run(
+            None,
+            vec![expiring_at("old", soon), expiring_at("old", soon)],
+            vec![],
+        )
+        .await;
+        assert_eq!(kept.result.unwrap(), "logged in");
+        assert_eq!(tokens(&kept.tried), ["old"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_second_ask_falls_back_like_no_fresh_token() {
+        let soon = unix_now() + 30;
+        let unavailable = json!("unavailable");
+        // Near expiry and still valid: the token in hand is used.
+        let kept = run(
+            None,
+            vec![expiring_at("old", soon), unavailable.clone()],
+            vec![],
+        )
+        .await;
+        assert_eq!(kept.result.unwrap(), "logged in");
+        assert_eq!(tokens(&kept.tried), ["old"]);
+        // Refused: the refusal is returned, not the failed call.
+        let refusal = run(None, vec![token("old"), unavailable.clone()], vec![refused]).await;
+        assert_eq!(code(refusal.result.unwrap_err()), "REFUSED");
+        // An unreadable answer counts the same.
+        let unreadable = json!({"type": "oauth", "username": "u"});
+        let refusal = run(None, vec![token("old"), unreadable], vec![refused]).await;
+        assert_eq!(code(refusal.result.unwrap_err()), "REFUSED");
+        // Expired, and the second ask fails: the transport's code.
+        let expired = run(None, vec![expiring_at("old", 1), unavailable], vec![]).await;
+        assert_eq!(code(expired.result.unwrap_err()), "E699");
+        assert!(expired.tried.is_empty());
+    }
+
+    #[test]
+    fn decode_unwraps_a_nested_credential_and_float_expiry() {
+        let nested = json!({"credential": {
+            "type": "oauth", "username": "u", "access_token": "t", "expires_at": 1_900_000_000.5,
+        }});
+        let cred = Credential::decode(&nested, None).unwrap();
+        assert_eq!(cred.expires_at(), Some(1_900_000_000));
     }
 
     #[tokio::test]
@@ -384,10 +561,10 @@ mod tests {
             (None, token("t"), failed),
         ] {
             let from_store = configured.is_none();
-            let (result, asks, tried) = run(configured, vec![stored], vec![outcome]).await;
-            assert!(result.is_err());
-            assert_eq!(asks, usize::from(from_store));
-            assert_eq!(tried.len(), 1);
+            let run = run(configured, vec![stored], vec![outcome]).await;
+            assert!(run.result.is_err());
+            assert_eq!(run.asks, usize::from(from_store));
+            assert_eq!(run.tried.len(), 1);
         }
     }
 

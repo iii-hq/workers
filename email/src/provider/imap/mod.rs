@@ -12,6 +12,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio_rustls::client::TlsStream;
 
 use crate::configuration::ConfigCell;
+use crate::provider::credential::TOKEN_EXPIRY_MARGIN_SECS;
 
 /// Pool of ad-hoc IMAP sessions, one per (account, folder), used by
 /// list/get/search/flag/move/attachment::get. The IDLE listener runs in a
@@ -24,18 +25,22 @@ pub struct ImapPool {
 
 pub type Session = async_imap::Session<TlsStream<TcpStream>>;
 
-/// A pooled session and when the access token it logged in with expires.
+/// A pooled session and when to reopen it for a fresh access token.
 struct Pooled {
     session: Session,
-    expires_at: Option<i64>,
+    renew_at: Option<i64>,
 }
 
-/// A pooled session is reopened this long before its access token expires,
-/// since a server may end the session once the token is no longer valid.
-const TOKEN_EXPIRY_MARGIN_SECS: i64 = 60;
-
-fn expiring(expires_at: Option<i64>, now: i64) -> bool {
-    expires_at.is_some_and(|at| at <= now.saturating_add(TOKEN_EXPIRY_MARGIN_SECS))
+/// When a session opened at `now` with a token expiring at `expires_at` is
+/// reopened: a minute before the token expires, so it is renewed first. When
+/// the store had nothing fresher than a token already in that last minute,
+/// the session is kept until the token expires instead of being reopened on
+/// every read.
+fn renew_at(expires_at: Option<i64>, now: i64) -> Option<i64> {
+    expires_at.map(|at| {
+        let early = at.saturating_sub(TOKEN_EXPIRY_MARGIN_SECS);
+        if early > now { early } else { at }
+    })
 }
 
 impl ImapPool {
@@ -88,7 +93,10 @@ impl ImapPool {
 
         let mut guard = slot.lock_owned().await;
         let now = chrono::Utc::now().timestamp();
-        if guard.as_ref().is_some_and(|p| expiring(p.expires_at, now)) {
+        if guard
+            .as_ref()
+            .is_some_and(|p| p.renew_at.is_some_and(|at| at <= now))
+        {
             *guard = None;
         }
         if guard.is_none() {
@@ -101,7 +109,7 @@ impl ImapPool {
             .await?;
             *guard = Some(Pooled {
                 session: opened.session,
-                expires_at: opened.expires_at,
+                renew_at: renew_at(opened.expires_at, chrono::Utc::now().timestamp()),
             });
         }
         Ok(SessionGuard { guard })
@@ -130,14 +138,13 @@ impl SessionGuard {
 
 #[cfg(test)]
 mod tests {
-    use super::expiring;
+    use super::renew_at;
 
     #[test]
-    fn a_session_is_reopened_shortly_before_its_token_expires() {
+    fn renew_at_is_a_minute_before_expiry_or_at_expiry_in_the_last_minute() {
         let now = 1_900_000_000;
-        assert!(!expiring(None, now), "a password session never expires");
-        assert!(!expiring(Some(now + 3600), now));
-        assert!(expiring(Some(now + 30), now));
-        assert!(expiring(Some(now - 1), now));
+        assert_eq!(renew_at(None, now), None, "a password session is kept");
+        assert_eq!(renew_at(Some(now + 3600), now), Some(now + 3540));
+        assert_eq!(renew_at(Some(now + 30), now), Some(now + 30));
     }
 }

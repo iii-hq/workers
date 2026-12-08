@@ -35,6 +35,7 @@ pub async fn open_and_select(
 ) -> Result<Opened, Error> {
     login_with_refresh(
         account,
+        "E616",
         cfg.credential(),
         cfg.username.as_deref(),
         || fetch_credential(account),
@@ -225,7 +226,7 @@ where
             // AUTHENTICATE reads the first response as its continuation, so
             // the server greeting has to be consumed first.
             match tokio::time::timeout(timeout, client.read_response()).await {
-                Err(_) => return Err(timed_out().into()),
+                Err(_) => return Err(handler_err("E614", "imap greeting timed out").into()),
                 Ok(Some(Ok(_))) => {}
                 Ok(Some(Err(e))) => {
                     return Err(handler_err("E614", &format!("imap greeting failed: {e}")).into());
