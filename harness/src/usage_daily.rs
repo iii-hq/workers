@@ -300,12 +300,48 @@ pub fn window_days(from_ms: i64, to_ms: i64) -> (i64, i64) {
     (first, last)
 }
 
-/// The root conversation of each sub-agent session already resolved: a
-/// session's parent never changes.
-// ponytail: in-process and unbounded, one short entry per sub-agent that
-// generated since the start; make it bounded if that ever matters.
-fn roots() -> &'static Mutex<HashMap<String, String>> {
-    static ROOTS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+/// Sub-agent sessions whose root [`roots`] remembers.
+pub const ROOTS_CACHED: usize = 4_096;
+
+/// The root conversation of sub-agent sessions already resolved (a
+/// session's parent never changes), the [`ROOTS_CACHED`] most recently used:
+/// past that, the least recently used quarter goes.
+#[derive(Debug, Default)]
+pub struct RootCache {
+    entries: HashMap<String, (String, u64)>,
+    tick: u64,
+}
+
+impl RootCache {
+    pub fn get(&mut self, session_id: &str) -> Option<String> {
+        self.tick += 1;
+        let entry = self.entries.get_mut(session_id)?;
+        entry.1 = self.tick;
+        Some(entry.0.clone())
+    }
+
+    pub fn insert(&mut self, session_id: String, root: String) {
+        self.tick += 1;
+        self.entries.insert(session_id, (root, self.tick));
+        if self.entries.len() > ROOTS_CACHED {
+            let mut used: Vec<u64> = self.entries.values().map(|(_, at)| *at).collect();
+            used.sort_unstable();
+            let cut = used[self.entries.len() / 4];
+            self.entries.retain(|_, (_, at)| *at >= cut);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+fn roots() -> &'static Mutex<RootCache> {
+    static ROOTS: OnceLock<Mutex<RootCache>> = OnceLock::new();
     ROOTS.get_or_init(Mutex::default)
 }
 
@@ -322,7 +358,7 @@ async fn root_of(deps: &Deps, record: &TurnRecord) -> Result<String, HarnessErro
     if let Some(root) = roots()
         .lock()
         .ok()
-        .and_then(|roots| roots.get(&record.session_id).cloned())
+        .and_then(|mut roots| roots.get(&record.session_id))
     {
         return Ok(root);
     }

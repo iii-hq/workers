@@ -575,7 +575,7 @@ struct GeneratedStep {
     strategy: crate::contract::OutputStrategy,
     outcome: crate::clients::router::ChatOutcome,
     durable_abort: bool,
-    guard: tokio::sync::OwnedMutexGuard<()>,
+    guard: crate::locks::LockGuard,
     /// The stored reply of a redelivered step, not a new generation: it was
     /// counted when it generated.
     replayed: bool,

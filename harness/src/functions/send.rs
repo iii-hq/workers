@@ -1544,7 +1544,7 @@ async fn delivery_guard(
     locks: &crate::locks::SessionLocks,
     session_id: &str,
     caller_holds_session_lock: bool,
-) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+) -> Option<crate::locks::LockGuard> {
     if caller_holds_session_lock {
         None
     } else {

@@ -342,7 +342,7 @@ async fn save(deps: &Deps, session_id: &str, ledger: &Ledger) {
     }
 }
 
-async fn guard(deps: &Deps, session_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+async fn guard(deps: &Deps, session_id: &str) -> crate::locks::LockGuard {
     deps.locks.guard(&format!("read_ledger:{session_id}")).await
 }
 

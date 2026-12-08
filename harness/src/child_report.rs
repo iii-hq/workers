@@ -624,7 +624,7 @@ async fn close_if_parked(
     session_id: &str,
     record: &TurnRecord,
     dropped: &[Binding],
-    guard: tokio::sync::OwnedMutexGuard<()>,
+    guard: crate::locks::LockGuard,
 ) {
     // Only a report that parked the last turn leaves an exchange to end.
     let parked = dropped

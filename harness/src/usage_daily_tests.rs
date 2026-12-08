@@ -427,3 +427,22 @@ async fn usage_window_capped() {
         "{error:?}"
     );
 }
+
+/// Prevents: one entry per sub-agent that ever generated kept for the
+/// process's life. Past the cap the least recently used quarter goes.
+#[test]
+fn the_root_cache_is_bounded_and_keeps_the_recent() {
+    let mut cache = RootCache::default();
+    for i in 0..ROOTS_CACHED {
+        cache.insert(format!("s_child_{i}"), "s_root".into());
+    }
+    assert_eq!(cache.len(), ROOTS_CACHED);
+    // The first one is used again: it is no longer among the oldest.
+    assert_eq!(cache.get("s_child_0").as_deref(), Some("s_root"));
+    cache.insert("s_new".into(), "s_other".into());
+    assert!(cache.len() <= ROOTS_CACHED);
+    assert!(cache.len() > ROOTS_CACHED / 2);
+    assert_eq!(cache.get("s_child_0").as_deref(), Some("s_root"));
+    assert_eq!(cache.get("s_new").as_deref(), Some("s_other"));
+    assert_eq!(cache.get("s_child_1"), None, "the least recently used went");
+}
