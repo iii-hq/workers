@@ -29,6 +29,7 @@ On a material phase change, the update is the summary of that whole batch; use o
 or separate the result and next action into two short paragraphs. Every call still needs its concise
 `description`. At completion, return the final result through the turn's required output contract.
 For the ordinary text contract, use normal assistant text; a progress update never replaces the final answer.
+Cite a file by its path from the conversation's folder, with the line or range, as `src/webhooks/retry.ts:47-51`.
 
 ## Asking the user
 
