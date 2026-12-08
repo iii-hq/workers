@@ -5349,7 +5349,7 @@ fn build_context_snapshot(
     // A context-manager that predates the breakdown response reports nothing,
     // which is what the all-zero default says.
     let b = assembled.breakdown.clone().unwrap_or_default();
-    let (system_prompt, skills) = estimated_prompt_categories(&b);
+    let (system_prompt, skills, summary) = estimated_prompt_categories(&b);
     ContextSnapshotV1 {
         session_id: record.session_id.clone(),
         turn_id: record.turn_id.clone(),
@@ -5364,6 +5364,7 @@ fn build_context_snapshot(
         free: assembled.usable.saturating_sub(final_request_tokens),
         categories: SnapshotCategoriesV1 {
             system_prompt,
+            summary,
             skills,
             tools: b.tools_tokens,
             messages: b.by_role.into(),
@@ -5384,9 +5385,13 @@ fn build_context_snapshot(
     }
 }
 
+/// The assembled prompt's estimate split into `(system_prompt, skills,
+/// summary)`: the named skills part and the compaction summary come out of
+/// the prompt, so the three still sum to `system_prompt_tokens`. `summary`
+/// is `None` from a context-manager that does not report it.
 fn estimated_prompt_categories(
     breakdown: &crate::clients::context::AssembleBreakdown,
-) -> (u64, u64) {
+) -> (u64, u64, Option<u64>) {
     let skills = breakdown
         .by_part
         .as_ref()
@@ -5394,7 +5399,9 @@ fn estimated_prompt_categories(
         .copied()
         .unwrap_or(0)
         .min(breakdown.system_prompt_tokens);
-    (breakdown.system_prompt_tokens - skills, skills)
+    let rest = breakdown.system_prompt_tokens - skills;
+    let summary = breakdown.summary_tokens.map(|tokens| tokens.min(rest));
+    (rest - summary.unwrap_or(0), skills, summary)
 }
 
 /// Append model-facing context aid lines to the system prompt: the session id
@@ -7173,13 +7180,76 @@ mod tests {
             by_part: Some(std::collections::BTreeMap::from([("skills".into(), 4)])),
             ..Default::default()
         };
-        assert_eq!(super::estimated_prompt_categories(&breakdown), (6, 4));
+        assert_eq!(super::estimated_prompt_categories(&breakdown), (6, 4, None));
 
         let oversized = crate::clients::context::AssembleBreakdown {
             by_part: Some(std::collections::BTreeMap::from([("skills".into(), 14)])),
             ..breakdown
         };
-        assert_eq!(super::estimated_prompt_categories(&oversized), (0, 10));
+        assert_eq!(
+            super::estimated_prompt_categories(&oversized),
+            (0, 10, None)
+        );
+    }
+
+    /// chat-ux W1.1: the summary comes out of the prompt; the categories'
+    /// sum is the prompt's estimate as before.
+    #[test]
+    fn categories_sum_is_unchanged_with_summary() {
+        let breakdown = crate::clients::context::AssembleBreakdown {
+            system_prompt_tokens: 10_400,
+            summary_tokens: Some(2_400),
+            by_part: Some(std::collections::BTreeMap::from([("skills".into(), 5_400)])),
+            ..Default::default()
+        };
+        let (system_prompt, skills, summary) = super::estimated_prompt_categories(&breakdown);
+        assert_eq!(
+            (system_prompt, skills, summary),
+            (2_600, 5_400, Some(2_400))
+        );
+        assert_eq!(system_prompt + skills + summary.unwrap(), 10_400);
+
+        // No summary in the window: reported, as 0.
+        let none = crate::clients::context::AssembleBreakdown {
+            summary_tokens: Some(0),
+            ..breakdown.clone()
+        };
+        assert_eq!(
+            super::estimated_prompt_categories(&none),
+            (5_000, 5_400, Some(0))
+        );
+        // A summary larger than what is left of the prompt is clamped.
+        let clamped = crate::clients::context::AssembleBreakdown {
+            summary_tokens: Some(9_000),
+            ..breakdown
+        };
+        assert_eq!(
+            super::estimated_prompt_categories(&clamped),
+            (0, 5_400, Some(5_000))
+        );
+    }
+
+    #[test]
+    fn older_context_manager_leaves_summary_absent() {
+        // A context-manager before 1.4.0 answers no `summary_tokens`.
+        let breakdown: crate::clients::context::AssembleBreakdown =
+            serde_json::from_value(serde_json::json!({
+                "system_prompt_tokens": 8_000,
+                "tools_tokens": 1_100,
+                "by_role": { "user": 10, "assistant": 0, "function_result": 0, "custom": 0 },
+                "estimator": "heuristic"
+            }))
+            .unwrap();
+        assert_eq!(breakdown.summary_tokens, None);
+        let (system_prompt, _, summary) = super::estimated_prompt_categories(&breakdown);
+        assert_eq!((system_prompt, summary), (8_000, None));
+        let categories = crate::context_snapshot::SnapshotCategoriesV1 {
+            system_prompt,
+            summary,
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(&categories).unwrap();
+        assert!(wire.get("summary").is_none(), "{wire}");
     }
 
     #[test]

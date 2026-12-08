@@ -117,6 +117,10 @@ const OVERFLOW_FAILURE_MARKER: &str = "; compaction failed: ";
 pub struct AssembleBreakdown {
     #[serde(default)]
     pub system_prompt_tokens: u64,
+    /// The compaction summary's share of `system_prompt_tokens`
+    /// (context-manager 1.4.0); absent from an older context-manager.
+    #[serde(default)]
+    pub summary_tokens: Option<u64>,
     #[serde(default)]
     pub tools_tokens: u64,
     #[serde(default)]
