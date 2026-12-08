@@ -1,6 +1,7 @@
 //! RPC handlers for `storage::*` functions.
 
 use crate::backend::Backend;
+use crate::backend::worker::FunctionCaller;
 use crate::config::WorkerConfig;
 use crate::error::StorageError;
 use crate::material::BucketError;
@@ -40,6 +41,9 @@ pub struct AppState {
     pub catalog: Arc<RwLock<Catalog>>,
     /// Resolved `secret://` / `env://` values (see `crate::secrets`).
     pub secrets: Arc<SecretCache>,
+    /// The engine connection `provider: worker` buckets call through;
+    /// `None` leaves them unavailable (tests that need none).
+    pub caller: Option<Arc<dyn FunctionCaller>>,
 }
 
 /// The applied configuration, as `storage::listBuckets` reports it.
@@ -69,7 +73,14 @@ impl AppState {
             reconfigure_gate: Arc::new(RwLock::new(())),
             catalog: Arc::new(RwLock::new(Catalog::default())),
             secrets,
+            caller: None,
         }
+    }
+
+    /// Call `provider: worker` buckets' functions through `caller`.
+    pub fn with_caller(mut self, caller: Arc<dyn FunctionCaller>) -> Self {
+        self.caller = Some(caller);
+        self
     }
 
     /// The live backend of `bucket`: `BUCKET_UNAVAILABLE` when it is
