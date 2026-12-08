@@ -1,6 +1,7 @@
-# Documentation only: no code reads this file. An agent never calls this worker's functions: `acp-client::*`
-# manages the agents, and `acp-<agent>::harness::*` is the contract the harness worker calls to run a Chat
-# conversation in an ACP agent. The root iii-permissions.yaml denies both.
+# Documentation only: no code reads this file. `acp-client::*` manages the agents, and `acp-<agent>::harness::*`
+# is the contract the harness worker calls to run a Chat conversation in an ACP agent: an agent never calls
+# either, and the root iii-permissions.yaml denies both. `acp-<agent>::task` is for agents, like `claude::task`:
+# no rule names it, so it takes the policy's default.
 version: 1
 rules:
   - '!acp-client::*'

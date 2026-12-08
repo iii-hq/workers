@@ -42,17 +42,25 @@ const MAX_UNSHOWN_QUESTION_NOTICES: u32 = 3;
 
 /// The first block of the first prompt of an agent session opened with
 /// `session/new`, when the agent's shell can reach this engine with `iii`:
-/// ACP has no system prompt.
-pub const III_CLI_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
+/// ACP has no system prompt. `turn_idle` is how long a silent agent keeps its
+/// turn, which an `iii observe` must stay under.
+pub fn iii_cli_note(turn_idle: Duration) -> String {
+    let limit = turn_idle.as_millis();
+    let bound = limit / 2;
+    format!(
+        r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
 You can call iii functions from your shell with the `iii` command line tool. It is on your PATH and already points at this workspace's engine.
 It connects to the engine over the local network: if your shell runs in a sandbox, run `iii` with network access.
-- Call a function: `iii call <function::id> key=value`, or `iii call <function::id> --json '{"key": "value"}'`. The result is printed as JSON.
+- Call a function: `iii call <function::id> key=value`, or `iii call <function::id> --json '{{"key": "value"}}'`. The result is printed as JSON.
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
+- Wait for something to happen: `iii observe <function::id> --once --timeout-ms <ms>` prints the next call of that function as one JSON line and exits (`--filter` picks which call: `iii observe --help`). Use it instead of calling a function again and again, and wait for it in the same turn: a command left in the background does not bring you back once you have answered. This turn ends when you send nothing for {limit} ms, so keep `--timeout-ms` at most {bound} and run it again when it times out. If your `iii` has no `observe` command, poll with a pause instead.
 - When the `directory::` functions exist, the full guide to iii is `iii call directory::skills::get id=iii`.
 - Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these two answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
 - Adding a worker runs new code and removing one takes its functions away: say what you are about to add, remove or restart before you do it. Always name one `container` when you restart, and never restart `acp-client`: a restart of the whole project, `compose::update`, `compose::down` and `compose::stop` can end this conversation, so leave those to the person.
-Use these only when the person's request is about iii or needs one of its functions. The person's message follows."#;
+Use these only when the person's request is about iii or needs one of its functions. The person's message follows."#
+    )
+}
 
 /// Why a turn ended before the agent answered its prompt.
 enum Failure {
@@ -173,6 +181,9 @@ pub(crate) async fn run(
         turn.note(&event);
     }
     let report = turn.end(result).await;
+    // Written before the report: once the harness has it, the next turn may
+    // abort this one.
+    turn.manager.settle_task(&report, turn.mapper.reply()).await;
     // Back before the report goes out, so the next turn finds it.
     if live.is_some() {
         between::park(&turn.manager, &conv, &mut live, &turn.req.turn_id).await;
@@ -280,6 +291,7 @@ impl Turn {
     async fn reuse(&self, slot: &mut Option<Live>, cwd: &str) {
         let fits = slot.as_ref().is_some_and(|left| {
             left.fingerprint == self.entry.fingerprint()
+                && left.builtin == self.entry.builtin
                 && left.cwd == cwd
                 && !left.process.rpc.is_closed()
         });
@@ -320,6 +332,7 @@ impl Turn {
             args: &entry.args,
             env: &entry.env,
             engine_url: engine_url.as_deref(),
+            iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
             path: agent_path.as_deref(),
             cwd: Path::new(cwd),
         };
@@ -359,6 +372,7 @@ impl Turn {
                     acp_session_id,
                     values,
                     fingerprint: self.entry.fingerprint(),
+                    builtin: self.entry.builtin,
                     cwd: cwd.to_string(),
                     note_owed,
                     subagents,
@@ -655,7 +669,7 @@ impl Turn {
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
         if live.note_owed && !starts_with_slash(&prompt) {
-            prompt.insert(0, json!({"type": "text", "text": III_CLI_NOTE}));
+            prompt.insert(0, json!({"type": "text", "text": iii_cli_note(turn_idle)}));
             live.note_owed = false;
         }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});

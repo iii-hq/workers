@@ -28,6 +28,7 @@ use crate::process::{self, AgentProcess};
 use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
 use crate::rpc::Inbound;
 use crate::subagents::Subagents;
+use crate::task::Task;
 use crate::transcript::{StopReason, Write};
 use crate::turn;
 use crate::writer::{STREAM_BATCH, TranscriptWriter, WRITE_TIMEOUT_MS};
@@ -152,6 +153,8 @@ pub struct CancelResponse {
 #[derive(Default)]
 pub struct Runs {
     conversations: Mutex<HashMap<String, Arc<Conversation>>>,
+    /// The tasks `<ns>::task` sent, by session id, until their turn ends.
+    pub(crate) tasks: Mutex<HashMap<String, Task>>,
 }
 
 impl Runs {
@@ -204,6 +207,8 @@ pub(crate) struct Live {
     pub(crate) values: AgentCache,
     /// Of the entry the process was started with.
     pub(crate) fingerprint: String,
+    /// Of the entry the process was started with: a built-in gets its row's `iii_cli_env`.
+    pub(crate) builtin: bool,
     pub(crate) cwd: String,
     /// The session was opened new with the iii note's conditions met, and no
     /// prompt has carried the note yet.
@@ -248,12 +253,33 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Manager {
     /// Accepts a turn and starts it in the background: the harness waits at
-    /// most 10 s for this answer, so nothing here touches the agent.
+    /// most 10 s for this answer, so nothing here touches the agent. A task
+    /// whose message this turn carries runs as this turn.
     pub async fn turn(
         self: &Arc<Self>,
         key: &str,
         req: TurnRequest,
     ) -> Result<TurnResponse, String> {
+        let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
+        self.runs
+            .bind_task(&session_id, &turn_id, &req.user_entry_id);
+        let accepted = self.accept(key, req).await;
+        if let Err(error) = &accepted {
+            // The harness fails a turn its worker did not take.
+            let report = Report::completed(
+                &session_id,
+                &turn_id,
+                TurnOutcome::Failed,
+                Some(error.clone()),
+                None,
+                None,
+            );
+            self.settle_task(&report, "").await;
+        }
+        accepted
+    }
+
+    async fn accept(self: &Arc<Self>, key: &str, req: TurnRequest) -> Result<TurnResponse, String> {
         let entry = self
             .entry(key)
             .await

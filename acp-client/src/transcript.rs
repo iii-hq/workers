@@ -118,6 +118,8 @@ pub struct Mapper {
     calls: Vec<Call>,
     /// This turn's plan call id and the plan text last given to the writer.
     plan: Option<(String, String)>,
+    /// The text of the last message the agent wrote text in, by its `n`.
+    reply: (u64, String),
     /// Closed messages that hold a call with no result yet, kept so that
     /// call's block can still change, with the stop reason they closed with.
     held: Vec<(Message, StopReason)>,
@@ -133,9 +135,16 @@ impl Mapper {
             open: None,
             calls: Vec::new(),
             plan: None,
+            reply: (0, String::new()),
             held: Vec::new(),
             last_text: String::new(),
         }
+    }
+
+    /// The agent's reply: the text of the last message it wrote text in,
+    /// never an error the worker added to it.
+    pub fn reply(&self) -> &str {
+        &self.reply.1
     }
 
     /// The text of the last text block written so far.
@@ -284,6 +293,12 @@ impl Mapper {
             }
             _ => m.blocks.push(json!({"type": kind, "text": chunk})),
         }));
+        if kind == "text" {
+            if self.reply.0 != self.n {
+                self.reply = (self.n, String::new());
+            }
+            self.reply.1.push_str(chunk);
+        }
         out
     }
 

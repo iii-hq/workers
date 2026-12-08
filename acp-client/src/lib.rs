@@ -17,6 +17,7 @@ pub mod report;
 pub mod rpc;
 pub mod runtime;
 pub mod subagents;
+pub mod task;
 pub mod transcript;
 pub mod turn;
 pub mod ui;
