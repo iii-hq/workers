@@ -123,6 +123,69 @@ impl async_imap::Authenticator for XOAuth2 {
     }
 }
 
+/// Why a login attempt failed. `Refused` means the server said no to the
+/// credential itself, which a fresh token can fix; anything else is `Failed`.
+#[derive(Debug)]
+pub enum LoginError {
+    Refused(Error),
+    Failed(Error),
+}
+
+impl From<Error> for LoginError {
+    fn from(e: Error) -> Self {
+        Self::Failed(e)
+    }
+}
+
+impl From<LoginError> for Error {
+    fn from(e: LoginError) -> Self {
+        match e {
+            LoginError::Refused(e) | LoginError::Failed(e) => e,
+        }
+    }
+}
+
+/// Runs `login` with the account's configured credential when it has one,
+/// else with what `fetch` (its `auth::get_token` lookup) returns. An access
+/// token is short-lived: when the server refuses one that `fetch` supplied,
+/// `fetch` is asked once more and `login` retried with the answer; a second
+/// refusal is returned. Passwords and configured credentials are never
+/// retried.
+pub async fn login_with_refresh<T, F, FFut, L, LFut>(
+    account: &str,
+    configured: Option<Value>,
+    fallback_username: Option<&str>,
+    mut fetch: F,
+    mut login: L,
+) -> Result<T, Error>
+where
+    F: FnMut() -> FFut,
+    FFut: Future<Output = Result<Value, Error>>,
+    L: FnMut(Credential) -> LFut,
+    LFut: Future<Output = Result<T, LoginError>>,
+{
+    let from_store = configured.is_none();
+    let value = match configured {
+        Some(value) => value,
+        None => fetch().await?,
+    };
+    let cred = Credential::decode(&value, fallback_username)?;
+    let refreshable = from_store && cred.is_oauth();
+    match login(cred).await {
+        Ok(done) => Ok(done),
+        Err(LoginError::Refused(e)) if refreshable => {
+            tracing::info!(
+                account = %account,
+                error = %e,
+                "access token refused; asking auth::get_token for a fresh one"
+            );
+            let cred = Credential::decode(&fetch().await?, fallback_username)?;
+            login(cred).await.map_err(Error::from)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn missing(field: &str) -> Error {
     Error::Handler(
         json!({"code": "E608", "message": format!("credential missing `{field}`")}).to_string(),
@@ -234,6 +297,98 @@ mod tests {
             )
             .unwrap();
         assert_eq!(lettre, raw);
+    }
+
+    /// Runs `login_with_refresh` against a stub `auth::get_token` that
+    /// answers with `stored` (one value per ask) and a login that answers
+    /// with `outcomes` (one per attempt). Returns the result, the number of
+    /// asks, and the credentials each attempt got.
+    async fn run(
+        configured: Option<Value>,
+        stored: Vec<Value>,
+        outcomes: Vec<fn() -> LoginError>,
+    ) -> (Result<&'static str, Error>, usize, Vec<Credential>) {
+        let asks = std::cell::Cell::new(0);
+        let tried = std::cell::RefCell::new(Vec::new());
+        let mut outcomes = outcomes.into_iter();
+        let result = login_with_refresh(
+            "acct",
+            configured,
+            Some("configured@example.com"),
+            || {
+                let value = stored[asks.get()].clone();
+                asks.set(asks.get() + 1);
+                std::future::ready(Ok(value))
+            },
+            |cred| {
+                tried.borrow_mut().push(cred);
+                let outcome = outcomes.next();
+                std::future::ready(match outcome {
+                    Some(fail) => Err(fail()),
+                    None => Ok("logged in"),
+                })
+            },
+        )
+        .await;
+        (result, asks.get(), tried.into_inner())
+    }
+
+    fn refused() -> LoginError {
+        LoginError::Refused(missing("refused-for-test"))
+    }
+
+    fn failed() -> LoginError {
+        LoginError::Failed(missing("failed-for-test"))
+    }
+
+    fn token(t: &str) -> Value {
+        json!({"type": "oauth", "username": "me@example.com", "access_token": t})
+    }
+
+    #[tokio::test]
+    async fn a_refused_stored_token_is_fetched_again_once() {
+        let (result, asks, tried) =
+            run(None, vec![token("old"), token("new")], vec![refused]).await;
+        assert_eq!(result.unwrap(), "logged in");
+        assert_eq!(asks, 2);
+        let tokens: Vec<_> = tried
+            .iter()
+            .map(|c| match c {
+                Credential::OAuth { access_token, .. } => access_token.as_str(),
+                Credential::Password { .. } => unreachable!(),
+            })
+            .collect();
+        assert_eq!(tokens, ["old", "new"]);
+    }
+
+    #[tokio::test]
+    async fn a_second_refusal_is_returned() {
+        let (result, asks, tried) = run(
+            None,
+            vec![token("old"), token("new"), token("unused")],
+            vec![refused, refused],
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!((asks, tried.len()), (2, 2));
+    }
+
+    #[tokio::test]
+    async fn only_a_refused_stored_token_is_fetched_again() {
+        let password = json!({"type": "api_key", "username": "u", "password": "p"});
+        // A stored password, a configured password, and a token whose login
+        // failed for another reason are each tried once.
+        for (configured, stored, outcome) in [
+            (None, password.clone(), refused as fn() -> LoginError),
+            (Some(password.clone()), token("unused"), refused),
+            (None, token("t"), failed),
+        ] {
+            let from_store = configured.is_none();
+            let (result, asks, tried) = run(configured, vec![stored], vec![outcome]).await;
+            assert!(result.is_err());
+            assert_eq!(asks, usize::from(from_store));
+            assert_eq!(tried.len(), 1);
+        }
     }
 
     #[test]

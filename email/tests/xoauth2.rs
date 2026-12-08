@@ -10,7 +10,7 @@ use std::time::Duration;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use email::config::SmtpConfig;
 use email::handlers::send::SendReq;
-use email::provider::credential::Credential;
+use email::provider::credential::{Credential, LoginError, login_with_refresh};
 use email::provider::imap::connection;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
@@ -36,6 +36,40 @@ fn code(err: &Error) -> String {
         .as_str()
         .unwrap()
         .to_string()
+}
+
+/// The code of a login the server refused (as opposed to one that failed).
+fn refused(err: LoginError) -> String {
+    match err {
+        LoginError::Refused(e) => code(&e),
+        LoginError::Failed(e) => panic!("expected a refusal, got a failure: {e:?}"),
+    }
+}
+
+/// A stub `auth::get_token` for `email::acct`: answers each ask with the
+/// next of `tokens`, as a token store that refreshes on every ask would.
+type Left = Arc<Mutex<Vec<String>>>;
+
+fn token_store(
+    tokens: &[&str],
+) -> (
+    impl FnMut() -> std::future::Ready<Result<Value, Error>>,
+    Left,
+) {
+    let left = Arc::new(Mutex::new(
+        tokens.iter().map(|t| t.to_string()).collect::<Vec<_>>(),
+    ));
+    let store = left.clone();
+    let fetch = move || {
+        let token = store.lock().unwrap().remove(0);
+        std::future::ready(Ok(json!({
+            "type": "oauth",
+            "username": "me@example.com",
+            "access_token": token,
+            "expires_at": 4_102_444_800i64,
+        })))
+    };
+    (fetch, left)
 }
 
 /// What a fake server saw: one decoded SASL response per login attempt.
@@ -113,7 +147,7 @@ async fn fake_imap<S: AsyncRead + AsyncWrite + Unpin>(io: S, seen: Seen) {
     io.flush().await.unwrap();
 }
 
-async fn imap_login(cred: &Credential, seen: &Seen) -> Result<(), Error> {
+async fn imap_login(cred: &Credential, seen: &Seen) -> Result<(), LoginError> {
     let (client_io, server_io) = tokio::io::duplex(4096);
     let server = tokio::spawn(fake_imap(server_io, seen.clone()));
     let client = async_imap::Client::new(client_io);
@@ -138,8 +172,24 @@ async fn imap_logs_in_with_xoauth2() {
 async fn imap_refused_token_is_e616_after_answering_the_error_challenge() {
     let seen = Seen::default();
     let err = imap_login(&oauth("stale-token"), &seen).await.unwrap_err();
-    assert_eq!(code(&err), "E616");
+    assert_eq!(refused(err), "E616");
     assert_eq!(seen.all()[1], "after challenge: \"\"");
+}
+
+#[tokio::test]
+async fn imap_asks_for_a_fresh_token_once_when_one_is_refused() {
+    let seen = Seen::default();
+    let (fetch, left) = token_store(&["stale-token", GOOD]);
+    login_with_refresh("acct", None, None, fetch, |cred| {
+        let seen = seen.clone();
+        async move { imap_login(&cred, &seen).await }
+    })
+    .await
+    .unwrap();
+    assert!(left.lock().unwrap().is_empty(), "asked twice");
+    let seen = seen.all();
+    assert_eq!(token_of(&seen[0]), "stale-token");
+    assert_eq!(token_of(&seen[2]), GOOD);
 }
 
 #[tokio::test]
@@ -263,7 +313,7 @@ fn message(subject: &str) -> SendReq {
     .unwrap()
 }
 
-async fn smtp_send(port: u16, cred: &Credential, subject: &str) -> Result<String, Error> {
+async fn smtp_send(port: u16, cred: &Credential, subject: &str) -> Result<String, LoginError> {
     email::provider::smtp::send(
         "Me <me@example.com>",
         &smtp_cfg(port),
@@ -292,7 +342,7 @@ async fn smtp_refused_token_is_e620() {
         let err = smtp_send(port, &oauth("stale-token"), "hi")
             .await
             .unwrap_err();
-        assert_eq!(code(&err), "E620");
+        assert_eq!(refused(err), "E620");
         assert!(delivered.all().is_empty());
     }
 }
@@ -307,4 +357,42 @@ async fn smtp_password_login_is_unchanged() {
     smtp_send(port, &cred, "hi").await.unwrap();
     assert_eq!(auths.all(), vec!["\0u\0p"]);
     assert_eq!(delivered.all(), vec!["hi"]);
+}
+
+#[tokio::test]
+async fn smtp_asks_for_a_fresh_token_once_and_sends_the_mail_once() {
+    let (port, auths, delivered) = fake_smtp(Refusal::Challenge).await;
+    let (fetch, left) = token_store(&["stale-token", GOOD]);
+    login_with_refresh("acct", None, None, fetch, |cred| async move {
+        smtp_send(port, &cred, "hi").await
+    })
+    .await
+    .unwrap();
+    assert!(left.lock().unwrap().is_empty(), "asked twice");
+    let tokens: Vec<String> = auths
+        .all()
+        .iter()
+        .map(|a| token_of(a).to_string())
+        .collect();
+    assert_eq!(tokens, vec!["stale-token", GOOD]);
+    assert_eq!(delivered.all(), vec!["hi"]);
+}
+
+#[tokio::test]
+async fn smtp_fails_with_e620_when_the_fresh_token_is_refused_too() {
+    let (port, auths, delivered) = fake_smtp(Refusal::Direct).await;
+    let (fetch, left) = token_store(&["stale-token", "also-stale", GOOD]);
+    let err = login_with_refresh("acct", None, None, fetch, |cred| async move {
+        smtp_send(port, &cred, "hi").await
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(code(&err), "E620");
+    assert_eq!(
+        left.lock().unwrap().as_slice(),
+        [GOOD],
+        "asked exactly twice"
+    );
+    assert_eq!(auths.all().len(), 2);
+    assert!(delivered.all().is_empty());
 }

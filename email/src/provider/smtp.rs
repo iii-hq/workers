@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use crate::config::SmtpConfig;
 use crate::handlers::send::SendReq;
-use crate::provider::credential::Credential;
+use crate::provider::credential::{Credential, LoginError};
 
 #[derive(Debug, Deserialize, JsonSchema, Clone)]
 pub struct Attachment {
@@ -41,7 +41,7 @@ pub async fn send(
     cred: &Credential,
     req: SendReq,
     timeout_ms: u64,
-) -> Result<String, Error> {
+) -> Result<String, LoginError> {
     let from_mb: Mailbox = from.parse().map_err(|e| {
         Error::Handler(
             json!({"code":"E609","message":format!("invalid from address `{from}`: {e}")})
@@ -120,9 +120,15 @@ pub async fn send(
         .build();
 
     let response = transport.send(message).await.map_err(|e| {
-        Error::Handler(
+        let refused = is_refused_login(&e);
+        let err = Error::Handler(
             json!({"code":"E620","message":format!("smtp send failed: {e}")}).to_string(),
-        )
+        );
+        if refused {
+            LoginError::Refused(err)
+        } else {
+            LoginError::Failed(err)
+        }
     })?;
 
     // lettre returns the SMTP response; extract the queued Message-ID if the
@@ -134,6 +140,17 @@ pub async fn send(
         .unwrap_or_else(|| format!("{}", response.code()));
 
     Ok(message_id)
+}
+
+/// Whether the server refused the login itself: a `530`/`534`/`535` reply
+/// (RFC 4954 §6), or, for `XOAUTH2`, the `334` error challenge Gmail and
+/// Outlook send first for a bad token, which lettre declines to answer with
+/// this client error. Both happen during `AUTH`, before any mail is handed
+/// over, so trying again cannot send a message twice.
+fn is_refused_login(e: &lettre::transport::smtp::Error) -> bool {
+    let code = e.status().map(|c| c.to_string());
+    matches!(code.as_deref(), Some("530" | "534" | "535"))
+        || (e.is_client() && e.to_string().contains("does not expect a challenge"))
 }
 
 fn parse_addr(field: &str, addr: &str) -> Result<Mailbox, Error> {

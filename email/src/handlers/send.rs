@@ -5,10 +5,10 @@ use serde_json::json;
 use std::sync::Arc;
 
 use crate::configuration::ConfigCell;
-use crate::provider::credential::Credential;
+use crate::provider::credential::login_with_refresh;
 use crate::provider::smtp::{Attachment, AttachmentSource};
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SendReq {
     pub account: String,
     pub to: Vec<String>,
@@ -97,15 +97,23 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                     }
                 }
 
-                let value = match smtp_cfg.credential() {
-                    Some(cred) => cred,
-                    None => crate::provider::fetch_vault_credential(&iii, &req.account, "smtp").await?,
-                };
-                let cred = Credential::decode(&value, smtp_cfg.username.as_deref())?;
-
-                let message_id = crate::provider::smtp::send(
-                    &acct.from, smtp_cfg, &cred, req, cfg.limits.send_timeout_ms,
-                ).await?;
+                let timeout_ms = cfg.limits.send_timeout_ms;
+                let message_id = login_with_refresh(
+                    &req.account,
+                    smtp_cfg.credential(),
+                    smtp_cfg.username.as_deref(),
+                    || crate::provider::fetch_vault_credential(&iii, &req.account, "smtp"),
+                    |cred| {
+                        let req = req.clone();
+                        async move {
+                            crate::provider::smtp::send(
+                                &acct.from, smtp_cfg, &cred, req, timeout_ms,
+                            )
+                            .await
+                        }
+                    },
+                )
+                .await?;
 
                 Ok::<_, Error>(SendResp { message_id })
             }
