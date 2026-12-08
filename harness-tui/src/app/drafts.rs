@@ -71,6 +71,11 @@ enum Work {
         files: Vec<String>,
         create: Option<Value>,
     },
+    /// A full read at shutdown, answered here rather than as an event.
+    Load {
+        id: String,
+        done: oneshot::Sender<Result<Box<Stored>, String>>,
+    },
     Flush(oneshot::Sender<Result<(), String>>),
 }
 
@@ -158,6 +163,14 @@ async fn run(io: impl Call, mut rx: mpsc::UnboundedReceiver<Job>) {
                     result: result.map(|_| ()),
                 }
             }
+            Work::Load { id, done } => {
+                let result = read(&io, &id, None).await.map(Box::new).map_err(err);
+                if let Ok(saved) = &result {
+                    state.known.insert(id, saved.stamp.clone());
+                }
+                let _ = done.send(result);
+                continue;
+            }
             Work::Flush(done) => {
                 let _ = done.send(state.failures.values().next().cloned().map_or(Ok(()), Err));
                 continue;
@@ -196,6 +209,29 @@ impl Drafts {
             work,
         };
         self.writer.tx.send(job).is_ok()
+    }
+
+    /// Read conversation `id` in full, behind every request already
+    /// queued: a draft that must be loaded before it can be saved.
+    async fn load(&self, id: &str) -> Result<Box<Stored>, String> {
+        let (done, rx) = oneshot::channel();
+        let stopped = || "Draft writer stopped".to_string();
+        if !self.send(Work::Load {
+            id: id.into(),
+            done,
+        }) {
+            return Err(stopped());
+        }
+        rx.await.map_err(|_| stopped())?
+    }
+
+    /// Wait until every queued request ran; the first save that failed.
+    async fn flush(&self) -> Result<()> {
+        let (done, rx) = oneshot::channel();
+        anyhow::ensure!(self.send(Work::Flush(done)), "Draft writer stopped");
+        rx.await
+            .context("Draft writer stopped")?
+            .map_err(anyhow::Error::msg)
     }
 }
 
@@ -597,6 +633,9 @@ impl App {
         }
         self.observe_draft();
         let ids: Vec<_> = self.drafts.slots.keys().cloned().collect();
+        // A draft that cannot be loaded is kept out of the queue, so it is
+        // not saved over what its conversation holds; the others still are.
+        let mut failed = None;
         for id in ids {
             if self.sessions.is_deleted(&id) {
                 continue;
@@ -607,23 +646,25 @@ impl App {
                 .get(&id)
                 .is_some_and(|s| !s.loaded && s.dirty.is_some())
             {
-                let saved = read(&self.engine, &id, None)
-                    .await
-                    .context("Could not finish saving draft")?;
-                self.draft_reply(Response::Read {
-                    id: id.clone(),
-                    nav: self.navigation,
-                    revision: self.drafts.slots[&id].revision,
-                    result: Ok(Box::new(saved)),
-                });
+                match self.drafts.load(&id).await {
+                    Ok(saved) => self.draft_reply(Response::Read {
+                        id: id.clone(),
+                        nav: self.navigation,
+                        revision: self.drafts.slots.get(&id).map_or(0, |s| s.revision),
+                        result: Ok(saved),
+                    }),
+                    Err(e) => {
+                        failed.get_or_insert_with(|| {
+                            anyhow::anyhow!("Could not finish saving draft: {e}")
+                        });
+                        continue;
+                    }
+                }
             }
             self.queue_draft(&id);
         }
-        let (done, rx) = oneshot::channel();
-        anyhow::ensure!(self.drafts.send(Work::Flush(done)), "Draft writer stopped");
-        rx.await
-            .context("Draft writer stopped")?
-            .map_err(anyhow::Error::msg)
+        let flushed = self.drafts.flush().await;
+        failed.map_or(flushed, Err)
     }
 }
 
@@ -709,6 +750,40 @@ mod tests {
             Some(AppEvent::Reply(Reply::Draft(response))) => response,
             _ => panic!("no draft answer"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_draft_that_cannot_load_does_not_stop_the_others_from_saving() {
+        let store = Store::default();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let config = super::super::Config {
+            cwd: "/work".into(),
+            session: None,
+            model: None,
+            agent: "default".into(),
+            vim: true,
+        };
+        let engine = crate::engine::Engine::offline(tx.clone());
+        let mut app = App::new(engine, tx, &config, &Writer::spawn(store.clone()));
+        for (id, loaded) in [("broken", false), ("fine", true)] {
+            let slot = Slot {
+                text: format!("typed in {id}"),
+                revision: 1,
+                dirty: Some(Instant::now()),
+                loaded,
+                ..Slot::default()
+            };
+            app.drafts.slots.insert(id.into(), slot);
+        }
+        let flushed = app.flush_drafts().await;
+        assert_eq!(
+            (
+                flushed.is_err(),
+                store.draft("fine").as_deref(),
+                store.draft("broken")
+            ),
+            (true, Some("typed in fine"), None)
+        );
     }
 
     #[tokio::test]

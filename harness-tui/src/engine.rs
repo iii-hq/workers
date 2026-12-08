@@ -87,6 +87,20 @@ impl Engine {
         })
     }
 
+    /// A connection that never connects: a test builds an app on it and
+    /// answers the calls it makes itself.
+    #[cfg(test)]
+    pub fn offline(tx: UnboundedSender<AppEvent>) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                client: IIIClient::new("ws://127.0.0.1:0"),
+                instance: "test".to_string(),
+                next_handler: AtomicU64::new(0),
+                tx,
+            }),
+        }
+    }
+
     pub fn is_connected(&self) -> bool {
         self.inner.client.get_connection_state() == IIIConnectionState::Connected
     }
