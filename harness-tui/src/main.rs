@@ -348,8 +348,11 @@ async fn main() -> Result<()> {
                     Some(app::Popup::Detail { preview: Some(app::preview::Preview::Ready(ticket, picture)), .. }) => Some((*ticket, picture)),
                     _ => None,
                 };
-                displayed.sync(terminal.backend_mut(), graphics, target)?;
+                if displayed.sync(terminal.backend_mut(), graphics, target)? {
+                    workspace.pixels_released();
+                }
             }
+            let app = workspace.active();
             // A block cursor in NORMAL mode, a bar while typing, as in vim.
             let block = app.vim
                 && app.view == View::Chat

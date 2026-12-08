@@ -6,7 +6,7 @@ use image::DynamicImage;
 use ratatui::layout::Rect;
 use ratatui::{Frame, style::Color};
 use ratatui_image::{
-    FontSize,
+    FontSize, Resize, ResizeEncodeRender,
     protocol::{StatefulProtocol, StatefulProtocolType, kitty::StatefulKitty},
 };
 
@@ -58,6 +58,7 @@ impl Graphics {
             let kitty = StatefulKitty::new(self.id, true, false, false);
             return Picture::Pane {
                 palette: self.id as u8,
+                released: false,
                 image: Box::new(StatefulProtocol::new(
                     image,
                     self.cell,
@@ -79,6 +80,9 @@ pub(crate) enum Picture {
     Pane {
         palette: u8,
         image: Box<StatefulProtocol>,
+        /// The terminal dropped the pixels while the preview stayed open:
+        /// the protocol still counts them as sent.
+        released: bool,
     },
     Direct {
         width: u32,
@@ -94,7 +98,18 @@ impl Picture {
             Self::Direct {
                 area: placement, ..
             } => *placement = area,
-            Self::Pane { image, palette } => {
+            Self::Pane {
+                image,
+                palette,
+                released,
+            } => {
+                if std::mem::take(released) {
+                    // Encoding again is the protocol's only way to forget
+                    // that it transmitted: the next render sends them anew.
+                    let resize = Resize::default();
+                    let size = image.size_for(resize.clone(), area.into());
+                    image.resize_encode(&resize, size);
+                }
                 frame.render_stateful_widget(
                     ratatui_image::StatefulImage::default(),
                     area,
@@ -122,6 +137,14 @@ impl Picture {
         }
         Ok(())
     }
+
+    /// The terminal released this open preview's pixels (its pane lost the
+    /// focus): when shown again it transmits them again.
+    pub(crate) fn pixels_released(&mut self) {
+        if let Self::Pane { released, .. } = self {
+            *released = true;
+        }
+    }
 }
 
 impl std::fmt::Debug for Picture {
@@ -139,18 +162,22 @@ pub(crate) struct Display {
 }
 
 impl Display {
+    /// True when it released the pixels of placeholder previews: one kept
+    /// open (in the pane that lost the focus) must be told, so it transmits
+    /// them again when shown.
     pub(crate) fn sync(
         &mut self,
         out: &mut impl Write,
         graphics: Graphics,
         target: Option<(u64, &Picture)>,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let id = graphics.id;
         if graphics.tmux {
             // Ratatui erases the placeholder cells. Also release the backing
             // pixels in the outer terminal, including when this process exits.
             let visible = matches!(target, Some((_, Picture::Pane { .. })));
-            if self.pane_visible && !visible {
+            let released = self.pane_visible && !visible;
+            if released {
                 write!(
                     out,
                     "\x1bPtmux;\x1b\x1b_Ga=d,d=I,i={id},q=2\x1b\x1b\\\x1b\\"
@@ -158,7 +185,7 @@ impl Display {
                 out.flush()?;
             }
             self.pane_visible = visible;
-            return Ok(());
+            return Ok(released);
         }
         let Some((
             ticket,
@@ -175,10 +202,10 @@ impl Display {
                 write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
                 out.flush()?;
             }
-            return Ok(());
+            return Ok(false);
         };
         if self.shown == Some((ticket, *area)) {
-            return Ok(());
+            return Ok(false);
         }
         let moved = self.shown.is_some_and(|(previous, _)| previous == ticket);
         if self.shown.is_some() {
@@ -209,7 +236,7 @@ impl Display {
         )?;
         out.flush()?;
         self.shown = Some((ticket, *area));
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -228,6 +255,44 @@ fn cells(width: u32, height: u32, cell: FontSize, area: Rect) -> (u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preview_whose_pixels_were_released_transmits_them_again() {
+        let graphics = Graphics {
+            id: 0x0100_0020,
+            cell: FontSize::new(8, 16),
+            tmux: true,
+        };
+        let image = image::RgbaImage::from_pixel(16, 16, image::Rgba([1, 2, 3, 255]));
+        let mut picture = graphics.prepare(image.into());
+        let backend = ratatui::backend::TestBackend::new(10, 4);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let mut transmits = |picture: &mut Picture| {
+            let mut sent = false;
+            terminal
+                .draw(|frame| {
+                    picture.render(frame, Rect::new(0, 0, 4, 2)).unwrap();
+                    sent = frame.buffer_mut()[(0, 0)].symbol().contains("a=T");
+                })
+                .unwrap();
+            sent
+        };
+        let first = transmits(&mut picture);
+        let again = transmits(&mut picture);
+        let mut display = Display::default();
+        let mut wire = Vec::new();
+        display
+            .sync(&mut wire, graphics, Some((1, &picture)))
+            .unwrap();
+        // The focused pane changes; the preview stays open in the other one.
+        let released = display.sync(&mut wire, graphics, None).unwrap();
+        picture.pixels_released();
+        let shown_again = transmits(&mut picture);
+        assert_eq!(
+            (first, again, released, shown_again),
+            (true, false, true, true)
+        );
+    }
 
     #[test]
     fn a_placement_never_spills_past_its_area() {

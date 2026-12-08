@@ -1,6 +1,7 @@
 //! Two independent conversations on one engine connection. Each pane owns
 //! its composer, transcript subscriptions and reply channel.
-use super::{App, Config};
+use super::preview::Preview;
+use super::{App, Config, Popup};
 use crate::engine::Engine;
 use crate::event::{AppEvent, Reply, Topic};
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
@@ -241,6 +242,21 @@ impl Workspace {
             self.side_area = crate::ui::draw_split(frame, &mut self.main, side, self.side_focus);
         } else {
             crate::ui::draw(frame, &mut self.main);
+        }
+    }
+
+    /// The terminal released the placeholder pixels while a preview may stay
+    /// open (the focused pane changed): one kept open in either pane sends
+    /// them again when shown.
+    pub fn pixels_released(&mut self) {
+        for app in std::iter::once(&mut self.main).chain(self.side.as_mut()) {
+            if let Some(Popup::Detail {
+                preview: Some(Preview::Ready(_, picture)),
+                ..
+            }) = &mut app.popup
+            {
+                picture.pixels_released();
+            }
         }
     }
 
