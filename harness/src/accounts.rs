@@ -665,12 +665,18 @@ pub const RETRY_ID: &str = "harness::retry";
 pub const RETRY_DESC: &str = "Re-run a session's last turn, which must have failed (e.g. on a Claude \
      Code account's usage limit), from its transcript: no new user message, the failed turn's \
      options and a newly resolved Claude Code account (chat-projects D142). When the failed turn left \
-     partial output, the turn resumes from it. Refused with `nothing_to_retry` when the last turn did \
-     not fail, and `busy` while a turn runs. Returns the new turn's id.";
+     partial output, the turn resumes from it. For a sub-agent whose parent already heard it fail, \
+     the parent wakes again when the retried turn ends (`report_to_parent`, default true). Refused \
+     with `nothing_to_retry` when the last turn did not fail, and `busy` while a turn runs. Returns \
+     the new turn's id.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RetryRequest {
     pub session_id: String,
+    /// For a sub-agent whose parent already heard it end: wake the parent
+    /// again when the retried turn ends (chat-ux W3.6). Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_to_parent: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -732,7 +738,12 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     // from its parent's current turn).
     let options = crate::functions::send::next_turn_options(deps, &cfg, &failed).await?;
     let lineage = crate::functions::send::TurnLineage::continuing(&failed);
-    let started = crate::functions::send::seed_new(
+    // A sub-agent's parent heard the failure: it hears the retried end too.
+    let rearmed = match req.report_to_parent {
+        Some(false) => None,
+        _ => crate::child_report::rearm_for_retry(deps, &failed).await,
+    };
+    let started = match crate::functions::send::seed_new(
         deps,
         &cfg,
         session_id,
@@ -741,7 +752,16 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
         failed.message_preview.clone(),
         &lineage,
     )
-    .await?;
+    .await
+    {
+        Ok(started) => started,
+        Err(error) => {
+            if let Some(report) = &rearmed {
+                crate::child_report::disarm(deps, report).await;
+            }
+            return Err(error);
+        }
+    };
     if failed.result.is_some() {
         let reason = failed.result_error.as_deref().unwrap_or("the turn failed");
         // Entry 0: the turn's own transient resumes number theirs from 1.
