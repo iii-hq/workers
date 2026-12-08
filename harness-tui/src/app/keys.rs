@@ -122,6 +122,10 @@ impl App {
             None if self.view == View::Chat => {
                 self.focus_to(Focus::Composer);
                 self.enter_insert();
+                // A file dropped on the terminal pastes its path: attach it.
+                if self.paste_image_paths(text) {
+                    return;
+                }
                 self.begin_edit();
                 self.composer.insert_str(text);
                 self.update_suggest();

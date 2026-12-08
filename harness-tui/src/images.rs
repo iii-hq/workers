@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use base64::Engine as _;
@@ -39,6 +40,9 @@ const MAX_IMAGE_BYTES: usize = 3 * 1024 * 1024 + 512 * 1024;
 pub const MAX_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
 
 const JPEG_QUALITY: u8 = 85;
+
+/// The extensions a pasted path must have to be attached as an image.
+const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
 
 /// The image types asked of a clipboard, in order of preference.
 const IMAGE_MIMES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -221,14 +225,7 @@ pub fn fit_within(width: u32, height: u32, edge: u32) -> (u32, u32) {
 /// PNG, or as JPEG when that PNG is still over the byte ceiling; otherwise
 /// sent as is. CPU-bound: run it off the UI thread. The error is a notice.
 pub fn prepare(source: &[u8]) -> Result<PastedImage, String> {
-    let size = source.len() as u64;
-    if size > MAX_SOURCE_BYTES {
-        return Err(format!(
-            "{} is over the {} limit for a pasted image",
-            human_size(size),
-            human_size(MAX_SOURCE_BYTES)
-        ));
-    }
+    check_source_size(source.len() as u64)?;
     let format = image::guess_format(source).map_err(|_| NOT_AN_IMAGE.to_string())?;
     let mime = mime_of(format).ok_or_else(|| NOT_AN_IMAGE.to_string())?;
     let (width, height) = ImageReader::with_format(Cursor::new(source), format)
@@ -247,6 +244,19 @@ pub fn prepare(source: &[u8]) -> Result<PastedImage, String> {
     let decoded = image::load_from_memory_with_format(source, format)
         .map_err(|e| format!("the image could not be decoded: {e}"))?;
     shrink(decoded)
+}
+
+/// Refuse a source over [`MAX_SOURCE_BYTES`]; a file is checked before it
+/// is read.
+pub fn check_source_size(size: u64) -> Result<(), String> {
+    if size > MAX_SOURCE_BYTES {
+        return Err(format!(
+            "{} is over the {} limit for a pasted image",
+            human_size(size),
+            human_size(MAX_SOURCE_BYTES)
+        ));
+    }
+    Ok(())
 }
 
 /// Downscale to the longest-edge ceiling and re-encode.
@@ -280,6 +290,154 @@ fn shrink(image: DynamicImage) -> Result<PastedImage, String> {
         bytes: bytes.len(),
         resized: true,
     })
+}
+
+// ----------------------------------------------------------- pasted paths
+
+/// Split a paste into the words a shell would see, as terminals quote a
+/// dropped file: blanks separate; single quotes are literal; double quotes
+/// keep blanks and take `\"` and `\\`; a backslash outside quotes escapes the
+/// next character (`my\ shot.png`). None when a quote is left open: that is
+/// prose, not paths.
+pub fn split_words(text: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        c => word.push(c),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => {
+                            let next = chars.next()?;
+                            if !matches!(next, '"' | '\\' | '$' | '`') {
+                                word.push('\\');
+                            }
+                            word.push(next);
+                        }
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                if let Some(next) = chars.next() {
+                    word.push(next);
+                }
+            }
+            c => {
+                in_word = true;
+                word.push(c);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    Some(words)
+}
+
+/// `%XX` escapes decoded, as in a `file://` URL. None on a broken escape or
+/// bytes that are not UTF-8.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        if byte == b'%' {
+            let hex = text.get(i + 1..i + 3)?;
+            if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(byte);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Where a pasted word points: a `file://` URL's path (what GNOME and KDE
+/// terminals paste for a dropped file), `~/` under the home directory, a
+/// relative path under the session's folder (`--cwd`). None for a URL of
+/// another host or a broken one.
+pub fn resolve_path(word: &str, cwd: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(rest) = word.strip_prefix("file://") {
+        let path = rest.strip_prefix("localhost").unwrap_or(rest);
+        if !path.starts_with('/') {
+            return None;
+        }
+        return percent_decode(path).map(PathBuf::from);
+    }
+    if let Some(rest) = word.strip_prefix("~/") {
+        return home.map(|home| home.join(rest));
+    }
+    let path = Path::new(word);
+    Some(if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    })
+}
+
+fn has_image_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            IMAGE_EXTENSIONS
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+}
+
+/// The image files a paste names when that is ALL it is: one path, or
+/// several split as a shell would, each with an image extension and a file
+/// for `is_file`. None for anything else, which is pasted as text. The whole
+/// paste is tried as one path first, for a terminal that drops a path with
+/// blanks unquoted.
+pub fn pasted_image_paths(
+    text: &str,
+    cwd: &Path,
+    home: Option<&Path>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<Vec<PathBuf>> {
+    // Extensions first: a paragraph of prose costs no file-system call.
+    let usable = |path: &PathBuf| has_image_extension(path) && is_file(path);
+    let whole = text.trim();
+    if !whole.contains('\n')
+        && let Some(path) = resolve_path(whole, cwd, home)
+        && usable(&path)
+    {
+        return Some(vec![path]);
+    }
+    let paths = split_words(text)?
+        .iter()
+        .map(|word| resolve_path(word, cwd, home))
+        .collect::<Option<Vec<_>>>()?;
+    if paths.is_empty() || !paths.iter().all(|path| has_image_extension(path)) {
+        return None;
+    }
+    paths.iter().all(usable).then_some(paths)
 }
 
 // --------------------------------------------------------------- clipboard
@@ -653,6 +811,110 @@ mod tests {
         let bytes = STANDARD.decode(&image.data).unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (1568, 784));
+    }
+
+    fn words(text: &str) -> Option<Vec<String>> {
+        split_words(text)
+    }
+
+    fn found(text: &str, files: &[&str]) -> Option<Vec<PathBuf>> {
+        pasted_image_paths(
+            text,
+            Path::new("/work"),
+            Some(Path::new("/home/u")),
+            |path| files.iter().any(|file| Path::new(file) == path),
+        )
+    }
+
+    #[test]
+    fn split_words_unquotes_and_unescapes() {
+        assert_eq!(
+            words(r#"'/a b/x.png' "/c d/\"y\".png" /e\ f/z.png"#),
+            Some(vec![
+                "/a b/x.png".to_string(),
+                "/c d/\"y\".png".to_string(),
+                "/e f/z.png".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn split_words_splits_on_newlines() {
+        assert_eq!(
+            words("/a.png\n/b.png\n"),
+            Some(vec!["/a.png".to_string(), "/b.png".to_string()])
+        );
+    }
+
+    #[test]
+    fn an_open_quote_is_not_a_path() {
+        assert_eq!(words("it's /a.png"), None);
+    }
+
+    #[test]
+    fn a_file_url_is_percent_decoded() {
+        assert_eq!(
+            resolve_path("file:///home/u/My%20Shot.png", Path::new("/w"), None),
+            Some(PathBuf::from("/home/u/My Shot.png"))
+        );
+    }
+
+    #[test]
+    fn a_file_url_of_another_host_is_refused() {
+        assert_eq!(
+            resolve_path("file://server/x.png", Path::new("/w"), None),
+            None
+        );
+    }
+
+    #[test]
+    fn home_and_relative_paths_resolve() {
+        let home = Some(Path::new("/home/u"));
+        assert_eq!(
+            (
+                resolve_path("~/a.png", Path::new("/w"), home),
+                resolve_path("img/b.png", Path::new("/w"), home)
+            ),
+            (
+                Some(PathBuf::from("/home/u/a.png")),
+                Some(PathBuf::from("/w/img/b.png"))
+            )
+        );
+    }
+
+    #[test]
+    fn pasted_paths_to_existing_images_are_found() {
+        assert_eq!(
+            found("'/tmp/a b.PNG' ~/c.jpg", &["/tmp/a b.PNG", "/home/u/c.jpg"]),
+            Some(vec![
+                PathBuf::from("/tmp/a b.PNG"),
+                PathBuf::from("/home/u/c.jpg")
+            ])
+        );
+    }
+
+    #[test]
+    fn an_unquoted_path_with_blanks_is_found_whole() {
+        assert_eq!(
+            found("/tmp/My Shot.png\n", &["/tmp/My Shot.png"]),
+            Some(vec![PathBuf::from("/tmp/My Shot.png")])
+        );
+    }
+
+    #[test]
+    fn a_missing_file_makes_the_paste_text() {
+        assert_eq!(found("/tmp/a.png /tmp/gone.png", &["/tmp/a.png"]), None);
+    }
+
+    #[test]
+    fn prose_or_another_file_type_is_text() {
+        assert_eq!(
+            (
+                found("see /tmp/a.png", &["/tmp/a.png"]),
+                found("/tmp/notes.txt", &["/tmp/notes.txt"])
+            ),
+            (None, None)
+        );
     }
 
     #[test]

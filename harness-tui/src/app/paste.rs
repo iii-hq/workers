@@ -1,8 +1,10 @@
 //! Pasting images into the message field. Ctrl-V / Alt-V read the
-//! clipboard's image; the reply attaches it as an `[Image #N]` placeholder
-//! at the cursor. Reads run off the UI thread: a clipboard bridge over SSH
-//! can take seconds.
+//! clipboard's image, and a paste that is only paths to image files (a file
+//! dropped on the terminal) reads those; the reply attaches each as an
+//! `[Image #N]` placeholder at the cursor. Reads run off the UI thread: a
+//! clipboard bridge over SSH can take seconds.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -64,14 +66,52 @@ where
     }
 }
 
+/// Read and prepare one pasted image file; the error names the file. The
+/// size is checked before the bytes are read.
+fn read_image_file(path: &Path) -> Result<PastedImage, String> {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let named = |e: String| format!("{name}: {e}");
+    let size = std::fs::metadata(path)
+        .map_err(|e| named(e.to_string()))?
+        .len();
+    images::check_source_size(size).map_err(named)?;
+    let bytes = std::fs::read(path).map_err(|e| named(e.to_string()))?;
+    images::prepare(&bytes).map_err(named)
+}
+
 impl App {
+    /// A bracketed paste that is nothing but paths to image files attaches
+    /// them instead of inserting the text. True when it did.
+    pub(super) fn paste_image_paths(&mut self, text: &str) -> bool {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let Some(paths) =
+            images::pasted_image_paths(text, Path::new(&self.cwd), home.as_deref(), Path::is_file)
+        else {
+            return false;
+        };
+        self.images_in_flight += 1;
+        let notice = match paths.len() {
+            1 => "Reading the image…".to_string(),
+            count => format!("Reading {count} images…"),
+        };
+        self.notify(notice, Tone::Info);
+        self.spawn(prepare_off_thread(move || {
+            paths.iter().map(|path| read_image_file(path)).collect()
+        }));
+        true
+    }
+
     /// Ctrl-V / Alt-V in the message field: attach the clipboard's image.
     pub(super) fn paste_clipboard_image(&mut self) {
-        if self.reading_images {
-            self.notify("Still reading the clipboard…", Tone::Info);
+        // One read at a time: a key repeat must not attach it twice.
+        if self.images_in_flight > 0 {
+            self.notify("Still reading an image…", Tone::Info);
             return;
         }
-        self.reading_images = true;
+        self.images_in_flight += 1;
         self.notify("Reading the clipboard…", Tone::Info);
         self.spawn(async move {
             let Ok(found) = tokio::time::timeout(CLIPBOARD_TIMEOUT, images::read_clipboard()).await
@@ -106,7 +146,7 @@ impl App {
     /// restored draft or history may name it later), and its placeholder
     /// goes in at the cursor of whatever the field holds now.
     pub(super) fn attach_images(&mut self, pasted: Vec<PastedImage>, problem: Option<String>) {
-        self.reading_images = false;
+        self.images_in_flight = self.images_in_flight.saturating_sub(1);
         let mut named = Vec::new();
         if !pasted.is_empty() {
             self.composer.snapshot();

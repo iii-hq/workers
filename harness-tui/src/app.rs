@@ -408,8 +408,8 @@ pub struct App {
     images: HashMap<u32, PastedImage>,
     /// The number the next pasted image takes.
     next_image: u32,
-    /// A clipboard or pasted-file read is in flight.
-    reading_images: bool,
+    /// Clipboard and pasted-file reads in flight.
+    images_in_flight: usize,
 
     pub models: Vec<ModelInfo>,
     pub providers: Vec<ProviderInfo>,
@@ -695,7 +695,7 @@ impl App {
             history: Vec::new(),
             images: HashMap::new(),
             next_image: 1,
-            reading_images: false,
+            images_in_flight: 0,
             models: Vec::new(),
             providers: Vec::new(),
             agents: Vec::new(),
