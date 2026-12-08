@@ -437,7 +437,7 @@ function NotificationFields({
   liveError,
 }: {
   ctx: CredentialContext
-  provider: Exclude<ReturnType<typeof providerOf>, 'local'>
+  provider: Exclude<ReturnType<typeof providerOf>, 'local' | 'worker'>
   /** As saved, why the poller is not running. */
   liveError?: string
 }) {
@@ -644,7 +644,9 @@ function BucketEditor({
             hint={
               provider === 'local'
                 ? 'Optional. Its folder under buckets/. Defaults to the worker bucket name.'
-                : 'Optional. Defaults to the worker bucket name.'
+                : provider === 'worker'
+                  ? 'Sent to the serving worker as `bucket`; that worker decides what it names. Defaults to the worker bucket name.'
+                  : 'Optional. Defaults to the worker bucket name.'
             }
             error={fieldError(errors, 'buckets', name, 'bucket')}
             onChange={(next) => setOptional('bucket', next)}
@@ -674,6 +676,25 @@ function BucketEditor({
             <div className="storage-cfg-info-note">
               Upload and download links need Direct transfers on in local storage.
             </div>
+          </Section>
+        ) : null}
+
+        {provider === 'worker' ? (
+          <Section
+            title="Serving worker"
+            description="Every object call on this bucket is forwarded to that worker’s storage functions. It keeps its own credentials."
+            chip="worker"
+          >
+            <TextField
+              id={`storage-cfg-${name}-worker`}
+              path={`buckets/${name}/worker`}
+              label="Worker"
+              value={asString(bucket.worker)}
+              placeholder="example-drive"
+              hint={`Calls ${asString(bucket.worker).trim() || '<worker>'}::storage::putObject and the rest of the provider contract. Signed links and object events are not available.`}
+              error={fieldError(errors, 'buckets', name, 'worker')}
+              onChange={(next) => onChange({ ...bucket, worker: next.trim() })}
+            />
           </Section>
         ) : null}
 
@@ -808,7 +829,7 @@ function BucketEditor({
           <TestBucketRow state={test} blocker={testBlocker(bucketProblems(bucket))} onTest={onTest} />
         </Section>
 
-        {provider !== 'local' ? (
+        {provider !== 'local' && provider !== 'worker' ? (
           <NotificationFields ctx={ctx} provider={provider} liveError={live?.notifications_error} />
         ) : null}
       </div>

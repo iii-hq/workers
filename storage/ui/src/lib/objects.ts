@@ -75,6 +75,8 @@ export function bucketProviderLabel(bucket: BucketSummary): string {
       return 'R2'
     case 'gcs':
       return 'GCS'
+    case 'worker':
+      return 'Worker'
     default:
       return bucket.provider
   }

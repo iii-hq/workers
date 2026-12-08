@@ -189,6 +189,22 @@ describe('providers', () => {
     })
     expect(newBucketEntry('r2')).toEqual({ provider: 'r2', account_id: '', access_key_id: '', secret_access_key: '' })
     expect(newBucketEntry('gcs')).toEqual({ provider: 'gcs' })
+    expect(newBucketEntry('worker')).toEqual({ provider: 'worker', worker: '' })
+  })
+
+  it('keeps a worker bucket a worker bucket', () => {
+    const drive: JsonObject = { provider: 'worker', worker: 'example-drive', bucket: 'Reports', timeout_ms: 90000 }
+    expect(providerChoiceOf(drive)).toBe('worker')
+    expect(providerLabel('worker')).toBe('Worker')
+    expect(bucketProblems(drive)).toEqual([])
+    expect(bucketProblems({ provider: 'worker', worker: ' ' })[0].field).toBe('worker')
+    expect(bucketProblems({ provider: 'worker', worker: 'a::b' })[0].field).toBe('worker')
+    expect(bucketProblems({ provider: 'worker', worker: ' drive' })[0].field).toBe('worker')
+    expect(switchProvider(drive, 'local')).toEqual({ provider: 'local' })
+    expect(switchProvider({ provider: 'local', bucket: 'scratch' }, 'worker')).toEqual({
+      provider: 'worker',
+      worker: '',
+    })
   })
 
   it('carries the underlying bucket, display and access keys across a switch', () => {
