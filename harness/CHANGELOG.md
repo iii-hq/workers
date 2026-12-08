@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.15.0
+
+### Added
+
+- Context snapshots report `categories.summary`, the compaction summary, outside
+  `system_prompt` (context-manager 1.4.0's `summary_tokens`; an older context-manager
+  reports 0).
+- `harness::compact {force}` and `harness::send` `options.force` compact a conversation
+  even when it still fits, keeping only the last exchange verbatim. `force` is ignored on
+  a send that is not a `/compact` message.
+- A side chat starts with its conversation's context snapshot, marked `inherited
+  {tokens, session_id, entry_id}`, and its own cost at 0. Each next snapshot of the side
+  chat keeps `inherited` until a compaction replaces the copied history.
+- Chat settings hold `default_model {model, thinking_level}`, the model new conversations
+  start with on this engine, for every device. `harness::chat-settings::get` and
+  `on-changed` always carry the key (`null` when unset); `set` replaces it whole, `null`
+  clears it, and a `model` that is not `"<provider>::<id>"` (up to 200 characters) or an
+  empty or over-32-character `thinking_level` is refused with `bad_setting`. A harness
+  older than 1.15 refuses a configuration that holds `default_model`.
+- `harness::metrics::usage {from_ms, to_ms}` answers tokens and cost per provider and
+  model, per conversation (subagents included), for side chats, and per project. It reads
+  a daily ledger the harness keeps from this version on, in the state scope
+  `harness_usage_daily` (`<yyyy-mm-dd>/<root session id>`); a window that starts before
+  its first day is not `complete`.
+
+### Changed
+
+- `/compact` keeps the person's command as a `command` entry; the start notice has its
+  own id. Compaction notices carry `context_before` (and `context_after`), and the start
+  notice the `instructions`. A `/compact` that worked reads "Compacted · 33k → 15k
+  tokens".
+- `harness::metrics` no longer counts the history a side chat copied: a forked session
+  reports it apart as `forked`. The anonymous usage report stops taking that history as a
+  fork's baseline; a row an older version wrote drops it once.
+- `harness::harnesses::models` passes llm-router 1.7.0's pricing `tiers` through.
+
 ## 1.14.0
 
 ### Added
