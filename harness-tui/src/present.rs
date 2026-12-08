@@ -457,7 +457,7 @@ pub fn file_diff(function: &str, file: &Value) -> Vec<(DiffKind, String)> {
                 .flatten()
             {
                 let number = |key: &str| op.get(key).and_then(Value::as_u64).unwrap_or(0);
-                match str_at(op, "op") {
+                match op_kind(op).unwrap_or_default() {
                     "replace" => {
                         out.extend(
                             str_at(op, "pattern")
@@ -496,6 +496,37 @@ pub fn file_diff(function: &str, file: &Value) -> Vec<(DiffKind, String)> {
         _ => {}
     }
     out
+}
+
+/// The op a `coder::update-file` entry names. Without its `op` tag the
+/// worker infers the one op whose required keys it has and whose keys it
+/// all allows; so does this, so the edit it applied is the one shown.
+fn op_kind(op: &Value) -> Option<&str> {
+    let keys = op.as_object()?;
+    if let Some(tag) = keys.get("op") {
+        return tag.as_str();
+    }
+    // (op, required keys, optional keys), as the worker declares them.
+    const SHAPES: [(&str, &[&str], &[&str]); 4] = [
+        ("insert", &["at_line", "content"], &[]),
+        ("remove", &["from_line", "to_line"], &[]),
+        ("update_lines", &["from_line", "to_line", "content"], &[]),
+        (
+            "replace",
+            &["pattern", "replacement"],
+            &["ignore_case", "dot_matches_newline", "expect_matches"],
+        ),
+    ];
+    let mut fitting = SHAPES.iter().filter(|(_, required, optional)| {
+        required.iter().all(|k| keys.contains_key(*k))
+            && keys
+                .keys()
+                .all(|k| required.contains(&k.as_str()) || optional.contains(&k.as_str()))
+    });
+    match (fitting.next(), fitting.next()) {
+        (Some((tag, ..)), None) => Some(tag),
+        _ => None,
+    }
 }
 
 fn removed_range(from: u64, to: u64) -> (DiffKind, String) {
@@ -601,6 +632,45 @@ mod tests {
             ]}]}),
         );
         assert_eq!(diff_counts(&diff(&c)), (2, 14));
+    }
+
+    #[test]
+    fn an_untagged_op_is_read_as_the_worker_infers_it() {
+        let ops = [
+            json!({ "at_line": 3, "content": "a" }),
+            json!({ "from_line": 2, "to_line": 4 }),
+            json!({ "from_line": 2, "to_line": 4, "content": "a" }),
+            json!({ "pattern": "x", "replacement": "y", "ignore_case": true }),
+            // An unknown key, or keys of two ops, infer nothing.
+            json!({ "at_line": 3, "content": "a", "lines": 1 }),
+            json!({ "pattern": "x", "content": "a" }),
+        ];
+        let kinds: Vec<_> = ops.iter().map(op_kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                Some("insert"),
+                Some("remove"),
+                Some("update_lines"),
+                Some("replace"),
+                None,
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn untagged_ops_count_in_the_diff() {
+        let c = call(
+            "coder::update-file",
+            json!({ "files": [{ "path": "a.rs", "ops": [
+                { "at_line": 3, "content": "a\nb" },
+                { "from_line": 2, "to_line": 4 },
+                { "from_line": 2, "to_line": 4, "content": "a" },
+                { "pattern": "x", "replacement": "y" }
+            ]}]}),
+        );
+        assert_eq!(diff_counts(&diff(&c)), (4, 7));
     }
 
     #[test]
