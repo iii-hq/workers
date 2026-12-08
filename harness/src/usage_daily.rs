@@ -391,8 +391,9 @@ pub async fn record_turn(deps: &Deps, record: &TurnRecord) {
 
 // ── harness::metrics::usage ──
 
+/// Unknown fields are ignored: the engine adds `_caller_worker_id` to an
+/// internal function's payload.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct UsageRequestV1 {
     /// Window start, ms since epoch. Default: 30 days before `to_ms`.
     #[serde(default)]

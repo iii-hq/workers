@@ -308,3 +308,12 @@ fn conversations_capped_at_50() {
     assert_eq!(answer.totals.turns, 53);
     assert_eq!(answer.projects[0].conversations, 53);
 }
+
+/// Prevents: the engine's `_caller_worker_id` on an internal call refusing
+/// the request (found on the test engine).
+#[test]
+fn usage_request_takes_the_engine_caller_field() {
+    let req: UsageRequestV1 =
+        serde_json::from_value(json!({ "_caller_worker_id": "w_1", "from_ms": 5 })).unwrap();
+    assert_eq!((req.from_ms, req.to_ms), (Some(5), None));
+}

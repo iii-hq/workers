@@ -2,7 +2,7 @@
   "function_id": "harness::metrics::usage",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "additionalProperties": false,
+    "description": "Unknown fields are ignored: the engine adds `_caller_worker_id` to an internal function's payload.",
     "properties": {
       "from_ms": {
         "default": null,
