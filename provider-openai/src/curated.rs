@@ -14,6 +14,7 @@ fn price(input: f64, output: f64) -> Pricing {
         output: Some(output),
         cache_read: Some(input * 0.1),
         cache_write: None, // automatic caching; no write surcharge
+        tiers: None,
     }
 }
 

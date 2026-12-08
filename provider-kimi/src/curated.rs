@@ -26,6 +26,7 @@ fn price(input: f64, output: f64) -> Pricing {
         // Moonshot context caching discounts cache hits; no write surcharge.
         cache_read: Some(input * 0.1),
         cache_write: None,
+        tiers: None,
     }
 }
 

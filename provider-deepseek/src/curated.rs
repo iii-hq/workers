@@ -112,6 +112,7 @@ pub fn enrich(id: &str) -> Model {
                     output: Some(output),
                     cache_read: Some(cached),
                     cache_write: None, // automatic caching, no write surcharge
+                    tiers: None,
                 }),
                 speech: None,
                 ..base(id)
