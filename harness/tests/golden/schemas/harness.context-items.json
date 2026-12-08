@@ -246,14 +246,26 @@
             "type": "integer"
           },
           "entry_id": {
-            "description": "The newest entry naming it.",
+            "description": "The newest entry naming it: for a fetched page, the call's result.",
             "type": "string"
           },
           "host": {
             "type": "string"
           },
+          "session_id": {
+            "description": "The subagent conversation that fetched it, when only a subagent did: `entry_id` is in that conversation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "default": "text",
+            "description": "`text` (named in what was said) or `fetched` (a successful `web::fetch` of this conversation or one of its subagents; a URL both named and fetched is `fetched`). chat-ux W3.4.",
+            "type": "string"
+          },
           "title": {
-            "description": "The text of a Markdown `[text](url)`.",
+            "description": "The text of a Markdown `[text](url)`, or the first heading of a page the agent fetched as Markdown.",
             "type": [
               "string",
               "null"

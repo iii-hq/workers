@@ -429,3 +429,231 @@ fn hosts_and_urls() {
     );
     assert!(parse_pull_request_url("https://github.com/o/r/issues/1").is_none());
 }
+
+// ── fetched pages (chat-ux W3.4) ──
+
+fn fetch_call(id: &str, call: &str, url: &str, format: Option<&str>, at: i64) -> Value {
+    let mut payload = json!({ "url": url });
+    if let Some(format) = format {
+        payload["format"] = json!(format);
+    }
+    json!({ "entry_id": id, "message": {
+        "role": "assistant", "timestamp": at,
+        "content": [{ "type": "function_call", "id": call, "function_id": "agent_call",
+                      "arguments": { "function": "web::fetch", "payload": payload } }],
+    }})
+}
+
+fn fetched(id: &str, call: &str, details: Value, at: i64) -> Value {
+    let mut item = result(id, call, "web::fetch", json!([]), details);
+    item["message"]["timestamp"] = json!(at);
+    item
+}
+
+const NODE_PAGE: &str = "https://nodejs.org/en/about/previous-releases";
+
+fn node_page() -> Value {
+    json!({ "ok": true, "status": 200, "transformed": "markdown", "response_format": "text",
+            "body": "Skip to content\n\n# Node.js Releases\n\nNode.js 26 reaches end of life on…" })
+}
+
+#[test]
+fn fetched_links_listed() {
+    let items = [
+        say(
+            "e1",
+            "user",
+            "When does Node 26 reach end of life? See https://nodejs.org/en/about/previous-releases",
+        ),
+        fetch_call("a1", "f1", NODE_PAGE, Some("markdown"), 2),
+        fetched("r1", "f1", node_page(), 3),
+        fetch_call("a2", "f2", "https://api.example.com/v1/status", None, 4),
+        fetched(
+            "r2",
+            "f2",
+            json!({ "ok": true, "status": 200, "body": "{\"up\":true}" }),
+            5,
+        ),
+    ];
+    let (_, links, ..) = lists(&items, json!({}));
+    let rows: Vec<_> = links
+        .iter()
+        .map(|l| {
+            (
+                l.url.as_str(),
+                l.source.as_str(),
+                l.title.as_deref(),
+                l.entry_id.as_str(),
+                l.count,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                "https://api.example.com/v1/status",
+                "fetched",
+                None,
+                "r2",
+                1
+            ),
+            (NODE_PAGE, "fetched", Some("Node.js Releases"), "r1", 2),
+        ],
+        "named and fetched is one fetched row; the entry is the call's result"
+    );
+    assert!(links.iter().all(|l| l.session_id.is_none()));
+    let wire = serde_json::to_value(&links[1]).unwrap();
+    assert_eq!(wire["source"], "fetched");
+    assert!(wire.get("session_id").is_none());
+    // A row read back without `source` (an older harness) is a text row.
+    let old: LinkItem = serde_json::from_value(json!({
+        "url": "https://a.example.com", "host": "a.example.com", "entry_id": "e1", "count": 1 }))
+    .unwrap();
+    assert_eq!(old.source, "text");
+    let (_, text_only, ..) = lists(&items[..1], json!({}));
+    assert_eq!(text_only[0].source, "text");
+}
+
+#[test]
+fn fetched_link_from_subagent_has_session_id() {
+    let parent = scan(&[
+        say(
+            "e1",
+            "user",
+            "Use a subagent to find when Node 26 reaches end of life.",
+        ),
+        say(
+            "e3",
+            "assistant",
+            "Node 26 reaches end of life in April 2029.",
+        ),
+    ]);
+    assert!(parent.entries.is_empty(), "no link of its own");
+    let child = scan(&[
+        fetch_call("c_a1", "f1", NODE_PAGE, Some("markdown"), 5_000),
+        fetched("c_r1", "f1", node_page(), 6_000),
+        say(
+            "c_e2",
+            "assistant",
+            "End of life: April 2029, per https://nodejs.org/en/about/previous-releases",
+        ),
+    ]);
+    let children = fetched_links(&child, "s_child");
+    assert_eq!(children.len(), 1, "a subagent's text mentions stay its own");
+    let (links, truncated) = links_with(&parent, &children);
+    assert_eq!(truncated, None);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].url, NODE_PAGE);
+    assert_eq!(links[0].source, "fetched");
+    assert_eq!(links[0].session_id.as_deref(), Some("s_child"));
+    assert_eq!(
+        links[0].entry_id, "c_r1",
+        "the call's result, in the subagent"
+    );
+    assert_eq!(links[0].title.as_deref(), Some("Node.js Releases"));
+
+    // Named in this conversation too: one row, anchored here, still fetched.
+    let named = scan(&[say(
+        "e1",
+        "user",
+        "Check https://nodejs.org/en/about/previous-releases with a subagent",
+    )]);
+    let mut named = named;
+    named.entries[0].at_ms = 1_000;
+    let (links, _) = links_with(&named, &children);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].source, "fetched");
+    assert_eq!(links[0].session_id, None);
+    assert_eq!(links[0].entry_id, "e1");
+    assert_eq!(links[0].count, 2);
+}
+
+#[test]
+fn redirect_final_url() {
+    let items = [
+        fetch_call(
+            "a1",
+            "f1",
+            "https://nodejs.org/releases",
+            Some("markdown"),
+            2,
+        ),
+        fetched(
+            "r1",
+            "f1",
+            json!({ "ok": true, "status": 200, "transformed": "markdown",
+                    "body": "## Previous releases\n…",
+                    "redirect_chain": ["https://nodejs.org/releases"],
+                    "final_url": NODE_PAGE }),
+            3,
+        ),
+        // An older web worker: no `final_url`, so the request URL.
+        fetch_call("a2", "f2", "https://example.com/old", None, 4),
+        fetched(
+            "r2",
+            "f2",
+            json!({ "ok": true, "status": 200, "body": "moved",
+                    "redirect_chain": ["https://example.com/old"] }),
+            5,
+        ),
+    ];
+    let (_, links, ..) = lists(&items, json!({}));
+    assert_eq!(
+        links
+            .iter()
+            .map(|l| (l.url.as_str(), l.title.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("https://example.com/old", None),
+            (NODE_PAGE, Some("Previous releases")),
+        ]
+    );
+}
+
+#[test]
+fn failed_fetch_ignored() {
+    let mut errored = fetched(
+        "r1",
+        "f1",
+        json!({ "ok": true, "status": 200, "body": "x" }),
+        3,
+    );
+    errored["message"]["is_error"] = json!(true);
+    let items = [
+        fetch_call("a1", "f1", "https://a.example.com/x", None, 2),
+        errored,
+        fetch_call("a2", "f2", "https://b.example.com/x", None, 4),
+        fetched(
+            "r2",
+            "f2",
+            json!({ "ok": false, "error": "timeout", "message": "timed out" }),
+            5,
+        ),
+        fetch_call("a3", "f3", "https://c.example.com/missing", None, 6),
+        fetched(
+            "r3",
+            "f3",
+            json!({ "ok": true, "status": 404, "body": "Not Found" }),
+            7,
+        ),
+        fetch_call("a4", "f4", "http://127.0.0.1:3000/health", None, 8),
+        fetched(
+            "r4",
+            "f4",
+            json!({ "ok": true, "status": 200, "body": "ok" }),
+            9,
+        ),
+    ];
+    let (_, links, ..) = lists(&items, json!({}));
+    assert_eq!(
+        links.iter().map(|l| l.url.as_str()).collect::<Vec<_>>(),
+        ["http://127.0.0.1:3000/health"],
+        "only the fetch that came back 2xx/3xx"
+    );
+    assert_eq!(
+        first_heading("text\n#hashtag\n### Real one ##\n# Later"),
+        Some("Real one".into())
+    );
+    assert_eq!(first_heading("no heading"), None);
+}

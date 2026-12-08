@@ -28,9 +28,10 @@ use crate::error::HarnessError;
 
 pub const CONTEXT_ITEMS_ID: &str = "harness::context-items";
 pub const CONTEXT_ITEMS_DESC: &str = "Internal control-plane: what a conversation gathered, newest first — its subagents, \
-     pull requests (with their state when the github worker is present), links, attachments and \
-     images sent and received, its side chats, and the files it and its subagents read, created, \
-     edited, deleted or moved — for the context pane.";
+     pull requests (with their state when the github worker is present), links (named in what was \
+     said, or pages it and its subagents fetched with web::fetch), attachments and images sent and \
+     received, its side chats, and the files it and its subagents read, created, edited, deleted or \
+     moved — for the context pane.";
 
 pub const MAX_LINKS: usize = 200;
 pub const MAX_ATTACHMENTS: usize = 100;
@@ -99,14 +100,34 @@ pub struct PullRequestItem {
 pub struct LinkItem {
     pub url: String,
     pub host: String,
-    /// The text of a Markdown `[text](url)`.
+    /// The text of a Markdown `[text](url)`, or the first heading of a page
+    /// the agent fetched as Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The newest entry naming it.
+    /// The newest entry naming it: for a fetched page, the call's result.
     pub entry_id: String,
     /// Mentions in the conversation.
     pub count: u64,
+    /// `text` (named in what was said) or `fetched` (a successful
+    /// `web::fetch` of this conversation or one of its subagents; a URL both
+    /// named and fetched is `fetched`). chat-ux W3.4.
+    #[serde(default = "text_source")]
+    pub source: String,
+    /// The subagent conversation that fetched it, when only a subagent did:
+    /// `entry_id` is in that conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
+
+fn text_source() -> String {
+    LINK_TEXT.into()
+}
+
+/// [`LinkItem::source`] of a link named in what was said.
+pub const LINK_TEXT: &str = "text";
+/// [`LinkItem::source`] of a page the agent fetched.
+pub const LINK_FETCHED: &str = "fetched";
+const WEB_FETCH: &str = "web::fetch";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AttachmentItem {
@@ -266,11 +287,62 @@ pub fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_lowercase())
 }
 
-/// One link mention.
+/// One link mention, or one page fetched.
 #[derive(Debug, Clone, PartialEq)]
 struct LinkHit {
     url: String,
     title: Option<String>,
+    fetched: bool,
+}
+
+/// The page a `web::fetch` result says it read: the URL the response came
+/// from (`final_url` after redirects, else the request's) and, for a page
+/// read as Markdown, its first heading. `None` for a failed fetch.
+fn fetched_page(request_url: &str, markdown: bool, details: &Value) -> Option<LinkHit> {
+    if details.get("ok").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    if let Some(status) = details.get("status").and_then(Value::as_u64)
+        && !(200..400).contains(&status)
+    {
+        return None;
+    }
+    let url = details
+        .get("final_url")
+        .and_then(Value::as_str)
+        .filter(|url| host_of(url).is_some())
+        .unwrap_or(request_url)
+        .to_string();
+    host_of(&url)?;
+    let title = details
+        .get("body")
+        .and_then(Value::as_str)
+        .filter(|_| {
+            markdown || details.get("transformed").and_then(Value::as_str) == Some("markdown")
+        })
+        .and_then(first_heading);
+    Some(LinkHit {
+        url,
+        title,
+        fetched: true,
+    })
+}
+
+/// The text of the first ATX heading (`# Title`) of a Markdown body.
+fn first_heading(markdown: &str) -> Option<String> {
+    markdown.lines().find_map(|line| {
+        let line = line.trim_start();
+        let hashes = line.chars().take_while(|c| *c == '#').count();
+        if hashes == 0 || hashes > 6 {
+            return None;
+        }
+        let rest = &line[hashes..];
+        if !rest.starts_with([' ', '\t']) {
+            return None;
+        }
+        let text = rest.trim().trim_end_matches('#').trim();
+        (!text.is_empty()).then(|| crate::description::one_line(text, 200))
+    })
 }
 
 /// One PR mention.
@@ -294,6 +366,8 @@ struct PendingCall {
     written: Vec<WrittenFile>,
     function: Option<files::FileFunction>,
     touches: Vec<files::Touch>,
+    /// A `web::fetch`: its request URL and whether it asked for Markdown.
+    fetch: Option<(String, bool)>,
 }
 
 /// What one transcript entry contributes.
@@ -442,6 +516,7 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                     None => out.links.push(LinkHit {
                         title: titles.get(&url).cloned(),
                         url,
+                        fetched: false,
                     }),
                 }
             }
@@ -520,13 +595,22 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                 let touches = function
                     .map(|function| files::arg_touches(function, &payload))
                     .unwrap_or_default();
-                if !written.is_empty() || function.is_some() {
+                let fetch = (target == WEB_FETCH)
+                    .then(|| payload.get("url").and_then(Value::as_str))
+                    .flatten()
+                    .map(|url| {
+                        let markdown =
+                            payload.get("format").and_then(Value::as_str) == Some("markdown");
+                        (url.to_string(), markdown)
+                    });
+                if !written.is_empty() || function.is_some() || fetch.is_some() {
                     pending.insert(
                         id.to_string(),
                         PendingCall {
                             written,
                             function,
                             touches,
+                            fetch,
                         },
                     );
                 }
@@ -567,6 +651,17 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
             {
                 let details = message.get("details").unwrap_or(&Value::Null);
                 out.files = files::touches(function, &call.touches, details, is_error);
+            }
+            if let Some(call) = &call
+                && let Some((url, markdown)) = &call.fetch
+                && !is_error
+                && let Some(page) = fetched_page(
+                    url,
+                    *markdown,
+                    message.get("details").unwrap_or(&Value::Null),
+                )
+            {
+                out.links.push(page);
             }
             if let Some(call) = call
                 && !is_error
@@ -689,6 +784,122 @@ impl ContextIndex {
     }
 }
 
+/// Add one hit to the link rows (newest first): a new row, or one more
+/// mention of a row. A fetch makes the row `fetched`; a hit of this
+/// conversation anchors a subagent's row here.
+fn add_link(
+    links: &mut Vec<LinkItem>,
+    link_at: &mut HashMap<String, usize>,
+    truncated: &mut Truncated,
+    hit: &LinkHit,
+    entry_id: &str,
+    session_id: Option<&str>,
+) {
+    match link_at.get(&hit.url) {
+        Some(&at) => {
+            let row = &mut links[at];
+            row.count += 1;
+            if row.title.is_none() {
+                row.title = hit.title.clone();
+            }
+            if hit.fetched {
+                row.source = LINK_FETCHED.into();
+            }
+            if session_id.is_none() && row.session_id.is_some() {
+                row.session_id = None;
+                row.entry_id = entry_id.to_string();
+            }
+        }
+        None => {
+            let Some(host) = host_of(&hit.url) else {
+                return;
+            };
+            if links.len() >= MAX_LINKS {
+                truncated.links = Some(true);
+                return;
+            }
+            link_at.insert(hit.url.clone(), links.len());
+            links.push(LinkItem {
+                url: hit.url.clone(),
+                host,
+                title: hit.title.clone(),
+                entry_id: entry_id.to_string(),
+                count: 1,
+                source: if hit.fetched { LINK_FETCHED } else { LINK_TEXT }.into(),
+                session_id: session_id.map(str::to_string),
+            });
+        }
+    }
+}
+
+/// A page a subagent fetched, for this conversation's links.
+#[derive(Debug, Clone, PartialEq)]
+struct ChildLink {
+    at_ms: i64,
+    entry_id: String,
+    session_id: String,
+    hit: LinkHit,
+}
+
+/// The pages a subagent's scan fetched.
+fn fetched_links(index: &SessionIndex, session_id: &str) -> Vec<ChildLink> {
+    index
+        .entries
+        .iter()
+        .flat_map(|entry| {
+            entry
+                .links
+                .iter()
+                .filter(|hit| hit.fetched)
+                .map(move |hit| ChildLink {
+                    at_ms: entry.at_ms,
+                    entry_id: entry.entry_id.clone(),
+                    session_id: session_id.to_string(),
+                    hit: hit.clone(),
+                })
+        })
+        .collect()
+}
+
+/// This conversation's link rows with its subagents' fetched pages merged
+/// in by time, newest first.
+fn links_with(index: &SessionIndex, children: &[ChildLink]) -> (Vec<LinkItem>, Option<bool>) {
+    let mut hits: Vec<(i64, &str, Option<&str>, &LinkHit)> = index
+        .entries
+        .iter()
+        .rev()
+        .flat_map(|entry| {
+            entry
+                .links
+                .iter()
+                .map(move |hit| (entry.at_ms, entry.entry_id.as_str(), None, hit))
+        })
+        .collect();
+    hits.extend(children.iter().map(|child| {
+        (
+            child.at_ms,
+            child.entry_id.as_str(),
+            Some(child.session_id.as_str()),
+            &child.hit,
+        )
+    }));
+    hits.sort_by_key(|(at_ms, ..)| std::cmp::Reverse(*at_ms));
+    let mut links = Vec::new();
+    let mut link_at = HashMap::new();
+    let mut truncated = Truncated::default();
+    for (_, entry_id, session_id, hit) in hits {
+        add_link(
+            &mut links,
+            &mut link_at,
+            &mut truncated,
+            hit,
+            entry_id,
+            session_id,
+        );
+    }
+    (links, truncated.links)
+}
+
 /// The lists, newest first, from an index and the session's metadata (its
 /// dismissed PRs and working folder).
 fn aggregate(
@@ -756,31 +967,14 @@ fn aggregate(
             }
         }
         for hit in &entry.links {
-            match link_at.get(&hit.url) {
-                Some(&at) => {
-                    links[at].count += 1;
-                    if links[at].title.is_none() {
-                        links[at].title = hit.title.clone();
-                    }
-                }
-                None => {
-                    let Some(host) = host_of(&hit.url) else {
-                        continue;
-                    };
-                    if links.len() >= MAX_LINKS {
-                        truncated.links = Some(true);
-                        continue;
-                    }
-                    link_at.insert(hit.url.clone(), links.len());
-                    links.push(LinkItem {
-                        url: hit.url.clone(),
-                        host,
-                        title: hit.title.clone(),
-                        entry_id: entry.entry_id.clone(),
-                        count: 1,
-                    });
-                }
-            }
+            add_link(
+                &mut links,
+                &mut link_at,
+                &mut truncated,
+                hit,
+                &entry.entry_id,
+                None,
+            );
         }
         for attachment in &entry.attachments {
             if let (Some(path), Some(inside)) = (&attachment.path, &inside)
@@ -1083,16 +1277,18 @@ fn file_hits(
 
 /// The `files` rows: this conversation's scan, its subagents' (the
 /// [`FILES_SESSIONS`] most recently active), the shell's turn log, the
-/// change counts known by now and the read ledger's stale paths.
+/// change counts known by now and the read ledger's stale paths. Also the
+/// pages those subagents fetched, for `links`.
 async fn files_of(
     deps: &Deps,
     session: &SessionClient,
     summary: &SessionSummary,
     index: &SessionIndex,
     mut descendants: Vec<Descendant>,
-) -> (Vec<files::FileItem>, Option<u32>) {
+) -> (Vec<files::FileItem>, Option<u32>, Vec<ChildLink>) {
     let id = summary.session_id.as_str();
     let mut hits = file_hits(index, None, None);
+    let mut child_links = Vec::new();
     descendants.sort_by_key(|d| std::cmp::Reverse(d.summary.updated_at));
     for descendant in descendants.iter().take(FILES_SESSIONS) {
         let child_id = descendant.summary.session_id.as_str();
@@ -1109,6 +1305,7 @@ async fn files_of(
                     Some(&descendant.by),
                     descendant.link_entry_id.as_deref(),
                 ));
+                child_links.extend(fetched_links(&child_index, child_id));
                 deps.context_items.put(child_id, child_index);
             }
             Err(error) => {
@@ -1129,7 +1326,8 @@ async fn files_of(
         files::read_turn_files(deps, id),
         crate::file_ledger::stale_paths(deps, id),
     );
-    files::rows(hits, &turn_files, root.as_deref(), &counts, &stale)
+    let (rows, left) = files::rows(hits, &turn_files, root.as_deref(), &counts, &stale);
+    (rows, left, child_links)
 }
 
 // ── side chats ──
@@ -1317,14 +1515,18 @@ pub async fn handle(
         .await?
         .ok_or_else(|| HarnessError::InvalidRequest(format!("session {id} does not exist")))?;
     let index = refresh(&session, &summary, deps.context_items.take(id)).await?;
-    let (mut pull_requests, links, attachments, images, mut truncated) =
+    let (mut pull_requests, mut links, attachments, images, mut truncated) =
         aggregate(&index, summary.metadata.as_ref());
     let (subagents, descendants) = subagents(&session, id).await.unwrap_or_else(|error| {
         tracing::warn!(session_id = id, %error, "could not list the subagents");
         (Vec::new(), Vec::new())
     });
-    let (files, files_left) = files_of(deps, &session, &summary, &index, descendants).await;
+    let (files, files_left, child_links) =
+        files_of(deps, &session, &summary, &index, descendants).await;
     truncated.files = files_left;
+    if !child_links.is_empty() {
+        (links, truncated.links) = links_with(&index, &child_links);
+    }
     deps.context_items.put(id, index);
     let side_chats = side_chats(&session, id).await.unwrap_or_else(|error| {
         tracing::warn!(session_id = id, %error, "could not list the side chats");
