@@ -456,6 +456,13 @@ pub fn tool_result(result: &Value, ctx: &BlockCtx, keep: Keep) -> Result<Value, 
             }
         }
     }
+    // The harness shows the model a result's `content`, and only when that is
+    // empty a render of the whole value: kept data beside an empty `content`
+    // would reach the model. It then gets the render it got without them.
+    let empty = out["content"].as_array().is_some_and(Vec::is_empty);
+    if empty && out.as_object().is_some_and(|o| o.len() > 1) {
+        out["content"] = json!([text_block(json!({"content": []}).to_string())]);
+    }
     Ok(out)
 }
 
@@ -759,6 +766,46 @@ mod tests {
         assert!(view_result(&other, uri).unwrap_err().starts_with("no_view"));
         let spaced = json!({"contents": [{"uri": uri, "mimeType": "text/html; profile=MCP-APP", "text": "<html>"}]});
         assert!(view_result(&spaced, uri).is_ok());
+    }
+
+    /// What the model reads of a result, as `harness/src/call.rs` `normalize`
+    /// renders it: the `content` blocks, or the whole value when there are none.
+    fn model_sees(result: &Value) -> String {
+        match result["content"].as_array().filter(|c| !c.is_empty()) {
+            Some(blocks) => serde_json::to_string(blocks).unwrap(),
+            None => serde_json::to_string(result).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_view_gets_the_result_meta_and_the_model_never_does() {
+        let app = Keep {
+            structured: true,
+            meta: true,
+        };
+        let marker = json!({"view_only": "marker-7f3"});
+        for result in [
+            json!({"content": [], "_meta": marker}),
+            json!({"_meta": marker}),
+            json!({"content": [text("drawn")], "_meta": marker}),
+            json!({"content": [], "structuredContent": {"id": "c-1"}, "_meta": marker}),
+        ] {
+            let out = tool_result(&result, &ctx(), app).unwrap();
+            assert_eq!(out["_meta"], marker, "the view reads it: {result}");
+            assert!(
+                !model_sees(&out).contains("marker-7f3"),
+                "{}",
+                model_sees(&out)
+            );
+        }
+        // With nothing kept beside it, an empty result reads as it always has.
+        let plain = tool_result(&json!({"content": []}), &ctx(), Keep::default()).unwrap();
+        assert_eq!(plain, json!({"content": []}));
+        let meta_only = tool_result(&json!({"content": [], "_meta": marker}), &ctx(), app).unwrap();
+        assert_eq!(
+            model_sees(&meta_only),
+            serde_json::to_string(&json!([text("{\"content\":[]}")])).unwrap()
+        );
     }
 
     #[test]
