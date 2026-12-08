@@ -107,8 +107,9 @@ impl Field {
             base.cursor = text.chars().count();
         } else {
             *composer = fresh(text, text.chars().count());
-            // The draft on top took other text wholesale.
-            self.next_generation();
+            // The draft on top took other text wholesale: its history walk,
+            // suggestion and undo point belonged to the text that left.
+            self.replaced();
         }
     }
 
@@ -538,6 +539,26 @@ mod tests {
                 field.history_pos
             ),
             (true, true, String::new(), None)
+        );
+    }
+
+    #[test]
+    fn a_restored_draft_resets_the_per_editor_state() {
+        let mut field = Field::default();
+        let mut composer = typed("typed");
+        field.insert_snap = true;
+        field.history_pos = Some(1);
+        let before = field.generation();
+        field.set_base(&mut composer, "saved draft");
+        assert_eq!(
+            (
+                composer.text(),
+                field.insert_snap,
+                field.history_pos,
+                field.take_owner_changed(),
+                field.generation() != before
+            ),
+            ("saved draft".to_string(), false, None, true, true)
         );
     }
 
