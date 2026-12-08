@@ -9,6 +9,7 @@ mod app;
 mod composer;
 mod engine;
 mod event;
+mod images;
 mod markdown;
 mod model;
 mod present;

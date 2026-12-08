@@ -520,7 +520,7 @@ impl App {
             }
             KeyCode::Char('h') if ctrl(key) => {
                 self.begin_edit();
-                self.composer.backspace();
+                self.composer.erase_back();
             }
             KeyCode::Backspace if alt(key) => {
                 self.begin_edit();
@@ -528,11 +528,11 @@ impl App {
             }
             KeyCode::Backspace => {
                 self.begin_edit();
-                self.composer.backspace();
+                self.composer.erase_back();
             }
             KeyCode::Delete => {
                 self.begin_edit();
-                self.composer.delete();
+                self.composer.erase_forward();
             }
             KeyCode::Char(c) if !ctrl(key) && !alt(key) => {
                 self.begin_edit();

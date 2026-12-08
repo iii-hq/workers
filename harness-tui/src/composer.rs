@@ -3,6 +3,8 @@
 
 use unicode_width::UnicodeWidthChar;
 
+use crate::images::{PLACEHOLDER_MAX_CHARS, parse_placeholder};
+
 type Snapshot = (Vec<char>, usize);
 
 const UNDO_DEPTH: usize = 200;
@@ -119,6 +121,49 @@ impl Composer {
         if self.cursor < self.chars.len() {
             self.chars.remove(self.cursor);
         }
+    }
+
+    /// Backspace in the message field. An `[Image #N]` placeholder right
+    /// before the cursor goes whole: half of one names no image, and what is
+    /// left would reach the model as plain text.
+    pub fn erase_back(&mut self) {
+        match self.placeholder_ending_at(self.cursor) {
+            Some(start) => {
+                self.delete_range(start, self.cursor);
+            }
+            None => self.backspace(),
+        }
+    }
+
+    /// Delete in the message field, taking a whole placeholder right after
+    /// the cursor, as `erase_back` does before it.
+    pub fn erase_forward(&mut self) {
+        match self.placeholder_starting_at(self.cursor) {
+            Some(end) => {
+                self.delete_range(self.cursor, end);
+            }
+            None => self.delete(),
+        }
+    }
+
+    /// The start of the placeholder that ends right before `at`.
+    fn placeholder_ending_at(&self, at: usize) -> Option<usize> {
+        let at = at.min(self.chars.len());
+        let from = at.saturating_sub(PLACEHOLDER_MAX_CHARS);
+        let start = from + self.chars[from..at].iter().rposition(|&c| c == '[')?;
+        let token: String = self.chars[start..at].iter().collect();
+        parse_placeholder(&token).map(|_| start)
+    }
+
+    /// The end (exclusive) of the placeholder that starts at `at`.
+    fn placeholder_starting_at(&self, at: usize) -> Option<usize> {
+        if self.chars.get(at) != Some(&'[') {
+            return None;
+        }
+        let end = (at + PLACEHOLDER_MAX_CHARS).min(self.chars.len());
+        let close = at + self.chars[at..end].iter().position(|&c| c == ']')?;
+        let token: String = self.chars[at..=close].iter().collect();
+        parse_placeholder(&token).map(|_| close + 1)
     }
 
     pub fn slice(&self, start: usize, end: usize) -> String {
@@ -496,6 +541,40 @@ mod tests {
             (composer.text(), composer.cursor()),
             ("ab\ncd".to_string(), 4)
         );
+    }
+
+    #[test]
+    fn erase_back_after_a_placeholder_removes_it_whole() {
+        let mut composer = at("see [Image #12]", 15);
+        composer.erase_back();
+        assert_eq!(
+            (composer.text(), composer.cursor()),
+            ("see ".to_string(), 4)
+        );
+    }
+
+    #[test]
+    fn erase_forward_before_a_placeholder_removes_it_whole() {
+        let mut composer = at("a [Image #3] b", 2);
+        composer.erase_forward();
+        assert_eq!(
+            (composer.text(), composer.cursor()),
+            ("a  b".to_string(), 2)
+        );
+    }
+
+    #[test]
+    fn erase_back_after_other_brackets_removes_one_character() {
+        let mut composer = at("[Image #x]", 10);
+        composer.erase_back();
+        assert_eq!(composer.text(), "[Image #x");
+    }
+
+    #[test]
+    fn erase_forward_inside_a_placeholder_removes_one_character() {
+        let mut composer = at("[Image #3]", 1);
+        composer.erase_forward();
+        assert_eq!(composer.text(), "[mage #3]");
     }
 
     #[test]
