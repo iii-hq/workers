@@ -144,6 +144,16 @@ pub enum TcpRoute {
     Forward(u16),
 }
 
+impl TcpRoute {
+    /// The host port dialed in place of the destination, for a forward.
+    pub fn forward(self) -> Option<u16> {
+        match self {
+            TcpRoute::Forward(port) => Some(port),
+            TcpRoute::Direct | TcpRoute::Refuse => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Tcp,
@@ -157,14 +167,15 @@ struct Names {
     synthetic: HashMap<String, Ipv4Addr>,
     next_synthetic: u32,
     udp_seen: HashMap<SocketAddr, u64>,
+    /// When the full table was last swept: at most once per window.
+    udp_swept_at: u64,
 }
 
 struct EventLog {
     file: File,
     written: u64,
     dropped: u64,
-    dropped_file: Option<File>,
-    dropped_path: PathBuf,
+    dropped_file: File,
 }
 
 pub struct Observer {
@@ -184,13 +195,21 @@ impl Observer {
             .iter()
             .filter(|b| **b == b'\n')
             .count() as u64;
+        // Made at boot with its count, so a later failure to write it can
+        // never look like no event was dropped.
+        let dropped = read_dropped(events_file);
+        let dropped_file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(dropped_path(events_file))?;
+        dropped_file.write_all_at(&dropped_count(dropped), 0)?;
         Ok(Self {
             log: Mutex::new(EventLog {
                 file,
                 written,
-                dropped: read_dropped(events_file),
-                dropped_file: None,
-                dropped_path: dropped_path(events_file),
+                dropped,
+                dropped_file,
             }),
             policy_file: policy_file.to_path_buf(),
             names: Mutex::default(),
@@ -249,17 +268,34 @@ impl Observer {
         });
     }
 
+    /// The route the policy gives a new TCP connection to `dst`, and its mode;
+    /// `None` before the first policy. Records nothing.
+    pub fn tcp_route(&self, dst: SocketAddr, gateway: Ipv4Addr) -> Option<(TcpRoute, Mode)> {
+        let policy = self.policy()?;
+        let route = match self.forward_in(&policy, dst) {
+            Some(port) => TcpRoute::Forward(port),
+            None if policy.admits(dst, gateway) => TcpRoute::Direct,
+            None => TcpRoute::Refuse,
+        };
+        Some((route, policy.mode))
+    }
+
+    /// Record a new TCP connection of the guest with the route it got.
+    pub fn record_tcp(&self, dst: SocketAddr, gateway: Ipv4Addr, route: TcpRoute, mode: Mode) {
+        let action = match route {
+            TcpRoute::Forward(_) => "forwarded",
+            TcpRoute::Direct => "allowed",
+            TcpRoute::Refuse => "refused",
+        };
+        self.record_flow(Kind::Tcp, dst, gateway, action, mode);
+    }
+
     /// Decide a new TCP connection of the guest, and record it.
     pub fn route_tcp(&self, dst: SocketAddr, gateway: Ipv4Addr) -> TcpRoute {
-        let Some(policy) = self.policy() else {
+        let Some((route, mode)) = self.tcp_route(dst, gateway) else {
             return TcpRoute::Direct;
         };
-        let (route, action) = match self.forward_in(&policy, dst) {
-            Some(port) => (TcpRoute::Forward(port), "forwarded"),
-            None if policy.admits(dst, gateway) => (TcpRoute::Direct, "allowed"),
-            None => (TcpRoute::Refuse, "refused"),
-        };
-        self.record_flow(Kind::Tcp, dst, gateway, action, policy.mode);
+        self.record_tcp(dst, gateway, route, mode);
         route
     }
 
@@ -284,17 +320,20 @@ impl Observer {
                 .get(&dst)
                 .is_none_or(|last| now.saturating_sub(*last) >= UDP_EVENT_WINDOW_MS);
             if due {
-                if names.udp_seen.len() >= MAX_UDP_SEEN {
+                if names.udp_seen.len() >= MAX_UDP_SEEN
+                    && now.saturating_sub(names.udp_swept_at) >= UDP_EVENT_WINDOW_MS
+                {
                     names
                         .udp_seen
                         .retain(|_, last| now.saturating_sub(*last) < UDP_EVENT_WINDOW_MS);
-                    // All in the window: start again rather than scan a full
-                    // table on each new destination.
-                    if names.udp_seen.len() >= MAX_UDP_SEEN {
-                        names.udp_seen.clear();
-                    }
+                    names.udp_swept_at = now;
                 }
-                names.udp_seen.insert(dst, now);
+                // Full of flows in their window: this one is recorded but not
+                // remembered. No flow loses its first event, and none in the
+                // table gets a second.
+                if names.udp_seen.len() < MAX_UDP_SEEN || names.udp_seen.contains_key(&dst) {
+                    names.udp_seen.insert(dst, now);
+                }
             }
             due
         };
@@ -364,11 +403,7 @@ impl Observer {
     fn write(&self, event: &Event<'_>) {
         let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
         if log.written >= MAX_EVENTS {
-            log.dropped += 1;
-            let count = format!("{:0width$}\n", log.dropped, width = DROPPED_WIDTH);
-            if let Err(e) = log.write_dropped(count.as_bytes()) {
-                tracing::warn!(error = %e, "cannot count a dropped network event");
-            }
+            log.drop_one();
             return;
         }
         let mut line = match serde_json::to_vec(event) {
@@ -383,26 +418,30 @@ impl Observer {
         // most a part of the last one.
         match log.file.write_all(&line) {
             Ok(()) => log.written += 1,
-            Err(e) => tracing::warn!(error = %e, "cannot write a network event"),
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot write a network event");
+                log.drop_one();
+            }
         }
     }
 }
 
 impl EventLog {
-    /// Overwrites the count in place: a reader never sees an empty file.
-    fn write_dropped(&mut self, count: &[u8]) -> std::io::Result<()> {
-        if self.dropped_file.is_none() {
-            self.dropped_file = Some(
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(false)
-                    .open(&self.dropped_path)?,
-            );
+    /// Counts an event the log does not keep. The count is overwritten in
+    /// place at a fixed width: a reader never sees an empty or a short file.
+    fn drop_one(&mut self) {
+        self.dropped += 1;
+        if let Err(e) = self
+            .dropped_file
+            .write_all_at(&dropped_count(self.dropped), 0)
+        {
+            tracing::warn!(error = %e, "cannot count a dropped network event");
         }
-        let file = self.dropped_file.as_ref().expect("opened above");
-        file.write_all_at(count, 0)
     }
+}
+
+fn dropped_count(count: u64) -> Vec<u8> {
+    format!("{count:0DROPPED_WIDTH$}\n").into_bytes()
 }
 
 fn remember(names: &mut Names, addr: IpAddr, name: &str) {
@@ -702,7 +741,16 @@ mod tests {
             let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::from(0x0A00_0000 + i)), 53_000);
             assert!(sandbox.observer.admit_udp(dst, GATEWAY));
         }
-        assert!(sandbox.observer.names.lock().unwrap().udp_seen.len() <= MAX_UDP_SEEN);
+        assert_eq!(
+            sandbox.observer.names.lock().unwrap().udp_seen.len(),
+            MAX_UDP_SEEN
+        );
+        // Each destination got its first event; one in the table still gets
+        // no second event in its window.
+        assert_eq!(sandbox.events().len(), MAX_UDP_SEEN + 10);
+        let first = SocketAddr::new(IpAddr::V4(Ipv4Addr::from(0x0A00_0000)), 53_000);
+        assert!(sandbox.observer.admit_udp(first, GATEWAY));
+        assert_eq!(sandbox.events().len(), MAX_UDP_SEEN + 10);
     }
 
     #[test]
@@ -731,6 +779,19 @@ mod tests {
         assert_eq!(read_dropped(&sandbox.events), 2);
         let text = std::fs::read_to_string(dropped_path(&sandbox.events)).unwrap();
         assert_eq!(text.len(), DROPPED_WIDTH + 1);
+    }
+
+    /// The dropped file is there from boot with its count, so the daemon never
+    /// reads "no file" as "nothing dropped" when a later write fails.
+    #[test]
+    fn the_dropped_file_is_made_at_boot() {
+        let sandbox = Sandbox::new();
+        let text = std::fs::read_to_string(dropped_path(&sandbox.events)).unwrap();
+        assert_eq!(text, format!("{:0w$}\n", 0, w = DROPPED_WIDTH));
+        sandbox.observer.log.lock().unwrap().drop_one();
+        let again = Observer::create(&sandbox.events, &sandbox.policy).unwrap();
+        assert_eq!(again.log.lock().unwrap().dropped, 1);
+        assert_eq!(read_dropped(&sandbox.events), 1);
     }
 
     #[test]

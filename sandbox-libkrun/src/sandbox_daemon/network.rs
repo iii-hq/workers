@@ -226,10 +226,14 @@ pub async fn handle_set(
 /// Replaces the policy by rename, so the stack reads the old one or the new one, never a part.
 fn write_policy(path: &Path, policy: &NetworkPolicy) -> Result<(), SandboxError> {
     let text = serde_json::to_vec(policy).map_err(|e| SandboxError::FsIo(e.to_string()))?;
-    let tmp = path.with_extension("json.tmp");
+    // One temporary file per call: two calls for one sandbox never share it.
+    let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, text)
         .and_then(|()| std::fs::rename(&tmp, path))
-        .map_err(|e| SandboxError::FsIo(format!("cannot write {}: {e}", path.display())))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            SandboxError::FsIo(format!("cannot write {}: {e}", path.display()))
+        })
 }
 
 pub async fn handle_events(
@@ -423,6 +427,35 @@ mod tests {
         let past_kept = live.events(4).await;
         assert_eq!((past_kept.events.len(), past_kept.dropped), (0, 3));
         assert_eq!(live.events(7).await.dropped, 0);
+    }
+
+    /// Two calls at once each write a file of their own: the stack reads one
+    /// whole policy, and no temporary file is left.
+    #[test]
+    fn concurrent_writes_leave_one_whole_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("net-policy.json");
+        let writers: Vec<_> = (1..=16u16)
+            .map(|port| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let policy = NetworkPolicy {
+                        mode: NetworkMode::Observe,
+                        open_ports: vec![port],
+                        forwards: Vec::new(),
+                    };
+                    for _ in 0..50 {
+                        write_policy(&path, &policy).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let policy: NetworkPolicy = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(policy.open_ports.len(), 1);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]
