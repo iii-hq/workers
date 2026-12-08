@@ -6,8 +6,9 @@ worker:
 
 1. **The gate** — `approval::gate`, a `pre_call` hook. At startup the
    worker observes the harness's `harness::hook::on-pre-call` with it. It
-   evaluates per-session mode, allow-lists, and inline config `rules`, and
-   answers `continue`, `deny`, or `hold`.
+   evaluates per-session mode, allow-lists, inline config `rules` and, when
+   one is configured, a policy function, and answers `continue`, `deny`, or
+   `hold`.
 2. **The filesystem-access watch** — `approval::filesystem-access-watch`, a
    `post_call` hook: the worker observes `harness::hook::on-post-call` with it
    for `shell::*` / `coder::*`. It watches for a jail-scope
@@ -88,7 +89,54 @@ unchanged from the proven implementation):
 3. `approved_always` hit → allow (**every** mode — remembered human decisions)
 4. mode `auto` **and** `always_allow` hit → allow (dormant under `manual`)
 5. fall through to configuration **`rules`** (first match wins):
-   `allow` → allow · `deny` → deny · no match → **hold**
+   `allow` → allow · `deny` → deny
+6. no rule matched: ask the configured **`policy`** function —
+   `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
+   reply without a valid `decision` → **hold**; a failed or timed-out call →
+   **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
+
+Step 6 restores the spec's policy step
+([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
+Inline `rules` are the operator's explicit lines and always win; the policy
+decides the rest, so it can judge what a glob cannot (a call's arguments,
+which functions write). `approval::*` targets never reach it.
+The gate calls the policy function in its own namespace with
+
+```jsonc
+{ "function_id": "mail::send", "namespace": "laptop", "session_id": "s_1", "args": { /* whole, credentials replaced */ } }
+```
+
+`namespace` is omitted when the harness sends none. `args` are the call's
+arguments with the values under credential-named keys replaced by
+`"<redacted>"`: a key is trimmed, lowercased and stripped of `-` and `_`,
+then matched on its ending (`password`, `passcode`, `secret`, `secrets`,
+`token`, `jwt`, `bearer`, `apikey`, `privatekey`, `sshkey`, `auth`,
+`authorization`, `authheader`, `credentials`, `cookie`, …), so
+`accessToken`, `x-api-key` and `Set-Cookie` are caught while `max_tokens`
+is not. A page token (`pageToken`, `next_page_token`) is a cursor and stays,
+and so does a `true`, `false` or `null` under a credential-named key
+(`skip_auth: true`). A credential inside a value is not caught: a header
+in a shell command or a token in a URL reaches the policy as written. Nothing else is clipped or
+cut: a policy that judges arguments must see all of them, or a call padded
+past a clip would slip by it. It expects
+
+```jsonc
+{ "decision": "allow" | "deny" | "needs_approval", "reason": "…", "rule_id": "…", "matched_constraint": { … } }
+```
+
+Only `decision` decides: a reply without a valid one holds the call, and an
+optional field of the wrong type is dropped, so it never turns a `deny`
+into a hold. A `deny` uses the permissions envelope: `rule_id` names the
+rule (the policy function's id when the reply has none usable) and `reason`
+goes into the message the model sees, both put on one line and clipped to
+256 characters. A failed or timed-out call tells the model only that the
+policy did not answer; the error goes to the gate's log. Unknown reply
+fields are ignored. `approval::evaluate` asks the policy the same way, so
+keep a policy free of side effects. With a policy configured, a redelivered
+step for a call that is already held finds its pending record and holds
+again without asking the policy a second time; two copies of the same step
+running at once may both ask it. Without a policy, a redelivered step walks
+the ladder again, as it always has.
 
 When the configuration entry omits `rules`, the gate denies only this
 worker's own `approval::*` surface; every other call **holds**. On startup the
@@ -239,9 +287,23 @@ stored values are never overwritten except to add a missing `rules` field.
     "!approval::*",
     { "function": "state::get", "action": "allow", "modes": ["auto"] }
   ],
-  "grant_reask_limit": 3           // approval::filesystem-access-watch re-asks per held call before standing down
+  "grant_reask_limit": 3,          // approval::filesystem-access-watch re-asks per held call before standing down
+  "policy": {                      // optional; absent or null → a call no rule matched holds
+    "function_id": "policy::check_permissions",
+    "timeout_ms": 2000             // default 2000, at most 3999; a slower answer denies the call
+  }
 }
 ```
+
+`policy.timeout_ms` counts against the gate hook's own 5 s budget
+(`harness::hook::on-pre-call`, `fail_closed`): after the policy answers
+`needs_approval`, the gate still reads the session and writes the pending
+record before it can return `hold`, and past 5 s the harness denies the call.
+So `timeout_ms` must be below 4000 (the schema's `maximum` is 3999), and the
+default is 2000. An empty `policy.function_id`, an `approval::*` one (asking
+`approval::evaluate` would ask the policy again, without end), or a
+`timeout_ms` of 0 or of 4000 and more is refused like any other invalid
+value: boot fails, and a hot reload keeps the last good configuration.
 
 `configuration` is a **required boot dependency**: the worker registers the
 schema and fetches the authoritative value at startup, and a failed

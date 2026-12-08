@@ -310,6 +310,10 @@ pub async fn require_engine() -> Option<Engine> {
 
 pub type CallLog = Arc<Mutex<Vec<Value>>>;
 
+/// A session the fake `session::get` answers only after 5 s, for tests of
+/// the hold's session-context budget.
+pub const SLOW_SESSION_ID: &str = "s_slow_session";
+
 /// How the booted stack's inline permission `rules` are set. The gate
 /// evaluates `WorkerConfig::rules` directly (no policy worker), so a test
 /// drives it by overriding that list in the config snapshot.
@@ -595,6 +599,9 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
                     .get("session_id")
                     .and_then(Value::as_str)
                     .unwrap_or("s_1");
+                if session_id == SLOW_SESSION_ID {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
                 Ok::<_, iii_sdk::errors::Error>(json!({ "meta": {
                     "session_id": session_id,
                     "title": "Integration session",

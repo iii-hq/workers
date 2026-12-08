@@ -8,7 +8,10 @@
 //!   2. mode full → allow
 //!   3. approved_always hit → allow (every mode; exact id, never a glob)
 //!   4. mode auto AND always_allow hit → allow (dormant under manual; globs)
-//!   5. fall through to configuration `rules` (permissions module)
+//!   5. fall through to configuration `rules` (permissions module), then,
+//!      for a call no rule matched, the optional policy function
+//!
+//! [`crate::ladder`] walks these steps for the gate and the probe.
 
 use crate::types::{AlwaysAllowEntry, ApprovalSettings, PermissionMode};
 

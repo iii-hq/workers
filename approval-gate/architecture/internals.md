@@ -11,12 +11,14 @@ For maintainers changing this worker. The integration contract lives in
 | `types.rs` | Every wire type (serde + schemars), id validation (`/` is the reserved key separator), `metadata_matches` subset-equality. |
 | `state.rs` / `harness.rs` / `session.rs` | Thin per-target `iii.call` wrappers (state kv, `harness::function::resolve`, `session::get`). No transport abstraction; tests run against a real engine via `testkit/engine.rs`. |
 | `decision.rs` | **Pure** evaluation order (no I/O): human-only prefix check, mode/allow-list short-circuits, `*`-glob matching. |
+| `ladder.rs` | The decision ladder over one config + settings snapshot (`decide`), shared by `approval::gate` and `approval::evaluate` so the probe cannot drift from the hook. Returns allow / deny / hold with the cause; writes nothing. |
+| `policy.rs` | The optional policy function: request shape (args whole but for credential-keyed values), reply parsing (only `decision` is strict) and the clipping of its text, the `PolicyClient` seam (the engine client in production, a fake in `ladder`'s unit tests). |
 | `permissions/` | Inline rule compiler + evaluator (first match wins; no match → hold). Built-in default: deny `approval::*` only. |
 | `denial.rs` | `DenialEnvelope` assembly + text rendering; reason strings ported verbatim from the prior art. |
-| `redact.rs` | Recursive argument redaction (pure port of the proven `redact.ts`). |
+| `redact.rs` | Recursive argument redaction (pure port of the proven `redact.ts`), and `redact_secrets`, which replaces only the values under credential-named keys for the policy, with a wider key rule (case and `-` / `_` ignored). |
 | `settings.rs` | Effective-settings computation, lazy seeding, immutable mutation helpers, tolerant vs strict reads. |
 | `pending.rs` | Inbox record store: `get`/`put`/`list_all` and **`delete_with_gate`** — the single deletion helper. |
-| `config.rs` | The single `WorkerConfig` (Path B): serde + schemars schema, `from_yaml`/`from_json`/`to_json`/`json_schema` and `permissions()` (compiles the inline `rules`). |
+| `config.rs` | The single `WorkerConfig` (Path B): serde + schemars schema, `from_yaml`/`from_json` (parse, then the checks serde cannot express)/`to_json`/`json_schema` and `permissions()` (compiles the inline `rules`). |
 | `configuration.rs` | `configuration` worker integration: `register_config` / `fetch_config`, the `ConfigCell` snapshot, `reloadable`, the typed, re-fetching `approval::on-config-change` handler and its observer of `configuration::on-updated`, and the fixed observers of the harness hook functions. |
 | `events.rs` | The two event functions (private, handler returns the event), the `EventSink` trait + `Emitter` (Void-action calls, made only while observed). |
 | `functions/` | One file per `approval::*` function; `mod.rs` holds `Deps` and the typed registration helper. |
@@ -44,7 +46,15 @@ adapt to).
 3. **One** config + settings snapshot: `deps.config().await` for the live
    `WorkerConfig`, then `state::get approval_settings/<sid>` (tolerant — an
    outage degrades to configuration defaults, which never widen beyond what the
-   operator configured).
+   operator configured). Between the two, only with a `policy` configured: a
+   pending record for this `function_call_id` already exists (a redelivered
+   at-least-once step) → **hold** again, before anything below runs, so a
+   redelivered step does not ask the policy twice and a second answer cannot
+   release a call a person has yet to decide (two copies of one step running
+   at once may both ask). A record a person approved for this call (see the
+   hold path) falls through instead, so a deny below still denies it. A
+   failed read falls through; the hold path reads again and fails closed. Without a policy the ladder runs again, as it
+   always has.
 4. Pure short-circuits (`decision::pre_policy_allow`): `full` → continue;
    `approved_always` hit → continue (every mode); `auto` + `always_allow`
    hit → continue. `always_allow` entries match by equality fast-path or `*`
@@ -52,14 +62,32 @@ adapt to).
    entries match by equality only, since an approval prompt stores the held
    call's id as it arrived.
 5. Config rules fallback: `allow` → continue; `deny` → deny with the permissions
-   envelope reason; no match → **hold**.
-6. Hold path:
-   - Idempotency first: an existing record (redelivered at-least-once step)
-     returns `hold` with `pending_timeout_ms: 0` without rewriting or re-emitting.
-     A `function` record marked approved for the same function id, namespace
-     and turn instead lets the gate continue: the resumed call reaches a later
-     binding of the gate, which must not hold it again. A record marked
-     approved in another turn still holds.
+   envelope reason.
+6. No rule matched: without `policy` configured → **hold**. With one, call
+   `policy.function_id` with `{ function_id, namespace?, session_id, args }`
+   (args whole but for credential-keyed values, `redact::redact_secrets`)
+   under `policy.timeout_ms`: `allow` → continue; `deny` → deny with the
+   permissions envelope (the reply's `rule_id`, else the policy's id; its
+   `reason` in the text, both one line and clipped by `policy::model_text`);
+   `needs_approval` → **hold**; a reply without a valid `decision` → **hold**
+   (a human look is the safe reading of "don't know"; a malformed optional
+   field is dropped instead, so it never turns a deny into a hold); a
+   transport failure or timeout → deny (`gate_unavailable`, the error logged,
+   not shown), so a crashed policy neither waves calls through nor piles up
+   holds. This is the
+   spec's policy step, placed after the inline rules: they are the operator's
+   explicit lines, the policy decides the rest.
+
+Steps 4-6 live in `ladder::decide`, which `approval::evaluate` runs too
+(asking the policy, never writing).
+
+7. Hold path:
+   - Idempotency backstop: an existing record (a duplicate that raced past
+     step 3) returns `hold` with `pending_timeout_ms: 0` without rewriting or
+     re-emitting. A `function` record marked approved for the same function
+     id, namespace and turn instead lets the gate continue: the resumed call
+     reaches a later binding of the gate, which must not hold it again. A
+     record marked approved in another turn still holds.
    - `session::get` soft-fetch under a fixed 1s budget; context fields are
      omitted on any failure.
    - Record written **synchronously before returning hold** — write failure

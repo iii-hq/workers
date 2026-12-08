@@ -53,7 +53,7 @@ pub fn config_id() -> &'static str {
 const CONFIG_FN_ID: &str = "approval::on-config-change";
 const CONFIG_FN_DESC: &str = "Internal: hot-reload approval-gate from the authoritative \
      configuration when it changes — swaps the per-call snapshot (default_mode, rules, \
-     grant_reask_limit).";
+     grant_reask_limit, policy).";
 /// The configuration worker's change event, observed by
 /// [`observe_config_changes`].
 const CONFIG_ON_UPDATED_FN: &str = "configuration::on-updated";
@@ -113,7 +113,8 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
         "description": "Policy and decision surface settings: the deployment \
                         approval defaults (permission mode for new sessions \
                         and the auto-mode trust seed) and the agent permission \
-                        rules.",
+                        rules, plus the optional policy function the gate \
+                        asks about calls no rule matched.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

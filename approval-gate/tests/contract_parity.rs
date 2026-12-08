@@ -1,5 +1,7 @@
-//! Cross-worker wire-shape locks between approval-gate and harness v1.
+//! Cross-worker wire-shape locks between approval-gate and harness v1, and
+//! between approval-gate and a configured policy function.
 
+use approval_gate::policy::{PolicyRequest, PolicyVerdict, parse_reply};
 use serde_json::json;
 
 #[test]
@@ -34,4 +36,39 @@ fn resolve_deny_payload_matches_harness_function_resolve_request() {
     });
     assert_eq!(payload["action"], json!("deliver"));
     assert_eq!(payload["is_error"], json!(true));
+}
+
+#[test]
+fn policy_request_is_the_documented_shape() {
+    let request = PolicyRequest::new(
+        "mail::send",
+        Some("laptop"),
+        "s_1",
+        &json!({ "account": "work", "access_token": "secret" }),
+    );
+    assert_eq!(
+        serde_json::to_value(&request).unwrap(),
+        json!({
+            "function_id": "mail::send",
+            "namespace": "laptop",
+            "session_id": "s_1",
+            "args": { "account": "work", "access_token": "<redacted>" },
+        })
+    );
+}
+
+#[test]
+fn policy_replies_are_the_documented_shape() {
+    assert_eq!(
+        parse_reply(json!({ "decision": "allow" }), "p"),
+        PolicyVerdict::Allow
+    );
+    assert!(matches!(
+        parse_reply(json!({ "decision": "deny", "rule_id": "r", "reason": "why" }), "p"),
+        PolicyVerdict::Deny { rule_id, reason: Some(_), .. } if rule_id == "r"
+    ));
+    assert!(matches!(
+        parse_reply(json!({ "decision": "needs_approval" }), "p"),
+        PolicyVerdict::NeedsApproval { reason: None }
+    ));
 }

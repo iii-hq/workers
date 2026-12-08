@@ -48,6 +48,36 @@ pub fn permissions_deny_envelope(
     }
 }
 
+/// A `deny` from the configured policy function: the permissions envelope,
+/// with the policy's own reason in the text when it gave one.
+pub fn policy_deny_envelope(
+    function_id: &str,
+    rule_id: &str,
+    reason: Option<&str>,
+    matched_constraint: Option<MatchedConstraint>,
+    args: &Value,
+) -> DenialEnvelope {
+    let mut envelope = permissions_deny_envelope(function_id, rule_id, matched_constraint, args);
+    if let Some(reason) = reason {
+        envelope.reason = format!(
+            "Permission denied: {function_id} matched rule {rule_id}: {reason}. Try different arguments or use a different function."
+        );
+    }
+    envelope
+}
+
+/// The configured policy function failed or timed out: fail closed. The
+/// transport error stays in the gate's log; the model reads only that the
+/// policy did not answer.
+pub fn policy_unavailable_envelope(function_id: &str, policy: &str) -> DenialEnvelope {
+    gate_unavailable_envelope(
+        function_id,
+        &format!(
+            "The policy {policy} did not answer, so {function_id} is denied. Try again later."
+        ),
+    )
+}
+
 /// Operator denial via `approval::resolve`. The excerpt comes from the
 /// pending record, which is already redacted — it is passed through, not
 /// re-redacted.
@@ -154,6 +184,45 @@ mod tests {
         let envelope = human_only_denial("approval::set-mode", &json!({}));
         assert_eq!(envelope.rule_id.as_deref(), Some(HUMAN_ONLY_RULE_ID));
         assert_eq!(envelope.denied_by, DeniedBy::Permissions);
+    }
+
+    #[test]
+    fn policy_envelope_names_the_rule_and_carries_the_policys_reason() {
+        let envelope = policy_deny_envelope(
+            "mail::send",
+            "no_send",
+            Some("not from this account"),
+            None,
+            &json!({ "account": "work", "password": "x" }),
+        );
+        assert_eq!(envelope.denied_by, DeniedBy::Permissions);
+        assert_eq!(envelope.rule_id.as_deref(), Some("no_send"));
+        assert_eq!(
+            envelope.args_excerpt.unwrap()["password"],
+            json!("<redacted>")
+        );
+        assert!(
+            envelope
+                .reason
+                .contains("matched rule no_send: not from this account."),
+            "{}",
+            envelope.reason
+        );
+        let bare = policy_deny_envelope("mail::send", "no_send", None, None, &json!({}));
+        assert!(bare.reason.contains("blocked by policy"), "{}", bare.reason);
+    }
+
+    #[test]
+    fn policy_unavailable_is_gate_unavailable() {
+        let envelope = policy_unavailable_envelope("mail::send", "p::check");
+        assert_eq!(envelope.denied_by, DeniedBy::GateUnavailable);
+        assert!(
+            envelope
+                .reason
+                .contains("The policy p::check did not answer"),
+            "{}",
+            envelope.reason
+        );
     }
 
     #[test]

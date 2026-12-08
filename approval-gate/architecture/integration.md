@@ -149,6 +149,17 @@ the gate hold/deny.
   aborts startup. `configuration::set` replaces the **whole** value —
   read-merge-write to edit one field. When `rules` is omitted, the built-in
   shipped defaults apply. Every field hot-reloads via snapshot swap.
+- **Policy function (optional)**: set `policy.function_id` to have the gate
+  ask a function of your own about a call no inline rule matched. It is
+  called in the gate's namespace with
+  `{ function_id, namespace?, session_id, args }` (args whole, credential-keyed
+  values replaced) and must answer
+  `{ decision: "allow" | "deny" | "needs_approval", reason?, rule_id?, matched_constraint? }`
+  within `policy.timeout_ms` (default 2000, below 4000 so a hold still fits in
+  the hook's 5000 ms). An answer without a valid `decision` holds the call; no
+  answer denies it (`gate_unavailable`). `approval::evaluate` asks it too, so
+  the policy must not change anything when asked; an `approval::*` function
+  is refused as the policy.
 
 ## What not to do
 

@@ -42,6 +42,53 @@ pub fn default_grant_reask_limit() -> usize {
     3
 }
 
+/// Default budget for one call to the configured policy function. It stays
+/// well inside the gate hook's own 5000 ms budget (see
+/// [`crate::policy::POLICY_TIMEOUT_LIMIT_MS`]).
+pub fn default_policy_timeout_ms() -> u64 {
+    crate::policy::DEFAULT_POLICY_TIMEOUT_MS
+}
+
+/// The policy function the gate asks about a call no inline rule matched.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyConfig {
+    /// Function id the gate calls (in its own namespace) with
+    /// `{ function_id, namespace?, session_id, args }`.
+    pub function_id: String,
+    /// Budget for one policy call; a call that takes longer is denied
+    /// (`gate_unavailable`). Default 2000; at least 1, below 4000.
+    #[serde(default = "default_policy_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+/// JSON Schema for `policy`, inline (no `$ref`) like `rules`, so the
+/// console form reads it directly.
+fn policy_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+    serde_json::from_value(json!({
+        "type": ["object", "null"],
+        "description": "Optional policy function the gate asks about a call no inline rule matched (the spec's policy step). Inline `rules` are the operator's explicit lines and still win; the policy decides the rest.\n\nThe gate calls `function_id` with { function_id, namespace?, session_id, args } (args whole, credential-keyed values replaced) and expects { decision: \"allow\" | \"deny\" | \"needs_approval\", reason?, rule_id?, matched_constraint? }. A reply without a valid `decision` holds the call; a failed or timed-out call denies it (gate_unavailable). Absent or null: no match holds, as before.",
+        "additionalProperties": false,
+        "required": ["function_id"],
+        "properties": {
+            "function_id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Function id of the policy, called in the gate's own namespace (e.g. `policy::check_permissions`). Not an `approval::*` function."
+            },
+            "timeout_ms": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": crate::policy::POLICY_TIMEOUT_LIMIT_MS - 1,
+                "default": default_policy_timeout_ms(),
+                "description": "Budget for one policy call in milliseconds; a slower answer denies the call. Below 4000: the gate hook itself has 5000 ms, and a hold still needs time to write its record."
+            }
+        },
+        "default": null,
+    }))
+    .expect("policy JSON Schema is valid")
+}
+
 /// JSON Schema for the `rules` array. It intentionally mirrors both forms
 /// accepted by [`parse_rules_from_config`]: compact string shorthands and
 /// structured rules with mode and argument constraints.
@@ -135,6 +182,11 @@ pub struct WorkerConfig {
     /// model. Default 3.
     #[serde(default = "default_grant_reask_limit")]
     pub grant_reask_limit: usize,
+    /// Optional policy function asked about a call no inline rule matched.
+    /// Absent: no match holds the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "policy_schema")]
+    pub policy: Option<PolicyConfig>,
 }
 
 impl WorkerConfig {
@@ -144,7 +196,9 @@ impl WorkerConfig {
     /// env-expanded by the configuration worker), then deserializing.
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         let expanded = expand_env(yaml);
-        serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))
+        let cfg: Self =
+            serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))?;
+        cfg.validated()
     }
 
     /// Read and parse a YAML seed file (env-expanded — see [`Self::from_yaml`]).
@@ -158,7 +212,45 @@ impl WorkerConfig {
     /// would be a bug) and tolerates a zero-field object (serde defaults
     /// fill in).
     pub fn from_json(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|e| format!("json parse: {e}"))
+        let cfg: Self =
+            serde_json::from_value(value.clone()).map_err(|e| format!("json parse: {e}"))?;
+        cfg.validated()
+    }
+
+    /// Checks serde cannot express. A refused value fails boot, and on hot
+    /// reload keeps the last good snapshot (see [`crate::configuration`]).
+    fn validated(self) -> Result<Self, String> {
+        if let Some(policy) = &self.policy {
+            if policy.function_id.trim().is_empty() {
+                return Err("policy.function_id must be a non-empty function id".into());
+            }
+            // The id is called as written: one with surrounding whitespace
+            // would name no function, and every call would be denied.
+            if policy.function_id.trim() != policy.function_id {
+                return Err(format!(
+                    "policy.function_id must not start or end with whitespace, got {:?}",
+                    policy.function_id
+                ));
+            }
+            // Asking the gate's own surface would recurse (`approval::evaluate`
+            // runs the ladder that asks the policy) or reach a human-only RPC.
+            if crate::decision::is_human_only(&policy.function_id) {
+                return Err(format!(
+                    "policy.function_id must not be an approval::* function, got {:?}",
+                    policy.function_id
+                ));
+            }
+            if policy.timeout_ms == 0 {
+                return Err("policy.timeout_ms must be at least 1".into());
+            }
+            if policy.timeout_ms >= crate::policy::POLICY_TIMEOUT_LIMIT_MS {
+                return Err(format!(
+                    "policy.timeout_ms must be below {}: the gate hook itself has 5000 ms, and a hold needs time to write its record",
+                    crate::policy::POLICY_TIMEOUT_LIMIT_MS
+                ));
+            }
+        }
+        Ok(self)
     }
 
     pub fn to_json(&self) -> Value {
@@ -209,6 +301,7 @@ impl Default for WorkerConfig {
             default_mode: PermissionMode::default(),
             rules: default_rules(),
             grant_reask_limit: default_grant_reask_limit(),
+            policy: None,
         }
     }
 }
@@ -292,7 +385,7 @@ mod tests {
             .get("properties")
             .and_then(|p| p.as_object())
             .expect("schema has a properties object");
-        for field in ["default_mode", "rules", "grant_reask_limit"] {
+        for field in ["default_mode", "rules", "grant_reask_limit", "policy"] {
             assert!(
                 props.get(field).is_some(),
                 "missing schema property {field}"
@@ -368,6 +461,89 @@ mod tests {
         assert!(err.contains("json parse"), "got: {err}");
         let err = WorkerConfig::from_json(&serde_json::json!("garbage")).unwrap_err();
         assert!(err.contains("json parse"), "got: {err}");
+    }
+
+    #[test]
+    fn a_missing_policy_keeps_todays_behaviour() {
+        let cfg = WorkerConfig::from_json(&json!({})).unwrap();
+        assert_eq!(cfg.policy, None);
+        let cfg = WorkerConfig::from_json(&json!({ "policy": null })).unwrap();
+        assert_eq!(cfg.policy, None);
+        // Not written back either: a stored entry stays as it was.
+        assert!(WorkerConfig::default().to_json().get("policy").is_none());
+    }
+
+    #[test]
+    fn policy_parses_with_a_default_timeout() {
+        let cfg = WorkerConfig::from_json(&json!({
+            "policy": { "function_id": "policy::check_permissions" }
+        }))
+        .unwrap();
+        assert_eq!(
+            cfg.policy,
+            Some(PolicyConfig {
+                function_id: "policy::check_permissions".into(),
+                timeout_ms: 2_000,
+            })
+        );
+        let cfg = WorkerConfig::from_yaml(
+            "policy:\n  function_id: policy::check_permissions\n  timeout_ms: 1500\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.policy.unwrap().timeout_ms, 1_500);
+    }
+
+    #[test]
+    fn policy_rejects_unknown_fields_and_blank_values() {
+        for bad in [
+            json!({ "policy": { "function_id": "p::check", "timeout": 5 } }),
+            json!({ "policy": { "timeout_ms": 5 } }),
+            json!({ "policy": { "function_id": "  " } }),
+            json!({ "policy": { "function_id": "p::check", "timeout_ms": 0 } }),
+            json!({ "policy": { "function_id": "p::check", "timeout_ms": 4_000 } }),
+            json!({ "policy": { "function_id": "p::check", "timeout_ms": 60_000 } }),
+            json!({ "policy": { "function_id": "approval::evaluate" } }),
+            json!({ "policy": { "function_id": " approval::gate" } }),
+            json!({ "policy": "p::check" }),
+        ] {
+            assert!(WorkerConfig::from_json(&bad).is_err(), "{bad}");
+        }
+        let edge = json!({ "policy": { "function_id": "p::check", "timeout_ms": 3_999 } });
+        assert_eq!(
+            WorkerConfig::from_json(&edge)
+                .unwrap()
+                .policy
+                .unwrap()
+                .timeout_ms,
+            3_999
+        );
+    }
+
+    /// The id is called as written, so surrounding whitespace is refused
+    /// rather than trimmed away by the check and kept by the call.
+    #[test]
+    fn policy_function_id_with_surrounding_whitespace_is_refused() {
+        for id in [" p::check", "p::check ", "\tp::check\n"] {
+            let err =
+                WorkerConfig::from_json(&json!({ "policy": { "function_id": id } })).unwrap_err();
+            assert!(
+                err.contains("must not start or end with whitespace"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn policy_schema_is_inline_and_closed() {
+        let schema = WorkerConfig::json_schema();
+        let policy = &schema["properties"]["policy"];
+        assert_eq!(policy["type"], json!(["object", "null"]));
+        assert_eq!(policy["additionalProperties"], json!(false));
+        assert_eq!(policy["required"], json!(["function_id"]));
+        let timeout = &policy["properties"]["timeout_ms"];
+        assert_eq!(timeout["default"], json!(2_000));
+        assert_eq!(timeout["minimum"].as_f64(), Some(1.0));
+        assert_eq!(timeout["maximum"].as_f64(), Some(3_999.0));
     }
 
     #[test]

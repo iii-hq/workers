@@ -90,8 +90,8 @@ semantics are ported unchanged from the proven implementation
 (`harness/src/turn-orchestrator/hook.ts` `consultBefore`, exercised by
 `mode-approval.e2e.test.ts`); only the wire mechanics differ.
 
-- **`manual`** (default) — everything prompts except yaml `allow` rules and `approved_always`
-  grants. The safe default.
+- **`manual`** (default) — everything prompts except `allow` rules, the policy function's
+  `allow` answers, and `approved_always` grants. The safe default.
 - **`auto`** — like manual, plus the session's curated `always_allow` list short-circuits to allow.
 - **`full`** — everything is allowed. No safety floor; UIs should render a persistent banner while
   active.
@@ -121,24 +121,37 @@ flowchart TD
   approvedAlways -->|yes| allow
   approvedAlways -->|no| autoAllow{"mode auto AND function_id in always_allow?"}
   autoAllow -->|yes| allow
-  autoAllow -->|no| yaml["policy::check_permissions (5s timeout)"]
+  autoAllow -->|no| rules{"configuration rules, first match"}
+  rules -->|allow| allow
+  rules -->|deny| deny2["deny (permissions envelope reason)"]
+  rules -->|no match| hasPolicy{"policy configured?"}
+  hasPolicy -->|no| hold["write pending record, hold"]
+  hasPolicy -->|yes| yaml["policy function (policy.timeout_ms, default 2s)"]
   yaml -->|allow| allow
-  yaml -->|deny| deny2["deny (permissions envelope reason)"]
-  yaml -->|needs_approval| hold["write pending record, hold"]
+  yaml -->|deny| deny2
+  yaml -->|"needs_approval / no valid decision"| hold
   yaml -->|"error / timeout"| deny3["deny (gate_unavailable)"]
 ```
 
+With a policy configured, a call that already has a pending record (a redelivered step) holds
+again without walking the ladder, so a redelivered step does not ask the policy function a second
+time; two copies of the same step running at once may both ask it. Without a policy the ladder
+runs again, as it always has. The configuration
+`rules` are the operator's explicit lines and win; the policy function decides only what no rule
+matched (see [Yaml policy dependency](#yaml-policy-dependency)).
+
 ### Mode matrix
 
-| Mode | yaml `allow` | `approved_always` | `always_allow` | yaml `deny` | otherwise |
+| Mode | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
 |---|---|---|---|---|---|
-| `manual` | allow | allow | dormant | deny | hold |
-| `auto` | allow | allow | allow | deny | hold |
+| `manual` | allow | allow | dormant | deny | policy / hold |
+| `auto` | allow | allow | allow | deny | policy / hold |
 | `full` | allow | allow | allow | allow | allow |
 
 Fail-closed reaffirmation (see [README § Security model](README.md#security-model)): manual mode
-never auto-allows anything except yaml `allow` rules and explicit `approved_always` grants. A
-policy outage degrades to **deny**, never to allow or to an unattended hold.
+never auto-allows anything except `allow` rules, the policy function's `allow` answers and explicit
+`approved_always` grants. A policy outage degrades to **deny**, never to allow or to an unattended
+hold.
 
 ## The `approval::gate` hook
 
@@ -187,9 +200,13 @@ Contract (maps `HookInput` → `HookOutput`, both defined in
   written — notification fan-out never blocks the hot path.
 
 The hook runs inside the harness's at-least-once steps and MUST be idempotent: a redelivered step
-re-runs the gate for the same `function_call_id`. Re-evaluating the policy is naturally idempotent;
-the pending-record write is keyed on `{ session_id, function_call_id }`, so a duplicate hold is a
-no-op on the existing record (and emits no second `pending_created`).
+re-runs the gate for the same `function_call_id`. The pending record is keyed on
+`{ session_id, function_call_id }`. With a policy configured, the gate looks it up before walking
+the ladder: a call that already has one holds again without re-evaluating, so a redelivered step
+does not ask the policy function a second time and a second, different answer cannot release a call
+a person has yet to decide. Two copies of the same step running at once may both ask it. Without a
+policy, a redelivered step walks the ladder again. Either way a duplicate hold is a no-op on the
+existing record (and emits no second `pending_created`).
 
 Everything the record needs is on `HookInput` (`session_id`, `turn_id`, `depth`, `metadata`,
 `call`); session context (`title`, `description`, `metadata`) is soft-fetched via
@@ -342,7 +359,12 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
     "state::get",
     "engine::functions::list"
   ],
-  "pending_timeout_ms": 1800000        // hold deadline; drives expires_at (default 30 min)
+  "pending_timeout_ms": 1800000,       // hold deadline; drives expires_at (default 30 min)
+  "rules": ["!approval::*"],           // inline rules, first match wins; no match → policy, else hold
+  "policy": {                          // optional; absent or null → a call no rule matched holds
+    "function_id": "policy::check_permissions",
+    "timeout_ms": 2000                 // default 2000, below 4000
+  }
 }
 ```
 
@@ -351,6 +373,8 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | `default_mode` | `"manual" \| "auto" \| "full"` | Effective mode for sessions with no stored `approval_settings` record. Default `"manual"`. |
 | `always_allow_seed` | `string[]` (function ids / globs) | Effective `always_allow` list for sessions with no stored record; copied into the record on first mutation (see [lazy seeding](#approval_settingssession_id--per-session-settings)). |
 | `pending_timeout_ms` | `number` | Returned as the hook's `pending_timeout_ms` on `hold`; sets `expires_at` on the pending record. Default `1_800_000` (matches the harness pending-sweep default). |
+| `rules` | `(string \| object)[]` | Inline permission rules, first match wins: a bare id or glob allows, `!` denies; objects add `modes` and argument constraints. A call no rule matched goes to `policy`, else holds. Default `["!approval::*"]`. |
+| `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
 
 Reactive reload — no polling:
 
@@ -731,24 +755,41 @@ All `approval::*` and `configuration::*` functions are operator surfaces — an 
 
 ## Yaml policy dependency
 
-The fallback step consults `policy::check_permissions` (the deployment's `iii-permissions.yaml`
-rule engine) with `{ function_id, args }` under a 5s timeout. Replies map `allow` → continue,
-`deny` → deny (permissions envelope, with `rule_id` / `matched_constraint`), `needs_approval` →
-hold; **unparseable replies degrade to `needs_approval`** (a human look is the safe reading of
-"don't know") while **transport failures and timeouts fail closed** to `deny`
-(`gate_unavailable`) — a crashed policy worker must not wave calls through *or* pile up unattended
-holds.
+The fallback step asks the function named by `policy.function_id` (for example
+`policy::check_permissions`, the deployment's `iii-permissions.yaml` rule engine) about a call no
+configuration rule matched. The inline `rules` come first: they are the operator's explicit lines,
+and the policy decides the rest. The gate calls it in its own namespace with
+`{ function_id, namespace?, session_id, args }` under `policy.timeout_ms` (default 2000). `args`
+are whole except that values under credential-named keys become `"<redacted>"`. The key is
+lowercased and stripped of `-` and `_`, then matched on its ending (`password`, `secret`, `token`,
+`apikey`, `privatekey`, `auth`, `authorization`, `credentials`, `cookie`, …): a wider rule than the
+[redaction](#redaction) of the pending record, which it covers, so `accessToken` and `x-api-key` are
+caught while `max_tokens` is not. A credential inside a value (a header in a shell command) is not
+found. Nothing else is clipped or cut, since a policy that judges arguments must see all of them, or
+a call padded past a clip slips by it.
 
-Soft dependency, with a sharp consequence: a deployment with **no** policy worker sees every
-non-short-circuited call denied as `gate_unavailable`. Such deployments should run a trivial
-policy worker (e.g. "everything `needs_approval`") or lean on `always_allow_seed` / per-session
-modes. The gate does not own or parse `iii-permissions.yaml` itself — the rule engine is its own
-surface.
+Replies map `allow` → continue, `deny` → deny (permissions envelope, with `rule_id` /
+`matched_constraint`; the policy's id when `rule_id` is missing), `needs_approval` → hold;
+**a reply without a valid `decision` degrades to `needs_approval`** (a human look is the safe
+reading of "don't know"), while a malformed optional field is dropped, so it never turns a `deny`
+into a hold. **Transport failures and timeouts fail closed** to `deny` (`gate_unavailable`) — a
+crashed policy worker must not wave calls through *or* pile up unattended holds. The policy's
+`reason` and `rule_id` reach the model on one line, clipped to 256 code points; a transport error
+stays in the gate's log, and the model reads only that the policy did not answer.
+
+`policy.timeout_ms` must be below 4000: the harness gives the hook 5000 ms and fails closed past
+them, and after a `needs_approval` the gate still has to write the pending record before it returns
+`hold`. `policy.function_id` must not be an `approval::*` function (`approval::evaluate` runs the
+same ladder and would ask the policy again). Both are refused like any invalid configuration.
+
+Optional dependency: without `policy`, a call no rule matched holds, as the shipped gate always
+did. With `policy` set and its function absent, such a call is denied as `gate_unavailable`. The
+gate does not own or parse `iii-permissions.yaml` itself — the rule engine is its own surface.
 
 Note the layering: the harness's fail-closed **glob policy** runs before the hook (coarse,
 structural); the gate's **permission model** runs inside the hook (per-session, human-centric);
-the **yaml rules** are the gate's fallback (deployment-wide, argument-aware). Narrowing only, at
-every layer.
+the **policy function** is the gate's fallback (deployment-wide, argument-aware). Narrowing only,
+at every layer.
 
 ## State
 
@@ -774,7 +815,8 @@ only for "what needs human attention right now".
 - `session-manager` (soft) — `session::get` for denormalized context at hold time;
   [`session::deleted`](session-manager.md#trigger-types-emitted) for cascade cleanup. Without it,
   records carry no session context and settings rely on `approval::clear-settings` for cleanup.
-- `policy::check_permissions` (soft) — the yaml rule engine; unreachable → fail-closed deny.
+- The `policy.function_id` function, e.g. `policy::check_permissions` (optional) — the yaml rule
+  engine; configured but unreachable → fail-closed deny.
 - Engine `cron` trigger — the sweep.
 - Registers two custom trigger types (`approval::pending-created`, `approval::pending-resolved`)
   and emits through the engine (see [README § Trigger delivery](README.md#trigger-delivery)).
@@ -800,8 +842,8 @@ Deny-by-default for in-run agents (see [README § Security model](README.md#secu
 - Does **not** store transcripts, decisions, or resolved-approval history — the transcript and
   `pending_resolved` events are the audit trail; the inbox holds live records only (see
   [State lifecycle](#state-lifecycle)).
-- Does **not** own or evaluate `iii-permissions.yaml` — it consults `policy::check_permissions`
-  and treats the rule engine as a sibling surface.
+- Does **not** own or evaluate `iii-permissions.yaml` — it consults the configured policy function
+  (e.g. `policy::check_permissions`) and treats the rule engine as a sibling surface.
 - Does **not** send notifications — it emits triggers; notification workers compose on top (see
   [Standalone use](#standalone-use-notification-workers)).
 - Does **not** widen the dispatch policy — `pre_trigger` runs after the harness's fail-closed

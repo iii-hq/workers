@@ -189,6 +189,7 @@ mod tests {
                 }),
             ],
             grant_reask_limit: crate::config::default_grant_reask_limit(),
+            ..WorkerConfig::default()
         }
     }
 
