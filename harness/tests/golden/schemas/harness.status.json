@@ -459,6 +459,17 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "inherited": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/InheritedV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A side chat's context came from its conversation: the conversation's snapshot at the fork, carried into each next snapshot of the side chat until a compaction replaces the copied history (chat-ux W1.5)."
+          },
           "model": {
             "type": "string"
           },
@@ -688,6 +699,31 @@
           "function_result"
         ],
         "type": "string"
+      },
+      "InheritedV1": {
+        "description": "Where a side chat's context came from (chat-ux W1.5).",
+        "properties": {
+          "entry_id": {
+            "description": "The conversation's entry the side chat was forked at.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The conversation.",
+            "type": "string"
+          },
+          "tokens": {
+            "description": "The conversation's context total when the side chat opened.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entry_id",
+          "session_id",
+          "tokens"
+        ],
+        "type": "object"
       },
       "PrefixDivergenceV1": {
         "description": "One generation that rewrote a row an earlier request of the session had already sent: a prefix-matching provider cache (DeepSeek) stops reusing at that row.",
