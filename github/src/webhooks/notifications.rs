@@ -538,7 +538,7 @@ pub const DIGEST_KIND: &str = "digest";
 /// cancelled (usually superseded by a newer push) are never delivered.
 const ACTIONABLE_CI: &[&str] = &["failure", "timed_out", "startup_failure", "action_required"];
 
-fn is_self(event: &PrEvent, policy: &NotificationPolicy) -> bool {
+pub(crate) fn is_self(event: &PrEvent, policy: &NotificationPolicy) -> bool {
     policy.ignore_self
         && policy
             .resolved_self

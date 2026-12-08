@@ -247,8 +247,11 @@ Other keys (and their defaults) live in [`src/config.rs`](src/config.rs).
   until `secrets::on-changed` names the secret (observed by the internal
   `github::on-secret-change`), so a rotated secret, such as a sign-in that
   renews short-lived tokens, is used by the next call; it reads it again
-  after five minutes in case an event was missed, and keeps the last value
-  while the secrets worker cannot be reached. Store the token readable by
+  after five minutes in case an event was missed. While the secrets worker
+  cannot be reached it keeps using the last value, asking again every ten
+  seconds, for at most ten minutes after the secrets worker last confirmed
+  it; then calls fail until it answers. The login `ignore_self` filters is
+  asked again whenever the token changes. Store the token readable by
   this worker, and name it in the entry's `token` (or in `config.yaml`):
 
   ```bash

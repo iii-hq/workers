@@ -11,8 +11,9 @@
 //!   secret, so a rotated one is used by the next call, and re-read after
 //!   five minutes in case an event was missed. While the secrets worker
 //!   cannot be reached (not running, a timeout, no connection) the last
-//!   resolved value is kept: it cannot rotate or revoke anything meanwhile.
-//!   Any other failure replaces it;
+//!   resolved value is kept, asked again every ten seconds, for at most ten
+//!   minutes after the secrets worker last confirmed it; then calls fail
+//!   until it answers. Any other failure replaces it;
 //! - anything else: the token itself, as before.
 //!
 //! A value that looks like a reference but is not one this worker resolves
@@ -23,8 +24,12 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+use tokio::time::Instant;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
@@ -41,6 +46,10 @@ const RESOLVE_TIMEOUT_MS: u64 = 3_000;
 const RESOLVED_TTL: Duration = Duration::from_secs(300);
 /// Ask again after a failed resolution this soon.
 const FAILED_TTL: Duration = Duration::from_secs(10);
+/// While the secrets worker cannot be reached, a resolved value is used for at
+/// most this long after its last successful resolution, asked again every
+/// `FAILED_TTL`; then calls fail until the secrets worker answers.
+const OUTAGE_GRACE: Duration = Duration::from_secs(600);
 const ON_CHANGED_FN: &str = "secrets::on-changed";
 /// Internal: evicts a cached token when the secrets worker reports a change.
 pub const ON_SECRET_CHANGE_ID: &str = "github::on-secret-change";
@@ -118,7 +127,12 @@ pub fn reference(configured: &str) -> Option<Result<String, GhError>> {
 
 struct Entry {
     outcome: Result<String, GhError>,
-    fetched_at: Instant,
+    /// The last time the secrets worker was asked.
+    checked_at: Instant,
+    /// The last time it answered with the value; the outage grace runs from here.
+    resolved_at: Option<Instant>,
+    /// The value is kept through an outage: ask again after `failed_ttl`.
+    retry_soon: bool,
 }
 
 /// Resolved references, by reference (`secret://NAME`, `env://NAME`). The
@@ -132,10 +146,15 @@ struct Cache {
 }
 
 pub struct Tokens {
-    resolve: Resolve,
+    resolve: RwLock<Resolve>,
     cache: Mutex<Cache>,
     resolved_ttl: Duration,
     failed_ttl: Duration,
+    outage_grace: Duration,
+    /// A digest of the last token handed out, never the token itself.
+    credential: Mutex<Option<[u8; 32]>>,
+    /// Bumped whenever the token handed out changes (see [`Tokens::epoch`]).
+    epoch: AtomicU64,
 }
 
 impl Tokens {
@@ -146,20 +165,59 @@ impl Tokens {
     /// How long a resolved value, and a failure, are kept before asking again.
     pub fn with_ttls(resolve: Resolve, resolved_ttl: Duration, failed_ttl: Duration) -> Self {
         Self {
-            resolve,
+            resolve: RwLock::new(resolve),
             cache: Mutex::default(),
             resolved_ttl,
             failed_ttl,
+            outage_grace: OUTAGE_GRACE,
+            credential: Mutex::default(),
+            epoch: AtomicU64::new(0),
         }
+    }
+
+    fn set_resolver(&self, resolve: Resolve) {
+        *self.resolve.write().unwrap() = resolve;
     }
 
     /// The token for the configured value.
     pub async fn token(&self, configured: &str) -> Result<Token, GhError> {
-        match reference(configured) {
-            Some(Ok(reference)) => self.resolved(&reference).await.map(Token::Value),
-            Some(Err(err)) => Err(err),
-            None if configured.is_empty() => Ok(Token::Ambient),
-            None => Ok(Token::Value(configured.to_string())),
+        let token = match reference(configured) {
+            Some(Ok(reference)) => Token::Value(self.resolved(&reference).await?),
+            Some(Err(err)) => return Err(err),
+            None if configured.is_empty() => Token::Ambient,
+            None => Token::Value(configured.to_string()),
+        };
+        self.observe(&token);
+        Ok(token)
+    }
+
+    /// Changes whenever the token gh runs with changes: a rotated secret, a
+    /// reference to another secret, another literal token. What was learned
+    /// from GitHub under one credential, such as whose it is, is stale once
+    /// this moves.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// The token for `configured` resolved now, and the epoch it belongs to.
+    pub async fn epoch_for(&self, configured: &str) -> u64 {
+        let _ = self.token(configured).await;
+        self.epoch()
+    }
+
+    fn observe(&self, token: &Token) {
+        let digest: [u8; 32] = match token {
+            Token::Ambient => Sha256::digest(b"ambient").into(),
+            Token::Value(value) => Sha256::new()
+                .chain_update(b"token:")
+                .chain_update(value.as_bytes())
+                .finalize()
+                .into(),
+        };
+        let mut seen = self.credential.lock().unwrap();
+        if *seen != Some(digest) {
+            *seen = Some(digest);
+            self.epoch.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -168,7 +226,8 @@ impl Tokens {
             return outcome;
         }
         let generation = self.generation(reference);
-        let outcome = (self.resolve)(reference.to_string()).await;
+        let resolve = self.resolve.read().unwrap().clone();
+        let outcome = resolve(reference.to_string()).await;
         let mut cache = self.cache.lock().unwrap();
         if cache
             .generations
@@ -184,21 +243,33 @@ impl Tokens {
         let entries = &mut cache.entries;
         let now = Instant::now();
         // The secrets worker cannot rotate or revoke while it is unreachable:
-        // keep a resolved value through an outage instead of failing every call.
+        // keep a resolved value through a short outage instead of failing every
+        // call, asking again every `failed_ttl`. The grace runs from the last
+        // successful resolution, never from a retry, so a value is not used
+        // longer than `outage_grace` without the secrets worker confirming it.
         // Any other failure (a refusal, a vault error) replaces it.
         if let Err(err) = &outcome
             && err.code == "token_unavailable"
             && let Some(entry) = entries.get_mut(reference)
-            && let Ok(value) = &entry.outcome
+            && let (Ok(value), Some(resolved_at)) = (&entry.outcome, entry.resolved_at)
+            && now.duration_since(resolved_at) < self.outage_grace
         {
-            entry.fetched_at = now;
+            entry.checked_at = now;
+            entry.retry_soon = true;
             return Ok(value.clone());
         }
+        let resolved_at = if outcome.is_ok() {
+            Some(now)
+        } else {
+            entries.get(reference).and_then(|entry| entry.resolved_at)
+        };
         entries.insert(
             reference.to_string(),
             Entry {
                 outcome: outcome.clone(),
-                fetched_at: now,
+                checked_at: now,
+                resolved_at,
+                retry_soon: false,
             },
         );
         outcome
@@ -207,12 +278,12 @@ impl Tokens {
     fn fresh(&self, reference: &str) -> Option<Result<String, GhError>> {
         let cache = self.cache.lock().unwrap();
         let entry = cache.entries.get(reference)?;
-        let ttl = if entry.outcome.is_ok() {
+        let ttl = if entry.outcome.is_ok() && !entry.retry_soon {
             self.resolved_ttl
         } else {
             self.failed_ttl
         };
-        (entry.fetched_at.elapsed() < ttl).then(|| entry.outcome.clone())
+        (entry.checked_at.elapsed() < ttl).then(|| entry.outcome.clone())
     }
 
     fn generation(&self, reference: &str) -> u64 {
@@ -338,17 +409,31 @@ pub fn changed_reference(event: &SecretChanged) -> Option<String> {
     }
 }
 
-static INSTALLED: OnceLock<Arc<Tokens>> = OnceLock::new();
+/// The one `Tokens` of this process: every `gh` run and every reader of its
+/// epoch share it. Until [`install`] gives it the secrets worker, a reference
+/// fails with `token_unavailable`.
+static TOKENS: LazyLock<Arc<Tokens>> = LazyLock::new(|| {
+    Arc::new(Tokens::new(Arc::new(|reference: String| {
+        Box::pin(async move {
+            Err(GhError::new(
+                "token_unavailable",
+                format!("{reference} cannot be resolved before the worker is connected"),
+            ))
+        })
+    })))
+});
+static INSTALLED: OnceLock<()> = OnceLock::new();
 
 /// Resolve references through the `secrets` worker on `iii` for every `gh`
 /// run in this process, and drop a cached one when the secrets worker reports
 /// a change. Called once at start; later calls are ignored. While the secrets
 /// worker is absent the observer stays pending, and the TTLs bound staleness.
 pub fn install(iii: &IIIClient) {
-    let tokens = Arc::new(Tokens::new(bus(iii.clone())));
-    if INSTALLED.set(tokens.clone()).is_err() {
+    if INSTALLED.set(()).is_err() {
         return;
     }
+    let tokens = installed();
+    tokens.set_resolver(bus(iii.clone()));
     iii.register_function(
         ON_SECRET_CHANGE_ID,
         RegisterFunction::new_async(move |observed: SecretChangedObserved| {
@@ -372,19 +457,9 @@ pub fn install(iii: &IIIClient) {
     );
 }
 
-/// The tokens [`install`] set up, or a resolver that reports no engine
-/// connection (only before start, and in tests that do not install one).
+/// The tokens of this process (see [`install`]).
 pub fn installed() -> Arc<Tokens> {
-    INSTALLED.get().cloned().unwrap_or_else(|| {
-        Arc::new(Tokens::new(Arc::new(|reference: String| {
-            Box::pin(async move {
-                Err(GhError::new(
-                    "token_unavailable",
-                    format!("{reference} cannot be resolved before the worker is connected"),
-                ))
-            })
-        })))
-    })
+    TOKENS.clone()
 }
 
 #[cfg(test)]
@@ -585,6 +660,62 @@ mod tests {
             tokens.token("secret://GH_TOKEN").await.unwrap(),
             Token::Value("gho_2".into())
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_outage_is_bridged_only_until_the_grace_from_the_last_resolution() {
+        let (resolve, asked) = scripted(vec![
+            Ok("gho_first"),
+            Err(GhError::new("token_unavailable", "down")),
+        ]);
+        let tokens = Tokens::new(resolve);
+        let first = Token::Value("gho_first".into());
+        assert_eq!(tokens.token("secret://GH_TOKEN").await.unwrap(), first);
+
+        // The value is due again; the secrets worker times out from now on.
+        tokio::time::advance(RESOLVED_TTL).await;
+        let mut served = 0;
+        loop {
+            match tokens.token("secret://GH_TOKEN").await {
+                Ok(token) => {
+                    assert_eq!(token, first);
+                    served += 1;
+                }
+                Err(err) => {
+                    assert_eq!(err.code, "token_unavailable");
+                    break;
+                }
+            }
+            // Each retry is a timeout: none of them may extend the grace.
+            tokio::time::advance(FAILED_TTL).await;
+            assert!(served < 1_000, "the grace never ended");
+        }
+        // Kept from RESOLVED_TTL to OUTAGE_GRACE after the last resolution,
+        // asked again every FAILED_TTL in between.
+        let window = (OUTAGE_GRACE - RESOLVED_TTL).as_secs() / FAILED_TTL.as_secs();
+        assert_eq!(served, window);
+        assert_eq!(*asked.lock().unwrap(), 1 + window as usize + 1);
+        // Within FAILED_TTL the failure is not asked again, and still fails.
+        assert_eq!(
+            tokens.token("secret://GH_TOKEN").await.unwrap_err().code,
+            "token_unavailable"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_epoch_moves_only_when_the_token_does() {
+        let (resolve, _) = scripted(vec![Ok("gho_a"), Ok("gho_b")]);
+        let tokens = Tokens::new(resolve);
+        let a = tokens.epoch_for("secret://GH_TOKEN").await;
+        assert_eq!(tokens.epoch_for("secret://GH_TOKEN").await, a);
+        // The secret is rotated to another account's token.
+        tokens.evict("secret://GH_TOKEN");
+        let b = tokens.epoch_for("secret://GH_TOKEN").await;
+        assert_ne!(b, a);
+        // A literal token, and back to the same literal, each count once.
+        let literal = tokens.epoch_for("ghp_literal").await;
+        assert_ne!(literal, b);
+        assert_eq!(tokens.epoch_for("ghp_literal").await, literal);
     }
 
     #[test]
