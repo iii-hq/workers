@@ -118,6 +118,13 @@ pub struct WorkerConfig {
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
 
+    /// Largest file `slack::files::download` returns, in bytes (default 10 MiB,
+    /// at most 32 MiB: the content travels base64-encoded, a third larger, in one
+    /// engine message, which the SDK caps at 64 MiB). A call's `max_bytes` may
+    /// lower it, never raise it.
+    #[serde(default = "default_max_download_bytes")]
+    pub max_download_bytes: u64,
+
     /// More Slack workspaces, by name (`^[a-z0-9][a-z0-9_-]{0,63}$`). Each has
     /// its own `bot_token` and/or `user_token` and optionally `api_base_url`.
     /// Functions pick one with their `workspace` argument. The top-level tokens
@@ -140,6 +147,13 @@ fn default_backfill_max() -> u32 {
 }
 fn default_timeout_ms() -> u64 {
     10_000
+}
+/// The largest `max_download_bytes`: 32 MiB, base64 (4/3 larger) inside the
+/// SDK's 64 MiB message limit with room for the rest of the response.
+pub const MAX_DOWNLOAD_BYTES_CAP: u64 = 32 * 1024 * 1024;
+
+fn default_max_download_bytes() -> u64 {
+    10 * 1024 * 1024
 }
 pub const DEFAULT_API_BASE_URL: &str = "https://slack.com/api";
 
@@ -169,6 +183,7 @@ impl Default for WorkerConfig {
             system_prompt: None,
             functions_allow: default_functions_allow(),
             timeout_ms: default_timeout_ms(),
+            max_download_bytes: default_max_download_bytes(),
             workspaces: Default::default(),
             default_workspace: None,
         }
@@ -331,6 +346,11 @@ impl WorkerConfig {
     /// checked when it is used.
     pub fn validate(&self) -> Result<(), String> {
         api_base(&self.api_base_url).map_err(|e| format!("api_base_url: {e}"))?;
+        if self.max_download_bytes > MAX_DOWNLOAD_BYTES_CAP {
+            return Err(format!(
+                "max_download_bytes must be at most {MAX_DOWNLOAD_BYTES_CAP} (32 MiB): a download is returned base64-encoded in one engine message, which the SDK caps at 64 MiB"
+            ));
+        }
         self.validate_workspaces()
     }
 
@@ -696,6 +716,26 @@ mod tests {
             ..WorkerConfig::default()
         };
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn max_download_bytes_is_capped_at_32_mib() {
+        let at_cap = WorkerConfig {
+            bot_token: "xoxb".into(),
+            max_download_bytes: MAX_DOWNLOAD_BYTES_CAP,
+            ..WorkerConfig::default()
+        };
+        assert!(at_cap.validate().is_ok());
+        let above = WorkerConfig {
+            max_download_bytes: MAX_DOWNLOAD_BYTES_CAP + 1,
+            ..at_cap
+        };
+        assert!(
+            above
+                .validate()
+                .unwrap_err()
+                .starts_with("max_download_bytes must be at most")
+        );
     }
 
     #[test]

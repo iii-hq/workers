@@ -172,6 +172,7 @@ pub async fn upload(deps: &Deps, req: UploadReq) -> Result<UploadResponse, Error
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     info(iii, deps);
     list(iii, deps);
+    super::download::register(iii, deps);
     super::register(
         iii,
         deps,

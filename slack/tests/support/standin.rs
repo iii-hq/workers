@@ -140,17 +140,28 @@ where
                 };
                 let response = handler(&request);
                 log.lock().unwrap().push(request);
-                let mut head = format!(
-                    "HTTP/1.1 {} X\r\ncontent-length: {}\r\nconnection: close\r\n",
-                    response.status,
-                    response.body.len()
-                );
+                // A chunked response announces no length.
+                let chunked = response
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k == "transfer-encoding" && v == "chunked");
+                let mut head = format!("HTTP/1.1 {} X\r\nconnection: close\r\n", response.status);
+                if !chunked {
+                    head.push_str(&format!("content-length: {}\r\n", response.body.len()));
+                }
                 for (k, v) in &response.headers {
                     head.push_str(&format!("{k}: {v}\r\n"));
                 }
                 head.push_str("\r\n");
                 let _ = socket.write_all(head.as_bytes()).await;
-                let _ = socket.write_all(&response.body).await;
+                if chunked {
+                    let size = format!("{:x}\r\n", response.body.len());
+                    let _ = socket.write_all(size.as_bytes()).await;
+                    let _ = socket.write_all(&response.body).await;
+                    let _ = socket.write_all(b"\r\n0\r\n\r\n").await;
+                } else {
+                    let _ = socket.write_all(&response.body).await;
+                }
                 let _ = socket.shutdown().await;
             });
         }

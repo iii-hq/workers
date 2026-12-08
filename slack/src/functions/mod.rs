@@ -13,6 +13,7 @@ pub mod bindings;
 pub mod call;
 pub mod chat;
 pub mod conversations;
+pub mod download;
 pub mod events;
 pub mod files;
 pub mod interactions;

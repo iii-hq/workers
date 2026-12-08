@@ -13,6 +13,7 @@ use schemars::schema::RootSchema;
 use crate::functions::Routed;
 use crate::functions::admin::{ConfigStatus, ConfigStatusReq};
 use crate::functions::bindings::BindingAck;
+use crate::functions::download::{DownloadReq, DownloadResponse};
 use crate::functions::files::{UploadReq, UploadResponse};
 use crate::functions::notify::{NotifyRequest, NotifyResponse};
 use crate::response::SlackResponse;
@@ -94,8 +95,13 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<UploadReq, UploadResponse>("slack::files::upload", "Upload a file."),
         api::<crate::functions::files::InfoReq>("slack::files::info", "Get file info."),
         api::<crate::functions::files::ListReq>("slack::files::list", "List files."),
+        spec::<DownloadReq, DownloadResponse>("slack::files::download", "Download a file."),
         // users
         api::<users::ListReq>("slack::users::list", "List users."),
+        api::<users::ConversationsReq>(
+            "slack::users::conversations",
+            "List a user's conversations.",
+        ),
         api::<users::InfoReq>("slack::users::info", "Get user info."),
         api::<users::LookupByEmailReq>("slack::users::lookup-by-email", "Find a user by email."),
         api::<users::ProfileGetReq>("slack::users::profile-get", "Get a user profile."),

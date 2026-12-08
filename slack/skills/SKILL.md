@@ -25,13 +25,17 @@ authorized the user token.
   DM, or thread (`slack::chat::*`).
 - List/inspect conversations and read history or thread replies
   (`slack::conversations::*`).
-- React, pin, bookmark, upload files, look up users, or open Block Kit modals /
-  App Home views.
+- React, pin, bookmark, upload or download files, look up users, or open
+  Block Kit modals / App Home views.
+- List the conversations a person or the bot is in
+  (`slack::users::conversations`; pass `types` to include private channels and
+  DMs, which Slack otherwise leaves out), and read a shared file's content
+  (`slack::files::download`, base64, up to a size limit).
 - Search messages (with a configured user token).
 - Call any other Slack method via `slack::call { method, params }`.
 - Act in Slack as a person rather than a bot: pass `use_user_token: true` to any
-  typed function (`as_user: true` to `slack::call`), or configure only a
-  `user_token`.
+  typed function (`as_user: true` to `slack::call`; `slack::search::messages`
+  always uses the user token), or configure only a `user_token`.
 - Work across several Slack workspaces from one worker: pass `workspace: <name>`
   to any Web API function (not `slack::notify` or `slack::config-status`);
   `slack::config-status` lists the configured names.
@@ -60,6 +64,10 @@ authorized the user token.
   are baked in.
 - `slack::search::messages` needs a `user_token` (`xoxp-`); bot tokens cannot
   search.
+- `slack::files::download` sends the token only to Slack's own file host
+  (following redirects to other Slack hosts without it) and refuses
+  files above `max_download_bytes` (at most 32 MiB); it is not for large media,
+  and it refuses GovSlack workspaces, whose file host is not documented.
 
 ## Configuration
 

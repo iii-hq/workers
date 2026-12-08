@@ -24,7 +24,8 @@ nothing is committed as a static `config.yaml` (defaults live in
 | `default_model` | Optional `{provider,id}`, validated against `router::models::list`. Provider-agnostic. |
 | `system_prompt` | Optional system prompt appended to every harness send. |
 | `functions_allow` | Globs for `harness::send` `options.functions.allow`. Default `["slack::*"]`. It limits function ids only, not credentials or arguments: with a `user_token` or `workspaces` configured, an allowed typed function still takes `use_user_token` and `workspace`. Run the bridge from an instance on its own engine or namespace (one namespace has one owner per `slack::*` id), with only a bot token and no `SLACK_USER_TOKEN` in its environment, to isolate it. |
-| `timeout_ms` | Slack Web API and engine RPC timeout (ms). Default 10000. |
+| `timeout_ms` | Slack Web API and engine RPC timeout (ms). Default 10000. Also bounds each request of a file download. |
+| `max_download_bytes` | Largest file `slack::files::download` returns (bytes). Default 10485760 (10 MiB), at most 33554432 (32 MiB): the content returns base64-encoded in one engine message, which the SDK caps at 64 MiB. A call's `max_bytes` may lower it, never raise it. |
 
 ## Identity is discovered, not configured
 
