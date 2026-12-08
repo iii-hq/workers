@@ -19,6 +19,7 @@ use smoltcp::wire::{
 use crate::conn::ConnectionTracker;
 use crate::device::SmoltcpDevice;
 use crate::dns::DnsInterceptor;
+use crate::observe::TcpRoute;
 use crate::proxy;
 use crate::shared::SharedState;
 use crate::udp_relay::UdpRelay;
@@ -141,6 +142,15 @@ pub fn poll_iteration(
     while let Some(frame) = state.device.stage_next_frame() {
         match classify_frame(frame) {
             FrameAction::TcpSyn { src, dst } => {
+                let decided = shared
+                    .observer()
+                    .and_then(|o| o.tcp_route(dst, config.gateway_ipv4));
+                let route = decided.map_or(TcpRoute::Direct, |(route, _)| route);
+                // A listener left by a reset handshake would take this SYN
+                // under its own route, past the policy now.
+                state
+                    .conn_tracker
+                    .drop_listeners(dst, route, &mut state.sockets);
                 if state.conn_tracker.has_socket_for(&src, &dst) {
                     // The SYN falls through to the existing socket for this
                     // tuple. smoltcp silently drops a pure SYN against any
@@ -148,18 +158,35 @@ pub fn poll_iteration(
                     // that socket is still making progress (MOT-3966).
                     tracing::debug!(%src, %dst, "SYN for tracked tuple; passthrough to existing socket");
                 } else {
-                    let created =
-                        state
-                            .conn_tracker
-                            .create_tcp_socket(src, dst, &mut state.sockets);
-                    tracing::debug!(%src, %dst, created, "SYN: new connection");
+                    if let (Some(observer), Some((route, mode))) = (shared.observer(), decided) {
+                        observer.record_tcp(dst, config.gateway_ipv4, route, mode);
+                    }
+                    let forward = route.forward();
+                    if route == TcpRoute::Refuse {
+                        // No socket for the tuple: smoltcp answers the SYN
+                        // with a RST, and the guest gets "connection refused".
+                        tracing::debug!(%src, %dst, "SYN: refused by the policy");
+                    } else {
+                        let created = state.conn_tracker.create_tcp_socket_to(
+                            src,
+                            dst,
+                            forward,
+                            &mut state.sockets,
+                        );
+                        tracing::debug!(%src, %dst, ?forward, created, "SYN: new connection");
+                    }
                 }
                 state
                     .iface
                     .poll_ingress_single(now, &mut state.device, &mut state.sockets);
             }
             FrameAction::UdpRelay { src, dst } => {
-                state.udp_relay.relay_outbound(frame, src, dst);
+                if shared
+                    .observer()
+                    .is_none_or(|o| o.admit_udp(dst, config.gateway_ipv4))
+                {
+                    state.udp_relay.relay_outbound(frame, src, dst);
+                }
                 state.device.drop_staged_frame();
             }
             FrameAction::Dns | FrameAction::Passthrough => {
@@ -189,6 +216,7 @@ pub fn poll_iteration(
         proxy::spawn_tcp_proxy(
             tokio_handle,
             conn.dst,
+            conn.forward,
             conn.from_smoltcp,
             conn.to_smoltcp,
             shared.clone(),

@@ -70,7 +70,27 @@ impl SmoltcpNetwork {
                 })
                 .ok()
         });
-        let shared = Arc::new(SharedState::with_activity(DEFAULT_QUEUE_CAPACITY, activity));
+        // Best-effort, as the beacon is: a VM whose events file can't be
+        // created boots; it has no events file, so `sandbox::network::set`
+        // refuses it rather than leave its flows unrestricted.
+        let observer = match (config.events_file.as_deref(), config.policy_file.as_deref()) {
+            (Some(events), Some(policy)) => crate::observe::Observer::create(events, policy)
+                .map_err(|e| {
+                    tracing::warn!(
+                        path = %events.display(),
+                        error = %e,
+                        "cannot create the network events file; the sandbox \
+                         takes no network policy"
+                    );
+                })
+                .ok(),
+            _ => None,
+        };
+        let shared = Arc::new(SharedState::with_observer(
+            DEFAULT_QUEUE_CAPACITY,
+            activity,
+            observer,
+        ));
         let backend = SmoltcpBackend::new(shared.clone());
 
         Self {

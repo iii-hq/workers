@@ -9,6 +9,8 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+
+use crate::observe::TcpRoute;
 use smoltcp::iface::{SocketHandle, SocketSet};
 use smoltcp::socket::tcp;
 use smoltcp::wire::IpListenEndpoint;
@@ -53,6 +55,8 @@ struct Connection {
     from_proxy: mpsc::Receiver<Bytes>,
     proxy_channels: Option<ProxyChannels>,
     proxy_spawned: bool,
+    /// The host port the SYN was admitted to go to, for a forward.
+    forward: Option<u16>,
     /// Set once the proxy has nothing more to send: it relayed server EOF
     /// (an empty chunk) or exited (`from_proxy` disconnected).
     proxy_gone: bool,
@@ -73,6 +77,8 @@ struct ProxyChannels {
 /// passes this to the proxy task spawner.
 pub struct NewConnection {
     pub dst: SocketAddr,
+    /// Dial this port on the host's loopback instead of `dst`.
+    pub forward: Option<u16>,
     pub from_smoltcp: mpsc::Receiver<Bytes>,
     pub to_smoltcp: mpsc::Sender<Bytes>,
 }
@@ -100,6 +106,18 @@ impl ConnectionTracker {
         &mut self,
         src: SocketAddr,
         dst: SocketAddr,
+        sockets: &mut SocketSet<'_>,
+    ) -> bool {
+        self.create_tcp_socket_to(src, dst, None, sockets)
+    }
+
+    /// [`Self::create_tcp_socket`] for a connection that goes to `forward`, a
+    /// port on the host's loopback, when it is `Some`.
+    pub fn create_tcp_socket_to(
+        &mut self,
+        src: SocketAddr,
+        dst: SocketAddr,
+        forward: Option<u16>,
         sockets: &mut SocketSet<'_>,
     ) -> bool {
         if self.connections.len() >= self.max_connections {
@@ -164,6 +182,7 @@ impl ConnectionTracker {
                     to_smoltcp: from_proxy_tx,
                 }),
                 proxy_spawned: false,
+                forward,
                 proxy_gone: false,
                 write_buf: None,
                 close_stalled_since: None,
@@ -255,6 +274,33 @@ impl ConnectionTracker {
         }
     }
 
+    /// Remove the sockets for `dst` still in `Listen` whose route is not
+    /// `route`. smoltcp hands a SYN to any listener on the endpoint, and a
+    /// handshake the guest resets goes back to `Listen`: such a socket would
+    /// take a new SYN under its own route, past a policy that now refuses or
+    /// reroutes the destination.
+    pub fn drop_listeners(
+        &mut self,
+        dst: SocketAddr,
+        route: TcpRoute,
+        sockets: &mut SocketSet<'_>,
+    ) {
+        let keys = &mut self.connection_keys;
+        self.connections.retain(|&handle, conn| {
+            let same_route = route != TcpRoute::Refuse && conn.forward == route.forward();
+            if conn.dst != dst
+                || same_route
+                || sockets.get::<tcp::Socket>(handle).state() != tcp::State::Listen
+            {
+                return true;
+            }
+            tracing::debug!(src = %conn.src, dst = %conn.dst, ?route, "listener off the route removed");
+            keys.remove(&(conn.src, conn.dst));
+            sockets.remove(handle);
+            false
+        });
+    }
+
     /// Collect newly-established connections that need proxy tasks.
     pub fn take_new_connections(&mut self, sockets: &mut SocketSet<'_>) -> Vec<NewConnection> {
         let mut new = Vec::new();
@@ -279,6 +325,7 @@ impl ConnectionTracker {
                 if let Some(channels) = conn.proxy_channels.take() {
                     new.push(NewConnection {
                         dst: conn.dst,
+                        forward: conn.forward,
                         from_smoltcp: channels.from_smoltcp,
                         to_smoltcp: channels.to_smoltcp,
                     });
@@ -466,6 +513,29 @@ mod tests {
         let ok = tracker.create_tcp_socket(src, dst_v6, &mut sockets);
         assert!(!ok);
         assert!(!tracker.has_socket_for(&src, &dst_v6));
+    }
+
+    #[test]
+    fn listeners_off_the_route_of_a_new_syn_are_removed() {
+        let mut tracker = ConnectionTracker::new(None);
+        let mut sockets = SocketSet::new(vec![]);
+        // No SYN reaches these sockets here, so they stay in Listen, as a
+        // socket does after the guest resets its handshake.
+        assert!(tracker.create_tcp_socket_to(addr(1000), dst_addr(80), Some(49341), &mut sockets));
+        assert!(tracker.create_tcp_socket(addr(1001), dst_addr(80), &mut sockets));
+        assert!(tracker.create_tcp_socket(addr(1002), dst_addr(443), &mut sockets));
+
+        // The policy no longer forwards port 80: the forward's listener goes.
+        tracker.drop_listeners(dst_addr(80), TcpRoute::Direct, &mut sockets);
+        assert!(!tracker.has_socket_for(&addr(1000), &dst_addr(80)));
+        assert!(tracker.has_socket_for(&addr(1001), &dst_addr(80)));
+
+        // Now it refuses port 80: no listener for it is left.
+        tracker.drop_listeners(dst_addr(80), TcpRoute::Refuse, &mut sockets);
+        assert!(!tracker.has_socket_for(&addr(1001), &dst_addr(80)));
+        assert!(tracker.has_socket_for(&addr(1002), &dst_addr(443)));
+        assert_eq!(tracker.connections.len(), 1);
+        assert_eq!(sockets.iter().count(), 1);
     }
 
     #[test]

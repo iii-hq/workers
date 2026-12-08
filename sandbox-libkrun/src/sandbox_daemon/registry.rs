@@ -71,6 +71,18 @@ pub fn net_activity_path(shell_sock: &std::path::Path) -> std::path::PathBuf {
     shell_sock.with_file_name("net-activity")
 }
 
+/// Path of a sandbox's network events file, beside its beacon: the VM
+/// process creates it at boot and appends to it (`sandbox::network::events`).
+pub fn net_events_path(shell_sock: &std::path::Path) -> std::path::PathBuf {
+    shell_sock.with_file_name("net-events.jsonl")
+}
+
+/// Path of a sandbox's network policy file, beside its beacon: the daemon
+/// writes it (`sandbox::network::set`), the VM process reads it.
+pub fn net_policy_path(shell_sock: &std::path::Path) -> std::path::PathBuf {
+    shell_sock.with_file_name("net-policy.json")
+}
+
 #[derive(Clone)]
 pub struct SandboxRegistry {
     inner: Arc<Mutex<HashMap<Uuid, SandboxState>>>,

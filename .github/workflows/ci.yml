@@ -670,11 +670,15 @@ jobs:
       # Comparing them with the contract's own copies on iii main keeps a
       # later 0.2.x from shipping a shape the contract has moved past. It runs
       # last so a drift (or a contract not on main yet) never hides the VM results.
+      # A PR to feat/effects compares with iii's feat/effects, where the
+      # contract of iii fx lands first (branch-only; removed before main).
       - name: Contract drift check
+        env:
+          CONTRACT_REF: ${{ github.base_ref == 'feat/effects' && 'feat/effects' || 'main' }}
         run: |
           set -euo pipefail
           for f in sandbox_error_codes.json wire_examples.json operation_schemas.json; do
-            curl -fsSL "https://raw.githubusercontent.com/iii-hq/iii/main/crates/iii-sandbox-contract/tests/fixtures/$f" \
+            curl -fsSL "https://raw.githubusercontent.com/iii-hq/iii/$CONTRACT_REF/crates/iii-sandbox-contract/tests/fixtures/$f" \
               | diff -u - "tests/fixtures/$f"
           done
 

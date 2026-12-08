@@ -46,6 +46,7 @@ when the call returns. The first call pulls the image, so it is slower. `sandbox
 |---|---|
 | `create`, `exec`, `stop`, `list`, `catalog::list`, `run` | Sandbox lifecycle and one-call runs |
 | `fs::ls`, `fs::stat`, `fs::mkdir`, `fs::rm`, `fs::chmod`, `fs::mv`, `fs::grep`, `fs::sed`, `fs::write`, `fs::read` | Files inside a live sandbox |
+| `network::set`, `network::events` | The policy of a sandbox's network, and what its guest tried to reach (contract 1.5) |
 | `adapter::info` | Adapter name, version and the sandbox contract version it implements |
 | `worker::build`, `worker::prepare`, `worker::start`, `worker::status`, `worker::logs`, `worker::stop`, `worker::destroy` | Compose's worker VMs (see below) |
 
