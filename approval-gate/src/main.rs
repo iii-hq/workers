@@ -3,7 +3,11 @@
 //! Boot sequence:
 //!   1. Parse CLI. An optional `--config` YAML file is only a SEED for the
 //!      first registration; the authoritative config lives in the
-//!      `configuration` worker.
+//!      `configuration` worker. A seed that does not parse or validate is
+//!      skipped with a warning unless it names `never`,
+//!      `always_ask` or `policy` (`config::seed_names_floor_or_policy`):
+//!      then it aborts boot before anything connects, since seeding the
+//!      defaults instead would boot without the floor or policy it names.
 //!   2. Connect to the local iii engine over WebSocket.
 //!   3. Register the config schema (+ seed) with the `configuration` worker
 //!      and fetch the authoritative, env-expanded value. `configuration`
@@ -68,6 +72,36 @@ fn worker_metadata() -> WorkerMetadata {
     }
 }
 
+/// Load the `--config` seed. A seed that fails to read, parse or validate
+/// warns and yields `None`, unless it names `never`, `always_ask` or
+/// `policy` in any spelling `config::seed_names_floor_or_policy` accepts:
+/// then the error aborts boot.
+fn load_seed(path: &str) -> Result<Option<config::WorkerConfig>> {
+    let parsed = std::fs::read_to_string(path)
+        .map_err(|e| (format!("read {path}: {e}"), false))
+        .and_then(|raw| {
+            config::WorkerConfig::from_yaml(&raw)
+                .map_err(|e| (e, config::seed_names_floor_or_policy(&raw)))
+        });
+    match parsed {
+        Ok(seed) => {
+            tracing::info!(path = %path, "loaded seed config for initial registration");
+            Ok(Some(seed))
+        }
+        Err((error, true)) => Err(anyhow::Error::msg(error)).with_context(|| {
+            format!("loading the seed config {path}, which names never, always_ask or policy")
+        }),
+        Err((error, false)) => {
+            tracing::warn!(
+                path = %path,
+                error = %error,
+                "failed to load seed config; relying on the stored configuration entry"
+            );
+            Ok(None)
+        }
+    }
+}
+
 /// The siblings' events this worker cleans up after.
 const SESSION_ON_DELETED_FN: &str = "session::on-deleted";
 const HARNESS_ON_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
@@ -89,6 +123,17 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // A `--config` file only SEEDS the first registration; a failed parse
+    // WARNS and falls through to None (the authoritative value comes from
+    // the configuration worker). The seed IS env-expanded (`${VAR}`).
+    // Except: a seed that names `never`, `always_ask` or `policy` and fails
+    // to parse or validate aborts boot, as a bad stored value does. Carrying
+    // on would boot a gate without the floor or the policy the file asks for.
+    let seed = match cli.config.as_deref() {
+        Some(path) => load_seed(path)?,
+        None => None,
+    };
+
     let iii = Arc::new(register_worker(
         &cli.url,
         InitOptions {
@@ -96,27 +141,6 @@ async fn main() -> Result<()> {
             ..InitOptions::default()
         },
     ));
-
-    // A `--config` file only SEEDS the first registration; a failed parse
-    // WARNS and falls through to None (the authoritative value comes from
-    // the configuration worker). The seed IS env-expanded (`${VAR}`).
-    let seed = match cli.config.as_deref() {
-        Some(path) => match config::WorkerConfig::from_file(path) {
-            Ok(c) => {
-                tracing::info!(path = %path, "loaded seed config for initial registration");
-                Some(c)
-            }
-            Err(e) => {
-                tracing::warn!(
-                    path = %path,
-                    error = %e,
-                    "failed to load seed config; relying on the stored configuration entry"
-                );
-                None
-            }
-        },
-        None => None,
-    };
 
     // Register the schema (+ optional seed) and fetch the authoritative,
     // env-expanded config. `configuration` is a required boot dependency.

@@ -65,7 +65,18 @@ cargo build
 
 The authoritative config lives in the engine's `configuration` worker (no
 committed `config.yaml`); pass `--config <file>.yaml` only to seed the entry on
-its very first registration.
+its very first registration. A seed that fails to load is skipped with a
+warning and boot goes on with the stored entry, unless it names `never`,
+`always_ask` or `policy`: then boot fails, so a typo cannot start a gate
+without the floor or the policy the file asks for. A key counts as one of
+these when, lowercased and stripped of `-` and `_`, it is `never`,
+`alwaysask` or `policy` (`always-ask`, `alwaysAsk` and `Never` count, so a
+misspelt floor still stops boot); any other misspelling, such as `nevr`, is
+one more unknown key and only warns. A seed that cannot be read as a YAML
+mapping at all (JSON with a comment, an unclosed `{`, a bad indent) counts
+when any word in it is one of those, a word being a run of letters, digits,
+`-` and `_`: such a file also stops boot when it only mentions the word, in
+a comment or as `policy::check`, since it is broken anyway.
 
 Hold → decide → release, from any client:
 
@@ -80,22 +91,32 @@ iii call approval::resolve session_id=s_1 function_call_id=c_1 decision=deny rea
 
 ## Permission model
 
-Per-session mode plus two allow-lists, evaluated in this order (ported
-unchanged from the proven implementation):
+Per-session mode plus two allow-lists, under a deployment floor no mode
+lifts, evaluated in this order (steps 4-7 ported unchanged from the proven
+implementation):
 
-1. `approval::*` / `configuration::*` target → **deny** (`human_only_function`,
-   even under `full` — self-escalation defense)
-2. mode `full` → allow
-3. `approved_always` hit → allow (**every** mode — remembered human decisions)
-4. mode `auto` **and** `always_allow` hit → allow (dormant under `manual`)
-5. fall through to configuration **`rules`** (first match wins):
+1. `approval::*` target → **deny** (`human_only_function`, even under
+   `full` — self-escalation defense). `configuration::*` is not human-only:
+   see step 2 and [Agent exposure](#agent-exposure)
+2. **`never`** match → **deny**, in every mode; no grant lifts it. While
+   `never` or `always_ask` lists anything, a configuration write → **deny**
+   too, in every mode (`floor_protects_itself`, below)
+3. **`always_ask`** match → **hold**, in every mode, unless the first
+   inline rule to match the call is a `deny` (it stays denied: the floor
+   only ever makes the gate stricter) or an `approved_always` grant covers that exact
+   function (see below for who can make one); `always_allow`, `allow` rules
+   and `policy` do not lift it
+4. mode `full` → allow
+5. `approved_always` hit → allow (**every** mode — remembered human decisions)
+6. mode `auto` **and** `always_allow` hit → allow (dormant under `manual`)
+7. fall through to configuration **`rules`** (first match wins):
    `allow` → allow · `deny` → deny
-6. no rule matched: ask the configured **`policy`** function —
+8. no rule matched: ask the configured **`policy`** function —
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
    **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
 
-Step 6 restores the spec's policy step
+Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
 Inline `rules` are the operator's explicit lines and always win; the policy
 decides the rest, so it can judge what a glob cannot (a call's arguments,
@@ -135,8 +156,56 @@ fields are ignored. `approval::evaluate` asks the policy the same way, so
 keep a policy free of side effects. With a policy configured, a redelivered
 step for a call that is already held finds its pending record and holds
 again without asking the policy a second time; two copies of the same step
-running at once may both ask it. Without a policy, a redelivered step walks
-the ladder again, as it always has.
+running at once may both ask it. A call that `never` (or the
+configuration-write guard below) denies by then is denied instead: the
+floor's denials run before that check. Without a policy, a redelivered step
+walks the ladder again, as it always has.
+
+Steps 2 and 3 are for functions a deployment keeps away from agents in every
+mode (secrets, settings, raw state) or wants a person to approve every time
+(a shell, a browser). `never` wins over `always_ask` when both match, and a
+call `always_ask` covers is still denied when the first inline rule to match
+it is a `deny` (a `deny` an earlier `allow` shadows does not count). Their
+patterns use the `rules` grammar without `!` (globs, the `<namespace>/`
+qualifier, the same compile errors), and a qualified pattern also covers a
+call that names no namespace. A list with an invalid pattern is refused as a
+whole: dropping it the way a bad `rules` list is dropped would lift the
+floor, so the worker does not boot with it (a `--config` seed included), and
+a hot reload keeps the last good configuration. The configuration schema
+refuses the common mistakes too (`!shell::*`, `*/x`, `peer::…`), so the form
+rejects them before they are stored.
+
+The floor protects itself. The human-only check covers only `approval::*`,
+so without more an agent in mode `full` could call `configuration::set` on
+the gate's own entry and drop `never` and `always_ask`. While either list is
+non-empty, the gate denies `configuration::set`, `configuration::ensure`,
+`configuration::register` and `configuration::migrate` in every mode and
+every namespace, whatever the grants, `rules` or `policy` (rule
+`floor_protects_itself`). Reads such as `configuration::get` go through the
+ladder as usual. A person changes the floor from the console, whose calls do
+not pass through the gate. With both lists empty the gate does not guard
+configuration writes at all.
+
+What lifts `always_ask` is an `approved_always` grant for that exact function
+and namespace in the session, whenever it was made: a grant from before the
+function was added to `always_ask` lifts it too. Grants are written by
+`approval::approve-always`, which a console calls when a person picks
+"approve always" on a prompt. The gate denies that function to agents
+(human-only), but any caller outside the agent's turn that can reach it, and
+anything that can write the `approval_settings` state scope, can make a
+grant; keep `state::*` writes away from agents (or in `never`) on a
+deployment that relies on `always_ask`. A pending record does not say why a
+call was held, so a console cannot tell an `always_ask` hold from any other.
+To make a function ask every time again in a session that has a grant for
+it, clear the session's settings (`approval::clear-settings`).
+
+| Mode | `never` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
+|---|---|---|---|---|---|---|---|---|
+| `manual` | deny | hold | allow | allow | allow | dormant | deny | policy / hold |
+| `auto` | deny | hold | allow | allow | allow | allow | deny | policy / hold |
+| `full` | deny | hold | allow | allow | allow | allow | allow | allow |
+
+A call both `always_ask` and a `rules` `deny` cover is denied in every mode.
 
 When the configuration entry omits `rules`, the gate denies only this
 worker's own `approval::*` surface; every other call **holds**. On startup the
@@ -291,7 +360,9 @@ stored values are never overwritten except to add a missing `rules` field.
   "policy": {                      // optional; absent or null → a call no rule matched holds
     "function_id": "policy::check_permissions",
     "timeout_ms": 2000             // default 2000, at most 3999; a slower answer denies the call
-  }
+  },
+  "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [])
+  "always_ask": ["shell::*"]       // held in every mode unless "approve always" (default [])
 }
 ```
 
@@ -315,11 +386,18 @@ defaults above are seeded and used. **Every field hot-reloads on
 ## Agent exposure
 
 Deny **all** `approval::*` and `configuration::*` functions to in-run agents:
-`resolve` would let an agent approve its own held calls, and the settings
-RPCs are self-escalation (the gate's `human_only_function` rule is the
-in-depth backstop). `list_pending` / `get_pending` are read-only and
-redacted, but they enumerate held calls **across sessions** — keep them off
-agent allow-lists too.
+`resolve` would let an agent approve its own held calls, the settings RPCs
+are self-escalation, and a configuration write can rewrite the gate's own
+entry. The gate backs up only part of this: its `human_only_function` rule
+denies every `approval::*` call, in every mode, and while `never` or
+`always_ask` lists anything it denies the `configuration::*` writes
+(`set`, `ensure`, `register`, `migrate`) in every mode as well. Without a
+floor, a `configuration::*` call goes through the ladder like any other
+function, so mode `full`, a grant, an `allow` rule or the policy can let it
+through: keeping it off agent allow-lists is then the only defense.
+`list_pending` / `get_pending` are read-only and redacted, but they
+enumerate held calls **across sessions** — keep them off agent allow-lists
+too.
 
 ## Local development & testing
 

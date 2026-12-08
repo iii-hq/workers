@@ -11,7 +11,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::permissions::{Permissions, RuleSpec, default_rule_specs, parse_rules_from_config};
+use crate::permissions::{
+    PatternList, Permissions, RuleSpec, default_rule_specs, parse_rules_from_config,
+};
 use crate::types::PermissionMode;
 
 /// The shipped permission rules as a JSON array of shorthand strings — the
@@ -87,6 +89,44 @@ fn policy_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schem
         "default": null,
     }))
     .expect("policy JSON Schema is valid")
+}
+
+/// Floor patterns the gate refuses, as a regular expression the
+/// configuration worker can check before a value is stored: a `!`, a leading
+/// `/`, a glob in the namespace qualifier (`*/shell::exec`), a doubled slash,
+/// an empty id after a qualifier, and the old mesh prefixes (`hub::`,
+/// `peer::`). [`WorkerConfig::validated`] stays the authority; this only
+/// turns the common mistakes into a SCHEMA_INVALID at the form.
+pub const FLOOR_PATTERN_REFUSED: &str =
+    r"^(!|/|[^/:]*[*?\[{][^/:]*/|[^/:]+//|[^/:]+/$|([^/:]+/)?(hub|peer)::)";
+
+/// JSON Schema for a floor list (`never`, `always_ask`): function patterns in
+/// the rule grammar, with no action.
+fn floor_schema(description: &str) -> schemars::schema::Schema {
+    serde_json::from_value(json!({
+        "type": "array",
+        "description": description,
+        "items": {
+            "type": "string",
+            "minLength": 1,
+            "not": { "pattern": FLOOR_PATTERN_REFUSED },
+            "description": "Function id or glob, as in `rules` but without `!`. Prefix `<namespace>/` to match one engine namespace (`laptop/shell::*`); a bare pattern matches every namespace. Not allowed: `!`, a glob in the namespace (`*/x`), a leading or doubled `/`, and the old `hub::` / `peer::` prefixes."
+        },
+        "default": [],
+    }))
+    .expect("floor list JSON Schema is valid")
+}
+
+fn never_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+    floor_schema(
+        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list or `always_ask` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent can rewrite this entry.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+    )
+}
+
+fn always_ask_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+    floor_schema(
+        "Functions a person must approve every time: held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+    )
 }
 
 /// JSON Schema for the `rules` array. It intentionally mirrors both forms
@@ -187,6 +227,16 @@ pub struct WorkerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "policy_schema")]
     pub policy: Option<PolicyConfig>,
+    /// Function patterns an agent may never call: denied in every mode, and
+    /// no grant lifts it. Wins over `always_ask`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "never_schema")]
+    pub never: Vec<String>,
+    /// Function patterns a person must approve every time: held in every
+    /// mode; only an `approved_always` grant for the exact function lifts it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "always_ask_schema")]
+    pub always_ask: Vec<String>,
 }
 
 impl WorkerConfig {
@@ -219,7 +269,14 @@ impl WorkerConfig {
 
     /// Checks serde cannot express. A refused value fails boot, and on hot
     /// reload keeps the last good snapshot (see [`crate::configuration`]).
+    ///
+    /// The floor lists fail closed by refusal: dropping a bad `never` list the
+    /// way a bad `rules` list is dropped (to an empty matcher) would lift the
+    /// floor, so a list with one bad pattern is refused as a whole instead.
     fn validated(self) -> Result<Self, String> {
+        self.never_patterns().map_err(|e| format!("never: {e}"))?;
+        self.always_ask_patterns()
+            .map_err(|e| format!("always_ask: {e}"))?;
         if let Some(policy) = &self.policy {
             if policy.function_id.trim().is_empty() {
                 return Err("policy.function_id must be a non-empty function id".into());
@@ -265,6 +322,16 @@ impl WorkerConfig {
         Permissions::compile_tolerant(&specs)
     }
 
+    /// The compiled `never` list.
+    pub fn never_patterns(&self) -> Result<PatternList, String> {
+        PatternList::compile(&self.never)
+    }
+
+    /// The compiled `always_ask` list.
+    pub fn always_ask_patterns(&self) -> Result<PatternList, String> {
+        PatternList::compile(&self.always_ask)
+    }
+
     /// Rule specs parsed from the configured `rules` array.
     pub fn rule_specs(&self) -> Vec<RuleSpec> {
         parse_rules_from_config(&Value::Array(self.rules.clone()))
@@ -302,8 +369,68 @@ impl Default for WorkerConfig {
             rules: default_rules(),
             grant_reask_limit: default_grant_reask_limit(),
             policy: None,
+            never: Vec::new(),
+            always_ask: Vec::new(),
         }
     }
+}
+
+/// The top-level keys that make a bad `--config` seed abort boot instead of
+/// being skipped with a warning, in the form [`strict_seed_key`] compares:
+/// dropping a seed that sets them would boot a gate without the floor or the
+/// policy the file asks for.
+const STRICT_SEED_KEYS: [&str; 3] = ["never", "alwaysask", "policy"];
+
+/// Whether `key` names `never`, `always_ask` or `policy` once trimmed,
+/// lowercased and stripped of `-` and `_`, so `always-ask`, `alwaysAsk` and
+/// `Never` count too. Only these spellings do: `nevr` is just an unknown key.
+fn strict_seed_key(key: &str) -> bool {
+    let normalised: String = key
+        .trim()
+        .chars()
+        .filter(|c| *c != '-' && *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect();
+    STRICT_SEED_KEYS.contains(&normalised.as_str())
+}
+
+/// Whether a raw `--config` seed names `never`, `always_ask` or `policy`
+/// ([`strict_seed_key`]). A seed that reads as a YAML mapping names one when
+/// one of its top-level keys is such a key, so a seed that only fails to
+/// deserialise is still recognised. Any other seed (JSON with a comment or a
+/// missing comma, an unclosed `{`, a bad indent, a document that is not a
+/// mapping) cannot be read for its keys, so it names one when any word in it
+/// is one, a word being a run of letters, digits, `-` and `_`. That errs
+/// toward refusing a file that is broken anyway: such a file that only
+/// mentions the word (in a comment, a nested argument, `policy::check`) stops
+/// boot too, and fixing the file is what it needed. A tagged top-level
+/// mapping is read as the mapping, merge keys (`<<`) are counted both as
+/// written and merged, and a seed with `${NAME}` is read both as written and
+/// as [`WorkerConfig::from_yaml`] expands it. A leading BOM is ignored.
+pub fn seed_names_floor_or_policy(raw: &str) -> bool {
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    names_floor_or_policy(raw) || (raw.contains("${") && names_floor_or_policy(&expand_env(raw)))
+}
+
+fn names_floor_or_policy(raw: &str) -> bool {
+    use serde_yaml_ng::Value;
+    let any_key = |value: &Value| {
+        value
+            .as_mapping()
+            .is_some_and(|map| map.keys().filter_map(Value::as_str).any(strict_seed_key))
+    };
+    let parsed = serde_yaml_ng::from_str::<Value>(raw).map(|value| match value {
+        Value::Tagged(tagged) => tagged.value,
+        value => value,
+    });
+    if let Ok(value @ Value::Mapping(_)) = parsed {
+        let mut merged = value.clone();
+        // A merge that fails leaves keys as written, which are still read.
+        let _ = merged.apply_merge();
+        return any_key(&value) || any_key(&merged);
+    }
+    raw.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+        .any(strict_seed_key)
 }
 
 /// Expand `${NAME}` occurrences against the process environment. Unknown
@@ -385,7 +512,14 @@ mod tests {
             .get("properties")
             .and_then(|p| p.as_object())
             .expect("schema has a properties object");
-        for field in ["default_mode", "rules", "grant_reask_limit", "policy"] {
+        for field in [
+            "default_mode",
+            "rules",
+            "grant_reask_limit",
+            "policy",
+            "never",
+            "always_ask",
+        ] {
             assert!(
                 props.get(field).is_some(),
                 "missing schema property {field}"
@@ -544,6 +678,248 @@ mod tests {
         assert_eq!(timeout["default"], json!(2_000));
         assert_eq!(timeout["minimum"].as_f64(), Some(1.0));
         assert_eq!(timeout["maximum"].as_f64(), Some(3_999.0));
+    }
+
+    /// Empty floor lists are not written back, so a stored entry without
+    /// them stays one that an approval-gate without the floor can read.
+    #[test]
+    fn empty_floor_lists_are_not_written_back() {
+        let stored = WorkerConfig::default().to_json();
+        assert!(stored.get("never").is_none(), "{stored}");
+        assert!(stored.get("always_ask").is_none(), "{stored}");
+        let floored = WorkerConfig {
+            never: vec!["secrets::*".into()],
+            always_ask: vec!["shell::*".into()],
+            ..WorkerConfig::default()
+        };
+        let stored = floored.to_json();
+        assert_eq!(stored["never"], json!(["secrets::*"]));
+        assert_eq!(stored["always_ask"], json!(["shell::*"]));
+        assert_eq!(WorkerConfig::from_json(&stored).unwrap(), floored);
+    }
+
+    #[test]
+    fn the_floor_lists_default_to_empty_and_parse() {
+        let cfg = WorkerConfig::from_json(&json!({})).unwrap();
+        assert!(cfg.never.is_empty() && cfg.always_ask.is_empty());
+        let cfg = WorkerConfig::from_yaml(
+            "never:\n  - secrets::*\n  - laptop/configuration::*\nalways_ask:\n  - shell::*\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.never, vec!["secrets::*", "laptop/configuration::*"]);
+        assert_eq!(cfg.always_ask, vec!["shell::*"]);
+        assert!(cfg.never_patterns().is_ok());
+    }
+
+    /// Dropping a bad floor list would lift the floor, so it is refused:
+    /// boot fails, and a reload keeps the last good configuration.
+    #[test]
+    fn a_floor_list_with_a_bad_pattern_is_refused_whole() {
+        for (field, bad) in [
+            ("never", json!(["secrets::*", "*/shell::exec"])),
+            ("never", json!(["!shell::*"])),
+            ("always_ask", json!(["shell::*", ""])),
+            ("always_ask", json!(["peer::laptop::shell::exec"])),
+        ] {
+            let err = WorkerConfig::from_json(&json!({ field: bad })).unwrap_err();
+            assert!(err.starts_with(&format!("{field}: ")), "{err}");
+        }
+        assert!(WorkerConfig::from_json(&json!({ "never": "secrets::*" })).is_err());
+        assert!(WorkerConfig::from_json(&json!({ "never": [7] })).is_err());
+    }
+
+    #[test]
+    fn a_bad_rules_list_is_still_tolerated() {
+        // `rules` keeps its tolerant reading: an empty matcher holds every
+        // call, which is already closed.
+        let cfg = WorkerConfig::from_json(&json!({ "rules": ["*/shell::exec"] })).unwrap();
+        assert_eq!(cfg.permissions().rule_count(), 0);
+    }
+
+    #[test]
+    fn floor_schemas_are_string_arrays() {
+        let schema = WorkerConfig::json_schema();
+        for field in ["never", "always_ask"] {
+            let list = &schema["properties"][field];
+            assert_eq!(list["type"], json!("array"), "{field}");
+            assert_eq!(list["items"]["type"], json!("string"), "{field}");
+            assert_eq!(
+                list["items"]["not"]["pattern"],
+                json!(FLOOR_PATTERN_REFUSED),
+                "{field}"
+            );
+            assert_eq!(list["default"], json!([]), "{field}");
+        }
+    }
+
+    /// The schema refuses the common bad patterns, and never one the gate
+    /// would take: `validated` stays the authority.
+    #[test]
+    fn the_floor_schema_refuses_only_what_the_gate_refuses() {
+        let refused = regex::Regex::new(FLOOR_PATTERN_REFUSED).unwrap();
+        for bad in [
+            "!shell::*",
+            "*/x",
+            "*/shell::exec",
+            "la*p/shell::exec",
+            "/shell::exec",
+            "laptop//shell::exec",
+            "laptop/",
+            "peer::laptop::shell::exec",
+            "hub::shell::exec",
+            "desk/peer::laptop::x",
+        ] {
+            assert!(refused.is_match(bad), "the schema should refuse {bad:?}");
+            assert!(
+                PatternList::compile(&[bad.to_string()]).is_err(),
+                "the gate should refuse {bad:?}"
+            );
+        }
+        for good in [
+            "shell::*",
+            "secrets::get",
+            "laptop/shell::*",
+            "laptop/*",
+            "*",
+            "openai-codex::codex/gpt",
+            "github::peer::list",
+            "configuration::*",
+        ] {
+            assert!(!refused.is_match(good), "the schema should take {good:?}");
+            assert!(
+                PatternList::compile(&[good.to_string()]).is_ok(),
+                "the gate should take {good:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_seed_names_a_floor_or_policy_only_at_the_top_level() {
+        for raw in [
+            "never:\n  - \"*/shell::exec\"\n",
+            "always_ask: []\n",
+            "policy:\n  function_id: approval::evaluate\n",
+            "\"never\": [x]\n",
+            "default_mode: auto\nnever:\n  - secrets::*\n",
+            // Not YAML at all, but it still asks for a floor.
+            "never:\n  - a\n bad: [\n",
+            "policy : { function_id: p::check\n",
+        ] {
+            assert!(seed_names_floor_or_policy(raw), "{raw:?}");
+        }
+        for raw in [
+            "",
+            "default_mode: auto\n",
+            "nevr:\n  - shell::*\n",
+            "rules:\n  - never::x\n",
+            "rules:\n  - function: shell::*\n    action: allow\n    policy: x\n",
+            "default_mode: [\n",
+            "never_mind: 1\n",
+        ] {
+            assert!(!seed_names_floor_or_policy(raw), "{raw:?}");
+        }
+    }
+
+    /// A seed that is not a YAML mapping is read for the words, so the
+    /// README's JSONC block and other broken documents still count.
+    #[test]
+    fn a_broken_seed_names_a_floor_or_policy_anywhere() {
+        for raw in [
+            // JSONC, as in the README's configuration block.
+            "{\n  \"never\": [\"*/shell::exec\"], // never, in any mode\n  \"default_mode\": \"manual\"\n}\n",
+            // JSON with a missing comma.
+            "{\n  \"default_mode\": \"auto\"\n  \"always_ask\": [\"mail::send\"]\n}\n",
+            // An unclosed flow mapping.
+            "{never: [shell::*], default_mode: [\n",
+            // Indented by two spaces, and broken.
+            "  default_mode: auto\n  policy:\n    function_id: p::check\n bad: [\n",
+            // A leading BOM in front of valid and of broken YAML.
+            "\u{feff}never:\n  - shell::*\n",
+            "\u{feff}never:\n  - a\n bad: [\n",
+            // A broken file with another spelling of the key.
+            "{ \"alwaysAsk\": [x] // c\n}\n",
+            // A key with an empty value right before it.
+            "rules:\nnever:\n  - shell::*\nbad: [\n",
+            "default_mode: manual\nrules:\npolicy:\n  function_id: p::check\nbad: [\n",
+            // A document that is not a mapping.
+            "- never\n",
+            // A broken file that only mentions a word stops boot too: it
+            // cannot be read for its keys, and it needed fixing anyway.
+            "rules: [never::x, policy::y\n",
+            "# policy: decide later\ndefault_mode: [\n",
+        ] {
+            assert!(seed_names_floor_or_policy(raw), "{raw:?}");
+        }
+        for raw in [
+            "{ \"default_mode\": \"auto\" // c\n}\n",
+            "\u{feff}default_mode: [\n",
+            // Other words that contain one, or are near one.
+            "rules: [s3::put-bucket-policy, nevermore\n",
+            "rules: [never_mind, nevr, policies\n",
+        ] {
+            assert!(!seed_names_floor_or_policy(raw), "{raw:?}");
+        }
+    }
+
+    /// A floor reached through a merge key, a tag or `${NAME}` counts too.
+    #[test]
+    fn a_seed_names_a_floor_or_policy_through_merges_tags_and_variables() {
+        for raw in [
+            "defaults: &d {never: [shell::*]}\n<<: *d\n",
+            "<<: {policy: {function_id: p::check}}\n",
+            "!config\nalways_ask: [mail::send]\n",
+        ] {
+            assert!(seed_names_floor_or_policy(raw), "{raw:?}");
+        }
+        // A tagged mapping is read for its keys, not its words.
+        assert!(!seed_names_floor_or_policy(
+            "!config\nrules: [policy::check]\nbad_key: 1\n"
+        ));
+    }
+
+    /// `${NAME}` is read as `from_yaml` would expand it. In its own process,
+    /// like `from_yaml_expands_env_var_in_rules`, so no other test sees it.
+    #[test]
+    fn a_seed_names_a_floor_or_policy_through_a_variable() {
+        const CHILD: &str = "III_EDITION_2024_ENV_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let test_name = format!("{module}::a_seed_names_a_floor_or_policy_through_a_variable");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test_name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("APPROVAL_GATE_TEST_SEED_KEY", "never")
+                .output()
+                .expect("start isolated test process");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated test did not pass: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        assert!(seed_names_floor_or_policy(
+            "${APPROVAL_GATE_TEST_SEED_KEY}: [a]\nbad: [\n"
+        ));
+    }
+
+    /// Another spelling of a floor or policy key counts: the seed was
+    /// invalid anyway, and skipping it would drop the floor.
+    #[test]
+    fn a_seed_names_a_floor_or_policy_in_any_spelling() {
+        for raw in [
+            "always-ask:\n  - mail::send\n",
+            "alwaysAsk: [mail::send]\n",
+            "AlwaysAsk: []\n",
+            "Never:\n  - shell::*\n",
+            "POLICY:\n  function_id: p::check\n",
+        ] {
+            assert!(seed_names_floor_or_policy(raw), "{raw:?}");
+        }
+        for raw in ["nevr: [x]\n", "always: [x]\n", "policies: [x]\n"] {
+            assert!(!seed_names_floor_or_policy(raw), "{raw:?}");
+        }
     }
 
     #[test]

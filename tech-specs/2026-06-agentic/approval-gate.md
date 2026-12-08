@@ -93,8 +93,17 @@ semantics are ported unchanged from the proven implementation
 - **`manual`** (default) — everything prompts except `allow` rules, the policy function's
   `allow` answers, and `approved_always` grants. The safe default.
 - **`auto`** — like manual, plus the session's curated `always_allow` list short-circuits to allow.
-- **`full`** — everything is allowed. No safety floor; UIs should render a persistent banner while
-  active.
+- **`full`** — everything is allowed except what the deployment's floor keeps: `never` still
+  denies and `always_ask` still holds (see [Evaluation order](#evaluation-order)). UIs should render
+  a persistent banner while active.
+
+Under every mode sits the deployment's **floor**, two optional lists of function patterns in the
+[configuration](#configuration): **`never`** (denied in every mode; no grant lifts it) and
+**`always_ask`** (held in every mode; only an `approved_always` grant for that exact function lets a
+call through, and a call whose first matching inline rule is a `deny` stays denied). No mode, `always_allow` entry,
+`allow` rule or policy answer lifts either. While either list is non-empty, the floor also protects
+itself: the configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied
+in every mode, so no agent can rewrite the entry that holds it.
 
 Two allow-lists with deliberately different semantics:
 
@@ -112,10 +121,20 @@ call):
 
 ```mermaid
 flowchart TD
-  start["approval::gate (pre_trigger)"] --> humanOnly{"target is approval::* or configuration::*?"}
+  start["approval::gate (pre_trigger)"] --> humanOnly{"target is approval::*?"}
   humanOnly -->|yes| deny1["deny (human_only_function)"]
   humanOnly -->|no| snapshot["effective settings = stored record ?? configuration defaults"]
-  snapshot --> full{"mode full?"}
+  snapshot --> never{"matches never?"}
+  never -->|yes| deny4["deny (never)"]
+  never -->|no| guard{"floor set AND configuration write?"}
+  guard -->|yes| deny5["deny (floor_protects_itself)"]
+  guard -->|no| ask{"matches always_ask?"}
+  ask -->|yes| askRule{"first matching inline rule is a deny?"}
+  askRule -->|yes| deny2
+  askRule -->|no| askGrant{"function_id in approved_always?"}
+  askGrant -->|yes| allow
+  askGrant -->|no| hold
+  ask -->|no| full{"mode full?"}
   full -->|yes| allow[continue]
   full -->|no| approvedAlways{"function_id in approved_always?"}
   approvedAlways -->|yes| allow
@@ -135,18 +154,27 @@ flowchart TD
 
 With a policy configured, a call that already has a pending record (a redelivered step) holds
 again without walking the ladder, so a redelivered step does not ask the policy function a second
-time; two copies of the same step running at once may both ask it. Without a policy the ladder
-runs again, as it always has. The configuration
+time; two copies of the same step running at once may both ask it. The floor's denials (`never`,
+the configuration-write guard) run before that check, so a call added to `never` after it was held
+is denied, not held again. Without a policy the ladder runs again, as it always has. The configuration
 `rules` are the operator's explicit lines and win; the policy function decides only what no rule
-matched (see [Yaml policy dependency](#yaml-policy-dependency)).
+matched (see [Yaml policy dependency](#yaml-policy-dependency)). The floor comes before both, and
+before the mode: `never` wins over `always_ask`, and an `approved_always` grant lifts `always_ask`
+whenever it was made, a grant from before the function joined `always_ask` included. Grants are
+written only by `approval::approve-always` (human-only for agents; a console calls it when a person
+picks "approve always"), or by whatever can write the `approval_settings` state scope.
 
 ### Mode matrix
 
-| Mode | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
-|---|---|---|---|---|---|
-| `manual` | allow | allow | dormant | deny | policy / hold |
-| `auto` | allow | allow | allow | deny | policy / hold |
-| `full` | allow | allow | allow | allow | allow |
+| Mode | `never` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
+|---|---|---|---|---|---|---|---|---|
+| `manual` | deny | hold | allow | allow | allow | dormant | deny | policy / hold |
+| `auto` | deny | hold | allow | allow | allow | allow | deny | policy / hold |
+| `full` | deny | hold | allow | allow | allow | allow | allow | allow |
+
+A call `always_ask` covers whose first matching `rules` entry is a `deny` is denied in every mode
+(a `deny` an earlier `allow` shadows does not count). While `never` or
+`always_ask` is non-empty, a configuration write is denied in every mode.
 
 Fail-closed reaffirmation (see [README § Security model](README.md#security-model)): manual mode
 never auto-allows anything except `allow` rules, the policy function's `allow` answers and explicit
@@ -355,26 +383,34 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 // configuration entry "approval-gate"
 {
   "default_mode": "manual",            // manual | auto | full — sessions with no stored settings
-  "always_allow_seed": [               // deployment trust profile for auto mode
-    "state::get",
-    "engine::functions::list"
+  "rules": [                           // inline rules, first match wins; no match → policy, else hold
+    "!approval::*",
+    { "function": "state::get", "action": "allow", "modes": ["auto"] }  // seeds auto-mode trust
   ],
-  "pending_timeout_ms": 1800000,       // hold deadline; drives expires_at (default 30 min)
-  "rules": ["!approval::*"],           // inline rules, first match wins; no match → policy, else hold
+  "grant_reask_limit": 3,              // re-asks per held call for filesystem access (default 3)
   "policy": {                          // optional; absent or null → a call no rule matched holds
     "function_id": "policy::check_permissions",
     "timeout_ms": 2000                 // default 2000, below 4000
-  }
+  },
+  "never": ["secrets::*"],             // denied in every mode; no grant lifts it (default [])
+  "always_ask": ["shell::*"]           // held in every mode unless approved_always (default [])
 }
 ```
 
 | Field | Type | Purpose |
 |---|---|---|
 | `default_mode` | `"manual" \| "auto" \| "full"` | Effective mode for sessions with no stored `approval_settings` record. Default `"manual"`. |
-| `always_allow_seed` | `string[]` (function ids / globs) | Effective `always_allow` list for sessions with no stored record; copied into the record on first mutation (see [lazy seeding](#approval_settingssession_id--per-session-settings)). |
-| `pending_timeout_ms` | `number` | Returned as the hook's `pending_timeout_ms` on `hold`; sets `expires_at` on the pending record. Default `1_800_000` (matches the harness pending-sweep default). |
-| `rules` | `(string \| object)[]` | Inline permission rules, first match wins: a bare id or glob allows, `!` denies; objects add `modes` and argument constraints. A call no rule matched goes to `policy`, else holds. Default `["!approval::*"]`. |
+| `rules` | `(string \| object)[]` | Inline permission rules, first match wins: a bare id or glob allows, `!` denies; objects add `modes` and argument constraints. An allow rule scoped to `"modes": ["auto"]` seeds the auto-mode `always_allow` list of a session with no stored record. A call no rule matched goes to `policy`, else holds. Default `["!approval::*"]`. |
+| `grant_reask_limit` | `integer` | How many times `approval::filesystem-access-watch` holds the same call again for a filesystem-access rejection before it lets the error reach the model. Default `3`. |
 | `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
+| `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` (globs, the `<namespace>/` qualifier). Default `[]`. |
+| `always_ask` | `string[]` (function patterns) | The floor: held in every mode; only an `approved_always` grant for the exact function lets a call through, and a call whose first matching inline rule is a `deny` is still denied. Same grammar as `never`. Default `[]`. |
+
+A `never` or `always_ask` list with an invalid pattern is refused as a whole (the schema refuses the
+common mistakes, the worker the rest): dropping it the way a bad `rules` list is dropped would lift
+the floor, so the worker does not boot with it, from a stored value or a `--config` seed, and a hot
+reload keeps the last good configuration. While either list is non-empty, agents cannot write
+configuration in any mode, so the floor is changed by a person, from the console.
 
 Reactive reload — no polling:
 
@@ -744,20 +780,25 @@ notification channels (push payloads, Slack messages) without leaking call argum
 ## Human-only defense
 
 All `approval::*` and `configuration::*` functions are operator surfaces — an agent that could call
-`approval::set-mode` or `approval::resolve` would approve its own calls. Defense in depth:
+`approval::set-mode` or `approval::resolve` would approve its own calls, and one that could call
+`configuration::set` could rewrite the gate's own entry. Defense in depth:
 
 1. **Agent exposure** (primary): deny all `approval::*` and `configuration::*` to in-run agents
    (below).
 2. **Inside the gate** (backstop): `approval::gate` unconditionally denies any dispatch targeting
-   `approval::*` or `configuration::*` with rule `human_only_function` — even under `mode: "full"`
-   and even when the dispatch policy is `allow: ["*"]`. The settings RPCs are reached only through
-   user-initiated console calls, which never pass through the trigger pipeline.
+   `approval::*` with rule `human_only_function` — even under `mode: "full"` and even when the
+   dispatch policy is `allow: ["*"]`. The settings RPCs are reached only through user-initiated
+   console calls, which never pass through the trigger pipeline. `configuration::*` is not
+   human-only: while `never` or `always_ask` is non-empty, the gate denies its writes (`set`,
+   `ensure`, `register`, `migrate`) in every mode with rule `floor_protects_itself`; without a
+   floor, a `configuration::*` call walks the ladder like any other, and agent exposure is the
+   only defense.
 
 ## Yaml policy dependency
 
 The fallback step asks the function named by `policy.function_id` (for example
 `policy::check_permissions`, the deployment's `iii-permissions.yaml` rule engine) about a call no
-configuration rule matched. The inline `rules` come first: they are the operator's explicit lines,
+configuration rule matched. The floor and the inline `rules` come first: they are the operator's explicit lines,
 and the policy decides the rest. The gate calls it in its own namespace with
 `{ function_id, namespace?, session_id, args }` under `policy.timeout_ms` (default 2000). `args`
 are whole except that values under credential-named keys become `"<redacted>"`. The key is
@@ -829,7 +870,8 @@ Deny-by-default for in-run agents (see [README § Security model](README.md#secu
   RPC (self-escalation: flip itself to `full`, allow-list its next call), `gate` (only the harness
   invokes it, via the configured hook binding), and the internal trigger handlers.
 - **Deny: `configuration::*`** — the `approval-gate` entry is operator-controlled deployment
-  policy.
+  policy. The gate itself denies the writes only while a floor is set (see
+  [Human-only defense](#human-only-defense)).
 - **Operator reads, not agent reads:** `approval::list-pending` / `approval::get-pending` are
   console/notification surfaces. Read-only and redacted, but they enumerate held calls across
   sessions — the same multi-tenant leak caveat as

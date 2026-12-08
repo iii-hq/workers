@@ -39,8 +39,9 @@ adapt to).
 
 1. No `call` payload, or `/` / empty `session_id` / `call.id` → deny (a call
    whose ids can't key a pending record can never be held).
-2. Human-only: `function_id` starts with `approval::` or `configuration::` →
-   deny `human_only_function`. Runs **before** the settings snapshot, even
+2. Human-only: `function_id` starts with `approval::` → deny
+   `human_only_function`. (`configuration::*` is not human-only; its writes
+   are denied by the floor guard in step 4 while a floor is set.) Runs **before** the settings snapshot, even
    under `full` — self-escalation defense. (Deliberately broader than the
    prior art's six-id list.)
 3. **One** config + settings snapshot: `deps.config().await` for the live
@@ -51,11 +52,26 @@ adapt to).
    at-least-once step) → **hold** again, before anything below runs, so a
    redelivered step does not ask the policy twice and a second answer cannot
    release a call a person has yet to decide (two copies of one step running
-   at once may both ask). A record a person approved for this call (see the
-   hold path) falls through instead, so a deny below still denies it. A
-   failed read falls through; the hold path reads again and fails closed. Without a policy the ladder runs again, as it
-   always has.
-4. Pure short-circuits (`decision::pre_policy_allow`): `full` → continue;
+   at once may both ask). The floor's denials (`ladder::floor_denial`: a
+   `never` match, the configuration-write guard) run before that check, so
+   a call added to `never` after it was held is denied, not held again. A
+   record a person approved for this call (see the hold path) falls through
+   instead, so a deny below still denies it. A failed read falls through; the hold path reads again and fails closed.
+   Without a policy the ladder runs again, as it always has.
+4. The deployment floor, which no mode lifts: a `never` match → deny (the
+   permissions envelope, the pattern as `rule_id`), in every mode, whatever
+   the grants; while `never` or `always_ask` is non-empty, a call to one of
+   `ladder::CONFIGURATION_WRITES` (`configuration::set` / `ensure` /
+   `register` / `migrate`, any namespace) → deny `floor_protects_itself`, so
+   no agent rewrites the entry that holds the floor; an `always_ask` match → **hold** in every mode, unless the
+   first inline rule to match the call is a `deny` (deny: the floor only
+   makes the gate stricter) or an `approved_always` grant covers that exact call
+   (`decision::approved_always_hit`), which continues. Such a grant is
+   honoured whenever it was made, including before the function joined
+   `always_ask`; only `approval::approve-always` writes one. `never` wins. Both lists compile through the rule
+   compiler (`permissions::PatternList`, each pattern a deny rule, so a
+   qualified pattern fails closed for a call without namespace).
+   Pure short-circuits (`decision::pre_policy_allow`): `full` → continue;
    `approved_always` hit → continue (every mode); `auto` + `always_allow`
    hit → continue. `always_allow` entries match by equality fast-path or `*`
    glob (seed entries are documented as "ids / globs"); `approved_always`

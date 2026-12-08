@@ -5,6 +5,10 @@
 //! (approval-gate.md § Evaluation order):
 //!
 //!   1. human-only target → deny (before the snapshot, even under full)
+//!
+//! then the deployment's floor (an addition to the prior art), which no mode lifts (`never` → deny,
+//! `always_ask` → hold unless an approved_always grant covers the call), then
+//!
 //!   2. mode full → allow
 //!   3. approved_always hit → allow (every mode; exact id, never a glob)
 //!   4. mode auto AND always_allow hit → allow (dormant under manual; globs)
@@ -15,10 +19,12 @@
 
 use crate::types::{AlwaysAllowEntry, ApprovalSettings, PermissionMode};
 
-/// `approval::*` and `configuration::*` are operator surfaces — an agent
-/// that could call them would approve its own calls (spec § Human-only
-/// defense). Prefix match deliberately broadens the prior art's
-/// six-function list.
+/// `approval::*` is the operator surface — an agent that could call it
+/// would approve its own calls (spec § Human-only defense). Prefix match
+/// deliberately broadens the prior art's six-function list.
+/// `configuration::*` is not covered here: its writes are denied only while
+/// a `never` / `always_ask` floor is set ([`crate::ladder::CONFIGURATION_WRITES`]),
+/// and otherwise only agent exposure keeps them from agents.
 pub fn is_human_only(function_id: &str) -> bool {
     function_id.starts_with("approval::")
 }
@@ -75,6 +81,24 @@ fn list_matches(
     })
 }
 
+/// An "approve always" grant for exactly this call (every mode).
+pub fn approved_always_hit(
+    settings: &ApprovalSettings,
+    namespace: Option<&str>,
+    implicit_namespace: Option<&str>,
+    function_id: &str,
+) -> bool {
+    // Exact, because the prompt stores the held call's id as it arrived: a
+    // `*` the model put in it must not widen what the human approved.
+    list_matches(
+        &settings.approved_always,
+        |granted, id| granted == id,
+        namespace,
+        implicit_namespace,
+        function_id,
+    )
+}
+
 /// Steps 2-4: the pre-rules short-circuits over one settings snapshot.
 /// `false` = no short-circuit — fall through to configuration rules.
 pub fn pre_policy_allow(
@@ -87,16 +111,8 @@ pub fn pre_policy_allow(
         return true;
     }
     // Per-session "approve always" grants apply in every mode — they are
-    // remembered human decisions, not an auto-policy. Exact, because the
-    // prompt stores the held call's id as it arrived: a `*` the model put in
-    // it must not widen what the human approved.
-    if list_matches(
-        &settings.approved_always,
-        |granted, id| granted == id,
-        namespace,
-        implicit_namespace,
-        function_id,
-    ) {
+    // remembered human decisions, not an auto-policy.
+    if approved_always_hit(settings, namespace, implicit_namespace, function_id) {
         return true;
     }
     if settings.mode == PermissionMode::Auto

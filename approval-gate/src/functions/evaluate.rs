@@ -110,6 +110,15 @@ fn deny_reason(function_id: &str, denial: Denial) -> String {
         Denial::PolicyUnavailable { policy } => {
             format!("the policy {policy} did not answer, so {function_id} is denied")
         }
+        Denial::Never { pattern } => format!(
+            "{function_id} is never callable by an agent on this deployment (never: {pattern})"
+        ),
+        Denial::FloorGuard => format!(
+            "{function_id} writes configuration, which no agent may do while this deployment keeps a never / always_ask floor"
+        ),
+        Denial::FloorInvalid { error } => format!(
+            "approval-gate cannot read its never / always_ask lists ({error}), so {function_id} is denied"
+        ),
     }
 }
 
@@ -128,6 +137,9 @@ fn hold_reason(function_id: &str, cause: HoldCause) -> String {
         }
         HoldCause::PolicyUnparseable { policy, .. } => format!(
             "{function_id} requires human approval: the policy function {policy} gave no readable answer"
+        ),
+        HoldCause::AlwaysAsk { pattern } => format!(
+            "{function_id} requires human approval every time on this deployment (always_ask: {pattern})"
         ),
     }
 }
@@ -160,6 +172,13 @@ mod tests {
             Denial::PolicyUnavailable {
                 policy: "p::check".into(),
             },
+            Denial::Never {
+                pattern: "mail::*".into(),
+            },
+            Denial::FloorGuard,
+            Denial::FloorInvalid {
+                error: "pattern 0".into(),
+            },
         ];
         for denial in denials {
             let out = response("mail::send", Outcome::Deny(denial));
@@ -172,6 +191,9 @@ mod tests {
             HoldCause::PolicyUnparseable {
                 policy: "p::check".into(),
                 error: "missing field".into(),
+            },
+            HoldCause::AlwaysAsk {
+                pattern: "mail::*".into(),
             },
         ];
         for cause in holds {

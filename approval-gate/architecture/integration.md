@@ -160,13 +160,35 @@ the gate hold/deny.
   answer denies it (`gate_unavailable`). `approval::evaluate` asks it too, so
   the policy must not change anything when asked; an `approval::*` function
   is refused as the policy.
+- **Floor (optional)**: `never` lists function patterns agents may not call
+  in any mode (denied even under `full`, whatever the grants); `always_ask`
+  lists patterns a person approves every time (held even under `full` and
+  `auto`; only an `approved_always` grant for the exact function lets a call
+  through, and a call whose first matching inline rule is a `deny` stays
+  denied). Patterns use
+  the `rules` grammar without `!`. A list with a bad pattern is refused whole:
+  boot fails (a `--config` seed included), a reload keeps the last good
+  configuration, and the schema refuses the common mistakes at the form.
+  While either list is non-empty, the gate denies `configuration::set`,
+  `ensure`, `register` and `migrate` to agents in every mode, so no agent can
+  rewrite the entry that holds the floor.
+  An `approved_always` grant lifts `always_ask` for its function in that
+  session whenever it was made, before the function joined `always_ask` too.
+  Grants come from `approval::approve-always`: the console's "approve always"
+  on a prompt, or any other caller outside an agent's turn that can reach it
+  (and anything that can write the `approval_settings` state scope). A pending
+  record does not say why a call was held, so a console cannot single out an
+  `always_ask` prompt. `approval::clear-settings` drops a session's grants.
 
 ## What not to do
 
 - **Never expose `approval::*` or `configuration::*` to in-run agents.** An
   agent with `resolve` approves its own calls; with `set_mode` it
-  self-escalates to `full`. The gate's `human_only_function` rule is the
-  backstop, not the primary defense — keep these off agent allow-lists.
+  self-escalates to `full`; with `configuration::set` it rewrites the gate's
+  entry. The gate's backstop is partial: `human_only_function` denies
+  `approval::*` in every mode, and the floor guard denies the
+  `configuration::*` writes only while `never` or `always_ask` lists
+  anything. Keep both off agent allow-lists.
 - **Don't give agents `list_pending` / `get_pending` either**: read-only and
   redacted, but they enumerate held calls **across sessions** (same
   multi-tenant leak caveat as `session::list`).

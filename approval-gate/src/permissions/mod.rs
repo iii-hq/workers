@@ -173,6 +173,60 @@ impl Permissions {
     }
 }
 
+/// Function patterns with no action, in the rule grammar (`*` globs, the
+/// `<namespace>/` qualifier, the same compile errors): the `never` and
+/// `always_ask` lists. Each pattern compiles as a deny rule, so a qualified
+/// pattern also matches a call that names no namespace (fail closed), and a
+/// bare pattern catches the old mesh spelling as a deny does.
+#[derive(Debug, Clone)]
+pub struct PatternList {
+    rules: Permissions,
+}
+
+impl PatternList {
+    /// Compile every pattern; the first bad one fails the whole list.
+    pub fn compile(patterns: &[String]) -> Result<Self, String> {
+        let mut rules = Vec::with_capacity(patterns.len());
+        for (index, pattern) in patterns.iter().enumerate() {
+            if pattern.starts_with('!') {
+                return Err(format!(
+                    "pattern {index}: {pattern:?} takes no `!`; list the function the pattern covers"
+                ));
+            }
+            let spec = RuleSpec::Structured {
+                rule_id: None,
+                function: pattern.clone(),
+                action: Action::Deny,
+                modes: None,
+                args: Vec::new(),
+            };
+            rules.push(compile_rule(&spec, index).map_err(|e| e.to_string())?);
+        }
+        Ok(Self {
+            rules: Permissions { rules },
+        })
+    }
+
+    /// The first pattern that covers this call, if any.
+    pub fn matching(
+        &self,
+        namespace: Option<&str>,
+        implicit: Option<&str>,
+        function_id: &str,
+    ) -> Option<String> {
+        match self.rules.check_call(
+            namespace,
+            implicit,
+            function_id,
+            &Value::Null,
+            PermissionMode::Manual,
+        ) {
+            Decision::Deny { rule_id, .. } => Some(rule_id),
+            _ => None,
+        }
+    }
+}
+
 /// Parse one rule from a JSON config value.
 pub fn parse_rule_spec(value: &Value) -> Option<RuleSpec> {
     if let Some(s) = value.as_str() {
@@ -645,6 +699,50 @@ mod tests {
             ),
             Decision::NeedsApproval
         ));
+    }
+
+    fn patterns(list: &[&str]) -> Result<PatternList, String> {
+        PatternList::compile(&list.iter().map(|p| (*p).to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_pattern_list_matches_like_a_deny_rule() {
+        let list = patterns(&["secrets::*", "laptop/shell::*", "state::set"]).unwrap();
+        let m = |ns: Option<&str>, id: &str| list.matching(ns, ns, id);
+        assert_eq!(
+            m(Some("default"), "secrets::get"),
+            Some("secrets::*".into())
+        );
+        assert_eq!(m(None, "state::set"), Some("state::set".into()));
+        assert_eq!(m(Some("default"), "state::get"), None);
+        // A qualified pattern covers its own namespace only…
+        assert_eq!(
+            m(Some("laptop"), "shell::exec"),
+            Some("laptop/shell::*".into())
+        );
+        assert_eq!(m(Some("desktop"), "shell::exec"), None);
+        // …and, failing closed, a call that names no namespace.
+        assert_eq!(m(None, "shell::exec"), Some("laptop/shell::*".into()));
+    }
+
+    #[test]
+    fn a_pattern_list_refuses_what_a_rule_list_refuses_and_a_bang() {
+        for (bad, message) in [
+            (
+                "*/shell::exec",
+                "namespace qualifier must be a plain namespace",
+            ),
+            ("/shell::exec", "drop the leading `/`"),
+            ("laptop//shell::exec", "put a single `/`"),
+            ("peer::laptop::shell::exec", "<namespace>/<function id>"),
+            ("", "function is required"),
+            ("laptop/", "function is required"),
+            ("!shell::*", "takes no `!`"),
+        ] {
+            let err = patterns(&["state::get", bad]).unwrap_err();
+            assert!(err.contains(message), "{bad:?}: {err}");
+        }
+        assert_eq!(patterns(&[]).unwrap().matching(None, None, "x::y"), None);
     }
 
     #[test]

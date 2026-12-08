@@ -11,19 +11,21 @@
 //! configured, a call that already has a pending record holds again before
 //! anything is decided anew: a redelivered step does not ask the policy
 //! twice, and a second answer cannot release a call a person has yet to
-//! decide. Two copies of one step running at once may both ask it.
+//! decide. Two copies of one step running at once may both ask it. The
+//! floor's denials (`never`, the configuration-write guard) run before that
+//! check, so a call added to `never` after it was held is denied.
 //!
 //! A call a person approved passes: while `approval::resolve` resumes it,
 //! its `function` record is marked approved, and a later binding of this
 //! gate on the same function id and namespace in the same turn answers
-//! `continue` (after the human-only, id and deny-rule checks, which still
-//! deny, as does a policy's deny or a policy that cannot answer).
+//! `continue` (after the human-only, id, `never` and deny-rule checks, which
+//! still deny, as do a policy's deny and a policy that cannot answer).
 
 use super::Deps;
 use crate::decision;
 use crate::denial::{
-    gate_unavailable_envelope, human_only_denial, permissions_deny_envelope, policy_deny_envelope,
-    policy_unavailable_envelope,
+    floor_guard_envelope, gate_unavailable_envelope, human_only_denial, never_deny_envelope,
+    permissions_deny_envelope, policy_deny_envelope, policy_unavailable_envelope,
 };
 use crate::error::ApprovalError;
 use crate::ladder::{self, CallView, Denial, Outcome};
@@ -72,8 +74,20 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     // allowed (mode `full`, an inline rule) goes through. A call a person
     // approved walks the ladder, so a deny still denies, and `hold` lets it
     // through. A failed read falls through to the ladder; `hold` reads again
-    // and fails closed itself.
+    // and fails closed itself. The floor's denials come first, so a call
+    // added to `never` after it was held is denied; with both floor lists
+    // empty there are none.
+    let view = CallView {
+        session_id: &input.session_id,
+        function_id: &call.function_id,
+        namespace: call.namespace.as_deref(),
+        implicit_namespace: call.implicit_namespace.as_deref(),
+        arguments: &call.arguments,
+    };
     if cfg.policy.is_some() {
+        if let Some(denial) = ladder::floor_denial(&cfg, &view) {
+            return Ok(deny(&denial_reason(&call, denial)));
+        }
         match pending::get(deps.iii.as_ref(), &input.session_id, &call.id).await {
             Ok(Some(existing)) if approves(&existing, &call, &input.turn_id) => {}
             Ok(Some(_existing)) => return Ok(HookOutput::Hold),
@@ -87,15 +101,9 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     let stored = settings::read_tolerant(deps.iii.as_ref(), &input.session_id).await;
     let (effective, _) = settings::effective(stored, &cfg);
 
-    // 3-6. Mode / allow-list short-circuits, the inline rules, then the
-    //      policy function for a call no rule matched (see `ladder`).
-    let view = CallView {
-        session_id: &input.session_id,
-        function_id: &call.function_id,
-        namespace: call.namespace.as_deref(),
-        implicit_namespace: call.implicit_namespace.as_deref(),
-        arguments: &call.arguments,
-    };
+    // 3-6. The `never` / `always_ask` floor, mode / allow-list
+    //      short-circuits, the inline rules, then the policy function for a
+    //      call no rule matched (see `ladder`).
     match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref()).await {
         Outcome::Allow => Ok(HookOutput::Continue),
         Outcome::Deny(denial) => Ok(deny(&denial_reason(&call, denial))),
@@ -130,6 +138,17 @@ fn denial_reason(call: &HookCall, denial: Denial) -> String {
         Denial::PolicyUnavailable { policy } => {
             policy_unavailable_envelope(&call.function_id, &policy)
         }
+        Denial::Never { pattern } => {
+            never_deny_envelope(&call.function_id, &pattern, &call.arguments)
+        }
+        Denial::FloorGuard => floor_guard_envelope(&call.function_id, &call.arguments),
+        Denial::FloorInvalid { error } => gate_unavailable_envelope(
+            &call.function_id,
+            &format!(
+                "approval-gate cannot read its never / always_ask lists ({error}), so {} is denied.",
+                call.function_id
+            ),
+        ),
     };
     envelope.reason
 }
@@ -274,6 +293,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::denial::FLOOR_GUARD_RULE_ID;
     use crate::pending::PENDING_SCOPE;
     use crate::settings::SETTINGS_SCOPE;
     use crate::testkit::{
@@ -897,6 +917,88 @@ mod tests {
                 panic!("expected deny");
             };
             assert!(reason.contains("no_delete"), "{reason}");
+        })
+        .await;
+    }
+
+    /// `never` denies and `always_ask` holds even in full mode.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_floor_holds_under_full_mode() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                rules: vec![json!("*")],
+                never: vec!["secrets::*".into()],
+                always_ask: vec!["shell::*".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+            seed_settings(
+                &stack.iii,
+                "s_1",
+                &ApprovalSettings {
+                    mode: PermissionMode::Full,
+                    ..Default::default()
+                },
+            )
+            .await;
+            let HookOutput::Deny { reason } = handle(&stack.deps, hook_input("secrets::get"))
+                .await
+                .unwrap()
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains("in `never`"), "{reason}");
+            // The floor protects itself: no rewriting the gate's entry.
+            let HookOutput::Deny { reason } = handle(&stack.deps, hook_input("configuration::set"))
+                .await
+                .unwrap()
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains(FLOOR_GUARD_RULE_ID), "{reason}");
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Hold
+            );
+            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(held["function_id"], json!("shell::run"));
+        })
+        .await;
+    }
+
+    /// With a policy configured, a held call added to `never` before its
+    /// step is redelivered is denied, not held again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_redelivered_step_for_a_call_since_put_in_never_is_denied() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            stack.iii.register_function(
+                "test-policy::hold",
+                iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                    Ok::<_, iii_sdk::errors::Error>(json!({ "decision": "needs_approval" }))
+                }),
+            );
+            let with_policy = crate::config::WorkerConfig {
+                rules: Vec::new(),
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::hold".into(),
+                    timeout_ms: 2_000,
+                }),
+                ..crate::config::WorkerConfig::default()
+            };
+            *stack.config.write().await = std::sync::Arc::new(with_policy.clone());
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap(),
+                HookOutput::Hold
+            );
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                never: vec!["mail::*".into()],
+                ..with_policy
+            });
+            let HookOutput::Deny { reason } =
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap()
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains("in `never`"), "{reason}");
         })
         .await;
     }
