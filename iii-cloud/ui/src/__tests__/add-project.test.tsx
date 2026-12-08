@@ -103,7 +103,11 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
     await click(el.querySelector('input[type=checkbox]'))
     expect(text()).toContain('Deploys when a pull request into main is merged.')
     expect(text()).toContain('Deploy prod')
-    await type(el.querySelector('#iii-cloud-np-env'), 'Staging')
+    // Capitals and spaces are typed the way iii cloud takes them.
+    await type(el.querySelector('#iii-cloud-np-env'), 'My Staging')
+    expect((el.querySelector('#iii-cloud-np-env') as HTMLInputElement).value).toBe('my-staging')
+    expect(go()?.disabled).toBe(false)
+    await type(el.querySelector('#iii-cloud-np-env'), 'qa.1')
     expect(text()).toContain('Lowercase letters, digits and hyphens, at most 30.')
     expect(el.querySelector('#iii-cloud-np-env')?.getAttribute('aria-invalid')).toBe('true')
     expect(go()?.disabled).toBe(true)
@@ -118,10 +122,71 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
       ctx({ at: 'setup', step: 'confirm' }),
     )
     expect(detail('Compose file')?.note).toBe('None found in this folder yet')
-    expect(changeOf('Compose file')).toBeNull()
     expect(text()).not.toContain('worker-compose.yaml')
     expect(go()?.disabled).toBe(true)
-    expect(note()).toContain('No compose file was found in this folder yet.')
+    expect(note()).toContain('No compose file iii cloud can run is in this folder yet. Add one, then press Read again.')
+  })
+
+  it("a new project's files are iii cloud's list of the default branch: the bar says to push there", async () => {
+    const none = { ...notImported, importable: { ...notImported.importable!, manifests: [] } }
+    await mount({ ...base, project: none, compose_files: [], check: null }, ctx({ at: 'setup', step: 'confirm' }))
+    expect(detail('Compose file')?.note).toBe('None on main on GitHub yet')
+    expect(note()).toContain('No compose file iii cloud can run is on main on GitHub yet. Push one to main')
+    expect(btn('Read again')).toBeTruthy()
+    // A default branch the folder does not know is not guessed.
+    await mount(
+      { ...base, project: { ...none, default_branch: null }, compose_files: [], check: null },
+      ctx({ at: 'setup', step: 'confirm' }, 2),
+    )
+    expect(detail('Compose file')?.note).toBe("None on the repository's default branch on GitHub yet")
+    expect(note()).toContain("Push one to the repository's default branch, then press Read again.")
+  })
+
+  it('Read again on a project iii cloud has keeps that project: read by its id, not by a team', async () => {
+    const b = boards['setup-existing']
+    const s = b.status
+    const p = { ...s.project!, environment: null, environments: [] }
+    const h = await mount(
+      {
+        ...s,
+        project: { ...p, cloud_projects: p.cloud_projects?.map((c) => ({ ...c, environments: [] })) },
+        compose_files: [],
+      },
+      ctx(b.context),
+      cloudAnswers(b.cloud!),
+    )
+    const before = of(h, 'iii-cloud::project::resolve').length
+    await click(btn('Read again'))
+    expect(of(h, 'iii-cloud::project::resolve').slice(before)).toEqual([
+      { path: p.path, cloud_project_id: p.cloud_projects![0].id },
+    ])
+  })
+
+  it('files iii cloud cannot take say why on the row, and Read again is there', async () => {
+    const yml = {
+      path: 'worker-compose.yml',
+      choosable: false,
+      suggested_environment: null,
+      issue: 'NOT_WORKER_COMPOSE',
+    }
+    await mount(
+      { ...base, project: { ...notImported, importable: null }, compose_files: [yml], check: null },
+      ctx({ at: 'setup', step: 'confirm' }),
+    )
+    expect(detail('Compose file')?.note).toBe('worker-compose.yml: not a worker-compose*.yaml')
+    expect(btn('Read again')).toBeTruthy()
+    expect(go()?.disabled).toBe(true)
+  })
+
+  it('Read again reads the folder once more and keeps the review on screen', async () => {
+    const h = await mount(
+      { ...base, project: { ...notImported, importable: null }, compose_files: [], check: null },
+      ctx({ at: 'setup', step: 'confirm' }),
+    )
+    const before = of(h, 'iii-cloud::project::resolve').length
+    await click(btn('Read again'))
+    expect(of(h, 'iii-cloud::project::resolve').slice(before)).toEqual([{ path: notImported.path, team_id: TEAM.id }])
+    expect(stepOf()).toBe('Add a project, step 2 of 3')
   })
 
   it('the copy sentence has no second part for a clean folder, and never counts secret-like files', async () => {
@@ -217,6 +282,31 @@ describe('step 2: a project iii cloud has (Ov16 for its project)', () => {
     expect(detail('Environment')?.value).toBe('New environment · staging')
     expect(go()?.textContent).toBe('Create and check')
     expect(note()).toBe('Adds 1 environment to registry in iii cloudNothing deploys yet.')
+  })
+
+  it('a name iii cloud would refuse shows on the row and in the bar once Done closes it, not only inside Change', async () => {
+    await board('setup-existing')
+    await click(changeOf('Environment') ?? null)
+    await click(radio('Environment', 'New environment') ?? null)
+    // The reported case: PRODUCTION. Typed in lower case, it is the project's own production.
+    await type(el.querySelector('#iii-cloud-ne-name'), 'PRODUCTION')
+    expect((el.querySelector('#iii-cloud-ne-name') as HTMLInputElement).value).toBe('production')
+    const taken = 'The project already has an environment named production. Pick another name.'
+    expect(text()).toContain(taken)
+    await click(btn('Done'))
+    expect(detail('Environment')?.note).toContain(taken)
+    expect(note()).toContain(taken)
+    expect(go()?.disabled).toBe(true)
+    await click(changeOf('Environment') ?? null)
+    await type(el.querySelector('#iii-cloud-ne-name'), 'qa.1')
+    await click(btn('Done'))
+    expect(detail('Environment')?.note).toContain("qa.1 can't be an environment name")
+    expect(note()).toContain("qa.1 can't be an environment name")
+    await click(changeOf('Environment') ?? null)
+    await type(el.querySelector('#iii-cloud-ne-name'), 'staging')
+    await click(btn('Done'))
+    expect(detail('Environment')?.note).not.toContain('staging')
+    expect(go()?.disabled).toBe(false)
   })
 
   it('a new environment with no name yet waits and says why', async () => {
@@ -377,6 +467,37 @@ describe('the button: creates what is new, selects it, and opens the environment
     expect(where()).toBe('Home / registry · staging')
   })
 
+  it('a new environment iii cloud refuses opens its row again, where the name, the branch and the others are', async () => {
+    const err = Object.assign(new Error("staging-2 isn't a branch of iii-hq/registry."), { code: 'BRANCH_NOT_FOUND' })
+    const b = boards['setup-existing']
+    const h = await mount(b.status, ctx(b.context), {
+      ...cloudAnswers(b.cloud!),
+      'iii-cloud::project::create_environment': err,
+    })
+    await click(changeOf('Environment') ?? null)
+    await click(radio('Environment', 'New environment') ?? null)
+    await type(el.querySelector('#iii-cloud-ne-name'), 'staging')
+    await click(btn('Done'))
+    expect(opened()).toEqual([])
+    await click(go())
+    expect(sent(h).filter((id) => id.startsWith('iii-cloud::project'))).toEqual([
+      'iii-cloud::project::create_environment',
+    ])
+    expect(opened()).toEqual(['Environment'])
+    expect(el.querySelector('#iii-cloud-ne-branch')).toBeTruthy()
+    expect(go()?.disabled).toBe(false)
+  })
+
+  it('a check running on the page holds the button, and the bar says so', async () => {
+    const h = await board('setup-existing')
+    expect(go()?.disabled).toBe(false)
+    await act(async () => hubOf(h.host).checking(1, 'e-dev'))
+    expect(go()?.disabled).toBe(true)
+    expect(note()).toContain('A check is running on this page: this waits until it ends.')
+    await act(async () => hubOf(h.host).checking(-1, 'e-dev'))
+    expect(go()?.disabled).toBe(false)
+  })
+
   it('a create iii cloud refuses stops there: its own sentence, no use, and the button stays', async () => {
     const err = Object.assign(new Error('Only an Owner can create projects. (Your role is Developer.)'), {
       code: 'TEAM_FORBIDDEN',
@@ -472,6 +593,13 @@ describe('step 2: iii cloud cannot see the repository on GitHub (Ov17)', () => {
     expect(of(h, 'iii-cloud::project::resolve')).toEqual([{ path: unseen.path }])
     await click(btn('Check now'))
     expect(of(h, 'iii-cloud::project::resolve')).toHaveLength(2)
+  })
+
+  it('a read again that fails says so on this screen', async () => {
+    const down = Object.assign(new Error('iii cloud is not answering.'), { code: 'CLOUD_ERROR' })
+    await open({ 'iii-cloud::project::resolve': down })
+    await click(btn('Check now'))
+    expect(text()).toContain('iii cloud had a problem. Try again in a moment.')
   })
 
   it('without an agent chat the agent button waits and says why; Back goes to step 1', async () => {
