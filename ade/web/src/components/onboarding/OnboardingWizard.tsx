@@ -62,6 +62,7 @@ import {
   reportSetupStep,
   type SetupStepId,
   type SetupStepProperties,
+  type TourEntry,
 } from '@/lib/onboarding/telemetry'
 import { openTour, prepareTour } from '@/lib/onboarding/tour'
 import { setupCompleted } from '@/lib/telemetry'
@@ -634,7 +635,7 @@ export function OnboardingWizardHost() {
     [agents],
   )
 
-  const startTour = useCallback(async () => {
+  const startTour = useCallback(async (entry: TourEntry) => {
     setTour({ kind: 'preparing' })
     try {
       // Adding the tour's worker changes the project: the step says which
@@ -647,6 +648,9 @@ export function OnboardingWizardHost() {
       return false
     }
     setTour({ kind: 'idle' })
+    // Its own step: `finish` is reported once per run, and a tour started
+    // from the notice comes after setup already finished.
+    reportRef.current('tour_started', { entry })
     reportRef.current('finish', finishStep({ kind: 'tour' }))
     setOpen(false)
     openTour()
@@ -831,7 +835,7 @@ export function OnboardingWizardHost() {
                     prompts={prompts}
                     onPrompt={(prompt) => void startPrompt(prompt)}
                     tour={tour}
-                    onTour={() => void startTour()}
+                    onTour={() => void startTour('explore')}
                     onOwn={() => start({ kind: 'own' })}
                     onFinish={() => start({ kind: 'finish' })}
                     onBack={() => go('judge')}
@@ -857,7 +861,7 @@ export function OnboardingWizardHost() {
               activity={onboarding.activity}
               tour={tour}
               onTour={() =>
-                void startTour().then((opened) => {
+                void startTour('notice').then((opened) => {
                   if (opened) setAuto(null)
                 })
               }

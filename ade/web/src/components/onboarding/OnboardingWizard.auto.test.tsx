@@ -29,6 +29,7 @@ const harness = vi.hoisted(() => ({
   kits: [] as unknown[],
   modelsNext: [] as (() => void)[],
   judgeShown: 0,
+  reported: [] as { step: string; properties: Record<string, unknown> }[],
   ctx: { backend: { id: 'real' }, refreshModels: async () => undefined },
 }))
 
@@ -41,8 +42,18 @@ vi.mock('@/lib/onboarding/api', () => ({
 }))
 vi.mock('@/lib/telemetry', () => ({ setupCompleted: () => undefined }))
 vi.mock('@/lib/onboarding/telemetry', () => ({
-  finishStep: () => ({}),
-  reportSetupStep: () => undefined,
+  finishStep: (choice: { kind: string }) => ({ outcome: choice.kind }),
+  reportSetupStep: (
+    step: string,
+    _number: number,
+    properties: Record<string, unknown> = {},
+  ) => {
+    harness.reported.push({ step, properties })
+  },
+}))
+vi.mock('@/lib/onboarding/tour', () => ({
+  prepareTour: async () => undefined,
+  openTour: () => undefined,
 }))
 vi.mock('@/lib/onboarding/kits', () => ({
   onboardingKitsSnapshot: () => harness.kits,
@@ -173,6 +184,7 @@ beforeEach(() => {
   harness.kitsStarted = 0
   harness.modelsNext = []
   harness.judgeShown = 0
+  harness.reported = []
   harness.listeners.clear()
 })
 
@@ -281,5 +293,39 @@ describe('first run', () => {
     expect(harness.judgeShown).toBe(0)
     expect(harness.runs).toEqual([])
     expect(notice()?.textContent).toContain('Ready to chat')
+  })
+
+  it('reports the tour started from the notice as its own step, after setup finished', async () => {
+    await mount({ tools: [] })
+    const start = [...document.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Get started'),
+    )
+    await act(async () => start?.click())
+    const next = harness.modelsNext.at(-1)
+    if (!next) throw new Error('Models did not render')
+    await act(async () =>
+      settle(
+        controller({
+          tools: [tool('claude-code', 'provider-claude-code')],
+          providers: [serving('claude-code', 'Claude Code')],
+          installed: new Set(['llm-router', 'provider-claude-code']),
+        }),
+      ),
+    )
+    await act(async () => next())
+    await act(async () => {})
+    const take = [...document.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Take the tour'),
+    )
+    if (!take) throw new Error('the notice offers no tour')
+    harness.reported = []
+    await act(async () => take.click())
+    await act(async () => {})
+    expect(harness.reported.map((entry) => entry.step)).toEqual([
+      'tour_started',
+      'finish',
+    ])
+    expect(harness.reported[0].properties).toMatchObject({ entry: 'notice' })
+    expect(harness.reported[1].properties).toMatchObject({ outcome: 'tour' })
   })
 })
