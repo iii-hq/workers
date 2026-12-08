@@ -33,6 +33,7 @@ the worker's environment, or seed them from a config file:
 bot_token: "${SLACK_BOT_TOKEN}"   # xoxb-; required unless user_token is set
 user_token: "${SLACK_USER_TOKEN}" # xoxp-; required unless bot_token is set
 timeout_ms: 10000
+max_download_bytes: 10485760      # slack::files::download size limit (10 MiB; at most 32 MiB)
 ```
 
 ### Acting as a person
@@ -45,7 +46,7 @@ is never sent to Slack. Slack's own `as_user` parameter (on `chat.postMessage`,
 `chat.update`, `chat.delete` and the like) is a method parameter and passes
 through unchanged. `slack::call` chooses the token with its `as_user` field,
 since its Slack parameters sit in `params`. `slack::search::messages` always
-uses the user token.
+uses the user token and takes no `use_user_token`, only `workspace`.
 
 For people who use Slack through agents as themselves, the worker can run on a
 user token alone: leave `bot_token` empty and every call uses the user token.
@@ -74,17 +75,17 @@ workspaces:
 ```
 
 Every Web API function (the typed ones, `slack::call`,
-`slack::search::messages`, `slack::auth::test`, `slack::files::upload`) takes an
-optional `workspace`; `slack::notify` and `slack::config-status` do not; absent,
-or `default`, means the default workspace, and the argument is never sent to
-Slack. An unknown name fails with the list of configured ones. To make one of
-the entries the default instead of the top-level tokens, set `default_workspace:
-<name>` and leave the top-level `bot_token` and `user_token` empty;
-`SLACK_BOT_TOKEN` and `SLACK_USER_TOKEN` in the worker's environment are then
-not used for the top level. The bridge serves the default workspace only, but a
-bridge turn can call functions for any workspace (see "What a bridge turn can
-reach" below). `slack::config-status` lists every workspace with the tokens it
-has and the identity of each.
+`slack::search::messages`, `slack::auth::test`, `slack::files::upload`,
+`slack::files::download`) takes an optional `workspace`; `slack::notify` and
+`slack::config-status` do not; absent, or `default`, means the default
+workspace, and the argument is never sent to Slack. An unknown name fails with
+the list of configured ones. To make one of the entries the default instead of
+the top-level tokens, set `default_workspace: <name>` and leave the top-level
+`bot_token` and `user_token` empty; `SLACK_BOT_TOKEN` and `SLACK_USER_TOKEN` in
+the worker's environment are then not used for the top level. The bridge serves
+the default workspace only, but a bridge turn can call functions for any
+workspace (see "What a bridge turn can reach" below). `slack::config-status`
+lists every workspace with the tokens it has and the identity of each.
 
 ### Tokens from the secrets worker
 
@@ -183,9 +184,45 @@ Conversations — `slack::conversations::list` · `info` · `history` · `replie
 Reactions — `slack::reactions::add` · `remove` · `get`
 
 Files — `slack::files::upload` (reserve URL → upload bytes → finalize) · `info` ·
-`list`
+`list` · `download`
 
-Users — `slack::users::list` · `info` · `lookup-by-email` · `profile-get`
+Users — `slack::users::list` · `conversations` · `info` · `lookup-by-email` ·
+`profile-get`
+
+`slack::users::conversations` lists the conversations a user is in (Slack's
+`users.conversations`): the token's own user by default. Slack lists only
+public channels unless `types` says otherwise, so to get the channels, DMs and
+group DMs of the person who authorized the user token, call it with
+`use_user_token: true` and `types: "public_channel,private_channel,im,mpim"`.
+
+`slack::files::download { file, workspace?, use_user_token?, max_bytes? }` returns
+`{ name, mimetype, size, content_base64 }`. It reads the file's
+`url_private_download` from `files.info` and fetches it with the token, which is
+sent only to Slack's file host for the API root in use: `files.slack.com`, over
+https, for `slack.com` (a loopback stand-in's own origin in tests). GovSlack's
+file host is not documented, so downloads in a `slack-gov.com` workspace are
+refused rather than sending the token to a guessed host. A file whose URL points
+elsewhere (a remote file can point anywhere) is refused. Redirects are followed
+by hand: within that origin with the token; to another https host of Slack's
+(`slack.com`, `*.slack.com`, `*.slack-edge.com`) without the `Authorization`
+header or any other credential, and the rest of the chain then stays without
+it; anywhere else, or over http, not at all. Slack is reported to answer
+downloads with a 302 to `files-origin.slack.com`, which this follows, while the
+token never leaves the origin it was meant for. The redirect limit (5) and the
+size limit hold across the whole chain. A file above `max_bytes` (default and ceiling:
+the `max_download_bytes` setting, 10 MiB) is refused without reading past the
+limit. `max_download_bytes` itself may be at most 32 MiB: the content comes back
+base64-encoded (a third larger) in one engine message, which the SDK caps at
+64 MiB. When Slack answers with its HTML sign-in page instead of the file (an
+expired or revoked token, or one without `files:read`), the download fails with
+that reason rather than returning the page; a real HTML file is returned. For an
+uploaded file (`mode: hosted`, or no mode given), when `files.info` states its
+`size` the body must be exactly that many bytes, whatever its type, or the
+download fails ("the download is not the file", with both lengths). It is a
+heuristic: it refuses a sign-in page served at the file's own path unless that
+page happens to have the file's exact length. It is skipped without a stated
+size, and for Slack's own kinds (snippets, posts, canvases), which may download
+in another form than `size` counts; the byte cap still applies to them.
 
 Views — `slack::views::open` · `publish` · `update` · `push`
 

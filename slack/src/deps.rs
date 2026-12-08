@@ -81,6 +81,9 @@ pub struct Deps {
     pub iii: Arc<IIIClient>,
     pub config: ConfigCell,
     pub http: Client,
+    /// Follows no redirect, so a file download can check each hop's host before
+    /// sending a token there.
+    pub downloads: Client,
     pub identity: Arc<RwLock<Option<Identity>>>,
     /// Which bot `identity` belongs to (`ingress::BotKey`): a cached identity is
     /// kept through a failed `auth.test` only while it is still that bot's.
@@ -112,6 +115,10 @@ impl Deps {
             iii,
             config,
             http: Client::new(),
+            downloads: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("a reqwest client with default TLS settings builds"),
             identity: Arc::new(RwLock::new(None)),
             identity_bot: Arc::new(Mutex::new(None)),
             runtime: Arc::new(RuntimeState::default()),

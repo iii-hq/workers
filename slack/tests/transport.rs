@@ -67,3 +67,31 @@ async fn a_write_sends_its_arguments_as_json() {
     let sent: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
     assert_eq!(sent, params);
 }
+
+#[tokio::test]
+async fn users_conversations_goes_form_encoded_through_the_typed_function() {
+    use slack::functions::{Routed, passthrough, users::ConversationsReq};
+    let slack = standin::start(|_| Response::json(json!({ "ok": true }))).await;
+    let cfg = WorkerConfig {
+        bot_token: "xoxb-bot".into(),
+        api_base_url: format!("{}/api", slack.origin),
+        ..WorkerConfig::default()
+    };
+    let iii = Arc::new(IIIClient::new("ws://127.0.0.1:9"));
+    let fetch: Fetch = Arc::new(|_| Box::pin(async { Err(SecretError::NotFound) }));
+    let deps = Deps::with_secret_fetch(iii, Arc::new(RwLock::new(Arc::new(cfg))), fetch);
+    let req: Routed<ConversationsReq> = serde_json::from_value(json!({
+        "types": "im,mpim", "exclude_archived": true, "limit": 100
+    }))
+    .unwrap();
+    passthrough(&deps, "users.conversations", req)
+        .await
+        .unwrap();
+    let request = slack.requests()[0].clone();
+    assert_eq!(request.path, "/api/users.conversations");
+    assert_eq!(request.header("content-type"), Some(FORM));
+    assert_eq!(
+        request.form(),
+        json!({ "types": "im,mpim", "exclude_archived": "true", "limit": "100" })
+    );
+}
