@@ -189,6 +189,10 @@ struct Data {
     messages: Vec<Value>,
     /// What `router::complete` answers; `Err` fails the call.
     complete: Option<Result<Value, String>>,
+    /// Answers taken before `complete`, one per call.
+    queued: Vec<Result<Value, String>>,
+    /// What `session::list` lists (the children).
+    sessions: Vec<Value>,
     state: BTreeMap<(String, String), Value>,
     calls: Vec<(String, Value)>,
 }
@@ -223,6 +227,11 @@ impl Data {
                 }
                 json!({ "meta": self.meta })
             }
+            "session::list" => json!({ "sessions": self.sessions }),
+            "router::complete" if !self.queued.is_empty() => match self.queued.remove(0) {
+                Ok(answer) => answer,
+                Err(message) => return Err(("router/unavailable".into(), message)),
+            },
             "router::complete" => match self.complete.clone() {
                 Some(Ok(answer)) => answer,
                 Some(Err(message)) => return Err(("router/unavailable".into(), message)),
@@ -391,6 +400,10 @@ async fn titles_after_first_turn() {
         "What the webhook retry delay does, and its cap"
     );
     assert_eq!(patches[0]["set"]["description_by"], "agent");
+    assert_eq!(
+        patches[0]["set"]["harness_description_at_ms"],
+        patches[0]["set"]["description_at_ms"]
+    );
     // The call's cost is in the conversation's daily usage row.
     let usage = fake
         .calls_to("state::set")
@@ -511,4 +524,185 @@ async fn failure_keeps_title() {
     );
     assert!(fake.calls_to("session::patch-meta").is_empty());
     assert_eq!(fake.meta()["metadata"]["title_by"], "client");
+}
+
+/// An answer without a title is asked once more; the log shows its start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_without_a_title_is_asked_again_once() {
+    let fake = Fake::new(untitled()).await;
+    fake.data.lock().unwrap().queued = vec![Ok(completed("Sure! Here is a title: Retry delays"))];
+    assert!(matches!(
+        run(&fake.deps, &turn()).await,
+        Outcome::Written(_)
+    ));
+    assert_eq!(fake.calls_to("router::complete").len(), 2);
+    assert_eq!(fake.meta()["title"], "How nextDelay backs off");
+
+    // Two answers without a title: the error carries the second one's start.
+    let fake = Fake::new(untitled()).await;
+    let long = format!("No JSON here. {}", "x".repeat(400));
+    fake.data.lock().unwrap().complete = Some(Ok(completed(&long)));
+    let Outcome::Failed(error) = run(&fake.deps, &turn()).await else {
+        panic!("expected a failure");
+    };
+    assert_eq!(fake.calls_to("router::complete").len(), 2);
+    assert!(
+        error.starts_with("the answer held no title: \"No JSON here. xxx"),
+        "{error}"
+    );
+    assert!(error.len() < 260, "{error}");
+    assert!(fake.calls_to("session::patch-meta").is_empty());
+}
+
+fn described(description_at_ms: i64, harness_at_ms: i64) -> Value {
+    json!({ "session_id": "s_main", "title": "Three checks", "description": "Starting three sub-agents",
+            "metadata": { "title_by": "harness", "description_by": "agent",
+                          "description_at_ms": description_at_ms,
+                          "harness_description_at_ms": harness_at_ms },
+            "message_count": 6, "created_at": 1, "updated_at": 2 })
+}
+
+fn wake_turn() -> TurnRecord {
+    let mut record = turn();
+    record.turn_id = "t_2".into();
+    record
+}
+
+const WAKE_REPLY: &str =
+    "All three sub-agents have finished: no TODOs, one lint finding, Node 26 ends 2029-04-30.";
+
+async fn with_children(meta: Value, status: &str) -> Fake {
+    let fake = Fake::new(meta).await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.messages = vec![
+            user("e_u1", FIRST),
+            assistant("e_t_1_0_assistant", "Starting three sub-agents."),
+            user("e_fire_1", "[notification] child Lint finished"),
+            assistant("e_t_2_0_assistant", WAKE_REPLY),
+        ];
+        data.sessions = vec![json!({ "session_id": "s_child", "status": status,
+            "metadata": { "parent_session_id": "s_main", "parent_turn_id": "t_1" } })];
+    }
+    fake
+}
+
+#[test]
+fn only_the_harness_s_own_description_is_refreshed() {
+    let summary = |description_at_ms: i64, extra: Value| {
+        let mut meta = described(description_at_ms, 10);
+        for (key, value) in extra.as_object().unwrap() {
+            meta["metadata"][key] = value.clone();
+        }
+        serde_json::from_value::<SessionSummary>(meta).unwrap()
+    };
+    assert!(harness_description(&summary(10, json!({}))));
+    assert!(
+        !harness_description(&summary(20, json!({}))),
+        "the agent wrote one since"
+    );
+    assert!(!harness_description(&summary(
+        10,
+        json!({ "description_manual": true })
+    )));
+    assert!(!harness_description(&summary(
+        10,
+        json!({ "description_by": "user" })
+    )));
+    assert!(!harness_description(&summary(
+        10,
+        json!({ "title_by": "agent" })
+    )));
+    let mut stampless = summary(10, json!({}));
+    stampless
+        .metadata
+        .as_mut()
+        .unwrap()
+        .remove("harness_description_at_ms");
+    assert!(
+        !harness_description(&stampless),
+        "written before the stamp existed"
+    );
+}
+
+#[test]
+fn the_latest_exchange_is_the_first_message_and_this_turn_s_reply() {
+    let list = entries(&[
+        user("e_u1", FIRST),
+        assistant("e_t_1_0_assistant", "Starting three sub-agents."),
+        user("e_fire_1", "[notification] child Lint finished"),
+        assistant("e_t_2_0_assistant", WAKE_REPLY),
+    ]);
+    let exchange = latest_exchange(&list, "t_2").unwrap();
+    assert_eq!(exchange.first_message, FIRST);
+    assert_eq!(exchange.reply, WAKE_REPLY);
+    assert_eq!(
+        latest_exchange(&list, "t_1").unwrap().reply,
+        "Starting three sub-agents."
+    );
+    assert!(latest_exchange(&list, "t_3").is_none());
+}
+
+/// The first terminal turn after the subagents rewrites the harness's
+/// description once, from that turn's reply; the old one goes to the history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_description_is_refreshed_once_after_the_subagents() {
+    let fake = with_children(described(10, 10), "done").await;
+    assert!(matches!(
+        refresh(&fake.deps, &wake_turn()).await,
+        Outcome::Written(_)
+    ));
+    let completes = fake.calls_to("router::complete");
+    assert_eq!(completes.len(), 1);
+    let asked = completes[0]["messages"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(asked.contains(WAKE_REPLY), "{asked}");
+    let patches = fake.calls_to("session::patch-meta");
+    assert_eq!(patches.len(), 1);
+    assert_eq!(
+        patches[0]["description"],
+        "What the webhook retry delay does, and its cap"
+    );
+    assert!(patches[0].get("title").is_none(), "the title stays");
+    assert_eq!(patches[0]["set"]["description_by"], "agent");
+    assert_eq!(
+        patches[0]["set"]["description_history"],
+        json!([{ "text": "Starting three sub-agents", "by": "agent", "at_ms": 10 }])
+    );
+    assert!(patches[0]["set"].get("harness_description_at_ms").is_none());
+    // Once: the description moved past the title job's stamp.
+    assert_eq!(
+        refresh(&fake.deps, &wake_turn()).await,
+        Outcome::Skipped("not the harness's description")
+    );
+    assert_eq!(fake.calls_to("router::complete").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_refresh_while_a_subagent_works_or_someone_wrote_one() {
+    let fake = with_children(described(10, 10), "working").await;
+    assert_eq!(
+        refresh(&fake.deps, &wake_turn()).await,
+        Outcome::Skipped("a subagent is working")
+    );
+    let mut manual = described(30, 10);
+    manual["description"] = json!("My notes on the checks");
+    manual["metadata"]["description_by"] = json!("user");
+    manual["metadata"]["description_manual"] = json!(true);
+    let fake_manual = with_children(manual, "done").await;
+    assert_eq!(
+        refresh(&fake_manual.deps, &wake_turn()).await,
+        Outcome::Skipped("not the harness's description")
+    );
+    let fake_none = with_children(described(10, 10), "done").await;
+    fake_none.data.lock().unwrap().sessions.clear();
+    assert_eq!(
+        refresh(&fake_none.deps, &wake_turn()).await,
+        Outcome::Skipped("no subagents")
+    );
+    for fake in [&fake, &fake_manual, &fake_none] {
+        assert!(fake.calls_to("router::complete").is_empty());
+        assert!(fake.calls_to("session::patch-meta").is_empty());
+    }
 }

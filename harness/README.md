@@ -1214,8 +1214,21 @@ the conversation has none. It acts only while the title is empty or
 `title_by` is `"client"` (a client's provisional title), never over
 `title_manual`, the agent's title or its own; the stored title is read again
 before the write. The call's cost goes into the conversation's daily usage row
-([Usage over a window](#usage-over-a-window)). A failure is logged and leaves
-the title as it was.
+([Usage over a window](#usage-over-a-window)). An answer with no title is
+logged (its first 200 characters) and asked once more; a failure after that is
+logged and leaves the title as it was. With the description it writes
+`harness_description_at_ms`, equal to `description_at_ms`.
+
+The description written after the first turn goes stale in a conversation whose
+sub-agents report later. So once, when a later turn of a root conversation
+ends terminal (no child report still due), it has sub-agents and none is
+`working`, and the description is still the one the title job wrote
+(`title_by: "harness"`, `description_by: "agent"`, not `description_manual`,
+`description_at_ms` equal to `harness_description_at_ms`), the harness asks
+again from the first message and that turn's reply and writes only the new
+description (`description_by: "agent"`, a new `description_at_ms`, the old one
+pushed into `description_history`). A description the person or the agent
+wrote since is never replaced.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },

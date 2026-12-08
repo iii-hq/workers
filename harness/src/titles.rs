@@ -9,8 +9,16 @@
 //! (`title_by: "client"`) is replaced this once. The description is written
 //! too when agents keep descriptions (`descriptions.agent_writes`) and the
 //! conversation has none. The call's cost goes into the conversation's daily
-//! usage row (`harness::metrics::usage`). Best effort: a failure is logged and
-//! leaves the title as it was.
+//! usage row (`harness::metrics::usage`). Best effort: an answer without a
+//! title is logged (its first 200 characters) and asked once more; a failure
+//! after that leaves the title as it was.
+//!
+//! A description the harness wrote from the first turn goes stale in a
+//! conversation whose subagents report later (chat-ux W3.7). So once, at the
+//! end of the first turn that ends with every subagent finished, the harness
+//! writes it again from the first message and that turn's reply, unless
+//! someone changed it since (the person, or the agent with
+//! `harness::set-description`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -30,6 +38,14 @@ pub const CLIENT: &str = "client";
 const COMPLETE_ID: &str = "router::complete";
 const COMPLETE_TIMEOUT_MS: u64 = 120_000;
 const MAX_OUTPUT_TOKENS: u64 = 300;
+/// One call, and one more when it brings no title.
+const ATTEMPTS: usize = 2;
+/// How much of an answer without a title the log shows.
+const LOGGED_ANSWER_CHARS: usize = 200;
+/// Metadata key: `description_at_ms` of the description the title job wrote.
+/// While the two are equal nobody changed that description since, and the
+/// refresh may replace it, once.
+pub const HARNESS_DESCRIPTION_AT_MS: &str = "harness_description_at_ms";
 /// The first message and the reply are each cut to this many characters.
 pub const CUT_CHARS: usize = 4_000;
 /// The longest description the harness writes.
@@ -223,13 +239,17 @@ pub fn patch(
         patch.description = Some(description.clone());
         patch.set.insert("description_by".into(), json!("agent"));
         patch.set.insert("description_at_ms".into(), json!(now_ms));
+        patch
+            .set
+            .insert(HARNESS_DESCRIPTION_AT_MS.into(), json!(now_ms));
     }
     patch
 }
 
 /// After a completed turn: name the conversation in the background when this
-/// was its first turn and nobody named it.
-pub fn after_turn(deps: &Deps, record: &TurnRecord) {
+/// was its first turn and nobody named it; else, when the turn is `terminal`
+/// (no subagent report still due), refresh the description the harness wrote.
+pub fn after_turn(deps: &Deps, record: &TurnRecord, terminal: bool) {
     if !turn_qualifies(record) {
         return;
     }
@@ -240,9 +260,68 @@ pub fn after_turn(deps: &Deps, record: &TurnRecord) {
             Outcome::Failed(error) => {
                 tracing::warn!(session_id = %record.session_id, %error, "could not title the conversation");
             }
+            Outcome::Skipped(_) if terminal => {
+                if let Outcome::Failed(error) = refresh(&deps, &record).await {
+                    tracing::warn!(session_id = %record.session_id, %error, "could not refresh the conversation's description");
+                }
+            }
             Outcome::Skipped(_) | Outcome::Written(_) => {}
         }
     });
+}
+
+/// Ask the session's model for a title and description: [`ATTEMPTS`] calls at
+/// most, the next one only when an answer held no title. Each call's cost goes
+/// into the daily usage row.
+async fn ask(deps: &Deps, record: &TurnRecord, exchange: &Exchange) -> Result<Named, String> {
+    let mut error = String::new();
+    for attempt in 1..=ATTEMPTS {
+        match ask_once(deps, record, exchange).await {
+            Ok(named) => return Ok(named),
+            Err(failed) => {
+                if attempt < ATTEMPTS {
+                    tracing::warn!(session_id = %record.session_id, attempt, error = %failed, "no title in the answer; asking again");
+                }
+                error = failed;
+            }
+        }
+    }
+    Err(error)
+}
+
+async fn ask_once(deps: &Deps, record: &TurnRecord, exchange: &Exchange) -> Result<Named, String> {
+    let answer = deps
+        .iii
+        .call(iii_sdk::protocol::CallRequest {
+            function_id: COMPLETE_ID.into(),
+            payload: request(record, exchange),
+            action: None,
+            timeout_ms: Some(COMPLETE_TIMEOUT_MS),
+        })
+        .await
+        .map_err(|error| format!("{COMPLETE_ID}: {error}"))?;
+    let message = serde_json::from_value::<AssistantMessage>(answer["message"].clone()).ok();
+    if let Some(mut message) = message.clone() {
+        if message.usage.is_none() {
+            message.usage = serde_json::from_value(answer["usage"].clone()).ok();
+        }
+        crate::usage_daily::record_generation(deps, record, &message, true).await;
+    }
+    let Some(message) = message else {
+        return Err(format!("{COMPLETE_ID} answered no message"));
+    };
+    if message.stop_reason == StopReason::Error {
+        return Err(message
+            .error_message
+            .unwrap_or_else(|| format!("{COMPLETE_ID} failed")));
+    }
+    let text = ContentBlock::join_text(&message.content);
+    parse(&text).ok_or_else(|| {
+        format!(
+            "the answer held no title: {:?}",
+            text.chars().take(LOGGED_ANSWER_CHARS).collect::<String>()
+        )
+    })
 }
 
 /// The whole job, awaited.
@@ -266,38 +345,9 @@ pub async fn run(deps: &Deps, record: &TurnRecord) -> Outcome {
     let Some(exchange) = first_exchange(&entries, &record.turn_id) else {
         return Outcome::Skipped("not the first turn");
     };
-    let answer = deps
-        .iii
-        .call(iii_sdk::protocol::CallRequest {
-            function_id: COMPLETE_ID.into(),
-            payload: request(record, &exchange),
-            action: None,
-            timeout_ms: Some(COMPLETE_TIMEOUT_MS),
-        })
-        .await;
-    let answer = match answer {
-        Ok(answer) => answer,
-        Err(error) => return Outcome::Failed(format!("{COMPLETE_ID}: {error}")),
-    };
-    let message = serde_json::from_value::<AssistantMessage>(answer["message"].clone()).ok();
-    if let Some(mut message) = message.clone() {
-        if message.usage.is_none() {
-            message.usage = serde_json::from_value(answer["usage"].clone()).ok();
-        }
-        crate::usage_daily::record_generation(deps, record, &message, true).await;
-    }
-    let Some(message) = message else {
-        return Outcome::Failed(format!("{COMPLETE_ID} answered no message"));
-    };
-    if message.stop_reason == StopReason::Error {
-        return Outcome::Failed(
-            message
-                .error_message
-                .unwrap_or_else(|| format!("{COMPLETE_ID} failed")),
-        );
-    }
-    let Some(named) = parse(&ContentBlock::join_text(&message.content)) else {
-        return Outcome::Failed("the answer held no title".into());
+    let named = match ask(deps, record, &exchange).await {
+        Ok(named) => named,
+        Err(error) => return Outcome::Failed(error),
     };
     // The person may have renamed it while the model answered.
     let summary = match session.summary(&record.session_id).await {
@@ -311,6 +361,140 @@ pub async fn run(deps: &Deps, record: &TurnRecord) -> Outcome {
         Ok(_) => Outcome::Written(named),
         Err(error) => Outcome::Failed(error.to_string()),
     }
+}
+
+/// Whether the conversation's description is still the one the title job
+/// wrote: by the harness, the person never touched it, and nobody wrote
+/// another since (`description_at_ms` still equals
+/// [`HARNESS_DESCRIPTION_AT_MS`]; a refresh moves it, so it happens once).
+pub fn harness_description(summary: &SessionSummary) -> bool {
+    let empty = Map::new();
+    let metadata = summary.metadata.as_ref().unwrap_or(&empty);
+    let at = |key: &str| metadata.get(key).and_then(Value::as_i64);
+    !summary.description.trim().is_empty()
+        && metadata.get("title_by").and_then(Value::as_str) == Some(TITLE_BY)
+        && metadata.get("description_by").and_then(Value::as_str) == Some("agent")
+        && metadata.get("description_manual").and_then(Value::as_bool) != Some(true)
+        && at("description_at_ms").is_some()
+        && at("description_at_ms") == at(HARNESS_DESCRIPTION_AT_MS)
+}
+
+/// The first message and the final reply of `turn_id` (any turn), each cut to
+/// [`CUT_CHARS`]. `None` when either has no text.
+pub fn latest_exchange(entries: &[LoadedEntry], turn_id: &str) -> Option<Exchange> {
+    let own = format!("e_{turn_id}_");
+    let mut first_message: Option<String> = None;
+    let mut reply = String::new();
+    for entry in entries {
+        match &entry.message {
+            Some(AgentMessage::User(user)) if first_message.is_none() => {
+                first_message = Some(ContentBlock::join_text(&user.content));
+            }
+            Some(AgentMessage::Assistant(assistant)) if entry.entry_id.starts_with(&own) => {
+                let text = ContentBlock::join_text(&assistant.content);
+                if !text.trim().is_empty() {
+                    reply = text;
+                }
+            }
+            _ => {}
+        }
+    }
+    let first_message = cut(&first_message?);
+    let reply = cut(&reply);
+    (!first_message.is_empty() && !reply.is_empty()).then_some(Exchange {
+        first_message,
+        reply,
+    })
+}
+
+/// The description refresh, awaited: after a terminal turn of a root
+/// conversation that has subagents, none of them still working, write the
+/// description again from the first message and this turn's reply when it is
+/// still the one the title job wrote ([`harness_description`]). The old one
+/// goes into `description_history`, as `harness::set-description` does.
+pub async fn refresh(deps: &Deps, record: &TurnRecord) -> Outcome {
+    if !turn_qualifies(record) {
+        return Outcome::Skipped("not a root text turn");
+    }
+    let session = deps.session().await;
+    let summary = match session.summary(&record.session_id).await {
+        Ok(Some(summary)) => summary,
+        Ok(None) => return Outcome::Skipped("no session"),
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    if !harness_description(&summary) || !deps.cfg().await.descriptions.agent_writes {
+        return Outcome::Skipped("not the harness's description");
+    }
+    let children = match session.children(&record.session_id).await {
+        Ok(children) => children,
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    if children.is_empty() {
+        return Outcome::Skipped("no subagents");
+    }
+    if children
+        .iter()
+        .any(|child| child.status.as_deref() == Some("working"))
+    {
+        return Outcome::Skipped("a subagent is working");
+    }
+    let entries = match session.messages(&record.session_id, false).await {
+        Ok(entries) => entries,
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    let Some(exchange) = latest_exchange(&entries, &record.turn_id) else {
+        return Outcome::Skipped("no reply");
+    };
+    let named = match ask(deps, record, &exchange).await {
+        Ok(named) => named,
+        Err(error) => return Outcome::Failed(error),
+    };
+    let Some(description) = named.description.clone() else {
+        return Outcome::Failed("the answer held no description".into());
+    };
+    // The person or the agent may have written one while the model answered.
+    let summary = match session.summary(&record.session_id).await {
+        Ok(Some(summary)) if harness_description(&summary) => summary,
+        Ok(_) => return Outcome::Skipped("changed meanwhile"),
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    if description == summary.description {
+        return Outcome::Skipped("unchanged");
+    }
+    let patch = refresh_patch(&summary, description, AgentMessage::now_ms());
+    match session.patch_meta(&record.session_id, &patch).await {
+        Ok(_) => Outcome::Written(named),
+        Err(error) => Outcome::Failed(error.to_string()),
+    }
+}
+
+/// The refresh's `session::patch-meta`: the new description, and the old one
+/// pushed into `description_history` (newest first, 5 kept).
+pub fn refresh_patch(summary: &SessionSummary, description: String, now_ms: i64) -> MetaPatch {
+    let empty = Map::new();
+    let metadata = summary.metadata.as_ref().unwrap_or(&empty);
+    let mut history = vec![json!({
+        "text": summary.description,
+        "by": "agent",
+        "at_ms": metadata.get("description_at_ms").cloned().unwrap_or(Value::Null),
+    })];
+    if let Some(older) = metadata
+        .get("description_history")
+        .and_then(Value::as_array)
+    {
+        history.extend(older.iter().cloned());
+    }
+    history.truncate(crate::description::HISTORY_KEPT);
+    let mut patch = MetaPatch {
+        description: Some(description),
+        ..MetaPatch::default()
+    };
+    patch.set.insert("description_by".into(), json!("agent"));
+    patch.set.insert("description_at_ms".into(), json!(now_ms));
+    patch
+        .set
+        .insert("description_history".into(), Value::Array(history));
+    patch
 }
 
 #[cfg(test)]

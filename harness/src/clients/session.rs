@@ -50,6 +50,8 @@ pub struct SessionLink {
     pub session_id: String,
     pub parent_session_id: String,
     pub parent_turn_id: Option<String>,
+    /// The child's session status as listed (`working`, `done`, …).
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -638,6 +640,7 @@ impl SessionClient {
                         .get("parent_turn_id")
                         .and_then(Value::as_str)
                         .map(str::to_string),
+                    status: meta.status,
                 });
             }
 

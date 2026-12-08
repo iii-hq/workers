@@ -100,13 +100,14 @@ const SPAWN_LINK_KEYS: [&str; 7] = [
 
 /// Keys that name or describe the conversation itself. A side chat has its
 /// own title and description, so it does not inherit who wrote them.
-const OWN_NAME_KEYS: [&str; 6] = [
+const OWN_NAME_KEYS: [&str; 7] = [
     "title_manual",
     "title_by",
     "description_by",
     "description_at_ms",
     "description_manual",
     "description_history",
+    crate::titles::HARNESS_DESCRIPTION_AT_MS,
 ];
 
 const LOCKED_MESSAGE: &str =
