@@ -10,8 +10,8 @@
 //! too when agents keep descriptions (`descriptions.agent_writes`) and the
 //! conversation has none. The call's cost goes into the conversation's daily
 //! usage row (`harness::metrics::usage`). Best effort: an answer without a
-//! title is logged (its first 200 characters) and asked once more; a failure
-//! after that leaves the title as it was.
+//! title is logged (its stop reason, length and first 200 characters) and
+//! asked once more; a failure after that leaves the title as it was.
 //!
 //! A description the harness wrote from the first turn goes stale in a
 //! conversation whose subagents report later (chat-ux W3.7). So once, at the
@@ -318,7 +318,9 @@ async fn ask_once(deps: &Deps, record: &TurnRecord, exchange: &Exchange) -> Resu
     let text = ContentBlock::join_text(&message.content);
     parse(&text).ok_or_else(|| {
         format!(
-            "the answer held no title: {:?}",
+            "the answer held no title (stop_reason {:?}, {} characters): {:?}",
+            message.stop_reason,
+            text.chars().count(),
             text.chars().take(LOGGED_ANSWER_CHARS).collect::<String>()
         )
     })

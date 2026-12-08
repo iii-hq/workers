@@ -1215,7 +1215,7 @@ the conversation has none. It acts only while the title is empty or
 `title_manual`, the agent's title or its own; the stored title is read again
 before the write. The call's cost goes into the conversation's daily usage row
 ([Usage over a window](#usage-over-a-window)). An answer with no title is
-logged (its first 200 characters) and asked once more; a failure after that is
+logged (its stop reason, length and first 200 characters) and asked once more; a failure after that is
 logged and leaves the title as it was. With the description it writes
 `harness_description_at_ms`, equal to `description_at_ms`.
 

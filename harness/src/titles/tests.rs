@@ -547,10 +547,12 @@ async fn an_answer_without_a_title_is_asked_again_once() {
     };
     assert_eq!(fake.calls_to("router::complete").len(), 2);
     assert!(
-        error.starts_with("the answer held no title: \"No JSON here. xxx"),
+        error.starts_with(
+            "the answer held no title (stop_reason End, 414 characters): \"No JSON here. xxx"
+        ),
         "{error}"
     );
-    assert!(error.len() < 260, "{error}");
+    assert!(error.len() < 300, "{error}");
     assert!(fake.calls_to("session::patch-meta").is_empty());
 }
 

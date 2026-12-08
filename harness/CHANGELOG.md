@@ -18,8 +18,8 @@
 
 ### Fixed
 
-- A title answer without a title is logged (its first 200 characters) and asked once
-  more.
+- A title answer without a title is logged (its stop reason, its length and its first
+  200 characters) and asked once more.
 
 ## 1.17.0
 
