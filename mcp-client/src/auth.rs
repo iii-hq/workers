@@ -19,10 +19,6 @@ pub const CALLBACK_PATH: &str = "/mcp-client/oauth/callback";
 /// How long a started sign-in waits for its callback.
 pub const LOGIN_TTL: Duration = Duration::from_secs(600);
 
-/// Where a person's browser reaches the http worker, from
-/// `III_MCP_CLIENT_PUBLIC_URL`; set once at start.
-static PUBLIC_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
 /// `III_MCP_CLIENT_PUBLIC_URL` as a base for the redirect URI: an `https`
 /// origin (or `http` on a loopback host), with no path, query or user.
 /// Anything else is refused, with why.
@@ -34,17 +30,16 @@ pub fn public_url_from(value: &str) -> Result<String, String> {
     if !secure {
         return Err("III_MCP_CLIENT_PUBLIC_URL must be https, or http on a loopback host".into());
     }
-    if url.path() != "/" || url.query().is_some() || !url.username().is_empty() {
+    if url.path() != "/"
+        || url.query().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return Err(
             "III_MCP_CLIENT_PUBLIC_URL is an origin only, with no path, query or user".into(),
         );
     }
     Ok(url.origin().ascii_serialization())
-}
-
-/// Use `base` (from [`public_url_from`]) for every redirect URI from now on.
-pub fn set_public_url(base: String) {
-    let _ = PUBLIC_URL.set(base);
 }
 
 /// The redirect URI of a sign-in: on the public address the browser reaches
@@ -57,9 +52,9 @@ pub fn redirect_uri_with(public: Option<&str>, port: Option<u16>) -> String {
     }
 }
 
-/// The redirect URI of every sign-in.
+/// The redirect URI of a sign-in without a public URL.
 pub fn redirect_uri(port: Option<u16>) -> String {
-    redirect_uri_with(PUBLIC_URL.get().map(String::as_str), port)
+    redirect_uri_with(None, port)
 }
 
 /// The `state` pair of a callback address; `None` without one.

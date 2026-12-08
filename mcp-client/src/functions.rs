@@ -258,7 +258,7 @@ pub async fn handle_callback(
     let denied = query.get("error").is_some_and(|e| e == "access_denied");
     // A denial that also carries a code is refused before any exchange.
     let conflicting = denied && query.contains_key("code");
-    let redirect_uri = auth::redirect_uri(host.http_port().await);
+    let redirect_uri = manager.redirect_uri(host.http_port().await);
     let url = callback_url_from(query, &redirect_uri);
     let wait_until = arrived + manager.callback_wait();
     let outcome = match manager

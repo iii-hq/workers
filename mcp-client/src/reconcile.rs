@@ -118,12 +118,21 @@ pub struct ToolInfo {
 /// What a registered function calls on the server.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
-    Tool { name: String },
+    /// `app`: the tool belongs to a view (it has `_meta.ui`), so its result
+    /// keeps `_meta`; `typed`: it has an `outputSchema`, so its result keeps
+    /// `structuredContent`.
+    Tool {
+        name: String,
+        app: bool,
+        typed: bool,
+    },
     Instructions,
     ResourceList,
     ResourceRead,
     ResourceTemplates,
-    Prompt { name: String },
+    Prompt {
+        name: String,
+    },
     UiRead,
 }
 
@@ -171,12 +180,21 @@ pub fn tool_wanted(
             mcp["annotations"] = annotations.clone();
         }
         let mut metadata = json!({ "mcp": mcp });
-        if let Some(ui) = ui_of(tool.meta.as_ref()) {
+        let ui = ui_of(tool.meta.as_ref());
+        if let Some(ui) = &ui {
             if ui.get("resourceUri").is_some() {
                 metadata["ui_read"] = json!(ui_read_id(server));
                 views = true;
             }
-            metadata["ui"] = ui;
+            // A tool only the server's views call is kept from agents, as MCP
+            // Apps hosts keep it from the model; a door still finds it.
+            if ui["visibility"]
+                .as_array()
+                .is_some_and(|who| !who.iter().any(|w| w == "model"))
+            {
+                metadata["internal"] = json!(true);
+            }
+            metadata["ui"] = ui.clone();
         }
         let def = FunctionDef {
             id: id.clone(),
@@ -187,6 +205,8 @@ pub fn tool_wanted(
         };
         let target = Target::Tool {
             name: tool.name.clone(),
+            app: ui.is_some(),
+            typed: tool.output_schema.as_ref().is_some_and(Value::is_object),
         };
         wanted.insert(id, Wanted { def, target });
     }
@@ -409,7 +429,7 @@ mod tests {
         );
         assert_eq!(
             wanted["mcp::excalidraw::save_checkpoint"].def.metadata,
-            json!({"mcp": {"server": "excalidraw", "tool": "save_checkpoint"}, "ui": {"visibility": ["app"]}})
+            json!({"mcp": {"server": "excalidraw", "tool": "save_checkpoint"}, "ui": {"visibility": ["app"]}, "internal": true})
         );
         assert_eq!(
             wanted["mcp::excalidraw::old_style"].def.metadata["ui"],
@@ -538,7 +558,9 @@ mod tests {
         assert_eq!(
             save.target,
             Target::Tool {
-                name: "save_issue".into()
+                name: "save_issue".into(),
+                app: false,
+                typed: true
             }
         );
 
@@ -552,7 +574,9 @@ mod tests {
         assert_eq!(
             whoami.target,
             Target::Tool {
-                name: "whoami".into()
+                name: "whoami".into(),
+                app: false,
+                typed: false
             }
         );
 
@@ -588,7 +612,9 @@ mod tests {
         assert_eq!(
             wanted["mcp::linear::instructions"].target,
             Target::Tool {
-                name: "instructions".into()
+                name: "instructions".into(),
+                app: false,
+                typed: false
             }
         );
         assert!(skipped.is_empty());

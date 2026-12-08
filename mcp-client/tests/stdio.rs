@@ -268,6 +268,7 @@ async fn a_missing_command_is_spawn_failed_naming_the_command_and_the_path() {
 async fn stdio_off_rejects_the_entry() {
     let host = FakeHost::new();
     let options = ManagerOptions {
+        public_url: None,
         stdio_enabled: false,
         ..opts(stdio_timings())
     };

@@ -54,8 +54,8 @@ use crate::refs::{Ref, Resolved, Store, Text, event_matches, ref_error, resolve_
 use crate::resources::{self, list_id, read_id, resource_wanted, templates_id};
 use crate::stdio::{self, ChildGuard, LogLine, RestartPolicy, StderrRing};
 use crate::translate::{
-    BlockCtx, CallFailure, ServerSecrets, cap_blocks, failure_text, prompt_result, read_result,
-    scrub, strip_args, tool_result, view_result,
+    BlockCtx, CallFailure, Keep, ServerSecrets, cap_blocks, failure_text, prompt_result,
+    read_result, scrub, strip_args, tool_result, view_result,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -173,6 +173,9 @@ impl Default for Timings {
 #[derive(Debug, Clone)]
 pub struct ManagerOptions {
     pub stdio_enabled: bool,
+    /// `III_MCP_CLIENT_PUBLIC_URL`, checked: the origin browsers reach the
+    /// http worker at, which sign-ins return to. `None`: `127.0.0.1`.
+    pub public_url: Option<String>,
     pub timings: Timings,
     pub worker_cwd: PathBuf,
 }
@@ -751,7 +754,7 @@ fn tool_views(wanted: &WantedSet) -> BTreeMap<String, Option<Value>> {
     wanted
         .values()
         .filter_map(|w| match &w.target {
-            Target::Tool { name } => Some((
+            Target::Tool { name, .. } => Some((
                 name.clone(),
                 w.def.metadata.pointer("/mcp/annotations").cloned(),
             )),
@@ -2397,12 +2400,16 @@ impl Server {
                 let content = cap_blocks(vec![block], "instructions cut at 120 KiB");
                 Ok(json!({ "content": content }))
             }
-            Target::Tool { name } => {
+            Target::Tool { name, app, typed } => {
                 let params = &CallToolRequestParams::new(name.clone()).with_arguments(args);
                 let call_tool =
                     move |p: Peer<RoleClient>| async move { p.call_tool(params.clone()).await };
                 let result = self.send(conn, call, call_tool, Some(&self.relist));
-                tool_result(&wire(result.await?), &ctx)
+                let keep = Keep {
+                    structured: *app || *typed,
+                    meta: *app,
+                };
+                tool_result(&wire(result.await?), &ctx, keep)
             }
             Target::ResourceList => {
                 let params = &page_params(&args)?;
@@ -2606,6 +2613,11 @@ impl Manager {
     }
 
     /// How long the callback route waits for a connection.
+    /// The redirect URI of every sign-in: on the public URL when one is set.
+    pub fn redirect_uri(&self, port: Option<u16>) -> String {
+        auth::redirect_uri_with(self.opts.public_url.as_deref(), port)
+    }
+
     pub fn callback_wait(&self) -> Duration {
         self.opts.timings.callback_wait
     }
@@ -2799,7 +2811,7 @@ impl Manager {
         let view = |s: &Arc<Server>| s.view(&registered, self.logins.pending(&s.name, now));
         ServersList {
             stdio_enabled: self.opts.stdio_enabled,
-            callback_url: auth::redirect_uri(port),
+            callback_url: self.redirect_uri(port),
             servers: servers.values().map(view).collect(),
         }
     }
@@ -2835,7 +2847,7 @@ impl Manager {
         let resolved = resolve_all(&*self.host, &entry.refs()).await;
         let resolved = resolved.map_err(|e| e.message)?;
         let url = resolved_url(http, &resolved)?;
-        let redirect_uri = auth::redirect_uri(self.host.http_port().await);
+        let redirect_uri = self.redirect_uri(self.host.http_port().await);
         let mut request =
             AuthorizationRequest::new(&redirect_uri).with_client_name("iii mcp-client");
         request = match &http.auth {

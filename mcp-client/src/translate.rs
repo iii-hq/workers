@@ -405,7 +405,15 @@ pub fn cap_page(mut page: Value, key: &str) -> Value {
     page
 }
 
-pub fn tool_result(result: &Value, ctx: &BlockCtx) -> Result<Value, String> {
+/// What of a tool result beyond `content` is kept: `structuredContent` for a
+/// tool with an `outputSchema` or a view, `_meta` for a tool with a view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Keep {
+    pub structured: bool,
+    pub meta: bool,
+}
+
+pub fn tool_result(result: &Value, ctx: &BlockCtx, keep: Keep) -> Result<Value, String> {
     let items = result
         .get("content")
         .and_then(Value::as_array)
@@ -422,16 +430,22 @@ pub fn tool_result(result: &Value, ctx: &BlockCtx) -> Result<Value, String> {
         return Err(cut_prefix(&texts.join("\n"), CAP_BYTES, 1).to_string());
     }
     let mut blocks: Vec<Value> = items.iter().map(|i| block(i, ctx)).collect();
-    if blocks.is_empty()
-        && let Some(sc) = result.get("structuredContent")
-    {
+    let as_text = blocks.is_empty();
+    if as_text && let Some(sc) = result.get("structuredContent") {
         blocks.push(text_block(sc.to_string()));
     }
     let mut out = json!({"content": cap_blocks(blocks, TOOL_CUT_HINT)});
-    // The result as data, and what the server put beside it, kept whole when they fit:
-    // a view reads them, and `structuredContent` is what an `outputSchema` describes.
-    for key in ["structuredContent", "_meta"] {
-        if let Some(value) = result.get(key).filter(|v| v.is_object())
+    // The result as data, and what the server put beside it, kept whole when
+    // they fit, for the tools that need them: `structuredContent` is what an
+    // `outputSchema` describes, and a view reads both. Data already turned
+    // into the text block is not sent twice.
+    let wanted = [
+        ("structuredContent", keep.structured && !as_text),
+        ("_meta", keep.meta),
+    ];
+    for (key, kept) in wanted {
+        if kept
+            && let Some(value) = result.get(key).filter(|v| v.is_object())
             && escaped_len(&value.to_string(), 1) <= CAP_BYTES
         {
             out[key] = value.clone();
@@ -742,33 +756,73 @@ mod tests {
     #[test]
     fn tool_result_is_content_with_its_data_beside_it_or_an_error() {
         let c = ctx();
+        let full =
+            json!({"content": [text("hi")], "structuredContent": {"a": 1}, "_meta": {"m": 2}});
+        // A plain tool: content only, as before.
         assert_eq!(
-            tool_result(
-                &json!({"content": [text("hi")], "structuredContent": {"a": 1}, "_meta": {"m": 2}}),
-                &c
-            ),
+            tool_result(&full, &c, Keep::default()),
+            Ok(json!({"content": [text("hi")]}))
+        );
+        // A typed tool keeps its data; a tool with a view keeps what the server put beside it.
+        let typed = Keep {
+            structured: true,
+            meta: false,
+        };
+        assert_eq!(
+            tool_result(&full, &c, typed),
+            Ok(json!({"content": [text("hi")], "structuredContent": {"a": 1}}))
+        );
+        let app = Keep {
+            structured: true,
+            meta: true,
+        };
+        assert_eq!(
+            tool_result(&full, &c, app),
             Ok(json!({"content": [text("hi")], "structuredContent": {"a": 1}, "_meta": {"m": 2}}))
         );
+        // Data that became the text block is not sent twice.
         assert_eq!(
-            tool_result(&json!({"content": [], "structuredContent": {"a": 1}}), &c),
-            Ok(json!({"content": [text("{\"a\":1}")], "structuredContent": {"a": 1}}))
+            tool_result(
+                &json!({"content": [], "structuredContent": {"a": 1}}),
+                &c,
+                typed
+            ),
+            Ok(json!({"content": [text("{\"a\":1}")]}))
         );
-        assert_eq!(tool_result(&json!({}), &c), Ok(json!({"content": []})));
+        assert_eq!(
+            tool_result(&json!({}), &c, Keep::default()),
+            Ok(json!({"content": []}))
+        );
         assert_eq!(
             tool_result(
                 &json!({"content": [text("boom"), {"type": "image", "data": "QUJD", "mimeType": "image/png"}, text("line 2")], "isError": true}),
-                &c
+                &c,
+                Keep::default()
             ),
             Err("boom\nline 2".to_string())
         );
         assert_eq!(
-            tool_result(&json!({"content": [], "isError": true}), &c),
+            tool_result(
+                &json!({"content": [], "isError": true}),
+                &c,
+                Keep::default()
+            ),
             Err("the tool reported an error without a message".to_string())
         );
         let e = format!("a{}", "é".repeat(CAP_BYTES));
-        let err = tool_result(&json!({"content": [text(&e)], "isError": true}), &c).unwrap_err();
+        let err = tool_result(
+            &json!({"content": [text(&e)], "isError": true}),
+            &c,
+            Keep::default(),
+        )
+        .unwrap_err();
         assert_eq!(err.len(), CAP_BYTES - 1);
-        let ok = tool_result(&json!({"content": [text(&"x".repeat(CAP_BYTES + 5))]}), &c).unwrap();
+        let ok = tool_result(
+            &json!({"content": [text(&"x".repeat(CAP_BYTES + 5))]}),
+            &c,
+            Keep::default(),
+        )
+        .unwrap();
         assert!(
             ok["content"][0]["text"]
                 .as_str()
@@ -868,13 +922,18 @@ mod tests {
     #[test]
     fn many_small_blocks_hold_under_the_harness_measure() {
         let blocks = vec![text(&"y".repeat(60)); 2_000];
-        let r = tool_result(&json!({"content": blocks}), &ctx()).unwrap();
+        let r = tool_result(&json!({"content": blocks}), &ctx(), Keep::default()).unwrap();
         assert!(harness_bytes(&r) <= 262_144, "{}", harness_bytes(&r));
     }
 
     #[test]
     fn empty_blocks_cannot_flood_the_result() {
-        let r = tool_result(&json!({"content": vec![text(""); 10_000]}), &ctx()).unwrap();
+        let r = tool_result(
+            &json!({"content": vec![text(""); 10_000]}),
+            &ctx(),
+            Keep::default(),
+        )
+        .unwrap();
         assert!(harness_bytes(&r) <= 262_144, "{}", harness_bytes(&r));
     }
 
@@ -882,7 +941,7 @@ mod tests {
     fn image_data_is_measured_escaped() {
         let img =
             json!({"type": "image", "data": "\u{1}".repeat(120_000), "mimeType": "image/png"});
-        let r = tool_result(&json!({"content": [img]}), &ctx()).unwrap();
+        let r = tool_result(&json!({"content": [img]}), &ctx(), Keep::default()).unwrap();
         assert_eq!(r["content"][0]["type"], "text");
         assert!(harness_bytes(&r) <= 262_144, "{}", harness_bytes(&r));
     }
@@ -890,7 +949,7 @@ mod tests {
     #[test]
     fn caps_hold_under_the_harness_measure() {
         let raw: String = "\"\\\n".chars().cycle().take(200_000).collect();
-        let r = tool_result(&json!({"content": [text(&raw)]}), &ctx()).unwrap();
+        let r = tool_result(&json!({"content": [text(&raw)]}), &ctx(), Keep::default()).unwrap();
         assert!(harness_bytes(&r) <= 262_144, "{}", harness_bytes(&r));
         assert!(
             r["content"][0]["text"]
