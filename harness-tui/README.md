@@ -27,12 +27,18 @@ The harness stack must be up (for example `iii compose --up` in
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `--engine-url` | `III_URL`, then `engine.url` of the nearest `worker-compose.yaml`, then `ws://127.0.0.1:49134` | Engine WebSocket |
-| `--session`, `-s` | a new conversation | Open an existing session |
+| `--session`, `-s` | the last conversation in this folder | Open an existing session; wins over `--new` |
+| `--new`, `-n` | off | Start a new conversation instead of reopening the folder's last one |
 | `--cwd` | the current directory | The agent's filesystem scope (`fs_scope.root`) |
 | `--model`, `-m` | the agent profile's model | `provider::model` for the next sends |
 | `--agent`, `-a` | `default` | Agent profile of new conversations |
 | `--no-vim` | off | Plain editing keys instead of the vim bindings |
 | `--no-mouse` | off | Leave the mouse to the terminal: native selection, no wheel scrolling |
+
+A conversation belongs to the folder it was started in (its
+`fs_scope.root`), so running `harness-tui` in a folder reopens that folder's
+most recent conversation, the console's conversations in that folder
+included; `--new` or `Ctrl-N` starts a new one.
 
 ## Keys
 
@@ -111,6 +117,7 @@ console, images, provider configuration forms and voice.
 | `src/engine.rs` | The iii connection; observers forward events into the app channel |
 | `src/model.rs` | Wire types and the transcript: entries reconciled by revision, folded into display items |
 | `src/app.rs` | State, live events and background calls |
+| `src/folder.rs` | The folder's last conversation, looked up at startup |
 | `src/app/keys.rs` | Key handling: vim modes, operators, panes, the `:` command line |
 | `src/ui.rs` | Drawing, with a per-width line cache for the transcript |
 | `src/markdown.rs`, `src/text.rs` | Markdown rendering and word wrap |
