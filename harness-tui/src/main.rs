@@ -12,6 +12,7 @@ mod event;
 mod folder;
 mod images;
 mod markdown;
+mod mermaid;
 mod model;
 mod present;
 mod text;
@@ -315,6 +316,11 @@ async fn main() -> Result<()> {
 
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // A diagram renderer's panic is caught and its source shown: the
+        // UI goes on, and the message would be printed over it.
+        if mermaid::panic_is_caught() {
+            return;
+        }
         TerminalGuard::restore();
         hook(info);
     }));

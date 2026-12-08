@@ -21,6 +21,8 @@ iii-sdk = "=0.27.0"
 # Pasted images: read the size, downscale and re-encode. Only the formats a
 # vision model takes.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Mermaid fences drawn as text: pure Rust, no browser, small tree.
+mermaid-text = "0.58"
 pulldown-cmark = { version = "0.12", default-features = false }
 ratatui = "0.29"
 serde = { version = "1", features = ["derive"] }
