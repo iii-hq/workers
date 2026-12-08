@@ -571,7 +571,7 @@ async fn a_create_that_is_answered_with_a_deleted_project_asks_again_with_a_new_
 }
 
 #[tokio::test]
-async fn a_new_project_is_imported_from_a_choosable_manifest_then_selected() {
+async fn a_new_project_is_imported_from_a_choosable_manifest_and_left_to_use() {
     let server = MockServer::start().await;
     let r = repo();
     let h2 = cloud(&server, true).await;
@@ -654,8 +654,20 @@ async fn a_new_project_is_imported_from_a_choosable_manifest_then_selected() {
         p.cloud_projects.iter().any(|c| c.id == P3),
         "the answer carries the fresh cloud_projects[]"
     );
-    assert!(p.workspace.is_some(), "selected with project::use");
-    assert_eq!(select(&h2).environment.unwrap().id, E3);
+    // The workspace is `project::use`'s, with the mode the person picked: a create makes no worktree.
+    assert!(p.workspace.is_none(), "a create selects no workspace");
+    let worktrees = std::process::Command::new("git")
+        .args(["worktree", "list", "--porcelain"])
+        .current_dir(&r.checkout)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&worktrees.stdout)
+            .matches("worktree ")
+            .count(),
+        1,
+        "no agent copy was made"
+    );
     let posts: Vec<_> = server
         .received_requests()
         .await
@@ -741,11 +753,6 @@ async fn a_new_environment_defaults_to_the_default_branch_the_selected_manifest_
         out.cloud_projects
             .iter()
             .any(|c| c.id == P1 && c.environments.iter().any(|e| e.id == new_env))
-    );
-    assert_eq!(
-        out.project.environment.unwrap().id,
-        new_env,
-        "selected with project::use"
     );
     let post = server
         .received_requests()

@@ -33,24 +33,55 @@ fn worktree_failed(e: CloudError) -> CloudError {
     .with_fix(why.map(|l| crate::error::cut(l, 300)))
 }
 
-/// `owner/name` from the `https://github.com/`, `git@github.com:` and
-/// `ssh://git@github.com/` forms.
+/// `owner/name` of a GitHub origin: `https`, `http`, `ssh`, `git` or `git+ssh` URLs (with `user[:password]@` and
+/// `:port` when there are any) and the scp-like `[user@]host:owner/name`. The host is `github.com` or `www.github.com`
+/// in any case, or an SSH alias named the usual way (`github.com-work`, `github-work`).
 pub fn parse_remote(url: &str) -> Option<String> {
     let url = url.trim();
-    let rest = [
-        "https://github.com/",
-        "http://github.com/",
-        "git@github.com:",
-        "ssh://git@github.com/",
-        "ssh://github.com/",
-    ]
-    .iter()
-    .find_map(|prefix| url.strip_prefix(prefix))?;
-    let rest = rest.trim_end_matches('/');
+    let (host, path) = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let schemes = ["https", "http", "ssh", "git", "git+ssh"];
+            if !schemes.contains(&scheme.to_ascii_lowercase().as_str()) {
+                return None;
+            }
+            let (authority, path) = rest.split_once('/')?;
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            let (host, port) = host.split_once(':').unwrap_or((host, ""));
+            if !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (host, path)
+        }
+        None => {
+            let (left, path) = url.split_once(':')?;
+            (left.rsplit_once('@').map_or(left, |(_, h)| h), path)
+        }
+    };
+    let host = host.to_ascii_lowercase();
+    let github = host == "github.com"
+        || host == "www.github.com"
+        || host.starts_with("github.com-")
+        || host.starts_with("github-");
+    if !github {
+        return None;
+    }
+    let rest = path.trim_end_matches('/');
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
     let (owner, name) = rest.split_once('/')?;
     let ok = |s: &str| !s.is_empty() && !s.contains('/') && !s.contains(char::is_whitespace);
     (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// The origin URL with any `user:password@` removed, for a message.
+fn without_credentials(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            format!("{scheme}://{host}/{path}")
+        }
+        None => url.to_string(),
+    }
 }
 
 /// At most this many folders in one listing.
@@ -324,15 +355,22 @@ async fn read_project(ctx: &Arc<Ctx>, request: ResolveRequest) -> Res<Project> {
         "TOOL_MISSING",
     )
     .await?;
-    let repository = remote
-        .ok()
-        .then(|| parse_remote(&remote.stdout))
-        .flatten()
-        .ok_or_else(|| {
-            CloudError::new(
+    let origin = remote.ok().then(|| remote.stdout.trim().to_string());
+    let repository = origin
+        .as_deref()
+        .and_then(parse_remote)
+        .ok_or_else(|| match origin.as_deref().filter(|o| !o.is_empty()) {
+            Some(o) => CloudError::new(
                 "NO_GITHUB_REMOTE",
-                "This folder's origin remote is not on GitHub. Add one (git remote add origin <url>) and pick the folder again.",
-            )
+                format!(
+                    "This folder's origin remote is {}, which is not on GitHub. iii cloud builds from GitHub.",
+                    without_credentials(o)
+                ),
+            ),
+            None => CloudError::new(
+                "NO_GITHUB_REMOTE",
+                "This folder has no origin remote. Add one (git remote add origin <url>) and pick the folder again.",
+            ),
         })?;
     let checkout = checkout_facts(&top).await?;
     let mut project = Project {
