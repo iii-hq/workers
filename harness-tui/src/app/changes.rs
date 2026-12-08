@@ -10,6 +10,9 @@ use crate::engine::Engine;
 use crate::model::{CallStatus, CallView, Entry, Item, TailPage, build_items, role};
 use crate::present::{DiffKind, edit_files, file_diff};
 
+/// Entries asked for per `session::messages-range` page.
+const RANGE_LIMIT: usize = 1000;
+
 fn user(entry: &Entry) -> bool {
     entry.message.as_ref().is_some_and(|m| role(m) == "user")
 }
@@ -68,7 +71,7 @@ pub(super) async fn load(
         messages: Vec<Entry>,
         next_cursor: Option<String>,
     }
-    let mut request = json!({"session_id":session,"from_entry_id":start,"to_entry_id":end,"limit":100,"include_image_data":false});
+    let mut request = range_request(session, &start, &end);
     let mut entries = Vec::new();
     loop {
         let page: Page = serde_json::from_value(
@@ -90,6 +93,13 @@ pub(super) async fn load(
         &entries,
         running && next.is_none(),
     )))
+}
+
+/// The first page request for the turn `start..=end`. The server clamps the
+/// limit to its configured maximum: asking for more than it allows reads a
+/// turn in as few pages as it permits.
+fn range_request(session: &str, start: &str, end: &str) -> Value {
+    json!({"session_id":session,"from_entry_id":start,"to_entry_id":end,"limit":RANGE_LIMIT,"include_image_data":false})
 }
 
 fn result_for(call: &CallView, file: &Value, at: usize) -> (String, Option<String>) {
@@ -213,5 +223,10 @@ mod tests {
         assert!(!rows[0].body.contains("line B"));
         assert_eq!(rows[1].detail, "failed");
         assert!(rows[1].body.contains("already exists"));
+    }
+
+    #[test]
+    fn a_turn_is_read_in_pages_as_large_as_the_server_allows() {
+        assert_eq!(range_request("s", "e1", "e9")["limit"], 1000);
     }
 }
