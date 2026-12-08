@@ -60,7 +60,7 @@
       },
       "DefaultModel": {
         "additionalProperties": false,
-        "description": "[`WorkerConfig::default_model`].",
+        "description": "The model new conversations start with, and its thinking level ([`ChatEntry::default_model`]).",
         "properties": {
           "model": {
             "description": "The catalogue key `\"<provider>::<id>\"`, e.g. `anthropic::claude-haiku-5-5`. Not checked against the catalogue: a model can be offline.",

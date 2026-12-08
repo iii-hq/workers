@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.18.1
+
+### Fixed
+
+- `default_model` and `folder_preload` live in a configuration entry of their own,
+  `harness-chat` (`default-harness-chat`), so rolling back to a harness older than 1.18
+  keeps booting: its entry refuses unknown keys. At boot the harness moves any value
+  1.18.0 left in the `harness` entry there.
+- A title answer without a title is logged with its stop reason and length only, never
+  its text.
+- A title call counts in the daily usage only when it reports usage, and a failed one
+  counts as failed.
+- Conversations with an `external_source` (imported, or from a channel) and automation
+  sessions are not titled.
+- The model's file paths are normalized (`.`, `..`, double slashes) before the read
+  ledger and `context-items.files` key them; a path outside the folder has no
+  `rel_path`.
+- The file writers map keeps its 5,000 newest entries.
+- `harness::metrics::usage` refuses a window over 366 days (`invalid_request`); rows
+  older than 400 days are dropped; a row lists at most 50 sub-agent sessions and counts
+  the rest; titles come from one `session::list` page (null for the others).
+- The sub-agent root cache is bounded, and lock entries are dropped once unused.
+- `/compact` writes its command row only when a compaction starts: one sent while
+  another runs answers `busy` under the command's id. A retry whose row is already
+  there is answered as a duplicate.
+
 ## 1.18.0
 
 ### Added
@@ -19,7 +45,7 @@
 ### Fixed
 
 - A title answer without a title is logged (its stop reason, its length and its first
-  200 characters) and asked once more.
+  200 characters; 1.18.1 logs the first two only) and asked once more.
 
 ## 1.17.0
 

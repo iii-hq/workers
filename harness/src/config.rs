@@ -352,7 +352,8 @@ impl AutocompactConfig {
     }
 }
 
-/// [`ChatEntry::default_model`].
+/// The model new conversations start with, and its thinking level
+/// ([`ChatEntry::default_model`]).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DefaultModel {
@@ -768,18 +769,22 @@ mod tests {
     /// entry instead, left out there while default.
     #[test]
     fn the_harness_entry_still_boots_harness_1_14() {
-        let mut cfg = WorkerConfig::default();
-        cfg.default_model = Some(DefaultModel {
-            model: "anthropic::claude-haiku-5-5".into(),
-            thinking_level: Some("low".into()),
-        });
-        cfg.folder_preload = vec!["coder::read-file".into()];
-        cfg.autocompact = AutocompactConfig {
-            mode: AutocompactMode::Tokens,
-            tokens: Some(160_000),
-            instructions: Some("Keep the PR numbers.".into()),
+        let cfg = WorkerConfig {
+            default_model: Some(DefaultModel {
+                model: "anthropic::claude-haiku-5-5".into(),
+                thinking_level: Some("low".into()),
+            }),
+            folder_preload: vec!["coder::read-file".into()],
+            autocompact: AutocompactConfig {
+                mode: AutocompactMode::Tokens,
+                tokens: Some(160_000),
+                instructions: Some("Keep the PR numbers.".into()),
+            },
+            descriptions: DescriptionsConfig {
+                agent_writes: false,
+            },
+            ..WorkerConfig::default()
         };
-        cfg.descriptions.agent_writes = false;
         let stored = cfg.to_json();
         for key in CHAT_ENTRY_KEYS {
             assert!(

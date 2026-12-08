@@ -279,7 +279,9 @@ pub fn writers_past(mut writers: Vec<Writer>, kept: usize) -> Vec<Writer> {
 /// then every [`WRITERS_PRUNE_EVERY`]th.
 fn prune_due() -> bool {
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % WRITERS_PRUNE_EVERY == 0
+    WRITES
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(WRITERS_PRUNE_EVERY)
 }
 
 /// Drop the writers past the newest [`WRITERS_KEPT`]. Best effort.
