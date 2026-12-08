@@ -138,6 +138,25 @@ fn apply_session_options(meta: &SessionMeta, first_turn: bool, request: &mut Val
     }
 }
 
+/// The most hits `session::search` returns. It cannot leave side chats out,
+/// so they are dropped here, and asking for the most keeps the most roots.
+const SEARCH_LIMIT: usize = 100;
+
+/// The picker's status for a search that showed `shown` of `hits` hits.
+/// When every hit of a full reply was a side chat, more matches may sit
+/// past the limit: the person is told to refine instead of "no matches".
+pub(super) fn search_status(loaded: bool, shown: usize, hits: usize) -> &'static str {
+    if !loaded {
+        "Loading sessions…"
+    } else if shown > 0 {
+        "Enter opens matching message · L/→ subworkers · Esc closes"
+    } else if hits >= SEARCH_LIMIT {
+        "No matching conversations among the 100 best hits; refine the search"
+    } else {
+        "No matching conversations"
+    }
+}
+
 impl App {
     pub(crate) fn conversation_root(&self) -> Option<&str> {
         let Some(id) = self.current.as_deref() else {
@@ -189,7 +208,7 @@ impl App {
             let result = engine
                 .call(
                     "session::search",
-                    json!({"query":query,"roots":true,"kinds":["user"]}),
+                    json!({"query":query,"roots":true,"kinds":["user"],"limit":SEARCH_LIMIT}),
                 )
                 .await
                 .and_then(parse::<Hits>)
@@ -786,5 +805,21 @@ mod tests {
         );
         picker.query = "timout".into();
         assert_eq!(picker.chosen().unwrap().value, "s");
+    }
+
+    #[test]
+    fn a_full_reply_of_side_chats_only_asks_to_refine_the_search() {
+        assert_eq!(
+            (
+                search_status(true, 0, SEARCH_LIMIT),
+                search_status(true, 0, 12),
+                search_status(true, 1, SEARCH_LIMIT),
+            ),
+            (
+                "No matching conversations among the 100 best hits; refine the search",
+                "No matching conversations",
+                "Enter opens matching message · L/→ subworkers · Esc closes",
+            )
+        );
     }
 }

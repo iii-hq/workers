@@ -1479,13 +1479,7 @@ impl App {
                     value: hit.session_id.clone(),
                 });
             }
-            let status = if !self.sessions_loaded {
-                "Loading sessions…"
-            } else if items.is_empty() {
-                "No matching conversations"
-            } else {
-                "Enter opens matching message · L/→ subworkers · Esc closes"
-            };
+            let status = browse::search_status(self.sessions_loaded, items.len(), hits.len());
             (items, status)
         } else {
             (
