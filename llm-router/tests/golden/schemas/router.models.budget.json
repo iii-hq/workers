@@ -193,7 +193,51 @@
         ],
         "type": "object"
       },
+      "PriceTier": {
+        "description": "The card a request is billed on once its prompt passes `above_prompt_tokens`, USD per million tokens like the base card. A rate left out is the base card's.",
+        "properties": {
+          "above_prompt_tokens": {
+            "description": "The prompt size (input, cache read and cache write tokens) past which this card applies.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cache_read": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "cache_write": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "input": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "output": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "above_prompt_tokens"
+        ],
+        "type": "object"
+      },
       "Pricing": {
+        "description": "A model's price card, USD per million tokens.",
         "properties": {
           "cache_read": {
             "format": "double",
@@ -220,6 +264,16 @@
             "format": "double",
             "type": [
               "number",
+              "null"
+            ]
+          },
+          "tiers": {
+            "description": "The prices past a prompt size, lowest threshold first, for a model whose provider bills a long prompt on another card (Claude Haiku 5.5 past 100k prompt tokens). The rates above are the card below the first tier's threshold. Absent when the model has one card. Published for readers (a usage panel); the router fills `cost_usd` from the rates above, and a provider that bills tiers reports its own `cost_usd`.",
+            "items": {
+              "$ref": "#/definitions/PriceTier"
+            },
+            "type": [
+              "array",
               "null"
             ]
           }
