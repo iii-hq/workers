@@ -43,8 +43,10 @@ pub struct GetResp {
     /// How many bytes were returned.
     pub length: u64,
     /// `iii://storage/<bucket>/<key>`: show the person this, not a presigned
-    /// URL.
-    pub uri: String,
+    /// URL. Absent for a key no reference can name (an empty, `.` or `..`
+    /// segment, or a control character).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
 }
 
 pub async fn handle(state: &AppState, req: GetReq) -> Result<GetResp, String> {

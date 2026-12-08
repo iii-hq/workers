@@ -619,9 +619,12 @@ program outside iii.
 `<bucket>` is the bucket's name in this worker's configuration (the one every
 call takes). The bucket and each `/`-separated segment of the key are
 percent-encoded as UTF-8 except `A-Z a-z 0-9 - . _ ~`, keeping the `/` between
-segments, and a final `.` is written `%2E` so the reference survives the end of
-a sentence: `q4/raw data.csv` in `acme-reports` is
-`iii://storage/acme-reports/q4/raw%20data.csv`.
+segments, and the reference's final `.` is written `%2E` so it survives the end
+of a sentence (a `.` ending an inner segment stays): `q4/raw data.csv` in
+`acme-reports` is `iii://storage/acme-reports/q4/raw%20data.csv`, `notes.` is
+`…/notes%2E`. An object whose key has an empty, `.` or `..` segment (a final
+`/` aside) or a control character has no `uri`: no reference can name it, and
+the apps refuse to open one.
 
 ### `storage::getObject` — ranged reads
 

@@ -33,8 +33,10 @@ pub struct PutResp {
     pub size: u64,
     pub version_id: Option<String>,
     /// `iii://storage/<bucket>/<key>`: show the person this, not a presigned
-    /// URL.
-    pub uri: String,
+    /// URL. Absent for a key no reference can name (an empty, `.` or `..`
+    /// segment, or a control character).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
 }
 
 pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
@@ -170,7 +172,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(put.uri, "iii://storage/uploads/q4/summary.pdf");
+        assert_eq!(
+            put.uri.as_deref(),
+            Some("iii://storage/uploads/q4/summary.pdf")
+        );
         let head = crate::handlers::head_object::handle(
             &st,
             serde_json::from_value(json!({"bucket": "uploads", "key": "q4/summary.pdf"})).unwrap(),

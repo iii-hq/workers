@@ -36,8 +36,10 @@ pub struct ObjectSummary {
     pub last_modified: DateTime<Utc>,
     pub content_type: Option<String>,
     /// `iii://storage/<bucket>/<key>`: show the person this, not a presigned
-    /// URL.
-    pub uri: String,
+    /// URL. Absent for a key no reference can name (an empty, `.` or `..`
+    /// segment, or a control character).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -113,7 +115,14 @@ mod tests {
             content_type: Some("application/pdf".into()),
         };
         mock.responses.lock().unwrap().list = Some(Ok(ListResp {
-            objects: vec![object("q4/summary.pdf"), object("q4/raw data.csv")],
+            objects: vec![
+                object("q4/summary.pdf"),
+                object("q4/raw data.csv"),
+                object("."),
+                object(".."),
+                object("a/../b"),
+                object("a./b"),
+            ],
             common_prefixes: vec!["q4/logs/".into()],
             next_cursor: None,
         }));
@@ -132,6 +141,19 @@ mod tests {
             "iii://storage/acme-reports/q4/raw%20data.csv"
         );
         assert_eq!(listed["objects"][1]["key"], "q4/raw data.csv");
+        // Keys no reference can name are listed without one.
+        for (index, key) in [(2, "."), (3, ".."), (4, "a/../b")] {
+            assert_eq!(listed["objects"][index]["key"], key);
+            assert!(
+                listed["objects"][index].get("uri").is_none(),
+                "{}",
+                listed["objects"][index]
+            );
+        }
+        assert_eq!(
+            listed["objects"][5]["uri"],
+            "iii://storage/acme-reports/a./b"
+        );
         // Prefixes are folders, not objects: they stay plain strings.
         assert_eq!(listed["common_prefixes"], json!(["q4/logs/"]));
     }

@@ -30,8 +30,10 @@ pub struct HeadResp {
     pub last_modified: DateTime<Utc>,
     pub size: u64,
     /// `iii://storage/<bucket>/<key>`: show the person this, not a presigned
-    /// URL.
-    pub uri: String,
+    /// URL. Absent for a key no reference can name (an empty, `.` or `..`
+    /// segment, or a control character).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
 }
 
 pub async fn handle(state: &AppState, req: HeadReq) -> Result<HeadResp, String> {
