@@ -1223,7 +1223,7 @@ fn draw_composer(frame: &mut Frame<'_>, area: Rect, app: &App) {
         let hint = if app.vim && app.mode == Mode::Normal {
             "NORMAL — i to type, : for commands"
         } else {
-            "Type a message — @ file, / command"
+            "Type a message — @ file, / command, ctrl-v image"
         };
         vec![Line::from(vec![
             prompt(0),
@@ -1425,6 +1425,7 @@ const HELP_LEFT: &[HelpSection] = &[
             ("Alt-Enter Ctrl-J", "new line"),
             ("↑", "edit the queued message, then sent history"),
             ("@  /", "mention a file · commands and skills"),
+            ("Ctrl-V Alt-V", "paste an image (also in NORMAL)"),
             ("Esc", "NORMAL mode"),
         ],
     ),
