@@ -275,10 +275,12 @@ impl Examples {
                     .pointer("/options/metadata/message_id")
                     .and_then(Value::as_str)
                     .unwrap_or("local");
+                // Published under the id session-manager gives an idempotent
+                // send, which the pane's "sending…" echo waits for.
                 self.push(
                     &mut data,
                     id,
-                    message(mid, "user", payload["message"].clone()),
+                    message(&format!("e_idem_{mid}"), "user", payload["message"].clone()),
                 );
                 self.push(
                     &mut data,
@@ -490,5 +492,21 @@ mod tests {
             (ids(&turn), ids(&named)),
             (vec!["edit-result", "ready"], vec!["start", "ready"])
         );
+    }
+
+    #[test]
+    fn a_sent_message_is_published_under_the_id_its_echo_waits_for() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let examples = Examples::new(Scene::Side, tx);
+        let send =
+            json!({"session_id":ROOT,"message":"hi","options":{"metadata":{"message_id":"m1"}}});
+        examples.call("harness::send", send).unwrap();
+        let mut added = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let AppEvent::Engine(Topic::MessageAdded, entry) = event {
+                added.push(entry["entry_id"].as_str().unwrap_or_default().to_string());
+            }
+        }
+        assert_eq!(added, ["e_idem_m1", "m1-reply"]);
     }
 }
