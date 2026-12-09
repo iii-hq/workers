@@ -26,14 +26,23 @@ const IDLE_WAIT: Duration = Duration::from_millis(200);
 pub(crate) struct Input {
     /// Introducer bytes matched so far.
     matched: usize,
-    /// The keys held back: an introducer prefix, then the whole reply.
-    keys: Vec<KeyEvent>,
+    /// What is held back, in arrival order: an introducer prefix, then the
+    /// whole reply, and the events that came behind them.
+    held: Vec<Held>,
     reply: Option<Reply>,
     /// A recognized reply stalled: its late rest is swallowed up to `ESC \`
     /// until the deadline. Holds whether the last byte was an Esc.
     tail: Option<bool>,
-    /// When the current wait ends: the held keys', or the tail's.
+    /// When the current wait ends: the held input's, or the tail's.
     deadline: Option<Instant>,
+}
+
+/// One held input event.
+enum Held {
+    /// A key whose byte may belong to a reply.
+    Byte(KeyEvent),
+    /// An event that cannot: it must not overtake the keys before it.
+    Later(Event),
 }
 
 /// The bytes after the introducer.
@@ -137,7 +146,7 @@ impl Input {
         if self.tail.take().is_some() {
             self.deadline = None;
         } else if self.reply.as_ref().is_some_and(Reply::recognized) {
-            self.drop_reply();
+            self.release(emit);
             self.tail = Some(false);
             self.deadline = Some(deadline + REPLY_WAIT);
         } else {
@@ -145,21 +154,30 @@ impl Input {
         }
     }
 
-    /// Forget the held reply: its keys were the terminal's, not typing.
-    fn drop_reply(&mut self) {
+    /// Drop the held reply, whose keys were the terminal's, and give the
+    /// events that waited behind it to the app, in arrival order.
+    fn release(&mut self, mut emit: impl FnMut(AppEvent)) {
         self.matched = 0;
         self.reply = None;
         self.deadline = None;
-        self.keys.clear();
+        for held in self.held.drain(..) {
+            if let Held::Later(event) = held {
+                emit(AppEvent::Input(event));
+            }
+        }
     }
 
-    /// Give the held keys to the app, and stop waiting for a reply.
+    /// Give everything held to the app, in arrival order, and stop waiting
+    /// for a reply.
     fn replay(&mut self, mut emit: impl FnMut(AppEvent)) {
         self.matched = 0;
         self.reply = None;
         self.deadline = None;
-        for key in self.keys.drain(..) {
-            emit(AppEvent::Input(Event::Key(key)));
+        for held in self.held.drain(..) {
+            emit(AppEvent::Input(match held {
+                Held::Byte(key) => Event::Key(key),
+                Held::Later(event) => event,
+            }));
         }
     }
 
@@ -194,10 +212,12 @@ impl Input {
         if let Some(reply) = &mut self.reply {
             let recognized = reply.recognized();
             if recognized && terminates(reply.escape, bytes) {
-                if reply.confirms_query() {
+                let confirmed = reply.confirms_query();
+                // What waited behind the reply arrived before its end.
+                self.release(&mut emit);
+                if confirmed {
                     emit(AppEvent::KittyGraphics);
                 }
-                self.drop_reply();
                 return;
             }
             if recognized || reply.continues(bytes) {
@@ -209,7 +229,7 @@ impl Input {
                 } else {
                     PREFIX_WAIT
                 };
-                self.keys.push(key);
+                self.held.push(Held::Byte(key));
                 self.deadline = Some(now + wait);
                 return;
             }
@@ -219,7 +239,7 @@ impl Input {
             self.replay(&mut emit);
         }
         if INTRO[self.matched..].starts_with(bytes) {
-            self.keys.push(key);
+            self.held.push(Held::Byte(key));
             self.matched += bytes.len();
             if self.matched == INTRO.len() {
                 self.matched = 0;
@@ -231,9 +251,9 @@ impl Input {
         }
     }
 
-    /// An event that cannot belong to a reply. Typed input ends a hold that
-    /// may itself be typing, so the held keys go first; a recognized reply
-    /// keeps its keys, and other events pass as they come.
+    /// An event that cannot belong to a reply. Behind held reply input it
+    /// waits its turn, so it never overtakes the keys held before it; typed
+    /// input after an ambiguous prefix ends the hold, the prefix first.
     fn pass(&mut self, event: Event, mut emit: impl FnMut(AppEvent)) {
         // Paste already has its own terminal framing.
         let typed = match &event {
@@ -241,8 +261,11 @@ impl Input {
             Event::Paste(_) | Event::Mouse(_) => true,
             _ => false,
         };
-        let recognized = self.reply.as_ref().is_some_and(Reply::recognized);
-        if typed && !recognized && !self.keys.is_empty() {
+        if typed && self.reply.is_some() {
+            self.held.push(Held::Later(event));
+            return;
+        }
+        if typed && !self.held.is_empty() {
             self.replay(&mut emit);
         }
         emit(AppEvent::Input(event));
@@ -450,5 +473,65 @@ mod tests {
         input.route_at(esc(), t + ms(900), &mut emit);
         input.route_at(key('\\', false), t + ms(1300), &mut emit);
         assert!(matches!(&events[..], [AppEvent::KittyGraphics]));
+    }
+
+    #[test]
+    fn typing_behind_held_reply_input_keeps_its_order() {
+        let t = Instant::now();
+        let mut input = Input::default();
+        let sent = [
+            key('_', true),
+            key('G', false),
+            key('x', false),
+            Event::Key(KeyCode::Backspace.into()),
+            Event::Paste("p".into()),
+        ];
+        let mut early = Vec::new();
+        for event in sent.iter().cloned() {
+            input.route_at(event, t, |e| early.push(e));
+        }
+        let mut late = Vec::new();
+        input.idle_at(t + PREFIX_WAIT, |e| late.push(e));
+        assert_eq!((early.len(), inputs(late)), (0, sent.to_vec()));
+    }
+
+    #[test]
+    fn events_behind_a_reply_reach_the_app_when_it_ends() {
+        let t = Instant::now();
+        let mut input = Input::default();
+        let backspace = Event::Key(KeyCode::Backspace.into());
+        let paste = Event::Paste("p".into());
+        let mut early = Vec::new();
+        input.route_at(key('_', true), t, |e| early.push(e));
+        for c in "Gi=31;O".chars() {
+            input.route_at(key(c, false), t, |e| early.push(e));
+        }
+        input.route_at(backspace.clone(), t, |e| early.push(e));
+        input.route_at(paste.clone(), t, |e| early.push(e));
+        input.route_at(key('K', false), t, |e| early.push(e));
+        let mut late = Vec::new();
+        input.route_at(key('\\', true), t, |e| late.push(e));
+        assert!(
+            early.is_empty()
+                && matches!(&late[..], [AppEvent::Input(b), AppEvent::Input(p), AppEvent::KittyGraphics]
+                if b == &backspace && p == &paste)
+        );
+    }
+
+    #[test]
+    fn events_behind_a_stalled_reply_outlive_it() {
+        let t = Instant::now();
+        let mut input = Input::default();
+        let mut events = Vec::new();
+        let mut emit = |event| events.push(event);
+        let backspace = Event::Key(KeyCode::Backspace.into());
+        input.route_at(key('_', true), t, &mut emit);
+        for c in "Gi=31;O".chars() {
+            input.route_at(key(c, false), t, &mut emit);
+        }
+        input.route_at(backspace.clone(), t, &mut emit);
+        input.idle_at(t + REPLY_WAIT, &mut emit);
+        input.route_at(key('K', false), t + ms(600), &mut emit);
+        assert_eq!(inputs(events), vec![backspace]);
     }
 }
