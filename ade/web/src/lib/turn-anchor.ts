@@ -32,8 +32,9 @@ export function entryAnchorMessageId(
  * recovered positionally as the nearest user row directly above the turn's
  * first entry, which reads better as a landing point than an arbitrary tool
  * call. The backward walk skips local-only rows (uid-based system notices)
- * but stops at any other durable entry — a user row beyond one belongs to a
- * different exchange.
+ * and rows that start no exchange ({@link startsNoExchange}), but stops at
+ * any other durable entry — a user row beyond one belongs to a different
+ * exchange.
  *
  * Returns null when the transcript holds no entry of that turn (e.g. a turn
  * still streaming on optimistic local ids, or a pruned history).
@@ -48,10 +49,21 @@ export function turnAnchorMessageId(
   if (first === -1) return null
   for (let i = first - 1; i >= 0; i--) {
     const m = messages[i]
+    if (startsNoExchange(m)) continue
     if (m.role === 'user') return m.id
     if (m.id.startsWith('e_')) break
   }
   return messages[first].id
+}
+
+/**
+ * A row that can sit between a turn's user row and its first entry without
+ * starting an exchange: a `/compact` the person sent while the turn's first
+ * step generated, and a compaction's own rows (`e_cmp_…`: its start notice,
+ * its marker or the notice it ends with).
+ */
+function startsNoExchange(m: Message): boolean {
+  return (m.role === 'user' && m.command === true) || m.id.startsWith('e_cmp_')
 }
 
 /**

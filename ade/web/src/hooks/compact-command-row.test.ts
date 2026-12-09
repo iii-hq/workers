@@ -117,6 +117,24 @@ describe('the /compact command row', () => {
     ).toEqual([])
   })
 
+  it('is dated when it was sent, not when it was read', () => {
+    const sentAt = 1_765_000_000_000
+    const item = commandItem()
+    const data = item.custom?.data as Record<string, unknown>
+    const dated: TranscriptItem = {
+      ...item,
+      custom: { custom_type: 'command', data: { ...data, timestamp: sentAt } },
+    }
+    expect(entrySegments(dated, SESSION)).toMatchObject([
+      { id: ROW_ID, createdAt: sentAt },
+    ])
+    // A record without one (a harness before it wrote the time) is dated
+    // when it is read, as every custom row.
+    const now = Date.now()
+    const [undated] = entrySegments(commandItem(), SESSION)
+    expect(undated.createdAt).toBeGreaterThanOrEqual(now)
+  })
+
   it('the live event turns the optimistic row into the record, in place', () => {
     const window = [...toMessages(before), optimistic]
     const live = applyEntryUpsert(window, commandItem(), opts)

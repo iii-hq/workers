@@ -45,6 +45,48 @@ describe('turnAnchorMessageId', () => {
     expect(turnAnchorMessageId(messages, 't_bbb')).toBe('e_t_bbb_0_assistant')
   })
 
+  it('skips a /compact sent while the turn generated, and its rows', () => {
+    const command: Message = {
+      id: 'e_idem_msg-2',
+      role: 'user',
+      content: '/compact',
+      createdAt: 2,
+      command: true,
+    }
+    // U, C, A: the turn's user row, not the command.
+    expect(
+      turnAnchorMessageId(
+        [user('e_idem_msg-1'), command, assistant('e_t_aaa_0_assistant')],
+        't_aaa',
+      ),
+    ).toBe('e_idem_msg-1')
+    // With the compaction's start notice and marker between them.
+    expect(
+      turnAnchorMessageId(
+        [
+          user('e_idem_msg-1'),
+          command,
+          notice('e_cmp_a0bf_started'),
+          notice('e_cmp_a0bf_outcome'),
+          assistant('e_t_aaa_0_assistant'),
+        ],
+        't_aaa',
+      ),
+    ).toBe('e_idem_msg-1')
+    // A turn with no user row of its own still lands on itself.
+    expect(
+      turnAnchorMessageId(
+        [
+          user('e_idem_msg-1'),
+          assistant('e_t_aaa_0_assistant'),
+          command,
+          assistant('e_t_bbb_0_assistant'),
+        ],
+        't_bbb',
+      ),
+    ).toBe('e_t_bbb_0_assistant')
+  })
+
   it('falls back to the turn entry when no user row precedes it', () => {
     const messages = [assistant('e_t_aaa_0_assistant')]
     expect(turnAnchorMessageId(messages, 't_aaa')).toBe('e_t_aaa_0_assistant')
