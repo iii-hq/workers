@@ -5,32 +5,107 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::event::AppEvent;
 
-const HEADER: &[u8] = b"\x1b_Gi=31;";
+/// Every graphics reply opens with this APC introducer.
+const INTRO: &[u8] = b"\x1b_G";
+/// The control data of the reply to our own query.
+const QUERY_ID: &[u8] = b"i=31";
 const END: &[u8] = b"\x1b\\";
-/// A lone Esc can also be a real shortcut, and any header prefix can be
-/// typed: give a split introducer a short lookahead, then hand it over.
+/// Control data kept per reply: enough to compare it with `QUERY_ID`.
+const CONTROL_CAP: usize = 8;
+/// A lone Esc can also be a real shortcut, and any introducer prefix can be
+/// typed: give a split prefix a short lookahead, then hand it over.
 const PREFIX_WAIT: Duration = Duration::from_millis(30);
 /// A reply whose terminator never comes would swallow every later key: it
-/// goes to the app this long after its last byte.
+/// is dropped this long after its last byte, and its late rest is swallowed
+/// for this long again.
 const REPLY_WAIT: Duration = Duration::from_millis(500);
 /// How often the reader wakes with nothing held.
 const IDLE_WAIT: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
 pub(crate) struct Input {
+    /// Introducer bytes matched so far.
     matched: usize,
-    /// The keys held back: a header prefix, then the whole reply.
+    /// The keys held back: an introducer prefix, then the whole reply.
     keys: Vec<KeyEvent>,
     reply: Option<Reply>,
-    /// When the held keys stop waiting for the rest of a reply.
+    /// A recognized reply stalled: its late rest is swallowed up to `ESC \`
+    /// until the deadline. Holds whether the last byte was an Esc.
+    tail: Option<bool>,
+    /// When the current wait ends: the held keys', or the tail's.
     deadline: Option<Instant>,
 }
 
+/// The bytes after the introducer.
 #[derive(Default)]
 struct Reply {
-    // Three bytes suffice to distinguish "OK" from any error message.
-    status: Vec<u8>,
+    /// The control data before `;`, capped at `CONTROL_CAP` bytes.
+    control: Vec<u8>,
+    /// The message after `;`: three bytes tell "OK" from any error.
+    status: Option<Vec<u8>>,
     escape: bool,
+}
+
+impl Reply {
+    /// A key and its `=` follow the introducer: from here on the bytes are a
+    /// graphics reply, and they never become keys.
+    fn recognized(&self) -> bool {
+        self.status.is_some() || self.control.len() >= 2
+    }
+
+    /// Whether `bytes` go on with a reply not recognized yet: a key letter,
+    /// then its `=`. Anything else means the held keys were typed.
+    fn continues(&self, bytes: &[u8]) -> bool {
+        match (self.control.as_slice(), bytes) {
+            ([], [byte]) => byte.is_ascii_alphabetic(),
+            ([_], [byte]) => *byte == b'=',
+            _ => false,
+        }
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.escape = byte == 0x1b;
+        if self.escape {
+            return;
+        }
+        if let Some(status) = &mut self.status {
+            if status.len() < 3 {
+                status.push(byte);
+            }
+        } else if byte == b';' {
+            self.status = Some(Vec::new());
+        } else if self.control.len() < CONTROL_CAP {
+            self.control.push(byte);
+        }
+    }
+
+    /// The terminal accepted our own query.
+    fn confirms_query(&self) -> bool {
+        self.control == QUERY_ID && self.status.as_deref() == Some(&b"OK"[..])
+    }
+}
+
+/// Whether `bytes` end an APC string, given whether an Esc came just before.
+fn terminates(escape: bool, bytes: &[u8]) -> bool {
+    bytes == END || (escape && bytes == b"\\")
+}
+
+/// The byte a key adds to a reply, and whether it came as an Alt chord:
+/// crossterm decodes `ESC _` and `ESC \` as Alt chords when both bytes arrive
+/// in one read, and a split delivery produces separate keys.
+fn reply_byte(key: &KeyEvent) -> Option<(u8, bool)> {
+    if key.kind == KeyEventKind::Release {
+        return None;
+    }
+    let modifiers = key.modifiers - KeyModifiers::SHIFT;
+    let alt = modifiers == KeyModifiers::ALT;
+    match key.code {
+        KeyCode::Esc if modifiers.is_empty() => Some((0x1b, false)),
+        KeyCode::Char(c) if (' '..='~').contains(&c) && (alt || modifiers.is_empty()) => {
+            Some((c as u8, alt))
+        }
+        _ => None,
+    }
 }
 
 impl Input {
@@ -44,15 +119,38 @@ impl Input {
         })
     }
 
-    /// The reader's poll timed out: held keys whose wait ended go to the app.
+    /// The reader's poll timed out: settle every wait that ended.
     pub(crate) fn idle(&mut self, emit: impl FnMut(AppEvent)) {
         self.idle_at(Instant::now(), emit);
     }
 
-    fn idle_at(&mut self, now: Instant, emit: impl FnMut(AppEvent)) {
-        if self.deadline.is_some_and(|deadline| deadline <= now) {
+    fn idle_at(&mut self, now: Instant, mut emit: impl FnMut(AppEvent)) {
+        while let Some(deadline) = self.deadline.filter(|deadline| *deadline <= now) {
+            self.expire(deadline, &mut emit);
+        }
+    }
+
+    /// The wait that ended at `deadline` is over. Held keys that may be
+    /// typing go to the app; a recognized reply is dropped instead, and its
+    /// late rest is expected for one more wait.
+    fn expire(&mut self, deadline: Instant, emit: impl FnMut(AppEvent)) {
+        if self.tail.take().is_some() {
+            self.deadline = None;
+        } else if self.reply.as_ref().is_some_and(Reply::recognized) {
+            self.drop_reply();
+            self.tail = Some(false);
+            self.deadline = Some(deadline + REPLY_WAIT);
+        } else {
             self.replay(emit);
         }
+    }
+
+    /// Forget the held reply: its keys were the terminal's, not typing.
+    fn drop_reply(&mut self) {
+        self.matched = 0;
+        self.reply = None;
+        self.deadline = None;
+        self.keys.clear();
     }
 
     /// Give the held keys to the app, and stop waiting for a reply.
@@ -70,76 +168,84 @@ impl Input {
     }
 
     fn route_at(&mut self, event: Event, now: Instant, mut emit: impl FnMut(AppEvent)) {
-        // A busy reader may not have idled since the wait ended: what was
-        // held goes first, and this event goes straight to the app.
+        // A busy reader may not have idled since a wait ended: settle it
+        // before this event.
         self.idle_at(now, &mut emit);
-        let Event::Key(key) = event else {
-            // Paste already has its own terminal framing.
-            if matches!(event, Event::Paste(_) | Event::Mouse(_)) && self.reply.is_none() {
-                self.replay(&mut emit);
-            }
-            emit(AppEvent::Input(event));
-            return;
-        };
-        // Crossterm decodes ESC _ and ESC \ as Alt chords when both bytes
-        // arrive in one read. A split delivery produces separate key events.
-        if key.kind == KeyEventKind::Release {
-            emit(AppEvent::Input(event));
-            return;
-        }
-        let modifiers = key.modifiers - KeyModifiers::SHIFT;
-        let alt = modifiers == KeyModifiers::ALT;
-        let byte = match key.code {
-            KeyCode::Esc if modifiers.is_empty() => Some(0x1b),
-            KeyCode::Char(c) if (' '..='~').contains(&c) && (alt || modifiers.is_empty()) => {
-                Some(c as u8)
-            }
+        let byte = match &event {
+            Event::Key(key) => reply_byte(key).map(|(byte, alt)| (*key, byte, alt)),
             _ => None,
         };
-        let Some(byte) = byte else {
-            if self.reply.is_none() {
-                self.replay(&mut emit);
-            }
-            emit(AppEvent::Input(event));
+        let Some((key, byte, alt)) = byte else {
+            self.pass(event, emit);
             return;
         };
         let chord = [0x1b, byte];
         let bytes = if alt { &chord[..] } else { &chord[1..] };
-        if let Some(reply) = &mut self.reply {
-            if bytes == END || (reply.escape && bytes == b"\\") {
-                if reply.status == b"OK" {
-                    emit(AppEvent::KittyGraphics);
-                }
-                self.reply = None;
-                self.keys.clear();
+        if let Some(escape) = self.tail {
+            // The late rest of a dropped reply, up to its terminator.
+            if terminates(escape, bytes) {
+                self.tail = None;
                 self.deadline = None;
             } else {
-                reply.escape = bytes == b"\x1b";
-                if !reply.escape && reply.status.len() < 3 {
-                    reply.status.push(byte);
-                }
-                self.keys.push(key);
-                self.deadline = Some(now + REPLY_WAIT);
+                self.tail = Some(bytes == b"\x1b");
             }
             return;
         }
-
-        if !HEADER[self.matched..].starts_with(bytes) {
+        if let Some(reply) = &mut self.reply {
+            let recognized = reply.recognized();
+            if recognized && terminates(reply.escape, bytes) {
+                if reply.confirms_query() {
+                    emit(AppEvent::KittyGraphics);
+                }
+                self.drop_reply();
+                return;
+            }
+            if recognized || reply.continues(bytes) {
+                for &byte in bytes {
+                    reply.push(byte);
+                }
+                let wait = if reply.recognized() {
+                    REPLY_WAIT
+                } else {
+                    PREFIX_WAIT
+                };
+                self.keys.push(key);
+                self.deadline = Some(now + wait);
+                return;
+            }
+            // Not a reply after all: the held keys were typed.
+            self.replay(&mut emit);
+        } else if !INTRO[self.matched..].starts_with(bytes) {
             self.replay(&mut emit);
         }
-        if HEADER[self.matched..].starts_with(bytes) {
+        if INTRO[self.matched..].starts_with(bytes) {
             self.keys.push(key);
             self.matched += bytes.len();
-            if self.matched == HEADER.len() {
+            if self.matched == INTRO.len() {
                 self.matched = 0;
                 self.reply = Some(Reply::default());
-                self.deadline = Some(now + REPLY_WAIT);
-            } else {
-                self.deadline = Some(now + PREFIX_WAIT);
             }
+            self.deadline = Some(now + PREFIX_WAIT);
         } else {
             emit(AppEvent::Input(event));
         }
+    }
+
+    /// An event that cannot belong to a reply. Typed input ends a hold that
+    /// may itself be typing, so the held keys go first; a recognized reply
+    /// keeps its keys, and other events pass as they come.
+    fn pass(&mut self, event: Event, mut emit: impl FnMut(AppEvent)) {
+        // Paste already has its own terminal framing.
+        let typed = match &event {
+            Event::Key(key) => key.kind != KeyEventKind::Release,
+            Event::Paste(_) | Event::Mouse(_) => true,
+            _ => false,
+        };
+        let recognized = self.reply.as_ref().is_some_and(Reply::recognized);
+        if typed && !recognized && !self.keys.is_empty() {
+            self.replay(&mut emit);
+        }
+        emit(AppEvent::Input(event));
     }
 }
 
@@ -248,24 +354,68 @@ mod tests {
     }
 
     #[test]
-    fn an_unterminated_reply_goes_to_the_app_after_its_wait() {
+    fn a_stalled_reply_is_dropped_and_its_late_rest_swallowed() {
         let t = Instant::now();
         let mut input = Input::default();
-        let mut early = Vec::new();
-        let mut sent = vec![esc()];
-        sent.extend("_Gi=31;O".chars().map(|c| key(c, false)));
-        for event in sent.iter().cloned() {
-            input.route_at(event, t, |e| early.push(e));
+        let mut events = Vec::new();
+        let mut emit = |event| events.push(event);
+        input.route_at(esc(), t, &mut emit);
+        for c in "_Gi=31;O".chars() {
+            input.route_at(key(c, false), t, &mut emit);
         }
         // Each byte of the reply restarts its wait.
-        input.route_at(key('K', false), t + ms(400), |e| early.push(e));
-        sent.push(key('K', false));
-        input.idle_at(t + ms(600), |e| early.push(e));
-        let mut late = Vec::new();
-        input.idle_at(t + ms(900), |e| late.push(e));
-        input.route_at(key('a', false), t + ms(950), |e| late.push(e));
-        sent.push(key('a', false));
-        assert_eq!((early.len(), inputs(late)), (0, sent));
+        input.route_at(key('K', false), t + ms(400), &mut emit);
+        input.idle_at(t + ms(600), &mut emit);
+        input.idle_at(t + ms(900), &mut emit);
+        input.route_at(esc(), t + ms(1000), &mut emit);
+        input.route_at(key('\\', false), t + ms(1000), &mut emit);
+        input.route_at(key('a', false), t + ms(1050), &mut emit);
+        assert_eq!(inputs(events), vec![key('a', false)]);
+    }
+
+    #[test]
+    fn the_late_rest_of_a_stalled_reply_is_expected_for_one_more_wait() {
+        let t = Instant::now();
+        let mut input = Input::default();
+        let mut events = Vec::new();
+        let mut emit = |event| events.push(event);
+        input.route_at(key('_', true), t, &mut emit);
+        for c in "Gi=31;O".chars() {
+            input.route_at(key(c, false), t, &mut emit);
+        }
+        input.idle_at(t + REPLY_WAIT, &mut emit);
+        input.route_at(key('K', false), t + ms(600), &mut emit);
+        let left = input.timeout_at(t + ms(600));
+        input.route_at(key('b', false), t + ms(1000), &mut emit);
+        assert_eq!((left, inputs(events)), (ms(400), vec![key('b', false)]));
+    }
+
+    #[test]
+    fn a_reply_to_another_image_is_consumed_without_confirming() {
+        let t = Instant::now();
+        let mut input = Input::default();
+        let mut events = Vec::new();
+        let mut emit = |event| events.push(event);
+        input.route_at(key('_', true), t, &mut emit);
+        for c in "Gi=7;OK".chars() {
+            input.route_at(key(c, false), t, &mut emit);
+        }
+        input.route_at(key('\\', true), t, &mut emit);
+        input.idle_at(t + ms(2000), &mut emit);
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn an_introducer_with_a_key_letter_but_no_equals_is_typing() {
+        let t = Instant::now();
+        let mut input = Input::default();
+        let mut events = Vec::new();
+        let sent = [key('_', true), key('G', false), key('x', false)];
+        for event in sent.iter().cloned() {
+            input.route_at(event, t, |e| events.push(e));
+        }
+        input.idle_at(t + PREFIX_WAIT, |e| events.push(e));
+        assert_eq!(inputs(events), sent);
     }
 
     #[test]
