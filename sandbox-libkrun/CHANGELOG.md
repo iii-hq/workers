@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.5.3
+
+Sandbox contract 1.6: host folders in worker VMs. `adapter::info` advertises
+`worker.mounts` in the overlay rootfs mode only.
+
+### Added
+
+- **`mounts` on `worker::build` and `worker::start`.** Each folder is mounted
+  in the build VM, so `scripts.setup` and `scripts.install` can read it, and at
+  every boot of the VM. Compose sends `<project>/worker-clients` read-only at
+  `/worker-clients`, so `npm install ../../worker-clients/javascript` from
+  `/workspace` works in the build and the client loads in the run. The image
+  holds nothing of a mounted folder.
+- **Checks.** The contract's `validate_mounts` (S001, the message names the
+  item), the adapter's own guest folders `/mnt/host-src` and `/opt/iii`, at,
+  under or above (S001), a `;` in `guest_path` (S001), and the legacy mode
+  (S001). Each `host_path` is made canonical before the host-roots check, so a
+  symlink cannot lead out of the roots; outside them, missing, not a
+  directory, or with a `:` or bytes that are not UTF-8, it is S501.
+- **Read-only on the host.** A `read_only` folder is served by the source
+  share's backend: every change gets EROFS from the host, whatever the guest
+  mounts, and `.iii` stays hidden. A writable folder is a plain share.
+
+### Changed
+
+- The source share (`/mnt/host-src`) answers a change with EROFS, where it
+  answered ENOSYS.
+
 ## 0.5.2
 
 Sandbox contract 1.5: the network policy of a sandbox, and the record of what

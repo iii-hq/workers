@@ -48,7 +48,7 @@ when the call returns. The first call pulls the image, so it is slower. `sandbox
 | `fs::ls`, `fs::stat`, `fs::mkdir`, `fs::rm`, `fs::chmod`, `fs::mv`, `fs::grep`, `fs::sed`, `fs::write`, `fs::read` | Files inside a live sandbox |
 | `network::set`, `network::events` | The policy of a sandbox's network, and what its guest tried to reach (contract 1.5) |
 | `adapter::info` | Adapter name, version and the sandbox contract version it implements |
-| `worker::build`, `worker::prepare`, `worker::start`, `worker::status`, `worker::logs`, `worker::stop`, `worker::destroy` | Compose's worker VMs (see below) |
+| `worker::build`, `worker::prepare`, `worker::start`, `worker::status`, `worker::logs`, `worker::stop`, `worker::destroy` | Compose's worker VMs, with host folders as `mounts` (contract 1.6; see below) |
 
 Every id is prefixed with `sandbox-libkrun::`.
 
@@ -235,6 +235,24 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   from `/workspace`, with no argument and the usual env (`III_URL`,
   `III_WORKER_NAME`). A binary package boots only a build: `worker::prepare`, and
   `worker::start` without `build`, are S501.
+- **`mounts`.** From 0.5.3 (sandbox contract 1.6) `worker::build` and
+  `worker::start` take `mounts`, host folders the guest sees at `guest_path`
+  (Compose sends `<project>/worker-clients` read-only at `/worker-clients`).
+  The adapter advertises `worker.mounts` in the overlay mode only; the legacy
+  mode refuses a request with mounts (S001). The build VM and every boot of
+  the VM mount each folder, after the VM's own shares. S001 for a list that
+  breaks the contract's rules (`validate_mounts`), and for a `guest_path` at,
+  under or above `/mnt/host-src` or `/opt/iii`, the folders the adapter mounts
+  itself, or with a `;`. Each `host_path` is made canonical, its symlinks
+  resolved, before the host roots are checked, and the VM gets the canonical
+  path: S501 when it is outside the roots, missing, not a directory, or has a
+  `:` or bytes that are not UTF-8. A `read_only` folder gets the backend of the
+  source share: the host answers every change with EROFS, also after a guest
+  remounts it, and hides `.iii` at any depth and the guest init's
+  `init.krun`. A writable folder is a plain share. The image a build writes
+  holds nothing of a mounted folder, as of `/mnt/host-src`: the export does
+  not cross into a share. Since 0.5.3 the source share answers a change with
+  EROFS too, where it answered ENOSYS.
 - **`base_image`.** From 0.5.0 `worker::build` takes a `base_image` that
   overrides the manifest's `runtime.base_image` for any source; a local
   worker's manifest may then leave it out, as it may for a start that boots a
@@ -299,6 +317,10 @@ Two races of a build are accepted:
   find the new pair installed: the build still renames it and replies with
   its build id. A caller that gave up (its `build.json` still names the older
   build) then gets S508 on its next start, and builds again.
+
+A mount whose `guest_path` the image holds as a file, or below one, is not
+mounted: iii-init logs the error and the VM boots without it. A `host_path` is
+checked when the request arrives; the VM opens it when it boots.
 
 A destroy without `prune` takes `root/` for a legacy rootfs clone when it has
 a `bin` or a `usr`, and for an overlay trampoline otherwise (a legacy start
