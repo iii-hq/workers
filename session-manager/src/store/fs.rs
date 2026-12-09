@@ -236,6 +236,10 @@ const CACHE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
 
 /// The live size of a session file: what its loaded state holds, in JSONL
 /// bytes. Superseded revisions and metas do not count.
+///
+/// Keeps a running total, updated by each replaced size, so a write costs
+/// O(1) whatever the session holds: streaming revisions and appends never
+/// rescan the other entries.
 #[derive(Debug, Default)]
 struct LiveSizes {
     /// Size of each live entry's last record, as replayed or written. An
@@ -244,38 +248,77 @@ struct LiveSizes {
     /// Size of the current meta: its last `meta` record, or the meta part
     /// of its last `append`. A large draft lives here.
     meta: u64,
+    /// The sum of `entries` plus `meta`. Change those only through the
+    /// methods below, which keep it.
+    total: u64,
 }
 
 impl LiveSizes {
     fn total(&self) -> u64 {
-        self.entries.values().sum::<u64>() + self.meta
+        self.total
+    }
+
+    /// Set one entry's size, replacing its previous one.
+    fn set_entry(&mut self, id: &str, len: u64) {
+        let old = match self.entries.get_mut(id) {
+            Some(slot) => std::mem::replace(slot, len),
+            None => {
+                self.entries.insert(id.to_string(), len);
+                0
+            }
+        };
+        self.total = self.total - old + len;
+    }
+
+    /// Set the meta's size, replacing its previous one.
+    fn set_meta(&mut self, len: u64) {
+        self.total = self.total - self.meta + len;
+        self.meta = len;
     }
 
     /// Account for one record of the file, `len` bytes long. Each entry and
     /// the meta keep only their latest size.
     fn record(&mut self, record: &Record, len: u64) {
         match record {
-            Record::Meta { .. } => self.meta = len,
-            Record::Entry { entry } => {
-                self.entries.insert(entry.id().to_string(), len);
-            }
+            Record::Meta { .. } => self.set_meta(len),
+            Record::Entry { entry } => self.set_entry(entry.id(), len),
             Record::Append { entry, meta } => {
                 let meta_len = json_len(meta);
-                self.meta = meta_len;
-                self.entries
-                    .insert(entry.id().to_string(), len.saturating_sub(meta_len));
+                self.set_meta(meta_len);
+                self.set_entry(entry.id(), len.saturating_sub(meta_len));
             }
             Record::Leaf { .. } | Record::Commit { .. } => {}
         }
+        #[cfg(test)]
+        self.assert_consistent();
     }
 
     /// Drop what `session` no longer holds.
     fn retain_live(&mut self, session: &LoadedSession) {
-        self.entries
-            .retain(|id, _| session.entries.contains_key(id));
+        let mut dropped = 0;
+        self.entries.retain(|id, len| {
+            let live = session.entries.contains_key(id);
+            if !live {
+                dropped += *len;
+            }
+            live
+        });
+        self.total -= dropped;
         if session.meta.is_none() {
-            self.meta = 0;
+            self.set_meta(0);
         }
+        #[cfg(test)]
+        self.assert_consistent();
+    }
+
+    /// The running total matches a full recount.
+    #[cfg(test)]
+    fn assert_consistent(&self) {
+        assert_eq!(
+            self.total,
+            self.entries.values().sum::<u64>() + self.meta,
+            "LiveSizes running total drifted from a recount"
+        );
     }
 }
 
@@ -2142,6 +2185,85 @@ mod tests {
         assert_eq!(store.lock().bytes, meta_bytes);
         store.delete_meta("s_1").await.unwrap();
         assert_eq!(store.lock().bytes, 0);
+    }
+
+    /// The running live-size total always equals a full recount, both in
+    /// the cache and against a fresh replay of the file, across appends,
+    /// growing revisions, meta rewrites, commits, deletes and a snapshot
+    /// rewrite. (`LiveSizes` also checks itself after every change in tests.)
+    #[tokio::test]
+    async fn live_size_running_total_matches_a_recount() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        // `replay`: also compare with a fresh replay of the file. Skipped
+        // after a snapshot rewrite, which re-frames an `append`'s meta as a
+        // `meta` line and so replays a few bytes larger than the cache keeps.
+        let check = |store: &FsStore, replay: bool| {
+            let cache = store.lock();
+            let slot = &cache.slots["s_1"];
+            let recount = slot.sizes.entries.values().sum::<u64>() + slot.sizes.meta;
+            assert_eq!(slot.sizes.total(), recount);
+            assert_eq!(slot.bytes, recount);
+            assert_eq!(cache.bytes, recount);
+            if replay {
+                let replayed = FsStore::replay_file(&path, "s_1").unwrap().1;
+                assert_eq!(replayed.total(), recount, "cache and replay disagree");
+            }
+        };
+
+        store.put_meta(&meta("s_1", "session")).await.unwrap();
+        check(&store, true);
+        for i in 0..20 {
+            let id = format!("e_{i}");
+            store
+                .put_entry("s_1", &entry(&id, None, "x", 0))
+                .await
+                .unwrap();
+        }
+        check(&store, true);
+        for revision in 1..10 {
+            let text = "g".repeat(revision as usize * 500);
+            store
+                .put_entry("s_1", &entry("e_3", None, &text, revision))
+                .await
+                .unwrap();
+            check(&store, true);
+        }
+        let drafted = SessionMeta {
+            draft: Some("d".repeat(4_000)),
+            ..meta("s_1", "session")
+        };
+        store.put_meta(&drafted).await.unwrap();
+        check(&store, true);
+        store.put_meta(&meta("s_1", "session")).await.unwrap();
+        check(&store, true);
+        store
+            .commit_append("s_1", &entry("c_1", None, "committed", 0), false)
+            .await
+            .unwrap();
+        check(&store, true);
+        store.set_active_leaf("s_1", "c_1").await.unwrap();
+        check(&store, true);
+        // A snapshot rewrite drops every entry; the meta stays.
+        store.delete_entries("s_1").await.unwrap();
+        check(&store, false);
+        store
+            .put_entry("s_1", &entry("e_new", None, "again", 0))
+            .await
+            .unwrap();
+        check(&store, false);
+        store.delete_meta("s_1").await.unwrap();
+        let cache = store.lock();
+        if let Some(slot) = cache.slots.get("s_1") {
+            assert_eq!(
+                slot.sizes.total(),
+                slot.sizes.entries.values().sum::<u64>() + slot.sizes.meta
+            );
+            assert_eq!(cache.bytes, slot.bytes);
+        }
     }
 
     /// The current meta counts toward the budget, replacing its previous
