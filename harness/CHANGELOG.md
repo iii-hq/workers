@@ -38,10 +38,12 @@
   double slashes) before they are keyed; a path outside the folder has no `rel_path`.
 - The harness notices when a file the agent read changed since: a `file-changed` notice
   in the conversation, a line for the model, and `files[].stale`. It keeps a read ledger
-  per session (state scope `harness_read_ledger`: a session's 200 most recently read
-  paths, deleted with the session, and the 500 sessions that read most recently) and the
-  last writer of each path (`harness_file_writers`, its 5,000 newest entries), and checks
-  at each turn's first step and before a `coder::update-file` to a file it read.
+  per session, in a state scope of its own (`harness_read_ledger.<session_id>`, key
+  `ledger`: a session's 200 most recently read paths, deleted with the session; the 500
+  sessions that read most recently keep theirs), and the last writer of each path
+  (`harness_file_writers`, its 5,000 newest entries), and checks at each turn's first
+  step and before a `coder::update-file` to a file it read. Ledgers a pre-release build
+  kept in one scope (`harness_read_ledger`) move to their own at the start.
 - `harness::context-items` keeps its work per call to what changed: an unchanged
   session's index is shared, not copied, and each session's files are summarized once
   per change; the in-memory indexes are bounded by their size as well as their number

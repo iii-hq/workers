@@ -1327,8 +1327,10 @@ the read ledger ([Files that changed since they were read](#files-that-changed-s
 ### Files that changed since they were read
 
 The harness keeps, per session, the files the agent read with
-`coder::read-file` and their `mtime` (state scope `harness_read_ledger`, key
-the session id; the 200 most recently read; it survives compaction), and,
+`coder::read-file` and their `mtime` (a state scope per session,
+`harness_read_ledger.<session_id>`, key `ledger`, so a read rewrites only its
+session's ledger; the 200 most recently read; it survives compaction and goes
+with its session; the 500 sessions that read most recently keep theirs), and,
 harness-wide, the last session that wrote each path
 (`harness_file_writers/<sha256(path)>` → `{session_id, at_ms, path}`). At a
 turn's first step, and before a `coder::update-file` to a path in the ledger,

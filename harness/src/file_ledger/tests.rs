@@ -301,6 +301,11 @@ impl Data {
                 .filter(|(s, _)| *s == scope)
                 .map(|(_, key)| key.clone())
                 .collect::<Vec<_>>() }),
+            "state::list_groups" => {
+                let mut groups: Vec<String> = self.state.keys().map(|(s, _)| s.clone()).collect();
+                groups.dedup();
+                json!({ "groups": groups })
+            }
             "state::list" => Value::Array(
                 self.state
                     .iter()
@@ -641,74 +646,105 @@ async fn the_writers_map_is_capped() {
     );
 }
 
-fn ledger_of(session_id: Option<&str>, read_at_ms: i64) -> Ledger {
-    let mut ledger = Ledger {
-        session_id: session_id.map(str::to_string),
-        ..Ledger::default()
-    };
+fn ledger_read_at(read_at_ms: i64) -> Ledger {
+    let mut ledger = Ledger::default();
     ledger.record_reads(&[read(RETRY, Some(READ_MTIME_MS))], read_at_ms, "e_read");
     ledger
 }
 
-/// Past the cap, the ledgers that do not name their session go first, then
-/// those read least recently.
+/// Past the cap, the ledgers read least recently go.
 #[test]
 fn ledgers_past_the_most_recently_read_are_kept() {
-    let keys: Vec<String> = ["s_a", "s_b", "s_c", "s_old"].map(String::from).to_vec();
-    let ledgers = vec![
-        ledger_of(Some("s_a"), 300),
-        ledger_of(Some("s_b"), 100),
-        ledger_of(Some("s_c"), 200),
-        ledger_of(None, 900),
-    ];
-    assert!(ledgers_past(&keys, &ledgers, 4).is_empty());
-    assert_eq!(ledgers_past(&keys, &ledgers, 3), ["s_old"]);
-    assert_eq!(ledgers_past(&keys, &ledgers, 2), ["s_old", "s_b"]);
-    assert_eq!(ledgers_past(&keys, &ledgers, 0).len(), 4);
+    let ledgers: Vec<(String, i64)> = [("s_a", 300), ("s_b", 100), ("s_c", 200), ("s_d", 0)]
+        .map(|(id, at)| (id.to_string(), at))
+        .to_vec();
+    assert!(ledgers_past(ledgers.clone(), 4).is_empty());
+    assert_eq!(ledgers_past(ledgers.clone(), 3), ["s_d"]);
+    assert_eq!(ledgers_past(ledgers.clone(), 2), ["s_b", "s_d"]);
+    assert_eq!(ledgers_past(ledgers, 0).len(), 4);
     assert_eq!(Ledger::default().newest_read_ms(), 0);
 }
 
+/// The ledgers are read past the cap only once enough new scopes appeared
+/// since the last pass, or after the state worker forgot the empty ones.
+#[test]
+fn a_ledger_pass_waits_for_new_scopes() {
+    assert!(!ledger_pass_due(LEDGERS_KEPT, 0));
+    assert!(ledger_pass_due(LEDGERS_KEPT + 1, 0));
+    let last = LEDGERS_KEPT + 10;
+    assert!(!ledger_pass_due(last, last));
+    assert!(!ledger_pass_due(last + LEDGERS_SLACK - 1, last));
+    assert!(ledger_pass_due(last + LEDGERS_SLACK, last));
+    assert!(ledger_pass_due(last - 1, last));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_ledger_scope_is_capped() {
+async fn the_ledgers_are_capped() {
     let fake = Fake::new().await;
+    let mut scopes = Vec::new();
     {
         let mut data = fake.data.lock().unwrap();
         for i in 0..(LEDGERS_KEPT as i64 + 2) {
-            let id = format!("s_{i:04}");
+            let scope = ledger_scope(&format!("s_{i:04}"));
             data.state.insert(
-                (LEDGER_SCOPE.to_string(), id.clone()),
-                serde_json::to_value(ledger_of(Some(&id), 1_000 + i)).unwrap(),
+                (scope.clone(), LEDGER_KEY.into()),
+                serde_json::to_value(ledger_read_at(1_000 + i)).unwrap(),
             );
+            scopes.push(scope);
         }
-        // A pre-release build's ledger, read last but without its session.
-        data.state.insert(
-            (LEDGER_SCOPE.to_string(), "s_legacy".into()),
-            serde_json::to_value(ledger_of(None, 99_999)).unwrap(),
-        );
+        // A deleted ledger's scope, still listed.
+        scopes.push(ledger_scope("s_deleted"));
     }
-    prune_ledgers(&fake.deps, 2_000).await;
+    drop_ledgers_past(&fake.deps, scopes, 2_000).await;
     let data = fake.data.lock().unwrap();
     let kept: Vec<&String> = data
         .state
         .keys()
-        .filter(|(scope, _)| scope == LEDGER_SCOPE)
-        .map(|(_, key)| key)
+        .filter(|(scope, _)| scope.starts_with(LEDGER_SCOPE_PREFIX))
+        .map(|(scope, _)| scope)
         .collect();
     assert_eq!(kept.len(), LEDGERS_KEPT);
-    for gone in ["s_legacy", "s_0000", "s_0001"] {
-        assert!(!kept.iter().any(|key| *key == gone), "{gone}");
+    for gone in ["s_0000", "s_0001"] {
+        assert!(!kept.contains(&&ledger_scope(gone)), "{gone}");
     }
-    assert!(kept.iter().any(|key| *key == "s_0002"));
+    assert!(kept.contains(&&ledger_scope("s_0002")));
 }
 
-/// A saved ledger names its session, and goes with it.
+/// A ledger is a scope of its own, so writing it rewrites no other; it goes
+/// with its session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_deleted_session_forgets_its_ledger() {
+async fn a_ledger_is_its_own_scope_and_goes_with_its_session() {
     let fake = Fake::new().await;
     save(&fake.deps, "s_main", &ledger()).await;
-    let stored = load(&fake.deps, "s_main").await;
-    assert_eq!(stored.session_id.as_deref(), Some("s_main"));
-    assert_eq!(stored.files.len(), 2);
+    save(&fake.deps, "s_other", &ledger_read_at(5)).await;
+    {
+        let data = fake.data.lock().unwrap();
+        let sets: Vec<(String, String)> = data
+            .calls
+            .iter()
+            .filter(|(f, _)| f == "state::set")
+            .map(|(_, p)| {
+                (
+                    p["scope"].as_str().unwrap().into(),
+                    p["key"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sets,
+            [
+                (
+                    "harness_read_ledger.s_main".to_string(),
+                    "ledger".to_string()
+                ),
+                (
+                    "harness_read_ledger.s_other".to_string(),
+                    "ledger".to_string()
+                ),
+            ]
+        );
+    }
+    assert_eq!(load(&fake.deps, "s_main").await, ledger());
     forget(&fake.deps, "s_main", 2_000).await.unwrap();
     assert!(
         !fake
@@ -716,7 +752,138 @@ async fn a_deleted_session_forgets_its_ledger() {
             .lock()
             .unwrap()
             .state
-            .contains_key(&(LEDGER_SCOPE.to_string(), "s_main".into()))
+            .contains_key(&(ledger_scope("s_main"), LEDGER_KEY.into()))
     );
     assert_eq!(load(&fake.deps, "s_main").await, Ledger::default());
+    assert_eq!(load(&fake.deps, "s_other").await, ledger_read_at(5));
+}
+
+/// A pre-release build's ledgers (one scope, keyed by session) are read
+/// where they are until they move, then moved once: a ledger already in its
+/// own scope wins, and the old scope empties.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pre_release_ledgers_move_to_their_own_scope() {
+    let fake = Fake::new().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let mut legacy = serde_json::to_value(ledger()).unwrap();
+        legacy["session_id"] = json!("s_old");
+        data.state
+            .insert((LEGACY_LEDGER_SCOPE.into(), "s_old".into()), legacy);
+        data.state.insert(
+            (LEGACY_LEDGER_SCOPE.into(), "s_both".into()),
+            serde_json::to_value(ledger_read_at(1)).unwrap(),
+        );
+        data.state.insert(
+            (ledger_scope("s_both"), LEDGER_KEY.into()),
+            serde_json::to_value(ledger_read_at(2)).unwrap(),
+        );
+    }
+    if !legacy_gone() {
+        assert_eq!(load(&fake.deps, "s_old").await, ledger());
+    }
+    migrate(&fake.deps).await;
+    assert!(legacy_gone());
+    let data = fake.data.lock().unwrap();
+    assert!(
+        !data
+            .state
+            .keys()
+            .any(|(scope, _)| scope == LEGACY_LEDGER_SCOPE)
+    );
+    let moved: Ledger = serde_json::from_value(
+        data.state[&(ledger_scope("s_old"), LEDGER_KEY.to_string())].clone(),
+    )
+    .unwrap();
+    assert_eq!(moved, ledger());
+    let kept: Ledger = serde_json::from_value(
+        data.state[&(ledger_scope("s_both"), LEDGER_KEY.to_string())].clone(),
+    )
+    .unwrap();
+    assert_eq!(kept, ledger_read_at(2));
+}
+
+/// What one ledger write costs the state worker's file store, which writes a
+/// dirty scope whole (JSON, to a temporary file, renamed): every session's
+/// ledgers in one scope, as a pre-release build kept them, against a scope
+/// per session. Run with
+/// `cargo test --release --lib file_ledger::tests::ledger_write_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a benchmark: run with --release --ignored --nocapture"]
+fn ledger_write_cost() {
+    use std::io::Write;
+    use std::time::Instant;
+
+    fn ledger_with(paths: usize, session: usize) -> Value {
+        let mut ledger = Ledger::default();
+        for i in 0..paths {
+            let path = format!(
+                "/home/demo/work/acme/api/src/mod_{:02}/file_{i:05}.ts",
+                i % 40
+            );
+            ledger.files.insert(
+                path,
+                LedgerEntry {
+                    mtime_ms: Some(1_765_200_000_000 + i as i64 * 1000),
+                    read_at_ms: 1_765_300_000_000 + (session * 1000 + i) as i64,
+                    entry_id: format!("e_t_{session:032x}_{i}_call_0"),
+                    stale: false,
+                    changed_by: None,
+                },
+            );
+        }
+        serde_json::to_value(ledger).unwrap()
+    }
+    // A flush of one scope, as the file store does it.
+    fn flush(dir: &std::path::Path, scope: &serde_json::Map<String, Value>) -> usize {
+        let json = serde_json::to_string(scope).unwrap();
+        let temp = dir.join("scope.bin.tmp");
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&temp).unwrap());
+        file.write_all(json.as_bytes()).unwrap();
+        file.flush().unwrap();
+        drop(file);
+        std::fs::rename(&temp, dir.join("scope.bin")).unwrap();
+        json.len()
+    }
+    let dir = tempfile::tempdir().unwrap();
+    println!("| layout | ledgers × paths | bytes per write | p50 ms | p95 ms |");
+    println!("|---|---|---|---|---|");
+    // The test engine's mix (19 ledgers, one of 200 paths, 109 KB), then
+    // the cap with small and with full ledgers.
+    let mixes: [(&str, Vec<usize>); 4] = [
+        ("one scope", {
+            let mut v = vec![1, 1, 1, 1, 1, 1, 2, 2, 2, 3, 3, 16, 24, 24, 24, 24, 24, 31];
+            v.push(LEDGER_FILES);
+            v
+        }),
+        ("one scope", vec![40; LEDGERS_KEPT]),
+        ("one scope", vec![LEDGER_FILES; LEDGERS_KEPT]),
+        ("per session", vec![LEDGER_FILES]),
+    ];
+    for (layout, sizes) in mixes {
+        let scope: serde_json::Map<String, Value> = sizes
+            .iter()
+            .enumerate()
+            .map(|(session, paths)| (format!("s_{session:032x}"), ledger_with(*paths, session)))
+            .collect();
+        let mut times = Vec::new();
+        let mut bytes = 0;
+        for _ in 0..30 {
+            let started = Instant::now();
+            bytes = flush(dir.path(), &scope);
+            times.push(started.elapsed());
+        }
+        times.sort();
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        let shape = if sizes.iter().all(|n| *n == sizes[0]) {
+            format!("{} × {}", sizes.len(), sizes[0])
+        } else {
+            format!("{} (test engine's mix)", sizes.len())
+        };
+        println!(
+            "| {layout} | {shape} | {bytes} | {:.2} | {:.2} |",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 95 / 100]),
+        );
+    }
 }
