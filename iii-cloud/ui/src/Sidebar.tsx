@@ -363,7 +363,8 @@ export function ProjectShell({
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
-        <DropdownMenuLabel className="iii-cloud-desc">A project stays in its team</DropdownMenuLabel>
+        {/* A note, not a DropdownMenuLabel: a group label outside a group throws when the menu opens. */}
+        <div className="iii-cloud-desc iii-cloud-menunote">A project stays in its team</div>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
           <DropdownMenuItem onSelect={() => go({ at: 'start' })}>
