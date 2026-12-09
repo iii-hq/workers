@@ -1,8 +1,8 @@
 iii: v1
 name: iii/workflow
-version: 0.1.31
+version: 0.1.32
 iii_engine_version: ">=0.26.0"
-description: "Sizes a goal first: a small one is done directly, with no ticket and no run, one or two tickets as one workflow run each, and a broad one as multi-agent work on the kanban board, one workflow run per wave: the ticket strategy of iii/deepwork (a run ticket, subtask cards, bounded rounds, independent verification) with every phase as a workflow node, each one with its own profile and model, retried by the run's check loop. Code goals get a run branch, one run per ticket that runs alone, one worktree per ticket of a parallel wave and a kept branch. Installs beside iii/deepwork."
+description: "Sizes a goal first: a small one is done directly, with no ticket and no run, one or two work items as one workflow run each, with no ticket by default, and a broad one as multi-agent work on the kanban board, one workflow run per wave: the ticket strategy of iii/deepwork (a run ticket, subtask cards, bounded rounds, independent verification) with every phase as a workflow node, each one with its own profile and model, retried by the run's check loop. Code goals get a run branch, one run per ticket that runs alone, one worktree per ticket of a parallel wave and a kept branch. Installs beside iii/deepwork."
 license: Apache-2.0
 repo: https://github.com/iii-hq/workers/tree/main/kits/workflow
 tags: [orchestration, workflows, kanban, verification, sub-agents]
@@ -17,8 +17,10 @@ workers:
   # the first release after 0.3.12: from_run, workflow::pause / resume / skip, waiting_approval in
   # workflow::status (a node held for an approval no longer times out) and a run's ceiling
   # (`max_total_tokens` on workflow::start, which an older worker refuses as an unknown key).
+  # 0.3.17, the first release after 0.3.16: a fanout that follows another fanout item by item
+  # (`"fanout":"<k>-work"` on a list ticket's check, which an older worker refuses at start).
   # No caret, like state and ide.
-  workflow: ">=0.3.13"
+  workflow: ">=0.3.17"
   # 1.9.9: a parked node keeps waiting while its wake is delivered, and every exchange ends
   # with its terminal completion (a reseeded turn, a failed reseed, a crashed finalize).
   # 1.9.13: `failure.retryable` on harness::status, which the transient-failure continue reads.
