@@ -2,7 +2,7 @@
 // agent do it. The page reads again when the person comes back to the window.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Button } from '@iii-dev/console-ui'
+import { Button, Select } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { Bot, ExternalLink, Lock, RefreshCw } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
@@ -21,6 +21,8 @@ export function GitHubStep({
   narrow,
   repository,
   team,
+  teams = [],
+  onTeam,
   waiting,
   canAgent,
   asking,
@@ -36,6 +38,9 @@ export function GitHubStep({
   repository: string
   /** The team whose GitHub app gives the access. */
   team: string
+  /** The person's teams: with more than one, they pick the one that gets the access. */
+  teams?: { id: string; name: string }[]
+  onTeam?: (id: string) => void
   waiting: Waiting
   /** An agent chat can be asked (the console has one open). */
   canAgent: boolean
@@ -88,6 +93,20 @@ export function GitHubStep({
       lead="iii cloud's GitHub app doesn't cover this repository, so it can't build it. Give it access on GitHub once: this page checks again when you come back."
     >
       <div className="iii-cloud-add-gh">
+        {teams.length > 1 && onTeam ? (
+          <div className="iii-cloud-formrow">
+            <label className="iii-cloud-lbl" htmlFor="iii-cloud-gh-team">
+              The team that gets the access
+            </label>
+            <Select
+              id="iii-cloud-gh-team"
+              aria-label="Team"
+              value={team}
+              options={teams.map((t) => ({ value: t.id, label: t.name }))}
+              onChange={(id: string) => onTeam(id)}
+            />
+          </div>
+        ) : null}
         <Button variant="primary" size="lg" disabled={opening || !team} onClick={give}>
           {opening ? <Spinner /> : <ExternalLink aria-hidden />}
           Give access on GitHub

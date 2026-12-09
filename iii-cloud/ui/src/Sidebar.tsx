@@ -81,7 +81,7 @@ const envNameOf = (p: NonNullable<Status['project']>, id: string) =>
   p.environments.find((e) => e.id === id)?.name ?? 'environment'
 
 /** Reads one environment's `/deployments` and hands it up: the shell reads each once per refresh. */
-function FeedReader({
+export function FeedReader({
   host,
   status,
   envId,

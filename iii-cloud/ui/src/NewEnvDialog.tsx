@@ -87,6 +87,16 @@ export function NewEnvDialog({
     const id =
       out.environment_id ??
       out.cloud_projects?.find((c) => c.id === cp.id)?.environments?.find((e) => e.name === name)?.id
+    // A create only makes it in iii cloud; `use` gives it its copy, in the mode this project already works in.
+    const used =
+      id &&
+      (await call('use', 'iii-cloud::project::use', {
+        path: p.path,
+        cloud_project_id: cp.id,
+        environment_id: id,
+        mode: p.workspace?.mode ?? 'worktree',
+      }))
+    if (used === null) return
     await hubOf(host).refresh(false)
     go({ at: 'env', env: id ?? '' })
   }

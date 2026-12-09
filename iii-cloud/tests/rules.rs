@@ -267,6 +267,18 @@ fn remote_urls_parse_in_every_github_form() {
         "git@github.com:ada/hello-iii.git",
         "ssh://git@github.com/ada/hello-iii.git",
         "https://github.com/ada/hello-iii/",
+        "git@github.com-work:ada/hello-iii.git",
+        "git@github-work:ada/hello-iii",
+        "github.com:ada/hello-iii.git",
+        "https://user@github.com/ada/hello-iii",
+        "https://user:token@github.com/ada/hello-iii.git",
+        "git://github.com/ada/hello-iii",
+        "https://www.github.com/ada/hello-iii",
+        "ssh://git@github.com:22/ada/hello-iii.git",
+        "git+ssh://git@github.com/ada/hello-iii.git",
+        "https://GitHub.com/ada/hello-iii",
+        "git@GitHub.com:ada/hello-iii.git",
+        "  https://github.com:443/ada/hello-iii\n",
     ] {
         assert_eq!(parse_remote(url).as_deref(), Some("ada/hello-iii"), "{url}");
     }
@@ -275,6 +287,18 @@ fn remote_urls_parse_in_every_github_form() {
         "/srv/git/x.git",
         "file:///tmp/x.git",
         "https://github.com/ada",
+        "https://github.company.com/ada/x",
+        // An SSH alias is SSH's: in a URL another host is another host.
+        "https://github-work.com/ada/x",
+        "https://github.com-evil.io/ada/x",
+        "git@github.company.com:ada/x.git",
+        "https://notgithub.com/ada/x",
+        "https://github.com.evil.io/ada/x",
+        "https://github.com/ada/x/extra",
+        "git@github.com:ada/x/extra.git",
+        "ftp://github.com/ada/x",
+        "https://github.com:abc/ada/x",
+        "https://github.com/ada/x y",
         "",
     ] {
         assert_eq!(parse_remote(url), None, "{url}");

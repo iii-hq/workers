@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::cloud::{Req, cloud_error};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::project::{resolve, use_project};
+use crate::project::resolve;
 use crate::types::*;
 
 /// `^[a-z0-9]+(?:-[a-z0-9]+)*$`, at most 30 characters (the cloud's environment name).
@@ -244,44 +244,23 @@ pub async fn create_project(ctx: &Arc<Ctx>, request: ProjectCreateRequest) -> Re
             "iii cloud sent a project without its ids.",
         ));
     }
-    // Select it: the worktree and the environment, with the cloud projects read fresh.
-    // While another project is selected (adding one), it becomes the candidate instead.
-    let selected = if adding(ctx) {
-        resolve(
-            ctx,
-            ResolveRequest {
-                path: request.path,
-                team_id: None,
-                cloud_project_id: Some(project_id.clone()),
-            },
-        )
-        .await?
-    } else {
-        use_project(
-            ctx,
-            UseRequest {
-                path: request.path,
-                environment_id: Some(environment_id),
-                mode: WorkspaceMode::Worktree,
-                cloud_project_id: Some(project_id.clone()),
-                from: None,
-                source: None,
-            },
-        )
-        .await?
-    };
+    // Read it fresh; the workspace (worktree or the person's folder) is `project::use`'s, which the page
+    // calls with the mode the person picked, so a failed copy never fails a create that went through.
+    let selected = resolve(
+        ctx,
+        ResolveRequest {
+            path: request.path,
+            team_id: None,
+            cloud_project_id: Some(project_id.clone()),
+        },
+    )
+    .await?;
     Ok(CreateResponse {
         cloud_projects: selected.cloud_projects.clone(),
         project_id: Some(project_id),
         environment_id: selected.environment.as_ref().map(|e| e.id.clone()),
         project: selected,
     })
-}
-
-/// A project with a workspace is selected: `resolve` keeps a new folder as the candidate.
-fn adding(ctx: &Ctx) -> bool {
-    ctx.store
-        .read(|s| s.project.as_ref().is_some_and(|p| p.workspace.is_some()))
 }
 
 /// `iii-cloud::project::create_environment`: a new environment in a cloud project.
@@ -305,24 +284,24 @@ pub async fn create_environment(
     let (selected, candidate) = ctx.store.read(|s| (s.project.clone(), s.candidate.clone()));
     let mut found = selected
         .as_ref()
-        .and_then(|p| find(p).map(|c| (p.clone(), c, false)))
+        .and_then(|p| find(p).map(|c| (p.clone(), c)))
         .or_else(|| {
             candidate
                 .as_ref()
-                .and_then(|p| find(p).map(|c| (p.clone(), c, true)))
+                .and_then(|p| find(p).map(|c| (p.clone(), c)))
         });
     if found.is_none() {
         crate::project::refresh_cloud_projects(ctx).await;
         found = ctx.store.read(|s| {
             s.project
                 .as_ref()
-                .and_then(|p| find(p).map(|c| (p.clone(), c, false)))
+                .and_then(|p| find(p).map(|c| (p.clone(), c)))
         });
     }
     if found.is_none() && selected.is_none() && candidate.is_none() {
         return Err(CloudError::no_project());
     }
-    let (stored, cloud, of_candidate) =
+    let (stored, cloud) =
         found.ok_or_else(|| CloudError::invalid("no such cloud project for this repository"))?;
     let branch = request
         .branch
@@ -414,43 +393,21 @@ pub async fn create_environment(
             }
         });
     }
-    if of_candidate {
-        let project = resolve(
-            ctx,
-            ResolveRequest {
-                path: stored.path,
-                team_id: None,
-                cloud_project_id: Some(cloud.id.clone()),
-            },
-        )
-        .await?;
-        return Ok(CreateResponse {
-            cloud_projects: project.cloud_projects.clone(),
-            project_id: Some(cloud.id),
-            environment_id: Some(environment_id),
-            project,
-        });
-    }
-    let selected = use_project(
+    // Never `project::use` here: the page calls it next with the person's mode, and a failed copy must not
+    // fail an environment that was made.
+    let project = resolve(
         ctx,
-        UseRequest {
+        ResolveRequest {
             path: stored.path,
-            environment_id: Some(environment_id.clone()),
-            mode: stored
-                .workspace
-                .as_ref()
-                .map(|w| w.mode)
-                .unwrap_or(WorkspaceMode::Worktree),
+            team_id: None,
             cloud_project_id: Some(cloud.id.clone()),
-            from: None,
-            source: None,
         },
     )
     .await?;
     Ok(CreateResponse {
-        cloud_projects: selected.cloud_projects.clone(),
+        cloud_projects: project.cloud_projects.clone(),
         project_id: Some(cloud.id),
         environment_id: Some(environment_id),
-        project: selected,
+        project,
     })
 }

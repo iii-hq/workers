@@ -12,14 +12,17 @@ import { BackLink, ListRow, Notice, Tile } from './parts'
 export type AddStep = 1 | 2 | 3
 const STEPS = ['Folder', 'Review', 'Check']
 
+/** The steps' names: the last is "Open" for an environment already live (nothing to check before it). */
+const stepsOf = (last?: string) => [STEPS[0], STEPS[1], last ?? STEPS[2]]
+
 /** `Step 2 of 3 · Review`: what a phone's bar says where a desktop draws the three steps. */
-export const stepLine = (step: AddStep) => `Step ${step} of 3 · ${STEPS[step - 1]}`
+export const stepLine = (step: AddStep, last?: string) => `Step ${step} of 3 · ${stepsOf(last)[step - 1]}`
 
 /** The three steps, the one in progress filled and the ones done checked (Ov14). */
-function Steps({ step }: { step: AddStep }) {
+function Steps({ step, last }: { step: AddStep; last?: string }) {
   return (
     <ol className="iii-cloud-add-steps" aria-label={`Add a project, step ${step} of 3`}>
-      {STEPS.map((label, i) => {
+      {stepsOf(last).map((label, i) => {
         const n = (i + 1) as AddStep
         return (
           <li key={label} className="iii-cloud-add-step" data-state={n < step ? 'done' : n === step ? 'now' : 'next'}>
@@ -47,6 +50,7 @@ export function AddPage({
   center,
   children,
   foot,
+  last,
 }: {
   step: AddStep
   narrow: boolean
@@ -58,6 +62,8 @@ export function AddPage({
   center?: boolean
   children: ReactNode
   foot?: ReactNode
+  /** The third step's name, when it is not Check. */
+  last?: string
 }) {
   return (
     <div className="iii-cloud-add iii-cloud-place" data-narrow={narrow ? '' : undefined}>
@@ -70,11 +76,11 @@ export function AddPage({
           ) : null}
           <span className="iii-cloud-add-bartext">
             <span className="iii-cloud-add-bartitle">Add a project</span>
-            <span className="iii-cloud-desc">{stepLine(step)}</span>
+            <span className="iii-cloud-desc">{stepLine(step, last)}</span>
           </span>
         </div>
       ) : (
-        <Steps step={step} />
+        <Steps step={step} last={last} />
       )}
       <div className="iii-cloud-add-col" data-center={center ? '' : undefined} data-step={step}>
         {!narrow && back ? <BackLink onClick={back.onClick}>{back.label}</BackLink> : null}
@@ -128,7 +134,15 @@ function FolderBrowser({ host, from, onChoose }: { host: Host; from: string; onC
         </Button>
       </div>
       {error ? (
-        <Notice variant="warn" headline={plainMessage(error)} />
+        <Notice
+          variant="warn"
+          headline={plainMessage(error)}
+          action={
+            <Button size="sm" variant="secondary" onClick={() => setAt('')}>
+              Go to your home folder
+            </Button>
+          }
+        />
       ) : loading && !data ? (
         <Skeleton className="iii-cloud-add-skel" />
       ) : data?.folders.length ? (

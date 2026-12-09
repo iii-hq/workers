@@ -16,15 +16,27 @@ export const appFiles = (s: Status): ComposeFile[] =>
     (a, b) => Number(looksLikeTest(a.path)) - Number(looksLikeTest(b.path)),
   )
 
-/** The file shown: the person's pick, else the environment's own (`own`: the one on screen, not the selection's). */
-export function pickFile(s: Status, picked: string | null, own: string | null | undefined): ComposeFile | undefined {
-  const ok = appFiles(s).filter((f) => f.choosable)
+/**
+ * The file shown: the person's pick, else the environment's own (`own`: the one on screen, not the selection's).
+ * `keepOwn` (an environment iii cloud has): its own file not in this folder stays its own, no other takes its place.
+ */
+export function pickFile(
+  s: Status,
+  picked: string | null,
+  own: string | null | undefined,
+  keepOwn = false,
+): ComposeFile | undefined {
+  const all = appFiles(s)
+  const ok = all.filter((f) => f.choosable)
+  const mine = ok.find((f) => f.path === picked)
+  if (mine) return mine
+  if (keepOwn && own && !all.some((f) => f.path === own)) return undefined
   const current = ok.find((f) => f.path === composeFile(own))
   // The environment's own file, unless it looks like a test file and one that does not exists (`bestFile`): among
   // test-looking files only, the environment keeps its own.
   const best = bestFile(ok)
   const keep = current && (!looksLikeTest(current.path) || !best || looksLikeTest(best.path))
-  return ok.find((f) => f.path === picked) ?? (keep ? current : best)
+  return keep ? current : best
 }
 
 export function fileNote(f: ComposeFile, recommended: boolean, suggest = true): string {

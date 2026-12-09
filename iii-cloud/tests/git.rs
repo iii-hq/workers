@@ -85,7 +85,25 @@ async fn resolve_reads_the_raw_remote_and_the_checkout() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "NO_GITHUB_REMOTE");
-    // What to do next, in the person's words.
+    // An origin that is not GitHub is named, and iii cloud's need for GitHub is said.
+    assert!(
+        err.message.contains("https://gitlab.com/a/b.git") && err.message.contains("GitHub"),
+        "{}",
+        err.message
+    );
+    // No origin at all: what to do next, in the person's words.
+    git(&r.checkout, &["remote", "remove", "origin"]);
+    let err = resolve(
+        &h.ctx,
+        ResolveRequest {
+            path: r.checkout.to_string_lossy().into(),
+            team_id: None,
+            cloud_project_id: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "NO_GITHUB_REMOTE");
     assert!(
         err.message.contains("git remote add origin"),
         "{}",

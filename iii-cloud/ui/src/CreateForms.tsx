@@ -58,11 +58,14 @@ export function NewProjectFields({
   onChange: (v: NewProject) => void
   /** The branch the project deploys from. */
   branch?: string
-  /** A phone (canvas Ov19): no production switch, a short note. */
+  /** A phone (canvas Ov19): a short note. */
   narrow?: boolean
 }) {
   if (part === 'team' && teams.length < 2) return null
   const badEnv = value.env.trim() !== '' && !validName(value.env.trim())
+  // A first environment named production that is not production would mislead everyone after: the name turns the
+  // switch on (once, as it is typed), and a switch turned off again says so.
+  const misnamed = !value.production && PRODUCTION_NAMES.includes(value.env.trim())
   return (
     <fieldset className="iii-cloud-form" aria-label="New project in iii cloud">
       {part === 'team'
@@ -86,29 +89,33 @@ export function NewProjectFields({
               className="iii-cloud-add-envname"
               aria-label="First environment"
               value={value.env}
-              onChange={(env) => onChange({ ...value, env: nameOf(env) })}
+              onChange={(typed) => {
+                const env = nameOf(typed)
+                const named = PRODUCTION_NAMES.includes(env) && !PRODUCTION_NAMES.includes(value.env)
+                onChange({ ...value, env, production: named || value.production })
+              }}
               aria-invalid={badEnv || undefined}
               aria-describedby="iii-cloud-np-env-hint"
             />
-            {narrow ? null : (
-              <span className="iii-cloud-add-switch">
-                <Switch
-                  aria-label="Production"
-                  checked={value.production}
-                  onChange={(e) => onChange({ ...value, production: e.target.checked })}
-                />
-                Production
-              </span>
-            )}
+            <span className="iii-cloud-add-switch">
+              <Switch
+                aria-label="Production"
+                checked={value.production}
+                onChange={(e) => onChange({ ...value, production: e.target.checked })}
+              />
+              Production
+            </span>
           </div>
           <p id="iii-cloud-np-env-hint" className="iii-cloud-desc iii-cloud-add-hint">
             {badEnv
               ? 'Lowercase letters, digits and hyphens, at most 30.'
-              : value.production
-                ? pullRequestWay(branch)
-                : narrow
-                  ? 'Not production: your agent can deploy it after the check.'
-                  : 'Not production: after the check passes, your agent can deploy it for you.'}
+              : misnamed
+                ? `Named ${value.env.trim()} but not production: turn Production on, or pick another name.`
+                : value.production
+                  ? pullRequestWay(branch)
+                  : narrow
+                    ? 'Not production: your agent can deploy it after the check.'
+                    : 'Not production: after the check passes, your agent can deploy it for you.'}
           </p>
         </>
       ) : null}
@@ -154,8 +161,14 @@ export function newEnvProblem(v: NewEnv, taken: string[]): string | null {
 }
 function nameProblem(n: string, taken: string[]): string | null {
   if (!validName(n)) return `${n} can't be an environment name: use lowercase letters, digits and hyphens, at most 30.`
-  return taken.includes(n) ? `The project already has an environment named ${n}. Pick another name.` : null
+  if (taken.includes(n)) return `The project already has an environment named ${n}. Pick another name.`
+  // New environment never makes production: one named so would read as production everywhere.
+  return PRODUCTION_NAMES.includes(n)
+    ? `A new environment here is never production, so it can't be named ${n}. Pick another name.`
+    : null
 }
+/** Names that read as production. */
+const PRODUCTION_NAMES = ['production', 'prod']
 
 export function NewEnvironmentFields({
   project,

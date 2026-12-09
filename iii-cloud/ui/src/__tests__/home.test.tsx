@@ -344,9 +344,10 @@ describe('New environment (board Home3)', () => {
     expect(h.calls.filter((c) => c.id.includes('create'))).toEqual([])
   })
 
-  it('Create makes the environment with create_environment, copying dev, and the page opens it', async () => {
+  it('Create makes the environment with create_environment, copying dev, uses it, and the page opens it', async () => {
     const b = boards['home-new-env']
     const NEW = { id: 'e-stg', name: 'staging', production: false, branch: 'main' }
+    // The worker selects it only on `use`, as it does: create alone leaves the selection as it was.
     let made = false
     const status = (() =>
       made
@@ -361,9 +362,14 @@ describe('New environment (board Home3)', () => {
         : b.status) as unknown as Status
     const h = await mount(status, ctx(b.context), {
       ...cloudAnswers(b.cloud!),
-      'iii-cloud::project::create_environment': () => {
+      'iii-cloud::project::create_environment': () => ({
+        project_id: 'p-reg2',
+        environment_id: 'e-stg',
+        cloud_projects: [],
+      }),
+      'iii-cloud::project::use': () => {
         made = true
-        return { project_id: 'p-reg2', environment_id: 'e-stg', cloud_projects: [] }
+        return {}
       },
     })
     await settle()
@@ -378,6 +384,10 @@ describe('New environment (board Home3)', () => {
         copy_from: 'e-dev',
       },
     ])
+    expect(h.calls.find((c) => c.id === 'iii-cloud::project::use')?.payload).toMatchObject({
+      cloud_project_id: 'p-reg2',
+      environment_id: 'e-stg',
+    })
     expect(dialog()).toBeNull()
     expect(path()).toBe('Home / registry-2 · staging')
     expect(text()).toContain('staging')
