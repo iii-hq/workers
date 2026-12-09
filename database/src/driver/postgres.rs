@@ -782,13 +782,14 @@ pub(crate) fn encode_pg_numeric(text: &str, out: &mut bytes::BytesMut) -> Result
     point -= first as i64;
 
     // Pad on the left so the point falls on a base-10000 group boundary, then
-    // on the right to whole groups; trailing zero groups are implied by weight.
+    // on the right to whole groups; trailing zero groups are implied by weight,
+    // so a large exponent never turns into padding.
     let pad_left = (4 - point.rem_euclid(4)) % 4;
     point += pad_left;
+    let weight = i16::try_from(point / 4 - 1).map_err(|_| out_of_range())?;
     let mut padded = vec![0u8; pad_left as usize];
     padded.extend_from_slice(&digits[first..]);
-    let len = padded.len().max(point.max(0) as usize).next_multiple_of(4);
-    padded.resize(len, 0);
+    padded.resize(padded.len().next_multiple_of(4), 0);
     let mut groups: Vec<u16> = padded
         .chunks(4)
         .map(|g| g.iter().fold(0u16, |acc, &d| acc * 10 + u16::from(d)))
@@ -797,7 +798,6 @@ pub(crate) fn encode_pg_numeric(text: &str, out: &mut bytes::BytesMut) -> Result
         groups.pop();
     }
 
-    let weight = i16::try_from(point / 4 - 1).map_err(|_| out_of_range())?;
     let ndigits = u16::try_from(groups.len()).map_err(|_| out_of_range())?;
     put_pg_numeric_header(
         out,
@@ -1251,6 +1251,23 @@ mod tests {
         for s in ["not a number", "", "-", "1.2.3", "1e", "e5", "12a", "--1"] {
             let err = numeric_round_trip(PgBind::Text(s.into())).unwrap_err();
             assert!(err.contains("NUMERIC"), "{s:?}: {err}");
+        }
+    }
+
+    /// The largest weight NUMERIC holds is i16::MAX groups of four digits.
+    /// Past it the parameter is out of range, and a huge exponent is rejected
+    /// before any digits are padded out: "1e2000000000" once asked for ~3 GB.
+    #[test]
+    fn numeric_param_rejects_an_exponent_beyond_the_weight_range() {
+        let largest = numeric_round_trip(PgBind::Text("1e131071".into())).unwrap();
+        assert_eq!(largest.len(), 131_072);
+        assert!(
+            largest.starts_with("10000")
+                && largest.trim_start_matches('1').bytes().all(|b| b == b'0')
+        );
+        for s in ["1e131072", "1e2000000000", "-9.9e2147483647"] {
+            let err = numeric_round_trip(PgBind::Text(s.into())).unwrap_err();
+            assert!(err.contains("out of range"), "{s:?}: {err}");
         }
     }
 
