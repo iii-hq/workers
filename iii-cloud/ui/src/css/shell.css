@@ -1028,3 +1028,8 @@
   color: var(--color-ink);
   box-shadow: var(--shadow-raised);
 }
+/* The team menu's note under the teams: the menu's own label inset, as plain text (no group label outside a group). */
+[data-iii-ui='iii-cloud'] .iii-cloud-menunote {
+  padding: 4px 8px 6px;
+  font-size: 12px;
+}
