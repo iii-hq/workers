@@ -1,4 +1,25 @@
+import { belongsToEntry } from '@/lib/sessions/entry-mapper'
 import type { Message } from '@/types/chat'
+
+/**
+ * The transcript row one entry lands on: the entry's first row, else the
+ * call row its `function_result` was folded into. A result has no row of
+ * its own, and what `harness::context-items` lists from a call (a fetched
+ * page, a created pull request, a file a function wrote) names the result.
+ * Null when no loaded row holds it.
+ */
+export function entryAnchorMessageId(
+  messages: ReadonlyArray<Message>,
+  entryId: string,
+): string | null {
+  if (!entryId) return null
+  const own = messages.find((m) => belongsToEntry(m.id, entryId))
+  if (own) return own.id
+  const call = messages.find(
+    (m) => m.role === 'function-call' && m.resultEntryId === entryId,
+  )
+  return call?.id ?? null
+}
 
 /**
  * The transcript row a trace's "go to message" should land on, for one

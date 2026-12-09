@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '@/types/chat'
-import { turnAnchorMessageId } from './turn-anchor'
+import { entryAnchorMessageId, turnAnchorMessageId } from './turn-anchor'
 
 function user(id: string): Message {
   return { id, role: 'user', content: 'hi', createdAt: 1 }
@@ -59,5 +59,43 @@ describe('turnAnchorMessageId', () => {
   it('matches the turn id exactly, never a longer id sharing the prefix', () => {
     const messages = [assistant('e_t_aaab_0_assistant')]
     expect(turnAnchorMessageId(messages, 't_aaa')).toBeNull()
+  })
+})
+
+describe('entryAnchorMessageId', () => {
+  const call: Message = {
+    id: 'e_t_ebf9_0_assistant:1',
+    role: 'function-call',
+    functionId: 'web::fetch',
+    input: { url: 'https://nodejs.org/en/about/previous-releases' },
+    output: { ok: true },
+    functionCallId: 'toolu_f866',
+    resultEntryId: 'e_t_ebf9_toolu_f866',
+    createdAt: 3,
+  }
+  const messages = [
+    user('e_idem_msg-1'),
+    { ...assistant('e_t_ebf9_0_assistant:0') },
+    call,
+    assistant('e_t_ebf9_1_assistant:0'),
+  ]
+
+  it("lands on the entry's first row", () => {
+    expect(entryAnchorMessageId(messages, 'e_t_ebf9_0_assistant')).toBe(
+      'e_t_ebf9_0_assistant:0',
+    )
+    expect(entryAnchorMessageId(messages, 'e_idem_msg-1')).toBe('e_idem_msg-1')
+  })
+
+  it('lands a function result on the call row it was folded into', () => {
+    // A fetched link's entry_id names the call's result (W3.4).
+    expect(entryAnchorMessageId(messages, 'e_t_ebf9_toolu_f866')).toBe(
+      'e_t_ebf9_0_assistant:1',
+    )
+  })
+
+  it('finds nothing for an entry no loaded row holds', () => {
+    expect(entryAnchorMessageId(messages, 'e_t_zzz_0_assistant')).toBeNull()
+    expect(entryAnchorMessageId(messages, '')).toBeNull()
   })
 })

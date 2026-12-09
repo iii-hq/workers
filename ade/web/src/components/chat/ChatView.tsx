@@ -163,11 +163,7 @@ import {
 } from '@/lib/onboarding/open'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
-import {
-  belongsToEntry,
-  entryIdOfMessage,
-  isCallSettled,
-} from '@/lib/sessions/entry-mapper'
+import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -182,7 +178,11 @@ import {
   shouldDropChatFocus,
   useChatMessageFocus,
 } from '@/lib/trace-links'
-import { turnAnchorMessageId, turnFirstEntryId } from '@/lib/turn-anchor'
+import {
+  entryAnchorMessageId,
+  turnAnchorMessageId,
+  turnFirstEntryId,
+} from '@/lib/turn-anchor'
 import { SEND_FAILED_CODE } from '@/lib/turn-failure'
 import {
   useExtComposerActions,
@@ -3418,9 +3418,11 @@ export function ChatView({
       : undefined
   const focusMessageId = useMemo(
     () =>
-      chatFocus
-        ? turnAnchorMessageId(conversation.messages, chatFocus.turnId)
-        : null,
+      !chatFocus
+        ? null
+        : chatFocus.entryId
+          ? entryAnchorMessageId(conversation.messages, chatFocus.entryId)
+          : turnAnchorMessageId(conversation.messages, chatFocus.turnId),
     [chatFocus, conversation.messages],
   )
   /* The transcript is paged: the turn may be above the loaded window. When
@@ -3438,7 +3440,7 @@ export function ChatView({
     if (historyFetchedForFocusRef.current === chatFocus.id) return
     historyFetchedForFocusRef.current = chatFocus.id
     void conversationsCtx.loadOlderMessages(conversation.id, {
-      untilEntryId: turnFirstEntryId(chatFocus.turnId),
+      untilEntryId: chatFocus.entryId ?? turnFirstEntryId(chatFocus.turnId),
     })
   }, [
     chatFocus,
@@ -3499,11 +3501,12 @@ export function ChatView({
   )
   useEffect(() => {
     if (!entryFocus) return
-    const found = conversation.messages.find(
-      (message) => entryIdOfMessage(message.id) === entryFocus.entryId,
+    const found = entryAnchorMessageId(
+      conversation.messages,
+      entryFocus.entryId,
     )
     if (found) {
-      setQuoteFocusId(found.id)
+      setQuoteFocusId(found)
       setEntryFocus(null)
       return
     }
