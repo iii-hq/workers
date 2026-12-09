@@ -193,6 +193,8 @@ export function turnDurationMs(
   if (noted !== undefined) return since(noted)
   for (let i = index - 1; i >= 0; i--) {
     const m = messages[i]
+    // A `/compact` sent while the turn ran starts nothing: not its start.
+    if (m.role === 'user' && m.command) continue
     if (m.role === 'user') return since(m.createdAt)
     if (turn && otherTurnRow(m, turn)) return null
   }

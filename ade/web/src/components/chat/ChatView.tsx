@@ -2457,10 +2457,13 @@ export function ChatView({
 
       if (compact) {
         // A server-backed session sends the command through `harness::send`:
-        // the harness compacts and every client watching the session sees it
-        // start (a notice that takes this row's entry id, and "compacting
-        // context" on the status line) and end (the marker, or a notice
-        // saying why not). Nothing here waits on the summariser.
+        // the harness keeps it as a `command` row under this row's entry id
+        // (so this row and the harness's are one, live or re-read), and
+        // every client watching the session sees the compaction start (a
+        // notice, and "compacting context" on the status line) and end (the
+        // marker, or a notice saying why not). One sent while another runs
+        // gets a `busy` notice under this row's id instead. Nothing here
+        // waits on the summariser.
         if (backend.sendCompactCommand) {
           try {
             await backend.sendCompactCommand(

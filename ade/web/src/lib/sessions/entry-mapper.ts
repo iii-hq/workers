@@ -116,6 +116,14 @@ function accountFailureFields(
   }
 }
 
+/**
+ * The person's `/compact`, kept in the transcript (harness 1.15, chat-ux
+ * W1.3): `{ text, name: "compact", instructions?, compaction_id }`, under
+ * the sender's `e_idem_<key>` id, the id of the composer's optimistic row.
+ * The model never reads it.
+ */
+export const COMMAND_CUSTOM_TYPE = 'command'
+
 /** Harness turn-failure record (`{ reason }`) — `finalize_failed`. */
 export const ERROR_CUSTOM_TYPE = 'error'
 /** Harness informational record (`{ reason, message }`) — e.g. max_turns. */
@@ -163,6 +171,8 @@ function customSegments(
       return modelNotice(entryId, data, timestamp)
     case COMPACTION_CUSTOM_TYPE:
       return [compactionMarker(entryId, data, timestamp)]
+    case COMMAND_CUSTOM_TYPE:
+      return commandRow(entryId, data, timestamp)
     // Harness failure/notice records: without these the turn can end in an
     // error the chat never shows (the session flips to "error" silently).
     case ERROR_CUSTOM_TYPE:
@@ -180,6 +190,27 @@ function customSegments(
     default:
       return null
   }
+}
+
+/** The person's command as the composer showed it when they sent it: the
+ * same `command` user row, so the optimistic row and the harness's record
+ * are one row, live or re-read. */
+function commandRow(
+  entryId: string,
+  data: unknown,
+  timestamp: number,
+): UserMessage[] {
+  const d = (data ?? {}) as { text?: unknown }
+  if (typeof d.text !== 'string' || !d.text.trim()) return []
+  return [
+    {
+      id: entryId,
+      role: 'user',
+      content: d.text,
+      createdAt: timestamp,
+      command: true,
+    },
+  ]
 }
 
 /** A reader's name for a note: the wrapper tag a hook put around it

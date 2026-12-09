@@ -1029,8 +1029,12 @@ async function realCompactSession(
  * `/compact` typed in the chat: sent through `harness::send` like any message,
  * which runs it as a server-side compaction instead of a turn. It resolves once
  * the harness accepted it; progress and outcome arrive as session events every
- * client sees — the start notice takes this message's `e_idem_` entry id, so
- * the optimistic `/compact` row turns into it.
+ * client sees. The harness keeps the command as a `command` row under this
+ * message's `e_idem_` entry id, which the optimistic `/compact` row becomes
+ * (the same row, live or re-read); the start notice and the outcome have ids
+ * of their own. A `/compact` sent while another compaction runs writes no row:
+ * its `busy` notice takes that id instead. A harness before 1.15 gave the id
+ * to the start notice.
  */
 async function realSendCompactCommand(
   sessionId: string,

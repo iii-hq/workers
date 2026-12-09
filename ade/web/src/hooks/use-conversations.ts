@@ -1570,8 +1570,9 @@ export function cancelHydrationRunsForSessions(
     unless the page's copy is an elided placeholder and the live copy is
     whole, which keeps content already on screen instead of a stub that
     needs a range read to come back. Entries the page lacks (local notices,
-    a `/compact` command row, a provisional failure card whose durable record
-    never landed, rows that landed after the page was cut) keep their place:
+    a `/compact` row the harness has not recorded yet, a provisional failure
+    card whose durable record never landed, rows that landed after the page
+    was cut) keep their place:
     each is inserted right after the row it followed in the window (`order`,
     default `live`), or before the row it preceded. Appending them used to
     pull every such row down to the bottom again on each re-hydration, so an
