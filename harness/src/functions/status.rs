@@ -259,7 +259,8 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
             crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
                 .await;
         let Some(newer) = (match reread {
-            Ok(newer) => newer.filter(|newer| newer.turn_id != record.turn_id),
+            // A late queue drain sets `continues` on the same turn.
+            Ok(newer) => newer.filter(|newer| newer.turn_id != record.turn_id || newer.continues),
             Err(error) => {
                 // An unconfirmed final answer fails closed instead of failing the read.
                 tracing::warn!(session_id = %req.session_id, %error, "turn re-read failed");

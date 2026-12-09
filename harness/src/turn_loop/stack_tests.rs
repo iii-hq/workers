@@ -2462,6 +2462,42 @@ async fn status_does_not_call_final_a_turn_a_wake_replaced_under_the_read() {
     assert_eq!(report.status, TurnStatus::Running);
 }
 
+/// A late queue drain marks the same turn as continuing under the read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_does_not_call_final_a_turn_a_queue_drain_continued_under_the_read() {
+    let continued = json!({
+        "session_id": "s", "turn_id": "t1", "status": "completed", "continues": true,
+        "step": 0, "turn_count": 3, "depth": 0,
+        "options": {"model": "fake", "max_turns": 16},
+        "created_at": 5, "updated_at": 5
+    });
+    let hooks = json!({ "turn_seeded_by_a_wake": continued });
+    let (report, _, _) = run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
+        let cfg = deps.cfg().await;
+        let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.turn_id, "t1");
+        record.status = TurnStatus::Completed;
+        record.continues = false;
+        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+            .await
+            .unwrap();
+        let req = crate::functions::status::StatusRequest {
+            session_id: "s".into(),
+            verbose: false,
+        };
+        crate::functions::status::handle(&deps, req)
+            .await
+            .unwrap()
+            .unwrap()
+    })
+    .await;
+    assert_eq!(report.turn_id.as_deref(), Some("t1"));
+    assert!(report.expects_wake);
+}
+
 /// A failed re-check keeps the first read's answer and fails closed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn status_keeps_the_first_read_when_the_turn_re_read_fails() {
