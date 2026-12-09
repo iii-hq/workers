@@ -301,9 +301,12 @@ To be woken when another iii session's turn ends (one you started with
 status change from `working` to `done` or `error`, before the send; that
 change is the turn's end, with success or error (a change of reason alone
 stays `working`). Then read the reply with
-`harness::status { "session_id": "<the other session>" }`, field `result`.
-When `expects_wake` is true there, that turn waits on a wake of its own and
-its reply is not final: observe again, then read it once more. A session
+`harness::status { "session_id": "<the other session>", "verbose": true }`,
+field `result` (the lean report cuts it at 600 characters). It is final only
+when `status` there is `completed`, `failed` or `cancelled` and `expects_wake`
+is false: a turn that waits on a wake of its own, or one a queued message's
+turn follows at once, is not the last. Otherwise observe again, then read it
+once more. A session
 another harness runs has no `result` there. A direct call (outside a turn)
 adds your `session_id`:
 

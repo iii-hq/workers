@@ -1081,16 +1081,26 @@ async fn seed_child(
         && (outcome.merged || outcome.queued)
         && let Some(Armed::Created(b)) = &armed
     {
-        let running =
-            crate::state::get_turn_unhydrated(&deps.iii, &child_session_id, cfg.session_timeout_ms)
-                .await
-                .ok()
-                .flatten();
-        if running
-            .as_ref()
-            .and_then(crate::child_report::report_parent)
-            != lineage.display_parent_session_id.as_deref()
+        let same_parent = match crate::state::get_turn_unhydrated(
+            &deps.iii,
+            &child_session_id,
+            cfg.session_timeout_ms,
+        )
+        .await
         {
+            Ok(running) => {
+                running
+                    .as_ref()
+                    .and_then(crate::child_report::report_parent)
+                    == lineage.display_parent_session_id.as_deref()
+            }
+            // A report the running turn never sends parks the parent until it expires; `off` tells the caller to wait itself.
+            Err(error) => {
+                tracing::warn!(%child_session_id, %error, "could not read the running turn's parent; the spawn reports off");
+                false
+            }
+        };
+        if !same_parent {
             crate::child_report::disarm(deps, b).await;
             report = Report::Off;
         }

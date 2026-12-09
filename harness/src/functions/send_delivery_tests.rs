@@ -25,6 +25,8 @@ struct Data {
     pass_binding_cas: usize,
     /// Sessions whose turn-record reads always fail.
     fail_turn_gets: std::collections::BTreeSet<String>,
+    /// Reads of `fail_turn_gets` sessions that pass before they fail.
+    pass_turn_gets: usize,
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
@@ -57,6 +59,10 @@ impl Data {
             "state::get" | "harness::state::get"
                 if scope == crate::state::TURN_SCOPE && self.fail_turn_gets.contains(key) =>
             {
+                if self.pass_turn_gets > 0 {
+                    self.pass_turn_gets -= 1;
+                    return Ok(self.get(scope, key));
+                }
                 Err("turn read unavailable".into())
             }
             "state::get" | "harness::state::get"
@@ -3620,6 +3626,52 @@ mod child_reports {
                    "parent_session_id": "parent"}),
         )
         .await;
+        assert!(child.reused);
+        assert_eq!(child.report, crate::child_report::Report::Off);
+        assert!(report_keys(&stack).is_empty());
+    }
+
+    // Prevents: a report kept on an unreadable running turn that may never send it,
+    // parking the named parent with `expects_wake` until the report expires.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_direct_spawn_merged_reports_off_when_the_running_turn_is_unreadable() {
+        async fn merged(fail_last_read: bool) -> (Stack, crate::subagent::ChildIds) {
+            let stack = Stack::new().await;
+            park(&stack, "parent").await;
+            stack.reset("busy", TurnStatus::Running).await;
+            let mut busy = stored(&stack, "busy").await;
+            busy.display_parent_session_id = Some("parent".into());
+            put(&stack, &busy).await;
+            stack.data.lock().unwrap().calls.clear();
+            let reads = |stack: &Stack| {
+                let data = stack.data.lock().unwrap();
+                data.calls
+                    .iter()
+                    .filter(|(f, p)| {
+                        f.ends_with("state::get")
+                            && p["scope"] == crate::state::TURN_SCOPE
+                            && p["key"] == "busy"
+                    })
+                    .count()
+            };
+            if fail_last_read {
+                // The same spawn without the failure counts the reads; only the last one fails.
+                let (dry, _) = Box::pin(merged(false)).await;
+                let mut data = stack.data.lock().unwrap();
+                data.pass_turn_gets = reads(&dry) - 1;
+                data.fail_turn_gets.insert("busy".into());
+            }
+            let child = direct_spawn(
+                &stack,
+                json!({"task": "say hi", "model": "m", "session_id": "busy",
+                       "parent_session_id": "parent"}),
+            )
+            .await;
+            (stack, child)
+        }
+        let (_, ok) = merged(false).await;
+        assert_eq!(ok.report, crate::child_report::Report::On(Mode::All));
+        let (stack, child) = merged(true).await;
         assert!(child.reused);
         assert_eq!(child.report, crate::child_report::Report::Off);
         assert!(report_keys(&stack).is_empty());

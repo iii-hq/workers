@@ -1367,8 +1367,9 @@ fn reject_forbidden_source(function_id: &str) -> Result<(), HarnessError> {
              report wakes you), observe `session::on-status-changed` with `\"filters\": {{ \
              \"input.session_id\": {{ \"$eq\": \"<session>\" }}, \"input.previous_status\": \
              {{ \"$eq\": \"working\" }}, \"input.status\": {{ \"$in\": [\"done\", \"error\"] }} }}`, \
-             then read its reply with `harness::status`; while its `expects_wake` is true the \
-             reply is not final, so observe again. Of harness functions, an agent observes only \
+             then read its reply with `harness::status` and `verbose: true`; it is final only \
+             when its `status` is terminal and `expects_wake` is false, else observe again. Of \
+             harness functions, an agent observes only \
              `{}`, and `{}` with a validator `target` scoped to its own session or to \
              the children it names under the `<session_id>-` prefix.",
             crate::timer::ON_TIMER_FN,
@@ -2387,7 +2388,8 @@ pub(crate) mod tests {
                     && err.contains("input.session_id")
                     && err.contains("\"input.previous_status\": { \"$eq\": \"working\" }")
                     && err.contains("\"input.status\": { \"$in\": [\"done\", \"error\"] }")
-                    && err.contains("expects_wake"),
+                    && err.contains("`verbose: true`")
+                    && err.contains("`expects_wake` is false"),
                 "{id} must name the status change that ends another session's turn: {err}"
             );
             assert!(

@@ -1882,10 +1882,12 @@ To be woken when another iii session's turn ends (a session you started with
 `session::on-status-changed` before the send. A turn ends, with success or
 error, when the session goes from `working` to `done` or `error` (a change of
 reason alone stays `working`); read its reply from
-`harness::status { session_id }`, field `result`. When `expects_wake` is true
-there, that turn waits on a wake of its own and its reply is not final: arm the
-wake again, then read it once more. A session another harness runs has no
-`result` in `harness::status`. A call from a turn omits `session_id`:
+`harness::status { session_id, verbose: true }`, field `result` (the lean
+report cuts it at 600 characters). It is final only when `status` there is
+`completed`, `failed` or `cancelled` and `expects_wake` is false: a turn that
+waits on a wake of its own, or one a queued message's turn follows at once, is
+not the last. Otherwise arm the wake again, then read it once more. A session
+another harness runs has no `result` in `harness::status`. A call from a turn omits `session_id`:
 
 ```json
 harness::observe {
@@ -1951,7 +1953,7 @@ custom type `observer_fired`.
 
 A spawn from a turn also gives the parent a harness-owned once wake (none when the parent already holds 64 bindings; the spawn result then says no report will come). So does a direct `harness::spawn` that names `parent_session_id`, for that session, which takes no turn and grants no policy: the report always brings the final reply, and the response's `report` is `all`, `capacity`, or `off` (no parent, an iii session that never ran a turn or whose last turn
 was stopped, or a task merged into a running turn that reports to another
-parent). Source
+parent or cannot be read). Source
 `harness::child-report`, args `{ session_id, name, report }`, 6 h deadline,
 backed by an engine observer on the private event `harness::child-report`. The
 child's end delivers its final reply through it. `harness::observers::list`

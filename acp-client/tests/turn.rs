@@ -617,8 +617,10 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
         "If your `iii` has no `observe` command, poll with a pause instead.",
         "call `harness::spawn` with `task`, `model` and `parent_session_id` set to `$III_SESSION_ID`",
         "`function_id` `session::on-status-changed` and `filters` `{\"input.session_id\": {\"$eq\": \"<that session>\"}, \"input.previous_status\": {\"$eq\": \"working\"}, \"input.status\": {\"$in\": [\"done\", \"error\"]}}`",
-        "When `expects_wake` is true there",
-        "iii call harness::status session_id=<that session>",
+        "when its `report` is `all`",
+        "arm the observe below now",
+        "and `expects_wake` is false; otherwise observe the same way again",
+        "iii call harness::status session_id=<that session> verbose=true",
     ] {
         assert!(note.contains(call), "{call} is missing from the note");
     }
