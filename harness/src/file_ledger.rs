@@ -1,10 +1,18 @@
 //! The read ledger and `file-changed` (chat-ux W2.2): the harness notices
 //! when a file the agent read changed since.
 //!
-//! - **Ledger.** Per session, in harness state (`harness_read_ledger/<session_id>`,
-//!   not the transcript, so it survives compaction): `path → {mtime_ms,
-//!   read_at_ms, entry_id}`, from successful `coder::read-file` results (the
-//!   `mtime` of each entry). A subagent keeps its own.
+//! - **Ledger.** Per session, in harness state, a scope of its own
+//!   (`harness_read_ledger.<session_id>/ledger`: the state worker's file
+//!   store rewrites a whole scope on each write, so a read rewrites only its
+//!   session's ledger), not the transcript, so it survives compaction:
+//!   `path → {mtime_ms, read_at_ms, entry_id}`, from successful
+//!   `coder::read-file` results (the `mtime` of each entry). A subagent keeps
+//!   its own. A ledger keeps its 200 most recently read paths and goes with
+//!   its session; the 500 ledgers read most recently are kept (checked at the
+//!   first write after the start and every 200th after it, read only once 50
+//!   more ledger scopes exist than at the last pass). A pre-release build kept
+//!   every ledger in one scope, `harness_read_ledger/<session_id>`: they move
+//!   out at the start ([`migrate`]).
 //! - **Writers.** Harness-wide, `harness_file_writers/<sha256(path)>` →
 //!   `{session_id, at_ms, path}`, after every successful write call a session
 //!   of this harness makes. The map keeps the 5,000 newest (by `at_ms`): the
@@ -33,9 +41,15 @@ use crate::call::ResultData;
 use crate::clients::session::SessionClient;
 use crate::context_items::files::{self, Action, ChangedBy, FileFunction, StalePaths, Touch};
 use crate::deps::Deps;
+use crate::error::HarnessError;
 use crate::types::turn::TurnRecord;
 
-pub const LEDGER_SCOPE: &str = "harness_read_ledger";
+/// A session's ledger is the scope `harness_read_ledger.<session_id>`
+/// ([`ledger_scope`]), key [`LEDGER_KEY`].
+pub const LEDGER_SCOPE_PREFIX: &str = "harness_read_ledger.";
+pub const LEDGER_KEY: &str = "ledger";
+/// Where a pre-release build kept every session's ledger, keyed by session id.
+pub const LEGACY_LEDGER_SCOPE: &str = "harness_read_ledger";
 pub const WRITERS_SCOPE: &str = "harness_file_writers";
 /// The notice's `reason` and the model notice's `kind`.
 pub const FILE_CHANGED: &str = "file-changed";
@@ -43,6 +57,16 @@ pub const FILE_CHANGED: &str = "file-changed";
 pub const STAT_BATCH: usize = 50;
 /// Paths a ledger keeps (the most recently read).
 pub const LEDGER_FILES: usize = 200;
+/// Ledgers kept (of the sessions that read most recently).
+pub const LEDGERS_KEPT: usize = 500;
+/// Ledger writes between two looks at how many ledgers there are.
+const LEDGERS_PRUNE_EVERY: u64 = 200;
+/// Ledger scopes past those of the last pass before the ledgers are read
+/// again: a deleted ledger's empty scope stays listed until the state worker
+/// restarts.
+const LEDGERS_SLACK: usize = 50;
+/// Ledgers read at once by a pass.
+const LEDGERS_READ_AT_ONCE: usize = 8;
 /// Writers the writers map keeps (the newest, by `at_ms`).
 pub const WRITERS_KEPT: usize = 5_000;
 /// Writes between two prunes of the writers map.
@@ -197,6 +221,15 @@ impl Ledger {
         out
     }
 
+    /// When it last took a read (0 when empty).
+    pub fn newest_read_ms(&self) -> i64 {
+        self.files
+            .values()
+            .map(|entry| entry.read_at_ms)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn stale_paths(&self) -> StalePaths {
         self.files
             .iter()
@@ -284,6 +317,99 @@ fn prune_due() -> bool {
         .is_multiple_of(WRITERS_PRUNE_EVERY)
 }
 
+/// Whether this ledger write looks at how many ledgers there are: the first
+/// after the start, then every [`LEDGERS_PRUNE_EVERY`]th.
+fn ledger_prune_due() -> bool {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    WRITES
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(LEDGERS_PRUNE_EVERY)
+}
+
+/// A session's ledger scope.
+pub fn ledger_scope(session_id: &str) -> String {
+    format!("{LEDGER_SCOPE_PREFIX}{session_id}")
+}
+
+/// Whether `scopes` ledger scopes call for a pass, `last` there at the last
+/// one (0 before the first): past [`LEDGERS_KEPT`], and [`LEDGERS_SLACK`]
+/// more than then, or fewer (the state worker restarted and forgot the
+/// empty scopes).
+pub fn ledger_pass_due(scopes: usize, last: usize) -> bool {
+    scopes > LEDGERS_KEPT && (scopes < last || scopes >= last + LEDGERS_SLACK)
+}
+
+/// The sessions whose ledgers go, of `ledgers` (`session id`, newest read):
+/// past the `kept` read most recently.
+pub fn ledgers_past(mut ledgers: Vec<(String, i64)>, kept: usize) -> Vec<String> {
+    if ledgers.len() <= kept {
+        return Vec::new();
+    }
+    ledgers.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ledgers
+        .split_off(kept)
+        .into_iter()
+        .map(|(session_id, _)| session_id)
+        .collect()
+}
+
+/// Drop the ledgers past the [`LEDGERS_KEPT`] read most recently. Best
+/// effort; the ledgers are read only when a pass is due ([`ledger_pass_due`]).
+async fn prune_ledgers(deps: &Deps, timeout: u64) {
+    static LAST_PASS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let scopes: Vec<String> = match crate::state::list_groups(&deps.iii, timeout).await {
+        Ok(groups) => groups
+            .into_iter()
+            .filter(|group| group.starts_with(LEDGER_SCOPE_PREFIX))
+            .collect(),
+        Err(error) => {
+            tracing::debug!(%error, "could not list the read ledgers");
+            return;
+        }
+    };
+    let last = LAST_PASS.load(std::sync::atomic::Ordering::Relaxed);
+    if !ledger_pass_due(scopes.len(), last) {
+        return;
+    }
+    LAST_PASS.store(scopes.len(), std::sync::atomic::Ordering::Relaxed);
+    drop_ledgers_past(deps, scopes, timeout).await;
+}
+
+/// Read the ledgers of `scopes` and drop those past the [`LEDGERS_KEPT`]
+/// read most recently.
+async fn drop_ledgers_past(deps: &Deps, scopes: Vec<String>, timeout: u64) {
+    use futures_util::stream::{self, StreamExt};
+
+    let ledgers: Vec<(String, i64)> = stream::iter(scopes)
+        .map(|scope| async move {
+            let value = crate::state::state_get(&deps.iii, &scope, LEDGER_KEY, timeout).await;
+            let session_id = scope.strip_prefix(LEDGER_SCOPE_PREFIX)?.to_string();
+            match value {
+                Ok(Value::Null) | Err(_) => None,
+                Ok(value) => Some((
+                    session_id,
+                    serde_json::from_value::<Ledger>(value)
+                        .map(|ledger| ledger.newest_read_ms())
+                        .unwrap_or(0),
+                )),
+            }
+        })
+        .buffer_unordered(LEDGERS_READ_AT_ONCE)
+        .filter_map(std::future::ready)
+        .collect()
+        .await;
+    for session_id in ledgers_past(ledgers, LEDGERS_KEPT) {
+        let _guard = guard(deps, &session_id).await;
+        if let Err(error) =
+            crate::state::state_delete(&deps.iii, &ledger_scope(&session_id), LEDGER_KEY, timeout)
+                .await
+        {
+            tracing::debug!(%error, "could not drop an old read ledger");
+            return;
+        }
+    }
+}
+
 /// Drop the writers past the newest [`WRITERS_KEPT`]. Best effort.
 async fn prune_writers(deps: &Deps, timeout: u64) {
     let listed = match crate::state::state_list(&deps.iii, WRITERS_SCOPE, timeout).await {
@@ -317,30 +443,130 @@ async fn timeout(deps: &Deps) -> u64 {
     deps.cfg().await.session_timeout_ms
 }
 
-pub async fn load(deps: &Deps, session_id: &str) -> Ledger {
-    let timeout = timeout(deps).await;
-    match crate::state::state_get(&deps.iii, LEDGER_SCOPE, session_id, timeout).await {
-        Ok(Value::Null) => Ledger::default(),
-        Ok(value) => serde_json::from_value(value).unwrap_or_else(|error| {
-            tracing::warn!(session_id, %error, "unreadable read ledger; starting over");
-            Ledger::default()
-        }),
-        Err(error) => {
-            tracing::debug!(session_id, %error, "could not read the read ledger");
-            Ledger::default()
-        }
-    }
+/// Whether the pre-release scope is known empty ([`migrate`] emptied it):
+/// until then a session without a ledger of its own is looked up there.
+static LEGACY_GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn legacy_gone() -> bool {
+    LEGACY_GONE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// A ledger in state: `None` when there is none.
+async fn read_ledger(
+    deps: &Deps,
+    scope: &str,
+    key: &str,
+    session_id: &str,
+    timeout: u64,
+) -> Result<Option<Ledger>, HarnessError> {
+    let value = crate::state::state_get(&deps.iii, scope, key, timeout).await?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_value(value).unwrap_or_else(
+        |error| {
+            tracing::warn!(session_id, %error, "unreadable read ledger; starting over");
+            Ledger::default()
+        },
+    )))
+}
+
+/// A session's ledger (empty when it has none); `Err` when state could not
+/// be read.
+async fn try_load(deps: &Deps, session_id: &str) -> Result<Ledger, HarnessError> {
+    let timeout = timeout(deps).await;
+    let scope = ledger_scope(session_id);
+    if let Some(ledger) = read_ledger(deps, &scope, LEDGER_KEY, session_id, timeout).await? {
+        return Ok(ledger);
+    }
+    if legacy_gone() {
+        return Ok(Ledger::default());
+    }
+    Ok(
+        read_ledger(deps, LEGACY_LEDGER_SCOPE, session_id, session_id, timeout)
+            .await?
+            .unwrap_or_default(),
+    )
+}
+
+pub async fn load(deps: &Deps, session_id: &str) -> Ledger {
+    try_load(deps, session_id).await.unwrap_or_else(|error| {
+        tracing::debug!(session_id, %error, "could not read the read ledger");
+        Ledger::default()
+    })
+}
+
+/// Write a session's ledger (the caller holds its lock); now and then the
+/// ledgers are pruned ([`prune_ledgers`]) after it.
 async fn save(deps: &Deps, session_id: &str, ledger: &Ledger) {
     let timeout = timeout(deps).await;
     let Ok(value) = serde_json::to_value(ledger) else {
         return;
     };
-    if let Err(error) =
-        crate::state::state_set(&deps.iii, LEDGER_SCOPE, session_id, value, timeout).await
+    let scope = ledger_scope(session_id);
+    if let Err(error) = crate::state::state_set(&deps.iii, &scope, LEDGER_KEY, value, timeout).await
     {
         tracing::warn!(session_id, %error, "could not write the read ledger");
+        return;
+    }
+    if ledger_prune_due() {
+        let deps = deps.clone();
+        tokio::spawn(async move { prune_ledgers(&deps, timeout).await });
+    }
+}
+
+/// A deleted session's ledger goes with it.
+pub async fn forget(deps: &Deps, session_id: &str, timeout: u64) -> Result<(), HarnessError> {
+    let _guard = guard(deps, session_id).await;
+    let scope = ledger_scope(session_id);
+    crate::state::state_delete(&deps.iii, &scope, LEDGER_KEY, timeout).await?;
+    if !legacy_gone() {
+        crate::state::state_delete(&deps.iii, LEGACY_LEDGER_SCOPE, session_id, timeout).await?;
+    }
+    Ok(())
+}
+
+/// Move the ledgers a pre-release build kept in one scope
+/// ([`LEGACY_LEDGER_SCOPE`]) to their own, once, at the start: each is
+/// read, written to its session's scope unless one is there already, and
+/// deleted. Until it is done, [`load`] looks a ledger up there too.
+pub async fn migrate(deps: &Deps) {
+    let timeout = timeout(deps).await;
+    let keys = match crate::state::list_keys(&deps.iii, LEGACY_LEDGER_SCOPE, timeout).await {
+        Ok(keys) => keys,
+        Err(error) => {
+            tracing::debug!(%error, "could not list the pre-release read ledgers");
+            return;
+        }
+    };
+    let mut moved = 0usize;
+    for session_id in &keys {
+        let _guard = guard(deps, session_id).await;
+        let scope = ledger_scope(session_id);
+        let outcome = async {
+            if crate::state::state_get(&deps.iii, &scope, LEDGER_KEY, timeout)
+                .await?
+                .is_null()
+            {
+                let old =
+                    crate::state::state_get(&deps.iii, LEGACY_LEDGER_SCOPE, session_id, timeout)
+                        .await?;
+                if !old.is_null() {
+                    crate::state::state_set(&deps.iii, &scope, LEDGER_KEY, old, timeout).await?;
+                    moved += 1;
+                }
+            }
+            crate::state::state_delete(&deps.iii, LEGACY_LEDGER_SCOPE, session_id, timeout).await
+        }
+        .await;
+        if let Err(error) = outcome {
+            tracing::warn!(session_id, %error, "could not move a pre-release read ledger");
+            return;
+        }
+    }
+    LEGACY_GONE.store(true, std::sync::atomic::Ordering::Relaxed);
+    if !keys.is_empty() {
+        tracing::info!(moved, "read ledgers moved to a scope per session");
     }
 }
 
@@ -348,9 +574,16 @@ async fn guard(deps: &Deps, session_id: &str) -> crate::locks::LockGuard {
     deps.locks.guard(&format!("read_ledger:{session_id}")).await
 }
 
-/// The stale paths of `session_id`'s ledger, for `context-items.files`.
-pub async fn stale_paths(deps: &Deps, session_id: &str) -> StalePaths {
-    load(deps, session_id).await.stale_paths()
+/// The stale paths of `session_id`'s ledger, for `context-items.files`;
+/// `None` when state could not be read.
+pub async fn stale_paths(deps: &Deps, session_id: &str) -> Option<StalePaths> {
+    match try_load(deps, session_id).await {
+        Ok(ledger) => Some(ledger.stale_paths()),
+        Err(error) => {
+            tracing::debug!(session_id, %error, "could not read the read ledger");
+            None
+        }
+    }
 }
 
 /// After a call's result is in the transcript: its reads into the session's

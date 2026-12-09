@@ -1308,8 +1308,8 @@ message, `received` otherwise; files the agent wrote outside its working
 folder count as received), and `side_chats` (see [Side chats](#side-chats)). Links,
 attachments and images stop at 200 / 100 / 200 and `truncated` says so. The
 transcript is read in pages through `session::messages-range` and indexed in
-memory per session (the 64 most recent), so a later call scans only the new
-entries.
+memory per session (the 256 most recent, within a size cap), so a later call
+scans only the new entries and an unchanged session is not read again.
 
 `files` lists what the conversation and its subagents read, created, edited,
 deleted or moved, newest `last_at_ms` first: `{ path, rel_path?, actions, by,
@@ -1327,6 +1327,10 @@ when the conversation itself did; `rel_path` is relative to
 `metadata.fs_scope.root`. `shell::turns::list` adds actions and authors when
 the shell worker answers within 3 s, and a file only it names (a change
 `shell::exec` made) becomes a row with the turn's first reply as `entry_id`.
+The turn log and the read ledger one call read serve the next calls (64
+conversations kept): until the conversation or one of its subagents changes
+(`message_count`, `updated_at`, `status`) when they had all been idle and
+unchanged for 10 s, else for 3 s.
 `added` / `removed` sum a line diff of each create and edit's
 `coder::change-diff`, read 50 at a time within 3 s and cached per change id;
 a change the ide no longer holds (it restarted) leaves both absent. 200 rows
@@ -1336,8 +1340,10 @@ the read ledger ([Files that changed since they were read](#files-that-changed-s
 ### Files that changed since they were read
 
 The harness keeps, per session, the files the agent read with
-`coder::read-file` and their `mtime` (state scope `harness_read_ledger`, key
-the session id; the 200 most recently read; it survives compaction), and,
+`coder::read-file` and their `mtime` (a state scope per session,
+`harness_read_ledger.<session_id>`, key `ledger`, so a read rewrites only its
+session's ledger; the 200 most recently read; it survives compaction and goes
+with its session; the 500 sessions that read most recently keep theirs), and,
 harness-wide, the last session that wrote each path
 (`harness_file_writers/<sha256(path)>` → `{session_id, at_ms, path}`). At a
 turn's first step, and before a `coder::update-file` to a path in the ledger,

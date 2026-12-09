@@ -38,9 +38,20 @@
   double slashes) before they are keyed; a path outside the folder has no `rel_path`.
 - The harness notices when a file the agent read changed since: a `file-changed` notice
   in the conversation, a line for the model, and `files[].stale`. It keeps a read ledger
-  per session (state scope `harness_read_ledger`) and the last writer of each path
+  per session, in a state scope of its own (`harness_read_ledger.<session_id>`, key
+  `ledger`: a session's 200 most recently read paths, deleted with the session; the 500
+  sessions that read most recently keep theirs), and the last writer of each path
   (`harness_file_writers`, its 5,000 newest entries), and checks at each turn's first
-  step and before a `coder::update-file` to a file it read.
+  step and before a `coder::update-file` to a file it read. Ledgers a pre-release build
+  kept in one scope (`harness_read_ledger`) move to their own at the start.
+- `harness::context-items` keeps its work per call to what changed: an unchanged
+  session's index is shared, not copied, and each session's files are summarized once
+  per change; the in-memory indexes are bounded by their size as well as their number
+  (256 sessions). Line counts are read only for the rows it sends, and a row with a
+  change the ide no longer has asks for no more. The subagent tree is listed a level at
+  a time, 8 lists at once. The shell's turn log and the read ledger a call read serve
+  the next calls until the conversation or a subagent changes, once they had all been
+  idle for 10 s (else for 3 s).
 - `harness::context-items` links include the pages the agent fetched
   (`source: "fetched"`, `title`, `session_id`).
 - A conversation in a folder starts with the coder, shell and web::fetch contracts

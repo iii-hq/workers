@@ -68,6 +68,7 @@ pub(crate) async fn list_values<T: serde::de::DeserializeOwned>(
 
 const STATE_LIST_ID: &str = "state::list";
 const STATE_LIST_KEYS_ID: &str = "state::list_keys";
+const STATE_LIST_GROUPS_ID: &str = "state::list_groups";
 const PRIVATE_STATE_GET_ID: &str = "harness::state::get";
 const PRIVATE_STATE_LIST_ID: &str = "harness::state::list";
 const STATE_CAS_ID: &str = "harness::state::compare-and-set";
@@ -933,9 +934,33 @@ pub(crate) async fn list_keys(
     Ok(parse_keys(&state_list_keys(iii, scope, timeout_ms).await?))
 }
 
+/// Every public scope (`state::list_groups`).
+pub(crate) async fn list_groups(
+    iii: &IIIClient,
+    timeout_ms: u64,
+) -> Result<Vec<String>, HarnessError> {
+    let listed = run_hidden(
+        HIDDEN_FAMILY,
+        iii.call(CallRequest {
+            function_id: STATE_LIST_GROUPS_ID.into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        }),
+    )
+    .await
+    .map_err(|e| HarnessError::State(format!("{STATE_LIST_GROUPS_ID}: {e}")))?;
+    Ok(parse_names(&listed, "groups"))
+}
+
 /// `state::list_keys` replies `{ "keys": [...] }`; a bare array is tolerated too.
 fn parse_keys(v: &Value) -> Vec<String> {
-    let keys = v.get("keys").unwrap_or(v);
+    parse_names(v, "keys")
+}
+
+/// The names under `field` (`{ "<field>": [...] }`), or a bare array.
+fn parse_names(v: &Value, field: &str) -> Vec<String> {
+    let keys = v.get(field).unwrap_or(v);
     keys.as_array()
         .into_iter()
         .flatten()

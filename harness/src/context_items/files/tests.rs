@@ -511,18 +511,22 @@ fn counts_from_change_diff() {
         6_100,
     ));
     let hits = file_hits(&scan(&items), None, None);
-    let empty = ChangeCounts::new();
+    let table = table(hits.clone(), &[], Some(ROOT), &StalePaths::new());
     assert_eq!(
-        missing_changes(&hits, &empty),
-        ["chg_3", "chg_2", "chg_1"],
-        "newest first"
+        table.missing_changes(|_| None),
+        ["chg_3", "chg_1", "chg_2"],
+        "newest row first (retry.ts, then plan.md), newest change first"
     );
     let counts = ChangeCounts::from([
         ("chg_1".to_string(), Some((6, 3))),
         ("chg_2".to_string(), Some((1, 0))),
         ("chg_3".to_string(), Some((2, 2))),
     ]);
-    assert!(missing_changes(&hits, &counts).is_empty());
+    assert!(
+        table
+            .missing_changes(|id| counts.get(id).copied())
+            .is_empty()
+    );
     let (rows, _) = rows(hits, &[], Some(ROOT), &counts, &StalePaths::new());
     let retry = row(&rows, "src/webhooks/retry.ts");
     assert_eq!((retry.added, retry.removed), (Some(8), Some(5)));
@@ -541,7 +545,9 @@ fn counts_absent_after_restart() {
         ("chg_2".to_string(), Some((1, 0))),
     ]);
     assert!(
-        missing_changes(&hits, &counts).is_empty(),
+        table(hits.clone(), &[], Some(ROOT), &StalePaths::new())
+            .missing_changes(|id| counts.get(id).copied())
+            .is_empty(),
         "a change the journal lost is not asked again"
     );
     let (rows, _) = rows(hits, &[], Some(ROOT), &counts, &StalePaths::new());
@@ -619,4 +625,113 @@ fn stale_rows_carry_who_changed_them() {
         json!({ "session_id": "s_w", "title": "Webhook retries" })
     );
     assert_eq!(row(&rows, "src/webhooks/send.ts").stale, None);
+}
+
+/// Only the rows sent need their counts: a file past the first 200 asks
+/// for no change diff, and a row with a change the journal lost asks for no
+/// more of its changes.
+#[test]
+fn counts_read_for_the_rows_sent_only() {
+    let mut items = Vec::new();
+    for i in 0..205_i64 {
+        let file = path(&format!("src/f{i}.ts"));
+        items.push(call(
+            &format!("e_a{i}"),
+            &format!("c{i}"),
+            "coder::update-file",
+            json!({ "files": [{ "path": file, "ops": [] }] }),
+            i * 10,
+        ));
+        items.push(result(
+            &format!("e_r{i}"),
+            &format!("c{i}"),
+            "coder::update-file",
+            json!({ "results": [{ "path": file, "success": true, "change_id": format!("chg_{i}") }] }),
+            false,
+            i * 10 + 1,
+        ));
+    }
+    let hits = file_hits(&scan(&items), None, None);
+    let mut table = table(hits, &[], Some(ROOT), &StalePaths::new());
+    assert_eq!(table.left, Some(5));
+    let missing = table.missing_changes(|_| None);
+    assert_eq!(missing.len(), MAX_FILES, "one per row sent");
+    assert_eq!(missing[0], "chg_204");
+    assert!(
+        !missing.iter().any(|id| id == "chg_0" || id == "chg_4"),
+        "rows left out"
+    );
+
+    // f204 lost its change; the rest are counted.
+    let known = |id: &str| -> Known {
+        match id {
+            "chg_204" => Some(None),
+            "chg_203" => None,
+            _ => Some(Some((2, 1))),
+        }
+    };
+    assert_eq!(table.missing_changes(known), ["chg_203"]);
+    table.fill_counts(known);
+    assert_eq!(
+        (table.rows[0].added, table.rows[0].removed),
+        (None, None),
+        "lost"
+    );
+    assert_eq!(table.rows[1].added, None, "not read yet");
+    assert_eq!(
+        (table.rows[2].added, table.rows[2].removed),
+        (Some(2), Some(1))
+    );
+}
+
+/// A row with two changes, one lost: nothing more to read for it.
+#[test]
+fn a_row_with_a_lost_change_needs_no_more() {
+    let mut items = acme();
+    items.push(call(
+        "e_a6",
+        "c_edit2",
+        "coder::update-file",
+        json!({ "files": [{ "path": path("src/webhooks/retry.ts"), "ops": [] }] }),
+        6_000,
+    ));
+    items.push(result(
+        "e_r6",
+        "c_edit2",
+        "coder::update-file",
+        json!({ "results": [{ "path": path("src/webhooks/retry.ts"), "success": true,
+                              "change_id": "chg_3" }] }),
+        false,
+        6_100,
+    ));
+    let table = table(
+        file_hits(&scan(&items), None, None),
+        &[],
+        Some(ROOT),
+        &StalePaths::new(),
+    );
+    let lost_first = |id: &str| -> Known { (id == "chg_1").then_some(None) };
+    assert_eq!(
+        table.missing_changes(lost_first),
+        ["chg_2"],
+        "retry.ts needs no chg_3"
+    );
+}
+
+/// The cache keeps the changes learnt last: past its size the oldest go,
+/// one at a time (it never starts over).
+#[test]
+fn the_count_cache_drops_the_oldest() {
+    let mut cache = CountCache::default();
+    for i in 0..5 {
+        cache.remember(format!("c{i}"), Some((i, 0)), 3);
+    }
+    assert_eq!(cache.counts.len(), 3);
+    assert!(!cache.counts.contains_key("c0") && !cache.counts.contains_key("c1"));
+    assert_eq!(cache.counts.get("c4"), Some(&Some((4, 0))));
+    // Learning one again keeps its place.
+    cache.remember("c2".into(), None, 3);
+    cache.remember("c5".into(), None, 3);
+    assert!(!cache.counts.contains_key("c2"), "c2 was the oldest learnt");
+    assert_eq!(cache.order.len(), 3);
 }

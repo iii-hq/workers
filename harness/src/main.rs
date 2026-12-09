@@ -230,6 +230,12 @@ async fn main() -> Result<()> {
             harness::functions::ext_turn::run_liveness(deps).await;
         });
     }
+    // The read ledgers a pre-release build kept in one state scope move to a
+    // scope per session. Non-blocking.
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move { harness::file_ledger::migrate(&deps).await });
+    }
     // Orphaned-turn recovery: a `Running` turn whose step never reached the
     // queue (enqueue failed during an outage) is re-enqueued so it resumes
     // or observes its stop instead of wedging the session. One pass after
