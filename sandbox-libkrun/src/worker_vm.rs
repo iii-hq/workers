@@ -34,6 +34,9 @@ use crate::cli::local_worker::{
     image_build_command, local_vm_command, open_build_export, validate_binary, validate_source,
     validate_source_with,
 };
+use crate::cli::vm_boot::{
+    CMDLINE_ENV_BUDGET, CMDLINE_PLUMBING_RESERVE, cmdline_carries, worker_mounts_cmdline_bytes,
+};
 use crate::cli::worker_manager::oci;
 use crate::daemon_exit::Lifeline;
 use crate::sandbox_daemon::SandboxError;
@@ -1137,6 +1140,15 @@ impl WorkerVms {
             ));
         }
         validate_mounts(mounts).map_err(SandboxError::InvalidRequest)?;
+        // The guest paths ride the kernel command line (III_VIRTIOFS_MOUNTS).
+        let bytes = worker_mounts_cmdline_bytes(mounts.iter().map(|m| m.guest_path.as_str()));
+        let budget = CMDLINE_ENV_BUDGET - CMDLINE_PLUMBING_RESERVE;
+        if bytes > budget {
+            return Err(SandboxError::InvalidRequest(format!(
+                "mounts take up to {bytes} bytes of the VM kernel command line, over the \
+                 {budget} this adapter gives them: fewer or shorter guest paths"
+            )));
+        }
         let mut admitted = Vec::with_capacity(mounts.len());
         for (index, mount) in mounts.iter().enumerate() {
             let guest = mount.guest_path.as_str();
@@ -1147,6 +1159,12 @@ impl WorkerVms {
                 return Err(SandboxError::InvalidRequest(format!(
                     "mounts[{index}].guest_path {guest:?} is at, under or above {own:?}, which \
                      this adapter mounts itself"
+                )));
+            }
+            if !cmdline_carries(guest) {
+                return Err(SandboxError::InvalidRequest(format!(
+                    "mounts[{index}].guest_path {guest:?} cannot reach the VM: the kernel \
+                     command line carries printable ASCII only, with no '\"'"
                 )));
             }
             if guest.contains(';') {
@@ -4215,6 +4233,42 @@ mod tests {
 
     fn record_of(t: &Path, key: &str) -> PathBuf {
         t.join("workers").join(vm_id(key)).join(BUILD_DIR_RECORD)
+    }
+
+    /// A guest path rides the kernel command line: one it cannot carry, or a
+    /// list over the share of it the mounts get, is S001 at the request, not
+    /// a failed boot.
+    #[test]
+    fn mounts_the_kernel_command_line_cannot_carry_are_s001() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let admit = |guests: &[String]| {
+            let mounts: Vec<_> = guests.iter().map(|g| mount(t, g)).collect();
+            vms.admit_mounts_in("t", "k", &mounts, true)
+        };
+        for guest in ["/données", "/a\"b", "/a\tb", "/a\u{7f}b"] {
+            let err = admit(&[guest.to_string()]).unwrap_err();
+            assert_eq!(err.code().as_str(), "S001", "{guest:?}: {err}");
+            assert!(err.to_string().contains("command line"), "{err}");
+        }
+        admit(&["/a b".to_string()]).unwrap();
+
+        // 200-byte guest paths: 50 fit, 60 do not.
+        let long = |n: usize| -> Vec<String> {
+            (0..n)
+                .map(|i| format!("/m{i:03}/{}", "x".repeat(194)))
+                .collect()
+        };
+        assert_eq!(admit(&long(50)).unwrap().len(), 50);
+        let err = admit(&long(60)).unwrap_err();
+        assert_eq!(err.code().as_str(), "S001", "{err}");
+        assert!(err.to_string().contains("kernel command line"), "{err}");
+        // What the mounts may take leaves the rest of the budget to iii's own
+        // pairs: the boot's check passes on a list admission accepts.
+        let guests = long(50);
+        let bytes = worker_mounts_cmdline_bytes(guests.iter().map(String::as_str));
+        assert!(bytes + CMDLINE_PLUMBING_RESERVE <= CMDLINE_ENV_BUDGET);
     }
 
     /// With a scoped token, a writable mount at, under or above a build

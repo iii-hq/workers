@@ -838,7 +838,27 @@ fn spawn_env_writer(
 /// Its own part (default cmdline, root/init, KRUN_INIT, KRUN_RLIMITS,
 /// KRUN_BOOT_START_NS, the `--` epilog) is about 260 bytes; 1 KiB is left
 /// for it.
-const CMDLINE_ENV_BUDGET: usize = 15 * 1024;
+pub(crate) const CMDLINE_ENV_BUDGET: usize = 15 * 1024;
+
+/// What iii's own pairs may take of [`CMDLINE_ENV_BUDGET`] besides a worker's
+/// mounts (under 1 KiB in the overlay mode, the only one with mounts): the
+/// adapter gives the mounts the rest, so a list that cannot boot fails its
+/// request before anything is created.
+pub(crate) const CMDLINE_PLUMBING_RESERVE: usize = 4 * 1024;
+
+/// What a worker's mounts with these guest paths add to `III_VIRTIOFS_MOUNTS`
+/// at most: `virtiofs_N=` (N up to 4 digits), the path, and `;` each.
+pub(crate) fn worker_mounts_cmdline_bytes<'a>(guest_paths: impl Iterator<Item = &'a str>) -> usize {
+    guest_paths
+        .map(|guest| "virtiofs_9999=;".len() + guest.len())
+        .sum()
+}
+
+/// What msb_krun can put in a ` KEY="VALUE"` pair of the kernel command line:
+/// printable ASCII, no `"`.
+pub(crate) fn cmdline_carries(s: &str) -> bool {
+    s.chars().all(|c| matches!(c, ' '..='~') && c != '"')
+}
 
 /// Variables iii-init owns that a worker env must never set: the worker
 /// command and the port announcement. Compose forwards the whole machine
@@ -908,15 +928,14 @@ fn split_vm_env(
 /// fails the build). Checking here first adds the size budget and an error
 /// that names the key, never the value.
 fn validate_cmdline_env(env: &[(String, String)]) -> Result<(), String> {
-    let carriable = |s: &str| s.chars().all(|c| matches!(c, ' '..='~') && c != '"');
     for (key, value) in env {
-        if !carriable(key) || key.contains(' ') {
+        if !cmdline_carries(key) || key.contains(' ') {
             return Err(format!(
                 "{key:?} cannot be passed to the VM: the kernel command line only carries \
                  printable ASCII names without spaces or quotes"
             ));
         }
-        if !carriable(value) {
+        if !cmdline_carries(value) {
             return Err(format!(
                 "the value of {key} cannot be passed to the VM: the kernel command line \
                  only carries printable ASCII without '\"'"
