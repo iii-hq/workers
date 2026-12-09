@@ -151,6 +151,37 @@ impl Transcript {
         &self.entries
     }
 
+    pub fn has_image(&self, entry_id: &str) -> bool {
+        self.index
+            .get(entry_id)
+            .and_then(|&i| self.entries[i].message.as_ref())
+            .is_some_and(|m| {
+                blocks(m).iter().any(|b| {
+                    b["type"] == "image"
+                        || b["type"] == "file"
+                            && b["mime"]
+                                .as_str()
+                                .is_some_and(|mime| mime.starts_with("image/"))
+                })
+            })
+    }
+
+    /// A tool result or a user message starts another wait for assistant text.
+    pub fn has_reply_text(&self) -> bool {
+        self.entries
+            .iter()
+            .rev()
+            .filter_map(|e| e.message.as_ref())
+            .find_map(|message| match role(message) {
+                "user" | "function_result" => Some(false),
+                "assistant" => Some(blocks(message).iter().any(|block| {
+                    str_of(block, "type") == "text" && !str_of(block, "text").trim().is_empty()
+                })),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
     pub fn oldest_id(&self) -> Option<&str> {
         self.entries.first().map(|e| e.entry_id.as_str())
     }
@@ -290,8 +321,7 @@ pub enum Item {
         text: String,
     },
     Call(Box<CallView>),
-    /// Back-to-back lookups (reads, searches, contract fetches) folded into
-    /// one "Explored" block.
+    /// Consecutive lookups and shell commands share a stable activity row.
     Group {
         key: String,
         calls: Vec<CallView>,
@@ -307,6 +337,14 @@ pub enum Item {
 }
 
 impl Item {
+    pub fn calls(&self) -> &[CallView] {
+        match self {
+            Self::Call(call) => std::slice::from_ref(call),
+            Self::Group { calls, .. } => calls,
+            _ => &[],
+        }
+    }
+
     pub fn key(&self) -> &str {
         match self {
             Self::User { key, .. }
@@ -615,17 +653,17 @@ pub fn build_items(entries: &[Entry], turn_active: bool) -> Vec<Item> {
             _ => {}
         }
     }
-    group_explorations(items)
+    group_activity(items)
 }
 
-/// Fold runs of two or more lookups into `Item::Group`.
-fn group_explorations(items: Vec<Item>) -> Vec<Item> {
+/// Fold consecutive lookups and shell commands into one expandable activity.
+fn group_activity(items: Vec<Item>) -> Vec<Item> {
     fn flush(run: &mut Vec<CallView>, out: &mut Vec<Item>) {
         match run.len() {
             0 => {}
             1 => out.extend(run.drain(..).map(|call| Item::Call(Box::new(call)))),
             _ => out.push(Item::Group {
-                key: format!("group:{}", run[0].key),
+                key: run[0].key.clone(),
                 calls: std::mem::take(run),
             }),
         }
@@ -634,7 +672,10 @@ fn group_explorations(items: Vec<Item>) -> Vec<Item> {
     let mut run = Vec::new();
     for item in items {
         match item {
-            Item::Call(call) if crate::present::is_exploration(&call.function_id) => {
+            Item::Call(call)
+                if crate::present::is_exploration(&call.function_id)
+                    || call.function_id == "shell::exec" =>
+            {
                 run.push(*call)
             }
             other => {
@@ -1032,6 +1073,25 @@ mod tests {
             (queued.text(), queued.image_blocks()),
             ("see [Image #1]".to_string(), vec![("image/png", "AAA")])
         );
+    }
+
+    #[test]
+    fn waiting_for_text_follows_the_latest_step_and_streamed_revisions() {
+        let mut transcript = Transcript::new("s");
+        let reply =
+            |text: &str| json!({"role":"assistant","content":[{"type":"text","text":text}]});
+        transcript.upsert(entry("history", reply("Previous response")));
+        transcript.upsert(entry("u", json!({"role":"user","content":"new turn"})));
+        assert!(!transcript.has_reply_text());
+        transcript.upsert(entry(
+            "a",
+            json!({"role":"assistant","content":[{"type":"thinking","text":"thinking"}]}),
+        ));
+        assert!(!transcript.has_reply_text());
+        transcript.upsert(entry("a", reply("First word")));
+        assert!(transcript.has_reply_text());
+        transcript.upsert(entry("r", json!({"role":"function_result","content":[]})));
+        assert!(!transcript.has_reply_text());
     }
 
     fn entry(id: &str, message: Value) -> Entry {

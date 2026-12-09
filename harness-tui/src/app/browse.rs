@@ -21,6 +21,7 @@ pub(super) struct Browser {
     pub(super) hits: Option<Vec<Hit>>,
     ticket: u64,
     rows: Vec<PanelRow>,
+    review_pending: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,6 +41,7 @@ pub(crate) struct PanelRow {
     pub(super) label: String,
     pub(super) detail: String,
     pub(super) body: String,
+    pub(super) hunks: Vec<super::changes::Hunk>,
     pub(super) entry: Option<String>,
     session: Option<String>,
     side: bool,
@@ -49,6 +51,13 @@ pub(crate) struct PanelRow {
 #[derive(Debug)]
 pub(crate) enum SideResult {
     Open(String),
+    Review {
+        side: String,
+        draft: String,
+        ticket: u64,
+        hunk: usize,
+        file: String,
+    },
     Return(String),
     Kept(String),
     Summary(String, String),
@@ -61,6 +70,7 @@ pub(crate) enum Response {
     Panel(u64, Result<Vec<PanelRow>, String>),
     Image(u64, Result<crate::graphics::Picture, String>),
     Side(u64, Result<SideResult, String>),
+    ReviewSide(u64, Result<SideResult, String>),
 }
 
 pub(super) async fn get_meta(engine: &impl Call, id: &str) -> Result<Value> {
@@ -347,6 +357,17 @@ impl App {
             }
             return;
         }
+        if !row.hunks.is_empty() {
+            self.popup = Some(Popup::Review {
+                file: row.label.clone(),
+                hunks: row.hunks.clone(),
+                layout: Default::default(),
+                at: 0,
+                scroll: 0,
+                back,
+            });
+            return;
+        }
         let title = row.label.clone();
         let entry = row.entry.clone();
         let mut body = row.body.clone();
@@ -418,13 +439,25 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok(rows) => {
+                    Ok(mut rows) => {
+                        if let Some(entry) = &p.image_entry {
+                            rows.retain(|row| {
+                                row.entry.as_ref() == Some(entry) && row.image.is_some()
+                            });
+                            p.title = "Message images".into();
+                        }
                         self.browse.append_rows(p, rows);
                         p.status = if p.items.is_empty() {
                             "No items found".into()
                         } else {
                             String::new()
                         };
+                        if p.image_entry.is_some() && p.items.len() == 1 {
+                            let value = p.items[0].value.clone();
+                            if let Some(Popup::Picker(p)) = self.popup.take() {
+                                self.open_row(p, &value);
+                            }
+                        }
                     }
                     Err(e) => p.status = e,
                 }
@@ -451,7 +484,29 @@ impl App {
                     }
                 }
             }
+            Response::ReviewSide(nav, result) => {
+                self.browse.review_pending = false;
+                self.browser_reply(Response::Side(nav, result));
+            }
             Response::Side(nav, result) => match result {
+                Ok(SideResult::Review {
+                    side,
+                    draft,
+                    ticket,
+                    hunk,
+                    file,
+                }) => {
+                    if nav == self.navigation
+                        && matches!(&self.popup, Some(Popup::Review { back, at, file: current, .. }) if back.ticket == ticket && *at == hunk && current == &file)
+                        && let Some(parent) = self.current.clone()
+                    {
+                        self.pane_request = Some(PaneRequest::Review {
+                            parent,
+                            id: side,
+                            draft,
+                        });
+                    }
+                }
                 Ok(SideResult::Open(id)) => {
                     self.refresh_sessions_soon();
                     if nav == self.navigation
@@ -493,6 +548,49 @@ impl App {
                 Err(e) => self.notify(e, Tone::Error),
             },
         }
+    }
+
+    pub(super) fn ask_about_hunk(
+        &mut self,
+        file: &str,
+        hunk: &super::changes::Hunk,
+        at: usize,
+        ticket: u64,
+    ) {
+        let Some(id) = self.current.clone() else {
+            return;
+        };
+        if self.aside_parent.is_some() {
+            self.notify(
+                "Open the change in the main pane to start a side chat",
+                Tone::Info,
+            );
+            return;
+        }
+        if self.browse.review_pending {
+            return;
+        }
+        self.browse.review_pending = true;
+        let (engine, nav) = (self.engine.clone(), self.navigation);
+        let (entry, draft, file) = (hunk.entry.clone(), hunk.excerpt(file), file.to_owned());
+        self.spawn(async move {
+            let result = side_action(&engine, "side", &id, Some(entry))
+                .await
+                .and_then(|result| {
+                    let SideResult::Open(side) = result else {
+                        anyhow::bail!("Missing side chat");
+                    };
+                    Ok(SideResult::Review {
+                        side,
+                        draft,
+                        ticket,
+                        hunk: at,
+                        file,
+                    })
+                })
+                .map_err(err);
+            Reply::Browser(Response::ReviewSide(nav, result))
+        });
     }
 
     pub(super) fn side_command(&mut self, command: &str) {
@@ -670,6 +768,7 @@ fn artifact_rows(v: Value) -> Result<Vec<PanelRow>> {
             .collect::<Vec<_>>()
             .join("\n");
             rows.push(PanelRow {
+                hunks: Vec::new(),
                 label: format!("{kind} · {name}"),
                 detail,
                 body,
@@ -712,6 +811,7 @@ impl PanelRow {
             detail,
             body,
             entry,
+            hunks: Vec::new(),
             session: None,
             side: false,
             image: None,

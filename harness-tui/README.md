@@ -32,6 +32,7 @@ The harness stack must be up (for example `iii compose --up` in
 | `--cwd` | the current directory | The agent's filesystem scope (`fs_scope.root`) |
 | `--model`, `-m` | the agent profile's model | `provider::model` for the next sends |
 | `--agent`, `-a` | `default` | Agent profile of new conversations |
+| `--demo` | off | Interactive examples with an in-memory engine |
 | `--no-vim` | off | Plain editing keys instead of the vim bindings |
 | `--no-mouse` | off | Leave the mouse to the terminal: native selection, no wheel scrolling |
 
@@ -47,6 +48,8 @@ stops the turn. `F1` or `:help` lists every shortcut.
 
 Press `Ctrl-K` to list and search commands. In Vim mode, press `Esc`, then
 `:` and `Enter` to open the same list. An empty `:` also accepts `Tab`.
+In the transcript, the palette starts with actions for the selected message.
+Open a tool result, preview a message image, or ask a side question from there.
 After a command prefix, `Tab` completes the name. You can open the list by
 name with `:commands` or `:palette`.
 
@@ -65,10 +68,15 @@ The cursor is a block in NORMAL mode and a bar while typing.
 
 ### Find a message and review a turn
 
-Press `Ctrl-S` to see recent conversations. The count on the right includes
-all subworkers below each conversation. Highlight a conversation and press
+Press `Ctrl-S` to see recent conversations. Each count shows active subworkers
+out of all descendants. The active count pulses while a worker runs.
+A question mark counts workers waiting for an answer. A worker that finishes
+while you are elsewhere is marked unread until you visit it. From an open
+worker, press `←` with the composer empty or in NORMAL mode to return to
+the same tree row.
+Highlight a conversation and press
 `L` (Shift-L) or `→` for its worker tree. Press `Enter` to open the selected
-worker or `Esc` to return to the same search. Type words from a title or from
+worker or press `←` or `Esc` to return to the same search. Type words from a title or from
 a user or assistant message to search the full history. A match shows its
 excerpt. Press `Enter` to open the conversation at that message. File mentions
 in a resumed conversation use its recorded working folder.
@@ -90,8 +98,11 @@ Supported formats are PNG, JPEG, WebP and GIF (first frame).
 Use `:changes` to review file creation and edits reported by the coder
 worker. From the transcript it shows the selected turn. From the composer
 it shows the latest turn. Select a file to see its operations, their
-reported outcomes and the requested edits. Use the arrows or Page Up/Down
-to scroll.
+reported outcomes and the requested edits. Wide panels show Before and After
+columns. Narrow panels show a unified diff. Select an operation with `←` or
+`→`, scroll with `↑` / `↓` or Page Up/Down, and press `s` to put the file
+and selected change into an editable side-chat draft. Press `F3` to return
+to the same change.
 
 ### Drafts and side chats
 
@@ -103,14 +114,23 @@ list. Opening the session again restores the draft.
 Select a message in the transcript and press `s` to ask a side question
 with the history up to that message. From the composer, `:side` uses the
 latest eligible message. The side chat opens in a second pane, to the right
-of the main chat (below it in terminals under 80 columns). Both panes
+of the main chat (below it in terminals under 80 columns). A light travels
+along the divider when the pane opens. Both panes
 receive live replies and keep separate drafts. Press `F3` or click a pane
 to switch input. Side chats stay out of the session list and search.
 Use `:summarize` in the side chat, then `:bring-back` when the
-summary is ready. This appends it to the parent draft for you to edit or
-send. `:parent` returns to the parent, `:side-keep` makes the side chat
+summary is ready. The parent draft's border pulses when the summary arrives.
+You can edit or send the draft. `:parent` returns to the parent, `:side-keep` makes the side chat
 independent, and `:side-close` closes it. A side chat with messages or a
 draft remains available through the parent's `F2` panel.
+
+### Interactive examples
+
+Run `cargo run --release --locked -- --demo` or use `:demo` inside a live
+conversation. Choose Side chat, Tool activity, Subworkers, or Review changes.
+The examples use local sample sessions and the normal keyboard controls.
+`F4` returns to the examples and `Esc` exits the demo. In a live session,
+your draft and selection are available when you return.
 
 ### Images
 
@@ -131,9 +151,11 @@ clipboard bridge such as cc-clip, which provides `xclip` on the remote host
 and answers it with your local clipboard, makes `Ctrl-V` paste what you
 copied locally.
 
-The layout is a single column, in the style of Claude Code: each function
-call is a `⏺ Verb(target)` block with its outcome under `⎿`, edits show
-their diff, back-to-back lookups fold into one "Explored" block, and an
+Three small `i` letters light up in sequence while the chat waits for a reply.
+Each running function call shows moving letters beside its name. After ten
+seconds on the TUI's clock, its heading also shows elapsed seconds. A finished
+call shows `✓` for success or `×` for an error. A collapsed call keeps the outcome on its heading. Enter on that heading opens the input and result.
+Edits show their diff, back-to-back lookups and shell commands share one activity row, and an
 approval holds the run as a card above the message field. A status line
 carries the mode, the permission mode, running sub-agents, observers,
 queued messages and context use; the hint line below it changes with the

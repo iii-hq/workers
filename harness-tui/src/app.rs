@@ -2,7 +2,7 @@
 //! events and the answers to background calls. Drawing lives in `ui`.
 
 pub(crate) mod browse;
-mod changes;
+pub(crate) mod changes;
 pub(crate) mod drafts;
 mod field;
 mod keys;
@@ -40,7 +40,7 @@ use crate::model::{
 };
 use crate::text::{self, now_ms};
 use crate::traces::{SpanNode, TraceSummary, TracesState};
-use crate::ui::TranscriptCache;
+use crate::ui::{Highlight, TranscriptCache};
 
 /// The structural floor the console sends too: everything through
 /// `agent_call`, minus the control plane a chat must not drive.
@@ -73,6 +73,7 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
 ];
 
 const COMMANDS: &[(&str, &str, &str)] = &[
+    ("demo", "Try the interactive demos", ":demo"),
     ("new", "New conversation", "Ctrl-N  :new"),
     (
         "sessions",
@@ -192,6 +193,8 @@ pub struct Picker {
     pub purpose: Purpose,
     pub status: String,
     pub ticket: u64,
+    pub opened: Instant,
+    image_entry: Option<String>,
     back: Option<Box<Picker>>,
 }
 
@@ -205,6 +208,8 @@ impl Picker {
             purpose,
             status: String::new(),
             ticket: 0,
+            opened: Instant::now(),
+            image_entry: None,
             back: None,
         }
     }
@@ -321,6 +326,14 @@ impl ApprovalEvent {
 
 pub enum Popup {
     Help,
+    Review {
+        file: String,
+        hunks: Vec<changes::Hunk>,
+        layout: crate::ui::ReviewLayout,
+        at: usize,
+        scroll: usize,
+        back: Picker,
+    },
     Picker(Picker),
     Detail {
         title: String,
@@ -411,6 +424,8 @@ pub struct App {
     drafts: drafts::Drafts,
     direct_meta: Option<SessionMeta>,
     pub should_quit: bool,
+    pub demo_requested: bool,
+    worker_return: Option<(Option<String>, Picker)>,
     pub view: View,
     pub focus: Focus,
     pub show_sidebar: bool,
@@ -469,6 +484,10 @@ pub struct App {
     items_version: u64,
     /// Whether a turn was running when `items` were built.
     items_turn_active: bool,
+    /// First observed start of each unfinished call in this pane.
+    pub running_calls: HashMap<String, Instant>,
+    pub waiting_for_reply: bool,
+    pub summary_light: Highlight,
     pub sel_item: Option<usize>,
     pub expanded: HashSet<String>,
     /// Lines scrolled up from the bottom; 0 follows the newest line.
@@ -756,6 +775,8 @@ impl App {
             tx,
             cwd: config.cwd.clone(),
             should_quit: false,
+            demo_requested: false,
+            worker_return: None,
             view: View::Chat,
             focus: Focus::Composer,
             show_sidebar: false,
@@ -787,6 +808,9 @@ impl App {
             items: Vec::new(),
             items_version: 0,
             items_turn_active: false,
+            running_calls: HashMap::new(),
+            waiting_for_reply: false,
+            summary_light: Highlight::Off,
             sel_item: None,
             expanded: HashSet::new(),
             scroll: 0,
@@ -1429,9 +1453,9 @@ impl App {
 
     fn worker_hint(empty: bool) -> &'static str {
         if empty {
-            "No subworkers · Esc returns to sessions"
+            "No subworkers · ← or Esc returns to sessions"
         } else {
-            "↑↓ select · Enter opens subworker · Esc returns to sessions"
+            "↑↓ select · Enter opens subworker · ← or Esc returns to sessions"
         }
     }
 
@@ -1439,6 +1463,13 @@ impl App {
         let Some(Popup::Picker(p)) = &self.popup else {
             return;
         };
+        if p.purpose == Purpose::Tree {
+            let items = self.tree_items();
+            if let Some(Popup::Picker(p)) = &mut self.popup {
+                p.replace_items(items);
+            }
+            return;
+        }
         if p.purpose == Purpose::Workers {
             if let Some(root) = p.back.as_ref().and_then(|b| b.chosen()) {
                 let nodes = self.workers.descendants(&root.value);
@@ -1642,6 +1673,7 @@ impl App {
             );
         }
         self.switch_draft(session_id);
+        self.worker_return = None;
         self.navigation += 1;
         self.browse.tail_generation += 1;
         self.browse.jump = None;
@@ -1650,6 +1682,8 @@ impl App {
         self.dispose_transcript_subs();
         self.transcript = session_id.map(Transcript::new).unwrap_or_default();
         self.items.clear();
+        self.running_calls.clear();
+        self.summary_light = Highlight::Off;
         self.items_version = u64::MAX;
         self.sel_item = None;
         self.expanded.clear();
@@ -1714,6 +1748,7 @@ impl App {
     }
 
     fn enter_session(&mut self, session_id: String) {
+        self.sessions.visit(&session_id);
         self.reset_transcript(Some(&session_id));
         self.current = Some(session_id.clone());
         self.read_session(&session_id);
@@ -2427,19 +2462,47 @@ impl App {
     // ------------------------------------------------------------- pickers
 
     pub fn open_palette(&mut self) {
-        let items = COMMANDS
-            .iter()
-            .map(|(value, label, keys)| PickItem {
-                label: (*label).to_string(),
-                detail: (*keys).to_string(),
-                value: (*value).to_string(),
+        let mut actions = Vec::new();
+        let mut title = "Commands";
+        if self.view == View::Chat
+            && self.focus == Focus::Transcript
+            && let Some(item) = self.selected_item()
+        {
+            title = "Message actions";
+            match item {
+                Item::Call(_) | Item::Group { .. } => {
+                    actions.push(("result", "Show tool result", "Enter"))
+                }
+                Item::Thinking { .. } => actions.push(("result", "Show details", "Enter")),
+                _ if self.transcript.has_image(item.entry_id()) => {
+                    actions.push(("preview", "Preview message image", ""))
+                }
+                _ => {}
+            }
+            if self.aside_parent.is_none() {
+                actions.push(("side", "Open side chat from this message", "s"));
+            }
+            actions.extend([
+                ("changes", "Review changes in this turn", ":changes"),
+                ("traces this", "Show conversation traces", "t"),
+            ]);
+        }
+        let mut all = actions.clone();
+        all.extend(
+            COMMANDS
+                .iter()
+                .copied()
+                .filter(|cmd| !actions.iter().any(|a| a.0 == cmd.0)),
+        );
+        let items = all
+            .into_iter()
+            .map(|(value, label, detail)| PickItem {
+                label: label.into(),
+                detail: detail.into(),
+                value: value.into(),
             })
             .collect();
-        self.popup = Some(Popup::Picker(Picker::new(
-            "Commands",
-            Purpose::Command,
-            items,
-        )));
+        self.popup = Some(Popup::Picker(Picker::new(title, Purpose::Command, items)));
     }
 
     fn open_models(&mut self) {
@@ -2544,10 +2607,12 @@ impl App {
         nodes
             .iter()
             .map(|node| {
-                let status = self.sessions.status(&node.session_id).unwrap_or("");
+                let status = self.sessions.worker_label(&node.session_id);
                 let glyph = match status {
                     "working" => "◐",
-                    "error" => "✖",
+                    "awaiting answer" => "?",
+                    "finished · unread" | "done" => "✓",
+                    "error" | "error · unread" => "✖",
                     _ => "○",
                 };
                 PickItem {
@@ -2611,6 +2676,19 @@ impl App {
 
     fn run_command(&mut self, command: &str) {
         match command {
+            "demo" => self.demo_requested = true,
+            "result" => {
+                self.toggle_selected(Some(true));
+                self.view_version += 1;
+            }
+            "preview" => {
+                let entry = self.selected_item().map(|item| item.entry_id().to_owned());
+                self.open_panel(Purpose::Artifacts);
+                if let Some(Popup::Picker(p)) = &mut self.popup {
+                    p.image_entry = entry;
+                    p.items.clear();
+                }
+            }
             "artifacts" => self.open_panel(Purpose::Artifacts),
             "changes" => self.open_panel(Purpose::Changes),
             "side" | "summarize" | "bring-back" | "side-keep" | "side-close" => {
@@ -3154,6 +3232,9 @@ impl App {
                     .status_event(&session_id, status, reason, now_ms())
                 {
                     self.refresh_sessions_soon();
+                }
+                if is_current {
+                    self.sessions.visit(&session_id);
                 }
                 self.refresh_session_picker();
                 if is_current {
@@ -3734,7 +3815,7 @@ impl App {
                     if let Some(Popup::Picker(picker)) = self.popup.as_mut()
                         && picker.purpose == Purpose::Tree
                     {
-                        picker.items = items;
+                        picker.replace_items(items);
                     }
                 }
             }
@@ -3859,6 +3940,17 @@ impl App {
         self.items_version = self.transcript.version;
         self.items_turn_active = turn_active;
         self.items = build_items(self.transcript.entries(), turn_active);
+        let previous = std::mem::take(&mut self.running_calls);
+        let now = Instant::now();
+        self.running_calls = self
+            .items
+            .iter()
+            .flat_map(Item::calls)
+            .filter(|c| c.result.is_none())
+            .map(|c| (c.key.clone(), previous.get(&c.key).copied().unwrap_or(now)))
+            .collect();
+        self.waiting_for_reply =
+            turn_active && self.running_calls.is_empty() && !self.transcript.has_reply_text();
         if let Some(sel) = self.sel_item {
             self.sel_item = (!self.items.is_empty()).then(|| sel.min(self.items.len() - 1));
         }

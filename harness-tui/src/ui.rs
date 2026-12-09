@@ -3,6 +3,10 @@
 //! line at the bottom. Everything here reads `App`; the only state it
 //! writes is the transcript's line cache and the scroll bookkeeping.
 
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use crossterm::style::Colored;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -31,6 +35,37 @@ const SIDEBAR_MIN_WIDTH: u16 = 90;
 /// Argument lines the approval card shows before pointing at :approvals.
 const APPROVAL_ARGUMENT_LINES: usize = 4;
 
+/// A one-shot highlight starts on the first frame that shows its destination.
+#[derive(Default)]
+pub(crate) enum Highlight {
+    #[default]
+    Off,
+    Pending,
+    Playing(Instant),
+}
+
+impl Highlight {
+    const DURATION: Duration = Duration::from_millis(840);
+
+    fn elapsed(&mut self) -> Option<Duration> {
+        if matches!(self, Self::Pending) {
+            *self = Self::Playing(Instant::now());
+        }
+        if let Self::Playing(start) = self {
+            let elapsed = start.elapsed();
+            if elapsed < Self::DURATION {
+                return Some(elapsed);
+            }
+            *self = Self::Off;
+        }
+        None
+    }
+
+    pub(crate) fn playing(&self) -> bool {
+        matches!(self, Self::Playing(start) if start.elapsed() < Self::DURATION)
+    }
+}
+
 /// The transcript laid out for one width, rebuilt only when the entries,
 /// the selection/expansion state or the width change.
 #[derive(Default)]
@@ -38,6 +73,7 @@ pub struct TranscriptCache {
     key: Option<(u64, u64, u16)>,
     lines: Vec<Line<'static>>,
     ranges: Vec<(usize, usize)>,
+    running: HashMap<usize, RunningHeading>,
     /// Visible height, for paging.
     pub page: usize,
     /// The oldest loaded line is on screen: time to load an older page.
@@ -45,6 +81,81 @@ pub struct TranscriptCache {
     /// The transcript drew its "working…" line on screen this frame, so
     /// the status bar leaves the same words out.
     activity_shown: bool,
+}
+
+/// Only running headings need fresh spans between transcript updates.
+struct RunningHeading {
+    call: String,
+    right: Vec<Span<'static>>,
+}
+
+impl RunningHeading {
+    fn render(
+        &self,
+        mut line: Line<'static>,
+        tick: usize,
+        elapsed: Duration,
+        width: usize,
+    ) -> Line<'static> {
+        line.spans.splice(
+            1..2,
+            chat_activity_letters(tick)
+                .into_iter()
+                .chain([Span::raw(" ")]),
+        );
+        let mut right = self.right.clone();
+        if elapsed.as_secs() >= 10 {
+            right.push(Span::styled(
+                format!("  {}s", elapsed.as_secs()),
+                theme::muted(),
+            ));
+        }
+        headline(line.spans, right, width).style(line.style)
+    }
+}
+
+fn pulse(tick: usize) -> Style {
+    match tick % 8 {
+        0 | 1 => theme::accent().add_modifier(Modifier::BOLD),
+        2 | 3 | 7 => theme::accent(),
+        _ => theme::muted().add_modifier(Modifier::DIM),
+    }
+}
+
+fn pulse_mark(tick: usize) -> &'static str {
+    if Colored::ansi_color_disabled_memoized() {
+        if tick % 8 < 4 { "● " } else { "○ " }
+    } else {
+        ""
+    }
+}
+
+fn chat_activity_letters(tick: usize) -> [Span<'static>; 3] {
+    // Hold each letter for two UI ticks (240 ms).
+    let active = (tick / 2) % 3;
+    std::array::from_fn(|i| {
+        let lit = i == active;
+        let style = if lit {
+            theme::accent().add_modifier(Modifier::BOLD)
+        } else {
+            theme::muted().add_modifier(Modifier::DIM)
+        };
+        let letter = if lit && Colored::ansi_color_disabled_memoized() {
+            "I"
+        } else {
+            "i"
+        };
+        Span::styled(letter, style)
+    })
+}
+
+fn waiting_spans(app: &App) -> Vec<Span<'static>> {
+    let mut spans = Vec::from(chat_activity_letters(app.spinner));
+    spans.push(Span::styled(
+        format!(" {}…", app.working_reason().unwrap_or("working")),
+        Style::new().fg(theme::WARN),
+    ));
+    spans
 }
 
 fn spinner(app: &App) -> &'static str {
@@ -108,7 +219,13 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
     draw_popup(frame, app);
 }
 
-pub fn draw_split(frame: &mut Frame<'_>, main: &mut App, side: &mut App, side_focus: bool) -> Rect {
+pub fn draw_split(
+    frame: &mut Frame<'_>,
+    main: &mut App,
+    side: &mut App,
+    side_focus: bool,
+    divider: &mut Highlight,
+) -> Rect {
     let [header, rule, body, status, hints] = screen_rows(frame.area());
     let body = Rect::new(body.x, rule.y, body.width, body.height + rule.height);
     let halves = [Constraint::Percentage(50), Constraint::Percentage(50)];
@@ -143,12 +260,42 @@ pub fn draw_split(frame: &mut Frame<'_>, main: &mut App, side: &mut App, side_fo
         frame.render_widget(block, area);
         draw_view(frame, inner, pane, focused);
     }
+    if let Some(elapsed) = divider.elapsed() {
+        draw_divider_light(frame, right, body.width >= 80, elapsed);
+    }
     let active = if side_focus { side } else { main };
     draw_header(frame, header, active);
     draw_status(frame, status, active);
     draw_hints(frame, hints, active, true);
     draw_popup(frame, active);
     right
+}
+
+fn draw_divider_light(frame: &mut Frame<'_>, side: Rect, vertical: bool, elapsed: Duration) {
+    if side.is_empty() {
+        return;
+    }
+    let length = if vertical { side.height } else { side.width };
+    let head =
+        ((u128::from(length) + 3) * elapsed.as_millis() / Highlight::DURATION.as_millis()) as u16;
+    for pos in head.saturating_sub(2)..=head.min(length - 1) {
+        let point = if vertical {
+            (side.x, side.y + pos)
+        } else {
+            (side.x + pos, side.y)
+        };
+        let cell = &mut frame.buffer_mut()[point];
+        if matches!(cell.symbol(), "│" | "─") {
+            if pos == head && Colored::ansi_color_disabled_memoized() {
+                cell.set_symbol(if vertical { "┃" } else { "━" });
+            }
+            cell.set_style(match head - pos {
+                0 => theme::lit_accent(),
+                1 => theme::accent().add_modifier(Modifier::BOLD),
+                _ => theme::accent().add_modifier(Modifier::DIM),
+            });
+        }
+    }
 }
 
 fn draw_view(frame: &mut Frame<'_>, body: Rect, app: &mut App, focused: bool) {
@@ -260,16 +407,14 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
     } else {
         left.push(Span::styled("approvals off", theme::faint()));
     }
-    if app.is_working() && !app.cache.activity_shown {
+    if app.waiting_for_reply && !app.cache.activity_shown {
         left.push(separator());
-        left.push(Span::styled(
-            format!(
-                "{} {}",
-                spinner(app),
-                app.working_reason().unwrap_or("working")
-            ),
-            Style::new().fg(theme::WARN),
-        ));
+        left.extend(waiting_spans(app));
+    } else if !app.running_calls.is_empty()
+        && let Some(reason) = app.working_reason()
+    {
+        left.push(separator());
+        left.push(Span::styled(reason.to_owned(), theme::muted()));
     }
     let children: Vec<&str> = app
         .tree
@@ -378,8 +523,9 @@ fn draw_hints(frame: &mut Frame<'_>, area: Rect, app: &App, split: bool) {
         (View::Traces, _, _) => {
             "/ filter · e errors · enter open · h/l list and tree · r reload · q back"
         }
+        (_, _, _) if app.can_return_to_workers() => "← worker tree · ctrl-k actions",
         (_, Focus::Transcript, _) => {
-            "j/k move · enter expand · o open sub-agent · { } messages · t traces · i back to the message"
+            "ctrl-k actions · j/k move · enter expand · s side chat · i back"
         }
         (_, Focus::Sidebar, _) => {
             "j/k move · enter open · o new · r rename · dd delete · ctrl-w l back"
@@ -504,12 +650,23 @@ fn draw_sidebar(frame: &mut Frame<'_>, area: Rect, app: &App) {
             } else {
                 Style::new()
             };
+            let mut details = Vec::new();
+            let nodes = app.workers.descendants(&session.session_id);
+            if !nodes.is_empty() {
+                let active = nodes
+                    .iter()
+                    .filter(|n| app.session_working(&n.session_id))
+                    .count();
+                details.extend(worker_badge(active, nodes.len(), app.spinner, true));
+                details.push(Span::raw(" · "));
+            }
+            details.push(Span::styled(ago(session.updated_at, now), theme::faint()));
             ListItem::new(headline(
                 vec![
                     Span::styled(format!("{glyph} "), style),
                     Span::styled(session.display_title().to_string(), title_style),
                 ],
-                vec![Span::styled(ago(session.updated_at, now), theme::faint())],
+                details,
                 width,
             ))
         })
@@ -547,12 +704,12 @@ fn kind_style(kind: Kind) -> Style {
 }
 
 fn bullet(status: CallStatus) -> Span<'static> {
-    let color = match status {
-        CallStatus::Running => theme::WARN,
-        CallStatus::Ok => theme::OK,
-        CallStatus::Error => theme::ERROR,
+    let (symbol, color) = match status {
+        CallStatus::Running => ("iii ", theme::ACCENT),
+        CallStatus::Ok => ("✓ ", theme::OK),
+        CallStatus::Error => ("× ", theme::ERROR),
     };
-    Span::styled("⏺ ", Style::new().fg(color))
+    Span::styled(symbol, Style::new().fg(color))
 }
 
 /// The `⎿` elbow that opens a call's detail, and the indent that follows.
@@ -596,7 +753,11 @@ fn user_lines(text: &str, chips: &[String], width: usize, pending: bool) -> Vec<
     lines
 }
 
-fn build_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usize, usize)>) {
+fn build_lines(
+    app: &App,
+    width: usize,
+    running: &mut HashMap<usize, RunningHeading>,
+) -> (Vec<Line<'static>>, Vec<(usize, usize)>) {
     let mut lines: Vec<Line<'static>> = Vec::new();
     if app.transcript.has_more {
         lines.push(Line::from(Span::styled(
@@ -626,12 +787,18 @@ fn build_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usize, usiz
             app.conversation_root().unwrap_or(""),
             width,
             &mut lines,
+            running,
         );
         let end = lines.len();
         if selected == Some(i) {
             for line in &mut lines[start..end] {
                 if let Some(first) = line.spans.first_mut() {
-                    *first = Span::styled("┃", theme::accent());
+                    if first.content.starts_with(' ') {
+                        first.content.to_mut().replace_range(..1, "┃");
+                        first.style = theme::accent();
+                    } else {
+                        *first = Span::styled("┃", theme::accent());
+                    }
                 }
                 line.style = theme::selected();
             }
@@ -641,7 +808,14 @@ fn build_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usize, usiz
     (lines, ranges)
 }
 
-fn item_lines(item: &Item, expanded: bool, cwd: &str, width: usize, out: &mut Vec<Line<'static>>) {
+fn item_lines(
+    item: &Item,
+    expanded: bool,
+    cwd: &str,
+    width: usize,
+    out: &mut Vec<Line<'static>>,
+    running: &mut HashMap<usize, RunningHeading>,
+) {
     match item {
         Item::User { text, chips, .. } => out.extend(user_lines(text, chips, width, false)),
         Item::Text { text, .. } => out.extend(markdown::render(text, width, &[gutter()])),
@@ -666,8 +840,8 @@ fn item_lines(item: &Item, expanded: bool, cwd: &str, width: usize, out: &mut Ve
                 out.extend(wrap_plain(text, width, style, &[gutter(), Span::raw("  ")]));
             }
         }
-        Item::Call(call) => call_lines(call, expanded, cwd, width, out),
-        Item::Group { calls, .. } => group_lines(calls, expanded, cwd, width, out),
+        Item::Call(call) => call_lines(call, expanded, cwd, width, out, running),
+        Item::Group { calls, .. } => group_lines(calls, expanded, cwd, width, out, running),
         Item::Notice { text, tone, .. } => {
             let style = match tone {
                 Tone::Info => theme::muted(),
@@ -696,19 +870,44 @@ fn target_spans(call: &CallView, target: &str) -> Vec<Span<'static>> {
         .unwrap_or_default()
 }
 
+fn tool_heading(
+    out: &mut Vec<Line<'static>>,
+    running: &mut HashMap<usize, RunningHeading>,
+    call: Option<&CallView>,
+    left: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+    width: usize,
+) {
+    if let Some(c) = call.filter(|c| c.result.is_none()) {
+        running.insert(
+            out.len(),
+            RunningHeading {
+                call: c.key.clone(),
+                right,
+            },
+        );
+        out.push(Line::from(left));
+    } else {
+        out.push(headline(left, right, width));
+    }
+}
+
 fn call_lines(
     call: &CallView,
     expanded: bool,
     cwd: &str,
     width: usize,
     out: &mut Vec<Line<'static>>,
+    running: &mut HashMap<usize, RunningHeading>,
 ) {
     let (verb, target) = present::title(call, cwd);
-    let mut left = vec![
-        gutter(),
-        bullet(call.status()),
-        Span::styled(verb, theme::bold()),
-    ];
+    let (summary, kind) = present::outcome(call);
+    let status = if kind == Kind::Error {
+        CallStatus::Error
+    } else {
+        call.status()
+    };
+    let mut left = vec![gutter(), bullet(status), Span::styled(verb, theme::bold())];
     left.extend(target_spans(call, &target));
     let diff = present::diff(call);
     let is_edit = !diff.is_empty() && call.status() != CallStatus::Error;
@@ -721,11 +920,21 @@ fn call_lines(
             Style::new().fg(theme::ERROR),
         ));
     }
+    let compact = !expanded && !is_edit;
+    if compact {
+        if call.result.is_some() {
+            left.push(Span::styled(format!(" · {summary}"), kind_style(kind)));
+        }
+        right.push(Span::styled(" Enter ›", theme::muted()));
+    }
     if call.child_session().is_some() {
         right.push(Span::styled("  o opens", Style::new().fg(theme::INFO)));
     }
-    out.push(headline(left, right, width));
+    tool_heading(out, running, Some(call), left, right, width);
 
+    if compact {
+        return;
+    }
     let room = width.saturating_sub(7);
     if is_edit {
         let limit = if expanded {
@@ -755,13 +964,10 @@ fn call_lines(
             out.push(Line::from(spans));
         }
     } else {
-        let (summary, kind) = present::outcome(call);
         let mut spans = elbow().to_vec();
         spans.push(Span::styled(truncate(&summary, room), kind_style(kind)));
         out.push(Line::from(spans));
-        if !expanded {
-            out.extend(output_preview(call, room));
-        }
+        out.extend(output_preview(call, room));
     }
     if expanded {
         detail_lines(call, width, out);
@@ -816,73 +1022,91 @@ fn group_lines(
     cwd: &str,
     width: usize,
     out: &mut Vec<Line<'static>>,
+    headings: &mut HashMap<usize, RunningHeading>,
 ) {
-    let running = calls.iter().any(|c| c.status() == CallStatus::Running);
+    let running = calls.iter().find(|c| c.status() == CallStatus::Running);
     let failed = calls
         .iter()
-        .filter(|c| c.status() == CallStatus::Error)
+        .filter(|c| present::outcome(c).1 == Kind::Error)
         .count();
-    let status = if running {
+    let status = if running.is_some() {
         CallStatus::Running
     } else if failed > 0 {
         CallStatus::Error
     } else {
         CallStatus::Ok
     };
-    let left = vec![
-        gutter(),
-        bullet(status),
-        Span::styled(
-            if running { "Exploring" } else { "Explored" },
-            theme::bold(),
-        ),
-        Span::raw(format!(" {}", present::group_summary(calls))),
-    ];
-    let right = if failed > 0 {
-        vec![Span::styled(
-            format!("{failed} failed"),
-            Style::new().fg(theme::ERROR),
-        )]
+    let mut left = vec![gutter(), bullet(status)];
+    if let Some(current) = running {
+        let (verb, target) = present::title(current, cwd);
+        left.push(Span::styled(verb, theme::bold()));
+        left.extend(target_spans(current, &target));
     } else {
-        Vec::new()
-    };
-    out.push(headline(left, right, width));
-    let room = width.saturating_sub(7);
+        let (lookups, commands): (Vec<_>, Vec<_>) =
+            calls.iter().partition(|c| c.function_id != "shell::exec");
+        let lookups_empty = lookups.is_empty();
+        if !lookups_empty {
+            left.push(Span::styled(
+                format!("Explored {}", present::group_summary(lookups.into_iter())),
+                theme::bold(),
+            ));
+        }
+        if let Some(last) = commands.last() {
+            if !lookups_empty {
+                left.push(Span::styled(" · ", theme::muted()));
+            }
+            if commands.len() > 1 {
+                left.push(Span::styled(
+                    format!("{} commands · ", commands.len()),
+                    theme::muted(),
+                ));
+            }
+            let cmd = commands
+                .iter()
+                .rev()
+                .find(|c| present::outcome(c).1 == Kind::Error)
+                .unwrap_or(last);
+            let (_, target) = present::title(cmd, cwd);
+            let (summary, kind) = present::outcome(cmd);
+            left.push(Span::styled(
+                format!("{target} · {summary}"),
+                kind_style(kind),
+            ));
+        }
+    }
+    let mut right = Vec::new();
+    if failed > 0 {
+        right.push(Span::styled(
+            format!("{failed} failed "),
+            Style::new().fg(theme::ERROR),
+        ));
+    }
     if !expanded {
-        let joined = calls
-            .iter()
-            .map(|c| {
-                let (verb, target) = present::title(c, cwd);
-                let target = if target.is_empty() {
-                    c.description.as_deref().map(one_line).unwrap_or_default()
-                } else {
-                    target
-                };
-                if target.is_empty() {
-                    verb
-                } else {
-                    format!("{verb} {target}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let mut spans = elbow().to_vec();
-        spans.push(Span::styled(truncate(&joined, room), theme::muted()));
-        out.push(Line::from(spans));
+        right.push(Span::styled(" Enter ›", theme::muted()));
+    }
+    tool_heading(out, headings, running, left, right, width);
+    if !expanded {
         return;
     }
-    for (i, call) in calls.iter().enumerate() {
+    for call in calls {
         let (verb, target) = present::title(call, cwd);
         let (summary, kind) = present::outcome(call);
-        let prefix = if i == 0 { elbow() } else { indent() };
-        let mut left = prefix.to_vec();
+        let status = if kind == Kind::Error {
+            CallStatus::Error
+        } else {
+            call.status()
+        };
+        let mut left = vec![Span::raw("     "), bullet(status)];
         left.push(Span::styled(verb, theme::bold()));
         left.extend(target_spans(call, &target));
-        out.push(headline(
+        tool_heading(
+            out,
+            headings,
+            Some(call),
             left,
             vec![Span::styled(truncate(&summary, 40), kind_style(kind))],
             width,
-        ));
+        );
         // Each member's input and output, so a grouped call can be read
         // as fully as a lone one.
         detail_lines(call, width, out);
@@ -1048,22 +1272,18 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         return;
     }
     if !app.transcript.loaded {
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                gutter(),
-                Span::styled(
-                    format!("{} loading the conversation…", spinner(app)),
-                    theme::muted(),
-                ),
-            ])),
-            area,
-        );
+        let mut spans = vec![gutter()];
+        spans.extend(chat_activity_letters(app.spinner));
+        spans.push(Span::styled(" loading the conversation…", theme::muted()));
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
     }
 
     let key = (app.transcript.version, app.view_version, area.width);
     if app.cache.key != Some(key) {
-        let (lines, ranges) = build_lines(app, width);
+        let mut running = HashMap::new();
+        let (lines, ranges) = build_lines(app, width, &mut running);
+        app.cache.running = running;
         app.cache.lines = lines;
         app.cache.ranges = ranges;
         app.cache.key = Some(key);
@@ -1074,17 +1294,12 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         extra.push(Line::default());
         extra.extend(user_lines(text, &[], width, true));
     }
-    if app.is_working() {
-        let reason = app.working_reason().unwrap_or("working").to_string();
+    if app.waiting_for_reply {
         extra.push(Line::default());
-        extra.push(Line::from(vec![
-            gutter(),
-            Span::styled(
-                format!("{} {reason}…", spinner(app)),
-                Style::new().fg(theme::WARN),
-            ),
-            Span::styled("  ctrl-c stops", theme::faint()),
-        ]));
+        let mut spans = vec![gutter()];
+        spans.extend(waiting_spans(app));
+        spans.push(Span::styled("  ctrl-c stops", theme::faint()));
+        extra.push(Line::from(spans));
     }
 
     let cached = app.cache.lines.len();
@@ -1107,13 +1322,23 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     app.scroll = app.scroll.min(max_scroll);
     let top = max_scroll - app.scroll;
     // The activity line is the last one: on screen only at the bottom.
-    app.cache.activity_shown = app.is_working() && app.scroll == 0;
+    app.cache.activity_shown = app.waiting_for_reply && app.scroll == 0;
     app.cache.at_top = top == 0;
 
     let visible: Vec<Line<'static>> = (top..(top + height).min(total))
         .map(|i| {
             if i < cached {
-                app.cache.lines[i].clone()
+                let line = app.cache.lines[i].clone();
+                if let Some(heading) = app.cache.running.get(&i) {
+                    let elapsed = app
+                        .running_calls
+                        .get(&heading.call)
+                        .map(Instant::elapsed)
+                        .unwrap_or_default();
+                    heading.render(line, app.spinner, elapsed, width)
+                } else {
+                    line
+                }
             } else {
                 extra[i - cached].clone()
             }
@@ -1275,7 +1500,7 @@ fn draw_queue(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_composer(frame: &mut Frame<'_>, area: Rect, app: &App, pane_focused: bool) {
+fn draw_composer(frame: &mut Frame<'_>, area: Rect, app: &mut App, pane_focused: bool) {
     let focused = pane_focused
         && app.focus == Focus::Composer
         && app.popup.is_none()
@@ -1287,9 +1512,28 @@ fn draw_composer(frame: &mut Frame<'_>, area: Rect, app: &App, pane_focused: boo
         (true, false) => theme::muted(),
         (false, _) => theme::faint(),
     };
+    let flash = if focused && matches!(app.field_owner(), ComposerOwner::Draft) {
+        app.summary_light
+            .elapsed()
+            .map(|elapsed| elapsed.as_millis())
+    } else {
+        None
+    };
+    let border = match flash {
+        Some(160..500) => theme::lit_accent(),
+        Some(670..) => theme::accent().add_modifier(Modifier::DIM),
+        Some(_) => theme::accent(),
+        None => border,
+    };
     let mut block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(
+            if matches!(flash, Some(160..500)) && Colored::ansi_color_disabled_memoized() {
+                BorderType::Double
+            } else {
+                BorderType::Rounded
+            },
+        )
         .border_style(border);
     // The title is the top owner's: an answer typed during a queued edit
     // shows as an answer, the edit waits under it.
@@ -1313,15 +1557,13 @@ fn draw_composer(frame: &mut Frame<'_>, area: Rect, app: &App, pane_focused: boo
     let height = inner.height.max(1) as usize;
     let first = row.saturating_sub(height - 1);
     let prompt = |i: usize| Span::styled(if i == 0 { "> " } else { "  " }, theme::accent());
-    let text: Vec<Line<'_>> = if app.composer.is_empty() {
-        let hint = if app.vim && app.mode == Mode::Normal {
-            "NORMAL — i to type, : for commands"
-        } else {
-            "Type a message — @ file, / command, ctrl-v image"
-        };
+    let text: Vec<Line<'_>> = if app.composer.is_empty() && app.mode == Mode::Insert {
         vec![Line::from(vec![
             prompt(0),
-            Span::styled(hint, theme::faint()),
+            Span::styled(
+                "Type a message — @ file, / command, ctrl-v image",
+                theme::faint(),
+            ),
         ])]
     } else {
         lines
@@ -1472,7 +1714,7 @@ fn draw_suggest(frame: &mut Frame<'_>, anchor: Rect, suggest: &Suggest) {
 
 // ---------------------------------------------------------------- popups
 
-fn centered(area: Rect, width: u16, height: u16) -> Rect {
+pub(crate) fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width.saturating_sub(2));
     let height = height.min(area.height.saturating_sub(2));
     Rect {
@@ -1677,12 +1919,134 @@ fn approvals_scroll(range: Option<(usize, usize)>, view: usize, detail: usize) -
     (start + detail, detail)
 }
 
-fn worker_label(count: usize) -> String {
-    if count == 1 {
-        "1 subworker".into()
-    } else {
-        format!("{count} subworkers")
+fn worker_badge(active: usize, total: usize, tick: usize, compact: bool) -> Vec<Span<'static>> {
+    if total == 0 {
+        return vec![Span::styled("0 subworkers", theme::muted())];
     }
+    let label = if compact {
+        format!("/{total}")
+    } else if total == 1 {
+        "/1 subworker active".into()
+    } else {
+        format!("/{total} subworkers active")
+    };
+    vec![
+        Span::styled(
+            if active > 0 {
+                format!("{}{active}", pulse_mark(tick))
+            } else {
+                active.to_string()
+            },
+            if active > 0 {
+                pulse(tick)
+            } else {
+                theme::muted()
+            },
+        ),
+        Span::styled(label, theme::muted()),
+    ]
+}
+
+#[derive(Default)]
+pub(crate) struct ReviewLayout {
+    width: u16,
+    hunk: usize,
+    columns: Vec<Vec<Line<'static>>>,
+}
+
+fn draw_review(
+    frame: &mut Frame<'_>,
+    file: &str,
+    hunks: &[crate::app::changes::Hunk],
+    at: usize,
+    scroll: &mut usize,
+    layout: &mut ReviewLayout,
+) {
+    let Some(hunk) = hunks.get(at) else {
+        return;
+    };
+    let area = centered(frame.area(), 148, 36);
+    frame.render_widget(Clear, area);
+    let title = format!(
+        "{file} · change {}/{} · {}",
+        at + 1,
+        hunks.len(),
+        hunk.status
+    );
+    let block = popup_block(&title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [body, hint] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+    let split = body.width >= 90;
+    let halves = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .areas::<2>(body);
+    let panes = if split {
+        halves.as_slice()
+    } else {
+        std::slice::from_ref(&body)
+    };
+    if layout.width != body.width || layout.hunk != at || layout.columns.is_empty() {
+        layout.width = body.width;
+        layout.hunk = at;
+        layout.columns = panes
+            .iter()
+            .enumerate()
+            .map(|(col, pane)| {
+                let mut lines = Vec::new();
+                if split {
+                    lines.push(Line::styled(
+                        if col == 0 { "Before" } else { "After" },
+                        theme::bold(),
+                    ));
+                }
+                for (kind, value) in &hunk.lines {
+                    let (mark, style) = match kind {
+                        DiffKind::Add if !split || col == 1 => ("+ ", theme::added()),
+                        DiffKind::Del | DiffKind::Removed(_) if !split || col == 0 => {
+                            ("- ", theme::removed())
+                        }
+                        DiffKind::Hunk => ("@ ", theme::muted()),
+                        _ => continue,
+                    };
+                    lines.extend(text::wrap_hard(
+                        &format!("{mark}{value}"),
+                        usize::from(pane.width.max(1)),
+                        style,
+                        &[],
+                    ));
+                }
+                lines
+            })
+            .collect();
+    }
+    let height = usize::from(body.height);
+    let max = layout
+        .columns
+        .iter()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0)
+        .saturating_sub(height);
+    *scroll = (*scroll).min(max);
+    for (pane, lines) in panes.iter().zip(&layout.columns) {
+        frame.render_widget(
+            Paragraph::new(
+                lines
+                    .get(*scroll..)
+                    .unwrap_or_default()
+                    .iter()
+                    .take(height)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            ),
+            *pane,
+        );
+    }
+    frame.render_widget(
+        Paragraph::new("←/→ change · ↑/↓ scroll · s ask in side chat · Enter source · Esc back")
+            .style(theme::muted()),
+        hint,
+    );
 }
 
 fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
@@ -1697,6 +2061,14 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
         return;
     };
     match popup {
+        Popup::Review {
+            file,
+            hunks,
+            at,
+            scroll,
+            layout,
+            ..
+        } => draw_review(frame, file, hunks, *at, scroll, layout),
         Popup::Help => {
             let left = help_lines(HELP_LEFT);
             let right = help_lines(HELP_RIGHT);
@@ -1719,7 +2091,18 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
             let height = ((filtered.len() * if two_lines { 2 } else { 1 } + 4).clamp(6, 24)) as u16;
             let area = centered(screen, 90, height);
             frame.render_widget(Clear, area);
-            let block = popup_block(&picker.title);
+            let mut block = popup_block(&picker.title);
+            if picker.purpose == crate::app::Purpose::Command {
+                let ms = picker.opened.elapsed().as_millis().min(220) as u16;
+                if ms < 220 {
+                    let rgb = |from: u16, to: u16| ((from * (220 - ms) + to * ms) / 220) as u8;
+                    block = block.border_style(Style::new().fg(ratatui::style::Color::Rgb(
+                        rgb(100, 255),
+                        rgb(95, 135),
+                        rgb(85, 0),
+                    )));
+                }
+            }
             let inner = block.inner(area);
             frame.render_widget(block, area);
             let [query, list] =
@@ -1747,35 +2130,77 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
                 .iter()
                 .filter_map(|&i| picker.items.get(i))
                 .map(|item| {
-                    if two_lines {
-                        return ListItem::new(vec![
-                            headline(
-                                vec![Span::raw(item.label.clone())],
-                                vec![Span::styled(
-                                    worker_label(app.workers.descendants(&item.value).len()),
-                                    theme::muted(),
-                                )],
-                                width,
-                            ),
-                            Line::styled(text::truncate(&item.detail, width), theme::muted()),
-                        ]);
+                    let mut details = Vec::new();
+                    let mut label = vec![Span::raw(item.label.clone())];
+                    if picker.purpose == crate::app::Purpose::Session {
+                        let nodes = app.workers.descendants(&item.value);
+                        let active = nodes
+                            .iter()
+                            .filter(|n| app.sessions.status(&n.session_id) == Some("working"))
+                            .count();
+                        details = worker_badge(active, nodes.len(), app.spinner, width < 54);
+                        let waiting = nodes
+                            .iter()
+                            .filter(|n| app.sessions.awaiting(&n.session_id))
+                            .count();
+                        if waiting > 0 {
+                            details.push(Span::styled(
+                                format!(" · ? {waiting} waiting"),
+                                theme::accent(),
+                            ));
+                        }
+                        if !two_lines {
+                            details.push(Span::styled(" · ", theme::muted()));
+                        }
                     }
-                    ListItem::new(headline(
-                        vec![Span::raw(item.label.clone())],
-                        vec![Span::styled(
-                            if picker.purpose == crate::app::Purpose::Session {
-                                format!(
-                                    "{} · {} ",
-                                    worker_label(app.workers.descendants(&item.value).len()),
-                                    item.detail
-                                )
-                            } else {
-                                format!("{} ", item.detail)
-                            },
-                            theme::muted(),
-                        )],
-                        width,
-                    ))
+                    if !two_lines {
+                        let worker = matches!(
+                            picker.purpose,
+                            crate::app::Purpose::Tree | crate::app::Purpose::Workers
+                        );
+                        let (style, mark) = if worker && item.detail == "working" {
+                            (pulse(app.spinner), pulse_mark(app.spinner))
+                        } else if worker && item.detail == "awaiting answer" {
+                            let style = match app
+                                .sessions
+                                .question_age(&item.value)
+                                .map(|d| d.as_millis())
+                            {
+                                Some(100..=380) => theme::lit_accent(),
+                                _ => theme::accent(),
+                            };
+                            if let Some((prefix, title)) = item.label.split_once('?') {
+                                label = vec![
+                                    Span::raw(prefix.to_owned()),
+                                    Span::styled("?", style),
+                                    Span::raw(title.to_owned()),
+                                ];
+                            }
+                            (style, "")
+                        } else {
+                            (theme::muted(), "")
+                        };
+                        let room = width
+                            .saturating_sub(spans_width(&details))
+                            .saturating_sub(1)
+                            / 2;
+                        details.push(Span::styled(
+                            format!(
+                                "{mark}{} ",
+                                truncate(&item.detail, room.saturating_sub(text::width(mark)))
+                            ),
+                            style,
+                        ));
+                    }
+                    let title = headline(label, details, width);
+                    if two_lines {
+                        ListItem::new(vec![
+                            title,
+                            Line::styled(text::truncate(&item.detail, width), theme::muted()),
+                        ])
+                    } else {
+                        ListItem::new(title)
+                    }
                 })
                 .collect();
             let mut state = ListState::default().with_selected(Some(picker.sel));
@@ -1892,7 +2317,81 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::approvals_scroll;
+    use super::*;
+    use crate::model::{Entry, build_items};
+    use serde_json::json;
+
+    #[test]
+    fn tool_ticks_update_the_cached_heading_until_its_result_arrives() {
+        let call: Entry = serde_json::from_value(json!({"entry_id":"a","message":{"role":"assistant","content":[{"type":"function_call","id":"c","function_id":"shell::exec","arguments":{"command":"cargo test"}}]}})).unwrap();
+        let mut entries = vec![call];
+        let layout = |entries: &[Entry]| {
+            let mut lines = Vec::new();
+            let mut headings = HashMap::new();
+            for item in build_items(entries, true) {
+                item_lines(&item, false, "", 48, &mut lines, &mut headings);
+            }
+            (lines, headings)
+        };
+        let (lines, headings) = layout(&entries);
+        let heading = &headings[&0];
+        let early = heading.render(lines[0].clone(), 0, Duration::from_secs(9), 48);
+        let late = heading.render(lines[0].clone(), 2, Duration::from_secs(10), 48);
+        assert_ne!(early.spans[1], late.spans[1]);
+        assert!(!early.to_string().ends_with("9s"));
+        assert!(late.to_string().contains("cargo test") && late.to_string().ends_with("10s"));
+        for (error, mark) in [(false, "✓"), (true, "×")] {
+            entries.truncate(1);
+            entries.push(serde_json::from_value(json!({"entry_id":"r","message":{"role":"function_result","function_call_id":"c","is_error":error,"content":[]}})).unwrap());
+            let (lines, headings) = layout(&entries);
+            assert!(headings.is_empty());
+            assert_eq!(lines[0].spans[1].content.trim(), mark);
+        }
+    }
+
+    #[test]
+    fn opened_pane_highlights_only_the_divider_in_both_layouts() {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 18)).unwrap();
+        for vertical in [true, false] {
+            let side = Rect::new(2, 1, 32, 15);
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(
+                        Block::default()
+                            .borders(Borders::LEFT | Borders::TOP)
+                            .title(" Side "),
+                        side,
+                    );
+                    draw_divider_light(frame, side, vertical, Duration::from_millis(420));
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let lit: Vec<_> = buf
+                .area
+                .positions()
+                .filter(|&p| buf[p].fg == theme::lit_accent().fg.unwrap())
+                .collect();
+            assert_eq!(lit.len(), 1);
+            let cell = &buf[lit[0]];
+            assert!(if vertical {
+                matches!(cell.symbol(), "│" | "┃")
+            } else {
+                matches!(cell.symbol(), "─" | "━")
+            });
+            assert_eq!(
+                if vertical { lit[0].x } else { lit[0].y },
+                if vertical { side.x } else { side.y }
+            );
+        }
+        let mut highlight = Highlight::Pending;
+        assert!(!highlight.playing());
+        assert!(highlight.elapsed().is_some());
+        assert!(highlight.playing());
+        highlight = Highlight::Playing(Instant::now() - Highlight::DURATION);
+        assert_eq!(highlight.elapsed(), None);
+        assert!(!highlight.playing());
+    }
 
     #[test]
     fn a_request_that_fits_is_shown_whole_without_argument_scroll() {

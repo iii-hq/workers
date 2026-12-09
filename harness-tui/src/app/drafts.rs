@@ -613,8 +613,13 @@ impl App {
         slot.text = text;
         slot.revision += 1;
         slot.dirty = Some(Instant::now());
+        self.summary_light = crate::ui::Highlight::Pending;
         self.notify(
-            "Summary added to the parent draft · Enter sends it",
+            if self.aside_parent.is_some() {
+                "Selected change added to draft · edit your question and press Enter"
+            } else {
+                "Summary added to the parent draft · Enter sends it"
+            },
             Tone::Info,
         );
     }

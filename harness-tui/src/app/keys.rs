@@ -130,7 +130,7 @@ impl App {
                 };
                 return;
             }
-            Some(Popup::Detail { scroll, .. }) => {
+            Some(Popup::Review { scroll, .. } | Popup::Detail { scroll, .. }) => {
                 *scroll = if up {
                     scroll.saturating_sub(LINES)
                 } else {
@@ -165,6 +165,15 @@ impl App {
         }
     }
 
+    pub(crate) fn can_return_to_workers(&self) -> bool {
+        self.worker_return.is_some()
+            && self.view == View::Chat
+            && (self.focus != Focus::Composer
+                || self.composer.is_empty()
+                || self.mode == Mode::Normal)
+            && !self.ask.as_ref().is_some_and(|ask| ask.typing_other)
+    }
+
     pub(crate) fn on_key(&mut self, key: KeyEvent) {
         if key.kind == KeyEventKind::Release {
             return;
@@ -190,6 +199,20 @@ impl App {
         }
         if let Some(popup) = self.popup.take() {
             self.popup_key(popup, &key);
+            return;
+        }
+        if key.code == KeyCode::Left
+            && key.modifiers.is_empty()
+            && self.can_return_to_workers()
+            && let Some((parent, picker)) = self.worker_return.take()
+        {
+            if let Some(id) = parent {
+                self.open_session(id);
+            } else {
+                self.new_chat();
+            }
+            self.popup = Some(Popup::Picker(picker));
+            self.refresh_session_picker();
             return;
         }
         if self.pending == WINDOW_PREFIX {
@@ -1143,9 +1166,9 @@ impl App {
             "traces" => self.open_traces(None),
             "commands" | "palette" => self.open_palette(),
             "h" | "help" => self.popup = Some(Popup::Help),
-            "artifacts" | "changes" | "side" | "side-close" | "side-keep" | "summarize"
-            | "bring-back" | "fork" | "approvals" | "queue" | "parent" | "reload" | "sidebar"
-            | "stop" | "delete" => {
+            "demo" | "artifacts" | "changes" | "side" | "side-close" | "side-keep"
+            | "summarize" | "bring-back" | "fork" | "approvals" | "queue" | "parent" | "reload"
+            | "sidebar" | "stop" | "delete" => {
                 self.run_command(name);
             }
             _ => return false,
@@ -1191,7 +1214,7 @@ impl App {
         self.sel_item.and_then(|i| self.items.get(i))
     }
 
-    fn toggle_selected(&mut self, open: Option<bool>) {
+    pub(super) fn toggle_selected(&mut self, open: Option<bool>) {
         let Some(item) = self.selected_item() else {
             return;
         };
@@ -1451,6 +1474,53 @@ impl App {
     fn popup_key(&mut self, popup: Popup, key: &KeyEvent) {
         match popup {
             Popup::Help => {}
+            Popup::Review {
+                file,
+                hunks,
+                layout,
+                mut at,
+                mut scroll,
+                back,
+            } => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        self.popup = Some(Popup::Picker(back));
+                        return;
+                    }
+                    KeyCode::Left | KeyCode::Char('[') => {
+                        at = at.saturating_sub(1);
+                        scroll = 0;
+                    }
+                    KeyCode::Right | KeyCode::Char(']') => {
+                        at = (at + 1).min(hunks.len().saturating_sub(1));
+                        scroll = 0;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_add(1),
+                    KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
+                    KeyCode::PageUp => scroll = scroll.saturating_sub(10),
+                    KeyCode::PageDown => scroll = scroll.saturating_add(10),
+                    KeyCode::Char('s') => {
+                        if let Some(h) = hunks.get(at) {
+                            self.ask_about_hunk(&file, h, at, back.ticket);
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(h) = hunks.get(at) {
+                            self.jump_here(h.entry.clone());
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                self.popup = Some(Popup::Review {
+                    file,
+                    hunks,
+                    layout,
+                    at,
+                    scroll,
+                    back,
+                });
+            }
             Popup::Picker(mut picker) => {
                 let old_query = picker.query.clone();
                 let up = matches!(key.code, KeyCode::Up)
@@ -1464,13 +1534,12 @@ impl App {
                     picker.sel = (picker.sel + 1).min(len.saturating_sub(1));
                 } else {
                     match key.code {
-                        KeyCode::Esc => {
-                            if let Some(back) = picker.back.take() {
-                                self.popup = Some(Popup::Picker(*back));
-                                self.refresh_session_picker();
-                            }
+                        KeyCode::Left | KeyCode::Esc if picker.back.is_some() => {
+                            self.popup = picker.back.map(|back| Popup::Picker(*back));
+                            self.refresh_session_picker();
                             return;
                         }
+                        KeyCode::Esc => return,
                         KeyCode::Char('L') | KeyCode::Right
                             if picker.purpose == Purpose::Session =>
                         {
@@ -1483,6 +1552,12 @@ impl App {
                                 let value = item.value.clone();
                                 if matches!(picker.purpose, Purpose::Artifacts | Purpose::Changes) {
                                     self.open_row(picker, &value);
+                                } else if matches!(picker.purpose, Purpose::Workers | Purpose::Tree)
+                                {
+                                    let origin =
+                                        self.aside_parent.clone().or_else(|| self.current.clone());
+                                    self.open_session(value);
+                                    self.worker_return = Some((origin, picker));
                                 } else {
                                     self.choose(picker.purpose, value);
                                 }

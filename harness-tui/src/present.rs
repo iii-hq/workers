@@ -292,7 +292,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// "4 files, 2 searches, 1 lookup" for a group of lookups.
-pub fn group_summary(calls: &[CallView]) -> String {
+pub fn group_summary<'a>(calls: impl IntoIterator<Item = &'a CallView>) -> String {
     let (mut files, mut searches, mut lookups) = (0, 0, 0);
     for call in calls {
         match call.function_id.as_str() {
@@ -359,6 +359,27 @@ pub fn outcome(call: &CallView) -> (String, Kind) {
                 let code = v.get("exit_code").and_then(Value::as_i64).unwrap_or(0);
                 let lines = str_at(v, "stdout").lines().count();
                 let kind = if code == 0 { Kind::Muted } else { Kind::Error };
+                if code == 0 {
+                    let mut suites = str_at(v, "stdout")
+                        .lines()
+                        .filter_map(|line| {
+                            let (count, rest) = line
+                                .trim()
+                                .strip_prefix("test result: ok. ")?
+                                .split_once(" passed; ")?;
+                            rest.starts_with("0 failed;")
+                                .then(|| count.parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .peekable();
+                    if suites.peek().is_some() {
+                        let passed = suites.fold(0usize, usize::saturating_add);
+                        return (
+                            format!("{} passed", plural(passed, "test", "tests")),
+                            Kind::Ok,
+                        );
+                    }
+                }
                 return (
                     format!("exit {code} · {}", plural(lines, "line", "lines")),
                     kind,

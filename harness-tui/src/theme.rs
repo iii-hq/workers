@@ -18,6 +18,12 @@ pub fn accent() -> Style {
     Style::new().fg(ACCENT)
 }
 
+pub fn lit_accent() -> Style {
+    Style::new()
+        .fg(Color::Rgb(255, 203, 140))
+        .add_modifier(Modifier::BOLD)
+}
+
 pub fn bold() -> Style {
     Style::new().add_modifier(Modifier::BOLD)
 }

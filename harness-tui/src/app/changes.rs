@@ -133,8 +133,30 @@ fn result_for(call: &CallView, at: usize) -> (String, Option<String>) {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct Hunk {
+    pub entry: String,
+    pub status: String,
+    pub lines: Vec<(DiffKind, String)>,
+}
+
+impl Hunk {
+    pub fn excerpt(&self, path: &str) -> String {
+        let mut text = format!("Review this change in {path} ({})", self.status);
+        for (kind, line) in &self.lines {
+            text.push_str(match kind {
+                DiffKind::Add => "\n+ ",
+                DiffKind::Del | DiffKind::Removed(_) => "\n- ",
+                DiffKind::Hunk => "\n@@ ",
+            });
+            text.push_str(line);
+        }
+        text
+    }
+}
+
 fn group_edits(items: Vec<Item>) -> Vec<PanelRow> {
-    let mut files: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
+    let mut files: BTreeMap<String, Vec<Hunk>> = BTreeMap::new();
     for item in items {
         let Item::Call(call) = item else { continue };
         if !matches!(
@@ -149,46 +171,40 @@ fn group_edits(items: Vec<Item>) -> Vec<PanelRow> {
                 continue;
             };
             let (status, error) = result_for(&call, at);
-            let mut body = format!("{} · {status}", call.function_id);
-            if let Some(error) = error {
-                body.push('\n');
-                body.push_str(&error);
-            }
-            let lines = file_diff(&call.function_id, file);
-            if lines.is_empty() {
-                body.push('\n');
-                body.push_str(&serde_json::to_string_pretty(file).unwrap_or_default());
-            }
-            for (kind, line) in lines {
-                body.push('\n');
-                body.push_str(match kind {
-                    DiffKind::Add => "+ ",
-                    DiffKind::Del | DiffKind::Removed(_) => "- ",
-                    DiffKind::Hunk => "@ ",
+            let status = error.map_or_else(|| status.clone(), |e| format!("{status} · {e}"));
+            let hunks = files.entry(path.to_owned()).or_default();
+            let mut add = |spec: &Value| {
+                let mut lines = file_diff(&call.function_id, spec);
+                if lines.is_empty() {
+                    lines.push((
+                        DiffKind::Hunk,
+                        serde_json::to_string_pretty(spec).unwrap_or_default(),
+                    ));
+                }
+                hunks.push(Hunk {
+                    status: status.clone(),
+                    entry: call.entry_id.clone(),
+                    lines,
                 });
-                body.push_str(&line);
+            };
+            if let Some(ops) = file["ops"].as_array().filter(|ops| !ops.is_empty()) {
+                for op in ops {
+                    add(&json!({"ops":[op]}));
+                }
+            } else {
+                add(file);
             }
-            files
-                .entry(path.into())
-                .or_default()
-                .push((status, body, call.entry_id.clone()));
         }
     }
     files
         .into_iter()
-        .map(|(path, edits)| {
-            let entry = edits.first().map(|(_, _, e)| e.clone());
-            let state = edits
-                .iter()
-                .map(|(s, _, _)| s.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let body = edits
-                .into_iter()
-                .map(|(_, b, _)| b)
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            PanelRow::detail(path, state, body, entry)
+        .map(|(path, hunks)| {
+            let entry = hunks.first().map(|h| h.entry.clone());
+            let mut states = hunks.iter().map(|h| h.status.as_str()).collect::<Vec<_>>();
+            states.dedup();
+            let mut row = PanelRow::detail(path, states.join(", "), String::new(), entry);
+            row.hunks = hunks;
+            row
         })
         .collect()
 }
@@ -196,6 +212,24 @@ fn group_edits(items: Vec<Item>) -> Vec<PanelRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asking_about_the_second_edit_quotes_only_that_operation() {
+        let entries:Vec<Entry> = serde_json::from_value(json!([
+            {"entry_id":"edit","message":{"role":"assistant","content":[{"type":"function_call","id":"c","function_id":"coder::update-file","arguments":{"files":[{"path":"lib.rs","ops":[{"op":"insert","at_line":2,"content":"first"},{"op":"insert","at_line":7,"content":"second"}]}]}}]}},
+            {"entry_id":"ok","message":{"role":"function_result","function_call_id":"c","content":[{"type":"text","text":"{}"}]}}
+        ])).unwrap();
+        let files = group_edits(build_items(&entries, false));
+        let hunk = &files[0].hunks[1];
+        assert_eq!(hunk.entry, "edit");
+        let excerpt = hunk.excerpt("lib.rs");
+        assert!(
+            excerpt.contains("lib.rs")
+                && excerpt.contains("before line 7")
+                && excerpt.contains("+ second")
+        );
+        assert!(!excerpt.contains("first"));
+    }
 
     #[test]
     fn each_file_in_a_batch_keeps_its_own_result_and_diff() {
@@ -218,10 +252,10 @@ mod tests {
         let rows = group_edits(build_items(&entries, false));
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].detail, "applied");
-        assert!(rows[0].body.contains("+ line A"));
-        assert!(!rows[0].body.contains("line B"));
-        assert_eq!(rows[1].detail, "failed");
-        assert!(rows[1].body.contains("already exists"));
+        assert!(rows[0].hunks[0].excerpt("a").contains("+ line A"));
+        assert!(!rows[0].hunks[0].excerpt("a").contains("line B"));
+        assert!(rows[1].detail.starts_with("failed"));
+        assert!(rows[1].hunks[0].excerpt("b").contains("already exists"));
     }
 
     #[test]
@@ -250,7 +284,7 @@ mod tests {
         .unwrap();
         let rows = group_edits(build_items(&entries, false));
         assert_eq!(
-            (rows.len(), rows[0].detail.as_str()),
+            (rows.len(), rows[0].detail.split(" · ").next().unwrap()),
             (1, "applied, failed")
         );
     }

@@ -5,12 +5,18 @@ use super::preview::Preview;
 use super::{App, Config, Popup};
 use crate::engine::Engine;
 use crate::event::{AppEvent, Reply, Topic};
+use crate::ui::Highlight;
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use tokio::sync::mpsc::UnboundedSender;
 
 pub(super) enum PaneRequest {
+    Review {
+        parent: String,
+        id: String,
+        draft: String,
+    },
     Side {
         parent: String,
         id: String,
@@ -30,6 +36,7 @@ pub(crate) struct Workspace {
     side: Option<App>,
     side_focus: bool,
     side_area: Rect,
+    divider_light: Highlight,
     side_tx: UnboundedSender<AppEvent>,
     config: Config,
     /// One draft queue for both panes: a conversation's draft reads and
@@ -51,6 +58,7 @@ impl Workspace {
             side: None,
             side_focus: false,
             side_area: Rect::default(),
+            divider_light: Highlight::Off,
             side_tx,
             config: config.clone(),
         }
@@ -61,6 +69,10 @@ impl Workspace {
             .as_ref()
             .filter(|_| self.side_focus)
             .unwrap_or(&self.main)
+    }
+
+    pub fn take_demo_request(&mut self) -> bool {
+        std::mem::take(&mut self.active_mut().demo_requested)
     }
 
     fn active_mut(&mut self) -> &mut App {
@@ -100,6 +112,7 @@ impl Workspace {
         if side.current.as_deref() != Some(&id) {
             side.enter_session(id);
             side.enter_insert();
+            self.divider_light = Highlight::Pending;
         }
         self.side_focus = true;
     }
@@ -113,6 +126,7 @@ impl Workspace {
             side.pending.clear();
         }
         self.side_focus = false;
+        self.divider_light = Highlight::Off;
     }
 
     fn reconcile(&mut self) {
@@ -129,11 +143,23 @@ impl Workspace {
             .take()
             .or_else(|| self.side.as_mut().and_then(|s| s.pane_request.take()));
         match request {
+            Some(PaneRequest::Review { parent, id, draft }) => {
+                self.attach(parent, id.clone());
+                if let Some(side) = self
+                    .side
+                    .as_mut()
+                    .filter(|s| s.current.as_ref() == Some(&id))
+                {
+                    side.append_summary(draft);
+                }
+            }
             Some(PaneRequest::Side { parent, id }) => self.attach(parent, id),
             Some(PaneRequest::Main { id, entry }) => {
+                let back = self.side.as_mut().and_then(|s| s.worker_return.take());
                 self.detach();
                 if let Some(id) = id {
                     self.main.open_session(id);
+                    self.main.worker_return = back;
                     if let Some(entry) = entry {
                         self.main.jump_here(entry);
                     }
@@ -176,7 +202,9 @@ impl Workspace {
     pub fn handle(&mut self, event: AppEvent) {
         match event {
             AppEvent::Input(Event::Key(key)) if key.code == KeyCode::F(3) && self.attached() => {
-                if key.kind == KeyEventKind::Press && self.active().popup.is_none() {
+                if key.kind == KeyEventKind::Press
+                    && matches!(self.active().popup, None | Some(Popup::Review { .. }))
+                {
                     self.side_focus = !self.side_focus;
                 }
             }
@@ -250,10 +278,22 @@ impl Workspace {
         self.main.sync();
         if let Some(side) = self.side.as_mut().filter(|s| s.aside_parent.is_some()) {
             side.sync();
-            self.side_area = crate::ui::draw_split(frame, &mut self.main, side, self.side_focus);
+            self.side_area = crate::ui::draw_split(
+                frame,
+                &mut self.main,
+                side,
+                self.side_focus,
+                &mut self.divider_light,
+            );
         } else {
             crate::ui::draw(frame, &mut self.main);
         }
+    }
+
+    pub fn animating_transition(&self) -> bool {
+        self.divider_light.playing()
+            || self.active().summary_light.playing()
+            || matches!(&self.active().popup, Some(Popup::Picker(p)) if p.purpose == super::Purpose::Command && p.opened.elapsed().as_millis() < 220)
     }
 
     /// The terminal released the placeholder pixels while a preview may stay

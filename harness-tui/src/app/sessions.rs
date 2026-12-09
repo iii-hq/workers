@@ -106,6 +106,8 @@ pub(crate) struct SessionBook {
     rows: Vec<SessionMeta>,
     /// Effective status by session id, listed or not.
     effective: HashMap<String, Effective>,
+    unread: HashSet<String>,
+    attention_since: HashMap<String, std::time::Instant>,
     /// Meta events by session id.
     meta: HashMap<String, LiveMeta>,
     /// Bumped by every status and meta event; a list read captures it when
@@ -160,6 +162,7 @@ impl SessionBook {
             return false;
         }
         self.epoch += 1;
+        self.observe_status(session_id, status, reason.as_deref());
         self.effective.insert(
             session_id.to_string(),
             Effective {
@@ -200,6 +203,8 @@ impl SessionBook {
     /// and the tombstone keeps later events and reads from recording it.
     pub(crate) fn remove(&mut self, session_id: &str) {
         self.rows.retain(|s| s.session_id != session_id);
+        self.unread.remove(session_id);
+        self.attention_since.remove(session_id);
         self.effective.remove(session_id);
         self.meta.remove(session_id);
         self.deleted.insert(session_id.to_string());
@@ -257,6 +262,11 @@ impl SessionBook {
                     meta.status_reason.clone_from(&newer.reason);
                 }
                 _ => {
+                    self.observe_status(
+                        &meta.session_id,
+                        &meta.status,
+                        meta.status_reason.as_deref(),
+                    );
                     self.effective.insert(
                         meta.session_id.clone(),
                         Effective {
@@ -294,6 +304,47 @@ impl SessionBook {
     /// The session's effective turn status, listed or not: the newest of its
     /// status events and list observations. A row going away never brings
     /// back an older one.
+    pub(crate) fn awaiting(&self, id: &str) -> bool {
+        self.status(id) == Some("done") && self.reason(id) == Some("awaiting answer")
+    }
+
+    fn observe_status(&mut self, id: &str, status: &str, reason: Option<&str>) {
+        let waiting = status == "done" && reason == Some("awaiting answer");
+        if waiting && !self.awaiting(id) {
+            self.attention_since
+                .insert(id.into(), std::time::Instant::now());
+        } else if !waiting {
+            self.attention_since.remove(id);
+        }
+        if matches!(status, "done" | "error") && self.status(id) == Some("working") {
+            self.unread.insert(id.into());
+        } else if status == "working" {
+            self.unread.remove(id);
+        }
+    }
+
+    pub(crate) fn visit(&mut self, id: &str) {
+        self.unread.remove(id);
+        self.attention_since.remove(id);
+    }
+
+    pub(crate) fn question_age(&self, id: &str) -> Option<std::time::Duration> {
+        self.attention_since
+            .get(id)
+            .map(std::time::Instant::elapsed)
+    }
+
+    pub(crate) fn worker_label(&self, id: &str) -> &str {
+        if self.awaiting(id) {
+            return "awaiting answer";
+        }
+        match self.status(id) {
+            Some("done") if self.unread.contains(id) => "finished · unread",
+            Some("error") if self.unread.contains(id) => "error · unread",
+            status => status.unwrap_or(""),
+        }
+    }
+
     pub(crate) fn status(&self, session_id: &str) -> Option<&str> {
         self.effective.get(session_id).map(|e| e.status.as_str())
     }
@@ -320,6 +371,24 @@ mod tests {
 
     fn ids(book: &SessionBook) -> Vec<&str> {
         book.rows().iter().map(|s| s.session_id.as_str()).collect()
+    }
+
+    #[test]
+    fn worker_attention_tracks_status_without_replaying_an_acknowledged_pulse() {
+        let mut book = SessionBook::default();
+        book.status_event("w", "working", None, 1);
+        book.status_event("w", "done", None, 2);
+        assert_eq!(book.worker_label("w"), "finished · unread");
+        book.visit("w");
+        assert_eq!(book.worker_label("w"), "done");
+        book.status_event("w", "done", Some("awaiting answer".into()), 3);
+        assert!(book.question_age("w").is_some());
+        book.visit("w");
+        book.status_event("w", "done", Some("awaiting answer".into()), 4);
+        assert!(book.question_age("w").is_none());
+        assert!(book.awaiting("w"));
+        book.status_event("w", "working", None, 5);
+        assert!(!book.awaiting("w"));
     }
 
     #[test]
