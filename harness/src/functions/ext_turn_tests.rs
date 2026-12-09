@@ -28,6 +28,10 @@ struct Data {
     working: bool,
     /// The metadata `session::get` answers; unset, `{}`.
     metadata: Value,
+    /// A compare-and-set of the foreign turn record answers an error.
+    fail_record_swap: bool,
+    /// `session::append` answers an error.
+    fail_append: bool,
 }
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -62,6 +66,9 @@ impl Data {
                     .map(|(_, v)| v)
                     .collect::<Vec<_>>()
             )),
+            "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
+                Err("state unavailable".into())
+            }
             "harness::state::compare-and-set" => {
                 let old = self.get(scope, key);
                 let swapped = old == p["expected"];
@@ -105,11 +112,7 @@ impl Data {
                 Ok(json!({"session_id":"s-new"}))
             }
             "session::set-meta" | "session::set-status" => Ok(json!({})),
-            "session::get-message" => Ok(self
-                .messages
-                .get(session)
-                .and_then(|entries| entries.iter().find(|e| e["entry_id"] == p["entry_id"]))
-                .map_or(Value::Null, |entry| json!({ "entry": entry }))),
+            "session::append" if self.fail_append => Err("store unavailable".into()),
             "session::append" => {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();
@@ -1962,7 +1965,10 @@ async fn an_in_turn_observe_ignores_a_session_id_it_names() {
     );
 }
 
-async fn notice(stack: &Stack, entry_id: &str) -> crate::functions::send::StartOutcome {
+async fn try_notice(
+    stack: &Stack,
+    entry_id: &str,
+) -> Result<crate::functions::send::StartOutcome, HarnessError> {
     crate::functions::send::inject(
         &stack.deps,
         "s1",
@@ -1971,7 +1977,10 @@ async fn notice(stack: &Stack, entry_id: &str) -> crate::functions::send::StartO
         Some(&json!({ "notification": true, "binding": "sub_1" })),
     )
     .await
-    .unwrap()
+}
+
+async fn notice(stack: &Stack, entry_id: &str) -> crate::functions::send::StartOutcome {
+    try_notice(stack, entry_id).await.unwrap()
 }
 
 // Prevents: a once-per-binding notice (or a redelivered fire) that runs one
@@ -2006,6 +2015,70 @@ async fn a_repeated_notification_runs_one_foreign_turn() {
     let again = notice(&stack, "e_condfail_sub_1").await;
     assert!(again.deduplicated);
     assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
+}
+
+// Prevents: a notice whose entry landed in the transcript but whose turn never
+// started, then deduplicated on every repeat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notification_whose_launch_failed_runs_on_a_repeat() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().fail_record_swap = true;
+    assert!(try_notice(&stack, "e_condfail_sub_1").await.is_err());
+    assert!(
+        stack
+            .appended("s1")
+            .iter()
+            .any(|e| e["entry_id"] == "e_condfail_sub_1")
+    );
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+
+    stack.data.lock().unwrap().fail_record_swap = false;
+    let again = notice(&stack, "e_condfail_sub_1").await;
+    assert!(!again.deduplicated);
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["user_entry_id"], "e_condfail_sub_1");
+    assert!(notice(&stack, "e_condfail_sub_1").await.deduplicated);
+}
+
+// Prevents: a queued notice a failed drain left behind that runs a second
+// turn after a repeat of it already ran one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeat_of_a_notice_a_failed_drain_left_queued_runs_one_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "first").await;
+    assert!(notice(&stack, "e_condfail_sub_1").await.queued);
+    stack.data.lock().unwrap().fail_append = true;
+    let _ = report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await;
+    stack.data.lock().unwrap().fail_append = false;
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Completed);
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+
+    let again = notice(&stack, "e_condfail_sub_1").await;
+    assert!(!again.queued && !again.deduplicated);
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": again.turn_id, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
+    assert!(
+        crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 // Prevents: a wake lost while the owning worker restarts under a running

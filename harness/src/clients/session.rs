@@ -780,17 +780,6 @@ impl SessionClient {
         Ok(resp["entry"]["revision"].as_u64().unwrap_or(0))
     }
 
-    /// Whether the session holds an entry with this id.
-    pub async fn has_entry(&self, session_id: &str, entry_id: &str) -> Result<bool, HarnessError> {
-        let resp = self
-            .call(
-                "session::get-message",
-                json!({ "session_id": session_id, "entry_id": entry_id, "include_image_data": false }),
-            )
-            .await?;
-        Ok(!resp.is_null())
-    }
-
     /// Load the **entire** active path, oldest first. `include_custom`
     /// interleaves `kind: custom` entries (where the compaction record lives).
     ///

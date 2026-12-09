@@ -397,7 +397,7 @@ pub async fn send(
 /// A notification (an observer's wake, a harness notice) for a session
 /// another harness runs: queued behind its running turn, else a new turn in
 /// its worker with the last turn's inputs. A fixed `entry_id` is one message:
-/// a repeat already in the transcript or the queue runs nothing new.
+/// a repeat already launched or queued runs nothing new.
 pub(crate) async fn inject(
     deps: &Deps,
     session_id: &str,
@@ -416,11 +416,16 @@ pub(crate) async fn inject(
         deduplicated,
         reasoning: None,
     };
+    // Not the transcript: an entry appended before a failed launch never ran.
     if let Some(id) = entry_id
-        && deps.session().await.has_entry(session_id, id).await?
+        && let Some(first) = crate::state::get_idem(
+            &deps.iii,
+            &launched_key(session_id, id),
+            cfg.session_timeout_ms,
+        )
+        .await?
     {
-        let turn_id = previous.map(|record| record.turn_id).unwrap_or_default();
-        return Ok(outcome(turn_id, false, true));
+        return Ok(outcome(first.turn_id, false, true));
     }
     // Queued before the route is read: a worker that is briefly gone still
     // gets the message once its running turn ends.
@@ -457,6 +462,11 @@ pub(crate) async fn inject(
             "session `{session_id}` is no longer run by another harness"
         )));
     };
+    // A row a failed drain left behind would run this message a second time.
+    if let Some(id) = entry_id {
+        crate::state::delete_queued(&deps.iii, session_id, id, cfg.session_timeout_ms).await?;
+    }
+    let keyed = entry_id.is_some();
     let entry_id = entry_id
         .map(str::to_string)
         .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
@@ -472,9 +482,39 @@ pub(crate) async fn inject(
             ..Default::default()
         }
     });
-    let turn_id =
-        start_turn_locked(deps, &target, session_id, message, entry_id, opts, origin).await?;
+    let turn_id = start_turn_locked(
+        deps,
+        &target,
+        session_id,
+        message,
+        entry_id.clone(),
+        opts,
+        origin,
+    )
+    .await?;
+    if keyed {
+        mark_launched(deps, session_id, &entry_id, &turn_id).await;
+    }
     Ok(outcome(turn_id, false, false))
+}
+
+/// The `harness_idem` key of a launched notification, apart from send keys.
+fn launched_key(session_id: &str, entry_id: &str) -> String {
+    format!("launched:{session_id}:{entry_id}")
+}
+
+/// Record that a notification's turn was launched, so a repeat of its entry
+/// id runs nothing new. Best effort, as a send's idempotency record is.
+async fn mark_launched(deps: &Deps, session_id: &str, entry_id: &str, turn_id: &str) {
+    let record = IdemRecord {
+        session_id: session_id.to_string(),
+        turn_id: turn_id.to_string(),
+        entry_id: entry_id.to_string(),
+        ts: AgentMessage::now_ms(),
+    };
+    let key = launched_key(session_id, entry_id);
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let _ = crate::state::put_idem(&deps.iii, &key, &record, timeout).await;
 }
 
 fn accepted(session_id: String, turn_id: String) -> SendResponse {
@@ -895,6 +935,9 @@ pub(crate) async fn finalize_locked(
         let opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
         let (next, failed) =
             launch(deps, &target, session_id, &row.message, &row.entry_id, opts).await?;
+        if row.channel == Some(DeliveryChannel::Notification) {
+            mark_launched(deps, session_id, &row.entry_id, &next).await;
+        }
         let Some(end) = failed else { break };
         queued = match settle(deps, session_id, &next, end).await? {
             Some((_, rows)) => rows,
