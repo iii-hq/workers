@@ -148,15 +148,25 @@ struct Node {
     /// delivers one field of that node's JSON result (the node needs `schema`,
     /// declaring the field; `null` when the result lacks it); an array delivers
     /// an object keyed by each entry as written. Omit it to receive the run
-    /// `input`. On a `fanout` node the value arrives under `input`.
+    /// `input`. On a `fanout` node the value arrives under `input`, beside
+    /// `fanout_item` (and `original_item` and `index` on a fanout that follows
+    /// another).
     reads: Option<NodeRefs>,
     /// One copy of this node runs per element of an array: `"<id>.<path>"` names
     /// an array in that node's JSON result (that node needs `schema`), or write
     /// the array itself. Without `reads` a copy receives its element; with
     /// `reads` it receives `{"input": <what reads delivers>, "fanout_item": <its
     /// element>}`. The node's result is the array of its copies' results, in
-    /// element order. In a loop body it fans out again in each pass, from that
-    /// pass's array: copy i of pass k is `<id>#it<k>#<i>` (the first pass keeps
+    /// element order. The id of another fanout node alone follows it item by
+    /// item (that node needs no `schema`): copy i starts when that node's copy i
+    /// is done, without waiting for its other copies, and receives
+    /// `{"fanout_item": <that copy's result>, "original_item": <the element copy
+    /// i of the chain's first fanout ran over>, "index": i}`, plus `input` with
+    /// `reads`. When that copy ends without a result (skipped, or failed or
+    /// cancelled under `on_error: "continue"`), copy i is skipped and the run
+    /// goes on. `reads` must not name a fanout of the chain: it waits for every
+    /// copy. In a loop body it fans out again in each pass, from that pass's
+    /// array: copy i of pass k is `<id>#it<k>#<i>` (the first pass keeps
     /// `<id>#<i>`), a pass ends when every copy is done, and `own_previous` is
     /// `null`. Over a skipped node outside the loop it is skipped, which ends the
     /// loop after its first pass. Not allowed on a loop node.
@@ -227,9 +237,12 @@ struct Node {
     /// call). Default `false`: such a turn fails the node.
     read_only: Option<bool>,
     /// `"fail"` (default): a failed or cancelled node fails the run when the
-    /// output needs it. `"continue"`: it counts as finished with a `null`
-    /// result, so readers still run and the run can complete; the error stays in
-    /// `node_errors`. Retries run first; a run abort still cancels everything.
+    /// output needs it. `"continue"` (default on a fanout that follows another
+    /// or is followed by one, so a failed copy drops its item): it counts as
+    /// finished with a `null` result, so readers still run and the run can
+    /// complete; the error stays in `node_errors`. A copy of a fanout that
+    /// follows it is skipped, not run on `null`. Retries run first; a run abort
+    /// still cancels everything.
     on_error: Option<OnError>,
     /// Run this node only when a condition holds on another node's result, in
     /// `loop.while`'s shape: `{"field": "<id>.<path>", <one operator>}`, for
@@ -288,7 +301,8 @@ impl NodeRefs {
     }
 }
 
-/// `"<id>.<path to an array>"`, or the array itself.
+/// `"<id>.<path to an array>"`, the id of a fanout node to follow item by item,
+/// or the array itself.
 #[derive(Deserialize, JsonSchema)]
 #[serde(untagged)]
 enum Fanout {
@@ -399,7 +413,10 @@ fn key_type(key: &str) -> Option<(&'static [&'static str], &'static str)> {
         | "title" | "effort" => (STRING, "a string"),
         "from_run" => (STRING, "a run id string"),
         "reads" | "output" => (IDS, "a node id or an array of ids"),
-        "fanout" => (IDS, "\"<id>.<path to an array>\" or an array of values"),
+        "fanout" => (
+            IDS,
+            "\"<id>.<path to an array>\", a fanout node id, or an array of values",
+        ),
         "schema" => (OBJECT, "a JSON Schema object"),
         "functions" | "default_functions" => (
             POLICY,
@@ -673,8 +690,8 @@ fn collect_node_problems(
             )),
             "task" => {}
             "fanout" if val.get("over").is_some() => p.push(format!(
-                "node `{id}`: `fanout` is a string, \"<id>.<path to an array>\", or an array of \
-                 values, not {{\"over\":…}}"
+                "node `{id}`: `fanout` is a string, \"<id>.<path to an array>\" or a fanout node \
+                 id, or an array of values, not {{\"over\":…}}"
             )),
             _ if NODE_KEYS.contains(&k) => match type_problem(k, val) {
                 Some(problem) => p.push(format!("node `{id}`: {problem}")),
@@ -979,6 +996,18 @@ fn lower(w: RequestWire) -> StartRequest {
             }
         }
     };
+    // A stage of an item-by-item chain drops its item on failure unless it says "fail".
+    let stages: BTreeSet<String> = w
+        .nodes
+        .iter()
+        .filter_map(|(id, n)| match &n.fanout {
+            Some(Fanout::Path(src)) if w.nodes.get(src).is_some_and(|s| s.fanout.is_some()) => {
+                Some([id.clone(), src.clone()])
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
 
     let nodes = w
         .nodes
@@ -1031,7 +1060,11 @@ fn lower(w: RequestWire) -> StartRequest {
                 timeout_ms: n.timeout_ms,
                 retries: n.retries,
                 read_only: n.read_only.unwrap_or(false),
-                on_error: n.on_error.unwrap_or_default(),
+                on_error: n.on_error.unwrap_or(if stages.contains(&id) {
+                    OnError::Continue
+                } else {
+                    OnError::Fail
+                }),
                 label: n.label,
                 phase: n.phase,
                 loop_spec: n.loop_spec,
@@ -1222,9 +1255,11 @@ fn submit_blocked(def: &WorkflowDef) -> Option<String> {
 ///    the model step's concern (`handle`).
 /// 2. Any node referenced by another node's `fanout.over` (strip `node:`,
 ///    take the part before the first `.`) MUST have `agent.output` be a JSON
-///    object with `"type" == "json"`. A node read by `input.from` may be text.
-///    A `node:<id>.<path>` read needs a JSON, non-fanout `<id>` whose static schema
-///    declares the path (2c).
+///    object with `"type" == "json"`, unless that fanout follows it item by item
+///    (`dag::follows`), which reads no field of it (2b is lifted too). A node
+///    read by `input.from` may be text. A `node:<id>.<path>` read needs a JSON,
+///    non-fanout `<id>` whose static schema declares the path (2c). Before
+///    them, a follower must not read a fanout node of the chain it follows.
 /// 3. The `depends_on` graph must be acyclic (and reference existing nodes).
 /// 6. A `loop` is well formed (`validate_loops`): `max_repeats` 1 to 100, one
 ///    `while` operator, a JSON loop node whose declared schema has `while.field`
@@ -1410,15 +1445,53 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
         }
     }
 
+    // `reads` waits for every copy of what it names, so a follower reading a fanout of
+    // its own chain would bring back the barrier following removes. Bounded: Rule 3
+    // reports a cycle later.
+    for (id, node) in &def.nodes {
+        let chain: Vec<&str> = std::iter::successors(crate::dag::follows(def, id), |s| {
+            crate::dag::follows(def, s)
+        })
+        .take(def.nodes.len())
+        .collect();
+        if let Some(dep) = node
+            .input
+            .from
+            .sources()
+            .iter()
+            .filter_map(|s| s.strip_prefix("node:"))
+            .find(|d| chain.contains(d))
+        {
+            // `chain[0]` is the source; a stage before it reaches a copy only through it.
+            let pass_on = if dep == chain[0] {
+                String::new()
+            } else {
+                format!(
+                    "; only the previous stage's result arrives, so have '{}' pass on in its own \
+                     result what '{id}' needs from '{dep}'",
+                    chain[0]
+                )
+            };
+            return Err(WorkflowError::InvalidDef(format!(
+                "node '{id}': reads \"{dep}\", a fanout node of the chain it follows, so every \
+                 copy of '{id}' would wait for all of '{dep}'. A copy already receives its own \
+                 item's previous result as `fanout_item`; drop \"{dep}\" from `reads`{pass_on}. \
+                 A plain node that reads \"{dep}\" gets all its results as one array"
+            )));
+        }
+    }
+
     // Collect nodes that must have JSON output. `input.from` reads a node whole, so
     // a text node there arrives as one JSON string; an unknown `input.from` ref is
     // caught by Rule 3 once `add_read_dependencies` folded it into `depends_on`.
     let mut must_have_json_output: std::collections::HashSet<String> =
         std::collections::HashSet::new();
 
-    for node in def.nodes.values() {
-        // fanout.over: "node:<dep_id>.<path...>" → extract dep_id
+    for (id, node) in &def.nodes {
+        // fanout.over: "node:<dep_id>.<path...>" → extract dep_id. A follower does not
+        // walk into its source's value, so that source may be text (Rule 2b alike).
         if let Some(fanout) = &node.fanout
+            && crate::dag::follows(def, id).is_none()
             && let Some(rest) = fanout.over.strip_prefix("node:")
         {
             let dep_id = rest.split('.').next().unwrap_or(rest);
@@ -1459,6 +1532,7 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
     // to the runtime guard, so this never rejects a legitimate def.
     for (node_id, node) in &def.nodes {
         if let Some(fanout) = &node.fanout
+            && crate::dag::follows(def, node_id).is_none()
             && let Some(leaf_type) = fanout_over_proven_nonarray(def, &fanout.over)
         {
             let path = fanout.over.strip_prefix("node:").unwrap_or(&fanout.over);
@@ -5265,6 +5339,141 @@ mod tests {
     }
 
     #[test]
+    fn accepts_a_fanout_that_follows_a_fanout() {
+        let request = |read: &Value, verify: &Value| {
+            json!({"nodes": {
+                "read": read,
+                "verify": verify,
+                "plan": {"task": "t", "schema": {"type": "array"}},
+                "each": {"task": "t", "fanout": "plan"},
+                "solo": {"task": "t", "fanout": ["x"]}
+            }})
+        };
+        let read = json!({"task": "t", "fanout": ["a.rs", "b.rs"]});
+        let verify = json!({"task": "t", "fanout": "read"});
+        // The source needs no `schema`, and may declare a non-array one.
+        let mut object = read.clone();
+        object["schema"] = json!({"type": "object"});
+        for source in [&read, &object] {
+            assert_eq!(
+                validate_def(&parse(request(source, &verify)).definition)
+                    .map_err(|e| e.to_string()),
+                Ok(())
+            );
+        }
+
+        use OnError::{Continue, Fail};
+        let on_error = |read: &Value, verify: &Value| {
+            let n = parse(request(read, verify)).definition.nodes;
+            ["read", "verify", "each", "solo"].map(|id| n[id].on_error)
+        };
+        assert_eq!(
+            on_error(&read, &verify),
+            [Continue, Continue, Fail, Fail],
+            "a stage drops its item; a fanout outside any chain keeps the default"
+        );
+        let mut strict_read = read.clone();
+        strict_read["on_error"] = json!("fail");
+        assert_eq!(
+            on_error(&strict_read, &verify),
+            [Fail, Continue, Fail, Fail]
+        );
+        let mut strict_verify = verify.clone();
+        strict_verify["on_error"] = json!("fail");
+        assert_eq!(
+            on_error(&read, &strict_verify),
+            [Continue, Fail, Fail, Fail]
+        );
+    }
+
+    #[test]
+    fn rejects_a_follower_that_reads_a_fanout_of_its_chain() {
+        let check = |verify: Value, fix: Value| {
+            let req = parse(json!({"nodes": {
+                "plan": {"task": "t"},
+                "read": {"task": "t", "fanout": ["a.rs", "b.rs"]},
+                "verify": verify,
+                "fix": fix,
+                "report": {"task": "t", "reads": "read"}
+            }}));
+            validate_def(&req.definition).map_err(|e| e.to_string())
+        };
+        let follower =
+            |src: &str, reads: Value| json!({"task": "t", "fanout": src, "reads": reads});
+        let fix = json!({"task": "t", "fanout": "verify"});
+        let refused = |id: &str, dep: &str, pass_on: &str| {
+            Err(format!(
+                "invalid workflow: node '{id}': reads \"{dep}\", a fanout node of the chain it \
+                 follows, so every copy of '{id}' would wait for all of '{dep}'. A copy already \
+                 receives its own item's previous result as `fanout_item`; drop \"{dep}\" from \
+                 `reads`{pass_on}. A plain node that reads \"{dep}\" gets all its results as one \
+                 array"
+            ))
+        };
+        // A follower may read a node outside its chain, and a plain node may read a stage.
+        assert_eq!(check(follower("read", json!("plan")), fix.clone()), Ok(()));
+        for reads in [json!("read"), json!(["plan", "read"])] {
+            assert_eq!(
+                check(follower("read", reads), fix.clone()),
+                refused("verify", "read", "")
+            );
+        }
+        assert_eq!(
+            check(
+                json!({"task": "t", "fanout": "read"}),
+                follower("verify", json!("read"))
+            ),
+            refused(
+                "fix",
+                "read",
+                "; only the previous stage's result arrives, so have 'verify' pass on in its \
+                 own result what 'fix' needs from 'read'"
+            ),
+            "an earlier stage than the source"
+        );
+    }
+
+    #[test]
+    fn a_follower_keeps_the_refusals_that_cover_it() {
+        let refused = |nodes: Value| {
+            validate_def(&parse(json!({"nodes": nodes})).definition)
+                .unwrap_err()
+                .to_string()
+        };
+        let err = refused(json!({"x": {"task": "t", "fanout": "x"}}));
+        assert!(err.contains("cycle through node"), "{err}");
+
+        let err = refused(json!({
+            "work": {"task": "t", "fanout": ["a", "b"]},
+            "check": {"task": "t", "reads": "work",
+                      "schema": {"type": "object", "properties": {"verdict": {"type": "string"}},
+                                 "required": ["verdict"]},
+                      "loop": {"body": ["work"], "while": {"field": "verdict", "equals": "fail"},
+                               "max_repeats": 2}},
+            "after": {"task": "t", "fanout": "work"}
+        }));
+        assert!(
+            err.contains("node 'after' reads 'work', a loop.body node of 'check'"),
+            "{err}"
+        );
+
+        let err = refused(json!({
+            "read": {"task": "t", "fanout": ["a", "b"]},
+            "verify": {"task": "t", "fanout": "read",
+                       "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}},
+                                  "required": ["ok"]}},
+            "report": {"task": "t", "when": {"field": "verify.ok", "is": true}}
+        }));
+        assert!(
+            err.contains(
+                "node 'report': when.field \"verify.ok\" picks a field, but 'verify' is a fanout \
+                 node"
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn old_shape_request_names_each_recipe_once() {
         let err = refusal(json!({"definition": {
             "version": 1,
@@ -5464,7 +5673,8 @@ mod tests {
             ),
             (
                 node(json!({"fanout": {"over": "node:b.x"}})),
-                "not {\"over\":…}",
+                "node `a`: `fanout` is a string, \"<id>.<path to an array>\" or a fanout node id, \
+                 or an array of values, not {\"over\":…}",
             ),
             (
                 node(json!({"fanout": []})),
