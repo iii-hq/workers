@@ -2879,3 +2879,235 @@ fn a_node_skipped_by_workflow_skip_runs_again() {
     assert!(!record.nodes.contains_key("read") && record.fanout_src.is_empty());
     assert_eq!(fired(drive_step(&def, &mut record, &results)), ["read#0"]);
 }
+
+// ---------------------------------------------------------------------------
+// A fanout that follows another item by item (MOT-6016)
+// ---------------------------------------------------------------------------
+
+/// `read` over ten files, `verify` follows `read`, `fix` follows `verify`; `edit`
+/// changes the request first.
+fn stages_def(edit: impl FnOnce(&mut Value)) -> WorkflowDef {
+    let files: Vec<String> = (0..10).map(|i| format!("f{i}.rs")).collect();
+    let mut request = json!({"nodes": {
+        "read": {"task": "Read the file. List its bugs.", "fanout": files},
+        "verify": {"task": "Check the bugs in `fanout_item`.", "fanout": "read"},
+        "fix": {"task": "Fix the bugs in `fanout_item`.", "fanout": "verify"}
+    }});
+    edit(&mut request);
+    flat_def(request)
+}
+
+fn copies(stage: &str, items: impl IntoIterator<Item = usize>) -> Vec<String> {
+    items.into_iter().map(|i| format!("{stage}#{i}")).collect()
+}
+
+#[test]
+fn three_stages_over_ten_items_advance_item_by_item() {
+    let def = stages_def(|_| {});
+    let mut record = new_record(json!({}));
+    let mut results: BTreeMap<String, Value> = BTreeMap::new();
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        copies("read", 0..10)
+    );
+
+    // One item runs ahead: it reaches stage 3 while the others are still in stage 1.
+    complete(&mut record, &mut results, "read#3", json!("read#3 out"));
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["verify#3"]);
+    complete(&mut record, &mut results, "verify#3", json!("verify#3 out"));
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["fix#3"]);
+    assert_eq!(state_of(&record, "fix#3"), NodeState::Running);
+    assert_eq!(state_of(&record, "read#0"), NodeState::Running);
+
+    // Uneven order; each step fires exactly the next stage of the items just finished,
+    // the later stage first.
+    let schedule: [(&[&str], &[&str]); 10] = [
+        (&["read#9"], &["verify#9"]),
+        (&["read#0"], &["verify#0"]),
+        (&["verify#9", "fix#3"], &["fix#9"]),
+        (&["read#5"], &["verify#5"]),
+        (&["verify#0", "verify#5"], &["fix#0", "fix#5"]),
+        (
+            &["read#1", "read#2", "read#4"],
+            &["verify#1", "verify#2", "verify#4"],
+        ),
+        (&["fix#9", "verify#2", "read#7"], &["fix#2", "verify#7"]),
+        (&["read#6", "read#8", "fix#0"], &["verify#6", "verify#8"]),
+        (
+            &["verify#1", "verify#4", "verify#6", "verify#7", "verify#8"],
+            &["fix#1", "fix#4", "fix#6", "fix#7", "fix#8"],
+        ),
+        (&["fix#1", "fix#2", "fix#4", "fix#5", "fix#6", "fix#7"], &[]),
+    ];
+    for (done, next) in schedule {
+        for uid in done {
+            complete(&mut record, &mut results, uid, json!(format!("{uid} out")));
+        }
+        match drive_step(&def, &mut record, &results) {
+            TickDecision::Park if next.is_empty() => {}
+            decision => assert_eq!(fired(decision), next, "after {done:?}"),
+        }
+    }
+
+    complete(&mut record, &mut results, "fix#8", json!("fix#8 out"));
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+    let fixes: Vec<String> = copies("fix", 0..10)
+        .iter()
+        .map(|uid| format!("{uid} out"))
+        .collect();
+    assert_eq!(dag::gather_output(&def, &record, &results), json!(fixes));
+    assert_eq!(record.nodes.len(), 30);
+}
+
+#[test]
+fn a_failed_copy_skips_its_later_stages() {
+    let def = stages_def(|_| {});
+    let mut record = new_record(json!({}));
+    let mut results: BTreeMap<String, Value> = BTreeMap::new();
+    drive_step(&def, &mut record, &results);
+    complete_with_error(&mut record, "read#4", "boom");
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Park
+    ));
+    for uid in ["verify#4", "fix#4"] {
+        let cp = &record.nodes[uid];
+        assert_eq!(cp.state, NodeState::Skipped, "{uid}");
+        assert!(
+            cp.session_id.is_none() && !cp.manual_skip,
+            "{uid}: never fired"
+        );
+    }
+
+    let others = || (0..10).filter(|i| *i != 4);
+    for uid in copies("read", others()) {
+        complete(&mut record, &mut results, &uid, json!(format!("{uid} out")));
+    }
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        copies("verify", others())
+    );
+    complete_with_error(&mut record, "verify#2", "boom");
+    for uid in copies("verify", others().filter(|i| *i != 2)) {
+        complete(&mut record, &mut results, &uid, json!(format!("{uid} out")));
+    }
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        copies("fix", others().filter(|i| *i != 2))
+    );
+    assert_eq!(state_of(&record, "fix#2"), NodeState::Skipped);
+    for uid in copies("fix", others().filter(|i| *i != 2)) {
+        complete(&mut record, &mut results, &uid, json!(uid));
+    }
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+    assert_eq!(
+        dag::gather_output(&def, &record, &results),
+        json!([
+            "fix#0", "fix#1", null, "fix#3", null, "fix#5", "fix#6", "fix#7", "fix#8", "fix#9"
+        ])
+    );
+    let failed: Vec<&str> = record
+        .nodes
+        .iter()
+        .filter(|(_, cp)| cp.result_error.is_some())
+        .map(|(uid, _)| uid.as_str())
+        .collect();
+    assert_eq!(failed, ["read#4", "verify#2"]);
+
+    // A stage that says "fail" fails the run on its first failed copy.
+    let def = stages_def(|r| r["nodes"]["read"]["on_error"] = json!("fail"));
+    let mut record = new_record(json!({}));
+    drive_step(&def, &mut record, &results);
+    complete_with_error(&mut record, "read#4", "boom");
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Finalize(RunStatus::Failed)
+    ));
+    assert_eq!(state_of(&record, "verify#4"), NodeState::Pending);
+}
+
+#[test]
+fn a_freed_slot_goes_to_the_later_stage() {
+    // Node-id order would start `a#2` before `b#0`.
+    let def = flat_def(json!({"nodes": {
+        "a": {"task": "Find the bugs.", "fanout": ["w", "x", "y", "z"]},
+        "b": {"task": "Check the bugs in `fanout_item`.", "fanout": "a"}
+    }, "max_concurrency": 2}));
+    let mut record = new_record(json!({}));
+    let mut results: BTreeMap<String, Value> = BTreeMap::new();
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["a#0", "a#1"]
+    );
+    complete(&mut record, &mut results, "a#0", json!("a#0 out"));
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["b#0"]);
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Park
+    ));
+}
+
+#[test]
+fn skip_of_a_source_copy_skips_its_followers() {
+    let def = flat_def(json!({"nodes": {
+        "read": {"task": "Read.", "fanout": ["a", "b", "c"]},
+        "verify": {"task": "Verify.", "fanout": "read"}
+    }}));
+    let mut record = new_record(json!({}));
+    let results: BTreeMap<String, Value> = BTreeMap::new();
+    drive_step(&def, &mut record, &results);
+    let uids = skip_targets(&def, &record, "read#1").unwrap();
+    assert_eq!(apply_skip(&def, &mut record, &uids), ["wf_run_test_read#1"]);
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Park
+    ));
+    assert_eq!(state_of(&record, "verify#1"), NodeState::Skipped);
+    assert!(!record.nodes["verify#1"].manual_skip);
+    // A copy still waiting for its source copy can be skipped by hand.
+    assert_eq!(
+        skip_targets(&def, &record, "verify#2").unwrap(),
+        ["verify#2"]
+    );
+}
+
+#[test]
+fn a_function_node_follows_item_by_item() {
+    let def = start_def(json!({"nodes": {
+        "scan": {"task": "List the files of the area.", "fanout": ["src", "docs"],
+                 "schema": {"type": "array"}},
+        "count": {"fanout": "scan", "call": {"function_id": "fp::size", "at": "/fanout_item"}}
+    }}));
+    let mut record = new_record(json!({}));
+    let mut results = BTreeMap::new();
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["scan#0", "scan#1"]
+    );
+    complete(&mut record, &mut results, "scan#1", json!(["README.md"]));
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["count#1"]
+    );
+    assert_eq!(results["count#1"], json!({"value": 1}));
+    assert_eq!(state_of(&record, "count#0"), NodeState::Pending);
+    complete(&mut record, &mut results, "scan#0", json!(["a.rs", "b.rs"]));
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["count#0"]
+    );
+    assert!(matches!(
+        drive_calls(&def, &mut record, &mut results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+    assert_eq!(
+        dag::gather_output(&def, &record, &results),
+        json!([{"value": 2}, {"value": 1}])
+    );
+}

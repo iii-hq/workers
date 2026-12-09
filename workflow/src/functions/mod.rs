@@ -363,10 +363,11 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
         })
         .description(
             "Skip one node of a running workflow run: stops its session and settles it as \
-             skipped whatever its on_error, so its readers get null. `node` is a node id, a \
-             fanout copy '<id>#<i>' (a bare fanout id skips every unfinished copy), a loop \
-             pass '<id>#it<k>' (a bare id is the last pass) or a copy in a pass \
-             '<id>#it<k>#<i>'. Returns {run_id, skipped}.",
+             skipped whatever its on_error, so its readers get null. Skipping a fanout copy \
+             also skips that item's copies in the fanouts that follow its fanout. `node` is a \
+             node id, a fanout copy '<id>#<i>' (a bare fanout id skips every unfinished \
+             copy), a loop pass '<id>#it<k>' (a bare id is the last pass) or a copy in a \
+             pass '<id>#it<k>#<i>'. Returns {run_id, skipped}.",
         ),
     );
     let d = deps.clone();

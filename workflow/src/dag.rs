@@ -90,6 +90,27 @@ fn dep_uid(
     }
 }
 
+/// The fanout node `id` follows item by item: its `fanout` names a fanout node whole.
+pub(crate) fn follows<'a>(def: &'a WorkflowDef, id: &str) -> Option<&'a str> {
+    let spec = def.nodes.get(id)?.fanout.as_ref()?;
+    let src = spec
+        .over
+        .strip_prefix("node:")
+        .filter(|_| spec.items.is_none())?;
+    // An id holds no '.', so a path finds no node.
+    def.nodes.get(src)?.fanout.as_ref().map(|_| src)
+}
+
+/// Uid of the source copy that follower copy `uid` waits for and reads. None otherwise.
+pub fn followed_copy(def: &WorkflowDef, record: &WorkflowRunRecord, uid: &str) -> Option<String> {
+    let (id, pass, copy) = split_uid(uid);
+    let src = follows(def, id)?;
+    Some(node_uid(
+        &dep_uid(record, &loop_groups(def), id, pass, src),
+        Some(copy?),
+    ))
+}
+
 /// The group uid of every materialized pass of fanout node `id`: `iter_uid(id, k)`
 /// for each pass of its loop, just `[id]` outside a loop.
 pub(crate) fn fanout_groups(
@@ -360,8 +381,9 @@ pub fn resolve_over_path(
 /// whose dependencies are Done and which has not yet been expanded (no entry in
 /// `record.fanout_src`), snapshot its `items`, else the `over` array, into
 /// `record.fanout_src[group]` and insert a `Pending` `NodeCheckpoint` for each
-/// `node_uid(group, Some(i))`. A group that `skips` gets an empty expansion and
-/// a group-uid `Skipped` checkpoint instead.
+/// `node_uid(group, Some(i))`. A follower needs only its source expanded, not
+/// done, and snapshots one `null` per source copy. A group that `skips` gets an
+/// empty expansion and a group-uid `Skipped` checkpoint instead.
 ///
 /// Returns the list of expanded group uids.  Caller is responsible for
 /// persisting the record once.
@@ -414,9 +436,18 @@ pub fn expand_ready_fanouts(
             Some(_) => "its own array".to_string(),
             None => format!("'{over}'"),
         };
-        let outcome = match &fanout_spec.items {
-            Some(items) => Ok(items.clone()),
-            None => {
+        let outcome = match (&fanout_spec.items, follows(def, node_id)) {
+            (Some(items), _) => Ok(items.clone()),
+            // A follower has one copy per source copy. The items stay in the first stage's entry.
+            (None, Some(src)) => {
+                let (_, pass, _) = split_uid(&group);
+                let n = record
+                    .fanout_src
+                    .get(&dep_uid(record, &groups, node_id, pass, src))
+                    .map_or(0, Vec::len);
+                Ok(vec![Value::Null; n])
+            }
+            (None, None) => {
                 let (_, pass, _) = split_uid(&group);
                 let dep = over.split('.').next().unwrap_or(over);
                 let uid = dep_uid(record, &groups, node_id, pass, dep);
@@ -557,6 +588,46 @@ pub fn skip_unmet(
     skipped
 }
 
+/// Settle as Skipped every Pending copy of a follower whose source copy ended without a
+/// result: skipped, or failed/cancelled under `on_error: continue`. Returns the uids;
+/// the caller persists the record.
+// shortcut: a Pending copy that already holds a session is skipped without stopping it; only
+// a lost Done result gets there (state.rs), stop it here if that path ever fires followers.
+pub fn skip_dropped_copies(def: &WorkflowDef, record: &mut WorkflowRunRecord) -> Vec<String> {
+    // A stopped run drops nothing: its cancelled copies are not dropped items.
+    if record.abort {
+        return vec![];
+    }
+    let mut skipped = Vec::new();
+    let groups = loop_groups(def);
+    for id in def.nodes.keys() {
+        let Some(src) = follows(def, id) else {
+            continue;
+        };
+        let tolerant = tolerant(def, src);
+        for group in fanout_groups(record, &groups, id) {
+            let src_group = dep_uid(record, &groups, id, split_uid(&group).1, src);
+            for i in 0..record.fanout_src.get(&group).map_or(0, Vec::len) {
+                let i = Some(i as u32);
+                let dropped = match record.nodes.get(&node_uid(&src_group, i)).map(|c| c.state) {
+                    Some(NodeState::Skipped) => true,
+                    Some(NodeState::Failed | NodeState::Cancelled) => tolerant,
+                    _ => false,
+                };
+                let uid = node_uid(&group, i);
+                if let Some(cp) = record.nodes.get_mut(&uid)
+                    && dropped
+                    && cp.state == NodeState::Pending
+                {
+                    cp.state = NodeState::Skipped;
+                    skipped.push(uid);
+                }
+            }
+        }
+    }
+    skipped
+}
+
 pub(crate) fn skipped_checkpoint() -> NodeCheckpoint {
     NodeCheckpoint {
         state: NodeState::Skipped,
@@ -565,8 +636,9 @@ pub(crate) fn skipped_checkpoint() -> NodeCheckpoint {
 }
 
 /// Everything a tick materializes before it decides: the next pass of finished
-/// loops, then skips and fanout expansions until neither adds anything, since a
-/// skip can ready a fanout and an empty fanout can ready a gated node. Idempotent;
+/// loops, then skips, fanout expansions and dropped follower copies until none
+/// adds anything, since a skip can ready a fanout, an empty fanout can ready a
+/// gated node, and a dropped copy drops the copies that follow it. Idempotent;
 /// the caller persists the record.
 pub fn materialize(
     def: &WorkflowDef,
@@ -574,9 +646,10 @@ pub fn materialize(
     results: &BTreeMap<String, Value>,
 ) {
     expand_ready_loops(def, record, results);
-    // `|`, not `||`: both run every round.
+    // `|`, not `||`: all three run every round.
     while !skip_unmet(def, record, results).is_empty()
         | !expand_ready_fanouts(def, record, results).is_empty()
+        | !skip_dropped_copies(def, record).is_empty()
     {}
 }
 
@@ -608,6 +681,8 @@ pub(crate) fn tolerant(def: &WorkflowDef, node_id: &str) -> bool {
 ///   `<group>#i` checkpoint to be settled.
 ///   An *un-expanded* fanout (no `fanout_src` entry) still blocks, as does a fanout that
 ///   FAILED to expand (a group-uid `Failed`/`Cancelled` checkpoint) unless it is tolerant.
+/// - For the source of a follower (`follows`): the expansion is enough; `ready_frontier`
+///   gates each copy on its own source copy.
 pub fn deps_done(def: &WorkflowDef, record: &WorkflowRunRecord, uid: &str) -> bool {
     deps_settled(def, record, uid, &loop_groups(def))
 }
@@ -655,6 +730,10 @@ fn deps_settled(
             match record.fanout_src.get(&dep_uid) {
                 None => return false, // not yet expanded
                 Some(items) => {
+                    // A follower waits copy by copy (`ready_frontier`), not for the whole source.
+                    if follows(def, node_id) == Some(dep_id.as_str()) {
+                        continue;
+                    }
                     // Expanded-empty fanout (zero items) is vacuously Done — the 0..0 loop
                     // below satisfies the dependency. Only an *un-expanded* fanout (the `None`
                     // arm above) or a failed expansion (guard above) still blocks.
@@ -681,12 +760,15 @@ fn deps_settled(
 /// Returns node uids that are not yet started and have all dependencies Done.
 ///
 /// - For a fanout node that has been expanded: each materialized `#i` uid that is still
-///   `Pending` (i.e. exists in `record.nodes` with state `Pending`), in every loop pass.
+///   `Pending` (i.e. exists in `record.nodes` with state `Pending`), in every loop pass;
+///   for a follower, only once its own source copy `#i` is `Done`.
 /// - For a fanout node not yet expanded: skip (expansion happens first via
 ///   `expand_ready_fanouts`).
 /// - For a normal node: the `node_id` itself if it has no checkpoint yet or a
 ///   `Pending` one (reserved, a send to retry, or a sweep refire), and each loop pass
 ///   `<id>#it<k>` whose checkpoint is `Pending`.
+///
+/// Follower copies come first, the deepest chain first; the rest stay in node-id order.
 pub fn ready_frontier(def: &WorkflowDef, record: &WorkflowRunRecord) -> Vec<String> {
     let mut frontier = Vec::new();
     let groups = loop_groups(def);
@@ -701,12 +783,22 @@ pub fn ready_frontier(def: &WorkflowDef, record: &WorkflowRunRecord) -> Vec<Stri
                 {
                     continue;
                 }
-                frontier.extend(fanned_uids(record, &group).into_iter().filter(|uid| {
-                    record
-                        .nodes
-                        .get(uid)
-                        .is_some_and(|cp| cp.state == NodeState::Pending)
-                }));
+                let state = |uid: &str| record.nodes.get(uid).map(|cp| cp.state);
+                // A follower copy waits for its own source copy only.
+                let src_group = follows(def, node_id)
+                    .map(|s| dep_uid(record, &groups, node_id, split_uid(&group).1, s));
+                frontier.extend(
+                    fanned_uids(record, &group)
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(i, uid)| {
+                            state(uid) == Some(NodeState::Pending)
+                                && src_group.as_ref().is_none_or(|g| {
+                                    state(&node_uid(g, Some(*i as u32))) == Some(NodeState::Done)
+                                })
+                        })
+                        .map(|(_, uid)| uid),
+                );
             }
         } else {
             // Normal node: each pass is ready if not started (no checkpoint or Pending)
@@ -724,6 +816,22 @@ pub fn ready_frontier(def: &WorkflowDef, record: &WorkflowRunRecord) -> Vec<Stri
         }
     }
 
+    // `follows` hops from each node to the first fanout of its chain, bounded so an
+    // unvalidated cyclic definition cannot spin.
+    let depth: BTreeMap<&str, usize> = def
+        .nodes
+        .keys()
+        .map(|id| {
+            let (mut cur, mut n) = (id.as_str(), 0);
+            while let Some(src) = follows(def, cur).filter(|_| n < def.nodes.len()) {
+                (cur, n) = (src, n + 1);
+            }
+            (id.as_str(), n)
+        })
+        .collect();
+    // A freed slot goes to the item furthest along: follower copies first, deepest chain
+    // first. Stable, so a run without a follower keeps node-id order.
+    frontier.sort_by_key(|uid| std::cmp::Reverse(depth[uid.split('#').next().unwrap_or(uid)]));
     frontier
 }
 
@@ -847,7 +955,8 @@ pub fn gather_output(
 /// Evaluation order (first matching rule wins):
 /// 1. `record.abort` → `Cancelled`
 /// 2. Any node *in the required set* (or a fanned item of one) is `Failed`/`Cancelled`
-///    and not `on_error: continue` → `Failed`
+///    and not `on_error: continue` → `Failed`; a required stage of an item-by-item
+///    chain that failed to expand → `Failed` whatever its `on_error`
 /// 3. Every required node (every `#i` of every pass of a required fanned node, every
 ///    pass of a loop node) is settled (`is_settled`) → `Completed`
 /// 4. Otherwise → `AwaitingNodes`
@@ -860,6 +969,13 @@ pub fn quiescence(def: &WorkflowDef, record: &WorkflowRunRecord) -> RunStatus {
     }
     let required = required_set(def);
     let groups = loop_groups(def);
+    // The fanout nodes of an item-by-item chain.
+    let stages: BTreeSet<&str> = def
+        .nodes
+        .keys()
+        .filter_map(|n| follows(def, n).map(|s| [n.as_str(), s]))
+        .flatten()
+        .collect();
 
     let mut all_done = true;
     for node_id in &required {
@@ -883,8 +999,9 @@ pub fn quiescence(def: &WorkflowDef, record: &WorkflowRunRecord) -> RunStatus {
                     continue;
                 }
                 // A group-uid Failed/Cancelled checkpoint marks a fanout that failed to
-                // expand (over path unresolvable / oversized).
-                if !tolerant
+                // expand (over path unresolvable / oversized). On a stage `on_error` is
+                // about items, so the array fails the run whatever it says.
+                if (!tolerant || stages.contains(node_id.as_str()))
                     && matches!(
                         record.nodes.get(&group).map(|c| c.state),
                         Some(NodeState::Failed) | Some(NodeState::Cancelled)
@@ -3026,5 +3143,430 @@ mod tests {
         );
         materialize(&d, &mut r, &results);
         assert_eq!(r.fanout_src["each"], [json!("y"), json!("z")]);
+    }
+
+    // -----------------------------------------------------------------------
+    // A fanout that follows another item by item: a (items) → b → c
+    // -----------------------------------------------------------------------
+
+    /// `a` over three written items, `b` follows `a`, `c` follows `b`; output `c`.
+    fn chain_def() -> WorkflowDef {
+        gated_def(
+            json!({
+                "a": {"input": {"from": "fanout_item"}, "fanout": {"items": ["x", "y", "z"]}},
+                "b": {"input": {"from": "fanout_item"}, "depends_on": ["a"],
+                      "fanout": {"over": "node:a"}},
+                "c": {"input": {"from": "fanout_item"}, "depends_on": ["b"],
+                      "fanout": {"over": "node:b"}}
+            }),
+            json!("node:c"),
+        )
+    }
+
+    #[test]
+    fn follows_names_only_a_fanout_node_read_whole() {
+        let d = gated_def(
+            json!({
+                "a": {"fanout": {"items": [1]}},
+                "p": {},
+                "b": {"depends_on": ["a"], "fanout": {"over": "node:a"}},
+                "path": {"depends_on": ["a"], "fanout": {"over": "node:a.x"}},
+                "plain": {"depends_on": ["p"], "fanout": {"over": "node:p"}},
+                "own": {"fanout": {"over": "node:a", "items": [1]}}
+            }),
+            json!("node:b"),
+        );
+        assert_eq!(follows(&d, "b"), Some("a"));
+        for id in ["path", "plain", "own", "a", "p", "missing"] {
+            assert_eq!(follows(&d, id), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_follower_expands_with_its_source() {
+        let d = chain_def();
+        let mut r = record();
+        materialize(&d, &mut r, &BTreeMap::new());
+        assert_eq!(r.fanout_src["b"], [Value::Null, Value::Null, Value::Null]);
+        assert_eq!(fanned_uids(&r, "b"), ["b#0", "b#1", "b#2"]);
+        assert!(
+            fanned_uids(&r, "b")
+                .iter()
+                .all(|uid| r.nodes[uid].state == NodeState::Pending)
+        );
+        assert_eq!(ready_frontier(&d, &r), ["a#0", "a#1", "a#2"]);
+    }
+
+    #[test]
+    fn a_follower_copy_is_ready_when_its_own_source_copy_is_done() {
+        let mut d = chain_def();
+        d.nodes.insert(
+            "r".into(),
+            serde_json::from_value(
+                json!({"agent": {}, "input": {"from": "node:b"}, "depends_on": ["b"]}),
+            )
+            .unwrap(),
+        );
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        materialize(&d, &mut r, &results);
+        set_done(&mut r, &mut results, "a#1", json!("found y"));
+        let frontier = ready_frontier(&d, &r);
+        assert!(frontier.contains(&"b#1".to_string()), "{frontier:?}");
+        assert!(!frontier.contains(&"b#0".to_string()));
+        assert!(!frontier.contains(&"b#2".to_string()));
+        assert!(!frontier.contains(&"c#1".to_string()), "b#1 has not run");
+        assert!(
+            !deps_done(&d, &r, "r"),
+            "a plain reader waits for every copy"
+        );
+    }
+
+    #[test]
+    fn a_follower_copy_is_skipped_when_its_source_copy_has_no_result() {
+        let mut tolerant = chain_def();
+        continue_on(&mut tolerant, &["a"]);
+        let no_results = BTreeMap::new();
+        for (d, cp) in [
+            (chain_def(), skipped_checkpoint()),
+            (tolerant.clone(), failed_checkpoint()),
+            (tolerant.clone(), cancelled_checkpoint()),
+        ] {
+            let mut r = record();
+            materialize(&d, &mut r, &no_results);
+            r.nodes.insert("a#1".into(), cp.clone());
+            materialize(&d, &mut r, &no_results);
+            for uid in ["b#1", "c#1"] {
+                assert_eq!(
+                    r.nodes[uid].state,
+                    NodeState::Skipped,
+                    "{uid} {:?}",
+                    cp.state
+                );
+                assert!(!r.nodes[uid].manual_skip);
+            }
+            for uid in ["a#0", "a#2", "b#0", "b#2", "c#0", "c#2"] {
+                assert_eq!(r.nodes[uid].state, NodeState::Pending, "{uid}");
+            }
+        }
+
+        // A strict source copy fails the run; its follower copy never starts.
+        let d = chain_def();
+        let mut r = record();
+        materialize(&d, &mut r, &no_results);
+        r.nodes.insert("a#1".into(), failed_checkpoint());
+        materialize(&d, &mut r, &no_results);
+        assert_eq!(r.nodes["b#1"].state, NodeState::Pending);
+        assert!(!ready_frontier(&d, &r).contains(&"b#1".to_string()));
+        assert_eq!(quiescence(&d, &r), RunStatus::Failed);
+
+        // A stopped run drops nothing.
+        let mut r = record();
+        materialize(&tolerant, &mut r, &no_results);
+        r.nodes.insert("a#1".into(), cancelled_checkpoint());
+        r.abort = true;
+        materialize(&tolerant, &mut r, &no_results);
+        assert_eq!(r.nodes["b#1"].state, NodeState::Pending);
+    }
+
+    #[test]
+    fn readers_and_output_of_a_follower_align_with_the_source() {
+        let mut d = chain_def();
+        continue_on(&mut d, &["a"]);
+        d.nodes.insert(
+            "r".into(),
+            serde_json::from_value(
+                json!({"agent": {}, "input": {"from": "node:b"}, "depends_on": ["b"]}),
+            )
+            .unwrap(),
+        );
+        d.output.from = "node:b".into();
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        materialize(&d, &mut r, &results);
+        set_done(&mut r, &mut results, "a#0", json!("x0"));
+        set_done(&mut r, &mut results, "a#2", json!("z0"));
+        r.nodes.insert("a#1".into(), failed_checkpoint());
+        materialize(&d, &mut r, &results);
+        set_done(&mut r, &mut results, "b#0", json!("r0"));
+        set_done(&mut r, &mut results, "b#2", json!("r2"));
+        assert_eq!(r.nodes["b#1"].state, NodeState::Skipped);
+        assert!(deps_done(&d, &r, "r"));
+        assert_eq!(
+            gather_input(&d, &r, "r", &results),
+            json!(["r0", null, "r2"])
+        );
+        assert_eq!(gather_output(&d, &r, &results), json!(["r0", null, "r2"]));
+    }
+
+    #[test]
+    fn quiescence_completes_with_skipped_follower_copies() {
+        let mut d = chain_def();
+        continue_on(&mut d, &["a"]);
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        materialize(&d, &mut r, &results);
+        r.nodes.insert("a#1".into(), failed_checkpoint());
+        for uid in ["a#0", "a#2", "b#0", "b#2", "c#0", "c#2"] {
+            set_done(&mut r, &mut results, uid, json!(uid));
+        }
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.nodes["c#1"].state, NodeState::Skipped);
+        assert!(r.nodes["b#1"].result_error.is_none());
+        assert_eq!(quiescence(&d, &r), RunStatus::Completed);
+    }
+
+    #[test]
+    fn frontier_puts_follower_copies_first_deepest_first() {
+        let d = chain_def();
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        materialize(&d, &mut r, &results);
+        for uid in ["a#0", "a#1", "b#0"] {
+            set_done(&mut r, &mut results, uid, json!(uid));
+        }
+        assert_eq!(ready_frontier(&d, &r), ["c#0", "b#1", "a#2"]);
+
+        // Without a follower the node-id order stays.
+        let mut r = record();
+        let d = gated_def(
+            json!({
+                "z": {"input": {"from": "fanout_item"}, "fanout": {"items": [1]}},
+                "m": {},
+                "a": {}
+            }),
+            json!(["node:z", "node:m", "node:a"]),
+        );
+        materialize(&d, &mut r, &results);
+        assert_eq!(ready_frontier(&d, &r), ["a", "m", "z#0"]);
+    }
+
+    #[test]
+    fn the_frontier_of_a_stored_self_follower_returns() {
+        let d = gated_def(
+            json!({"x": {"input": {"from": "fanout_item"}, "fanout": {"over": "node:x"}}}),
+            json!("node:x"),
+        );
+        assert_eq!(follows(&d, "x"), Some("x"));
+        assert!(ready_frontier(&d, &record()).is_empty());
+    }
+
+    #[test]
+    fn a_body_follower_follows_its_own_pass() {
+        let mut d = gated_def(
+            json!({
+                "a": {"input": {"from": "fanout_item"}, "fanout": {"items": ["x", "y"]}},
+                "b": {"input": {"from": "fanout_item"}, "depends_on": ["a"],
+                      "fanout": {"over": "node:a"}},
+                "v": {"input": {"from": "node:b"}, "depends_on": ["b"],
+                      "loop": {"body": ["a", "b"], "while": {"field": "verdict", "equals": "reject"},
+                               "max_repeats": 3}}
+            }),
+            json!("node:v"),
+        );
+        continue_on(&mut d, &["a"]);
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        materialize(&d, &mut r, &results);
+        for uid in ["a#0", "a#1", "b#0", "b#1"] {
+            set_done(&mut r, &mut results, uid, json!(uid));
+        }
+        set_done(&mut r, &mut results, "v", json!({"verdict": "reject"}));
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.fanout_src["b#it1"], [Value::Null, Value::Null]);
+        set_done(&mut r, &mut results, "a#it1#0", json!("x1"));
+        let frontier = ready_frontier(&d, &r);
+        assert!(frontier.contains(&"b#it1#0".to_string()), "{frontier:?}");
+        assert!(!frontier.contains(&"b#it1#1".to_string()));
+
+        // A dropped copy of pass 1 skips its follower of that pass and ends the loop.
+        r.nodes.insert("a#it1#1".into(), failed_checkpoint());
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.nodes["b#it1#1"].state, NodeState::Skipped);
+        assert_eq!(r.nodes["b#1"].state, NodeState::Done, "pass 0 untouched");
+        set_done(&mut r, &mut results, "b#it1#0", json!("b1"));
+        set_done(&mut r, &mut results, "v#it1", json!({"verdict": "reject"}));
+        materialize(&d, &mut r, &results);
+        assert!(
+            !r.nodes.contains_key("v#it2"),
+            "a skipped copy ends the loop"
+        );
+        assert_eq!(quiescence(&d, &r), RunStatus::Completed);
+    }
+
+    #[test]
+    fn a_follower_of_a_skipped_or_failed_expansion() {
+        // The whole source skipped by its `when`: the follower skips whole.
+        let d = gated_def(
+            json!({
+                "g": {},
+                "a": {"input": {"from": "fanout_item"}, "depends_on": ["g"],
+                      "fanout": {"items": ["x"]}, "when": {"field": "g.go", "is": true}},
+                "b": {"input": {"from": "fanout_item"}, "depends_on": ["a"],
+                      "fanout": {"over": "node:a"}},
+                "r": {"input": {"from": "node:b"}, "depends_on": ["b"]}
+            }),
+            json!("node:r"),
+        );
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        set_done(&mut r, &mut results, "g", json!({"go": false}));
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.nodes["b"].state, NodeState::Skipped);
+        assert!(fanned_uids(&r, "b").is_empty());
+        assert_eq!(gather_input(&d, &r, "r", &results), Value::Null);
+
+        // The source failed to expand: the run fails, strict or tolerant.
+        let mut d = gated_def(
+            json!({
+                "p": {},
+                "a": {"input": {"from": "fanout_item"}, "depends_on": ["p"],
+                      "fanout": {"over": "node:p.items"}},
+                "b": {"input": {"from": "fanout_item"}, "depends_on": ["a"],
+                      "fanout": {"over": "node:a"}}
+            }),
+            json!("node:b"),
+        );
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        set_done(&mut r, &mut results, "p", json!({"items": "not-an-array"}));
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.nodes["a"].state, NodeState::Failed);
+        assert!(!r.fanout_src.contains_key("b"), "a strict source blocks");
+        assert_eq!(quiescence(&d, &r), RunStatus::Failed);
+
+        continue_on(&mut d, &["a", "b"]);
+        let mut r = record();
+        set_done(&mut r, &mut results, "p", json!({"items": "not-an-array"}));
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.nodes["a"].state, NodeState::Failed);
+        assert_eq!(
+            quiescence(&d, &r),
+            RunStatus::Failed,
+            "a stage that cannot expand fails the run whatever its on_error"
+        );
+    }
+
+    #[test]
+    fn a_follower_past_the_run_cap_fails() {
+        for tolerant in [false, true] {
+            let mut d = gated_def(
+                json!({
+                    "a": {"input": {"from": "fanout_item"}, "fanout": {"items": ["x", "y"]}},
+                    "b": {"input": {"from": "fanout_item"}, "depends_on": ["a"],
+                          "fanout": {"over": "node:a"}}
+                }),
+                json!("node:b"),
+            );
+            if tolerant {
+                continue_on(&mut d, &["b"]);
+            }
+            let mut r = record();
+            let mut i = 0;
+            while r.nodes.len() < MAX_TOTAL_NODES - 3 {
+                r.nodes.insert(format!("filler{i}"), done_checkpoint());
+                i += 1;
+            }
+            materialize(&d, &mut r, &BTreeMap::new());
+            assert_eq!(fanned_uids(&r, "a").len(), 2, "a fits");
+            let cp = &r.nodes["b"];
+            assert_eq!(cp.state, NodeState::Failed);
+            assert!(
+                cp.result_error
+                    .as_deref()
+                    .unwrap()
+                    .contains("run-wide cap of 50000"),
+                "{cp:?}"
+            );
+            assert!(fanned_uids(&r, "b").is_empty());
+            assert_eq!(
+                quiescence(&d, &r),
+                RunStatus::Failed,
+                "tolerant: {tolerant}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_id_over_a_plain_array_node_still_iterates_its_result() {
+        let d = gated_def(
+            json!({
+                "p": {},
+                "b": {"input": {"from": "fanout_item"}, "depends_on": ["p"],
+                      "fanout": {"over": "node:p"}}
+            }),
+            json!("node:b"),
+        );
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        set_done(&mut r, &mut results, "p", json!(["x", "y"]));
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.fanout_src["b"], [json!("x"), json!("y")]);
+        assert_eq!(ready_frontier(&d, &r), ["b#0", "b#1"]);
+    }
+
+    /// A definition and a mid-run record in the shape stored before followers.
+    #[test]
+    fn a_run_stored_before_follow_keeps_its_barrier() {
+        let d: WorkflowDef = serde_json::from_value(json!({
+            "version": 1,
+            "nodes": {
+                "scan": {"agent": {"model": "m", "output": {"type": "json"}},
+                         "input": {"from": "fanout_item"},
+                         "fanout": {"items": ["a.rs", "b.rs"]}},
+                "flat": {"agent": {"model": "m"}, "input": {"from": "node:scan"},
+                         "depends_on": ["scan"], "call": {"function_id": "fp::flatten"}},
+                "each": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                         "depends_on": ["flat"], "fanout": {"over": "node:flat.value"}}
+            },
+            "output": {"from": "node:each"}
+        }))
+        .unwrap();
+        let mut r: WorkflowRunRecord = serde_json::from_value(json!({
+            "run_id": "r_old", "step": 3, "status": "running", "def_ref": "r_old",
+            "input": {},
+            "nodes": {
+                "scan#0": {"state": "done", "result_ref": "r_old/scan#0"},
+                "scan#1": {"state": "running", "session_id": "wf_r_old_scan#1@r0"}
+            },
+            "fanout_src": {"scan": ["a.rs", "b.rs"]},
+            "created_at": 0, "updated_at": 0
+        }))
+        .unwrap();
+        assert!(ready_frontier(&d, &r).is_empty());
+        assert!(!deps_done(&d, &r, "flat"));
+        assert_eq!(quiescence(&d, &r), RunStatus::AwaitingNodes);
+        r.nodes.insert("scan#1".into(), done_checkpoint());
+        assert_eq!(ready_frontier(&d, &r), ["flat"]);
+    }
+
+    #[test]
+    fn a_follower_expansion_that_failed_before_the_upgrade_stays_failed() {
+        let d = gated_def(
+            json!({
+                "a": {"input": {"from": "fanout_item"}, "fanout": {"items": ["x", "y"]}},
+                "b": {"input": {"from": "fanout_item"}, "depends_on": ["a"],
+                      "fanout": {"over": "node:a"}}
+            }),
+            json!("node:b"),
+        );
+        let mut r = record();
+        r.fanout_src
+            .insert("a".into(), vec![json!("x"), json!("y")]);
+        r.fanout_src.insert("b".into(), vec![]);
+        r.nodes.insert("a#0".into(), done_checkpoint());
+        r.nodes.insert("a#1".into(), running_checkpoint());
+        r.nodes.insert(
+            "b".into(),
+            NodeCheckpoint {
+                state: NodeState::Failed,
+                result_error: Some("fanout 'b' over 'a': node 'a' has no result in scope".into()),
+                ..Default::default()
+            },
+        );
+        let before = r.clone();
+        materialize(&d, &mut r, &BTreeMap::new());
+        assert_eq!(r, before);
+        assert_eq!(quiescence(&d, &r), RunStatus::Failed);
     }
 }

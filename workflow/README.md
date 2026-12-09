@@ -143,8 +143,8 @@ for each moved key.
 |---|---|---|
 | `task` | required unless `call` | The node's opening message. Its input follows as JSON, fenced as untrusted data. |
 | `reads` | the run `input` | A node id delivers that result as is (a text node as a JSON string, a fanout node as the array of its copies' results); `"<id>.<path>"` delivers one field of that node's JSON result, see [Reading one field](#reading-one-field); an array delivers an object keyed by each entry as written. The node runs after them. |
-| `fanout` | none | One copy per element of an array; see [Fanout](#fanout). |
-| `schema` | text node (a function node: unchecked JSON) | JSON Schema, with a top-level `type`, of the JSON value the node delivers. Required on a session node a `fanout` or `reads` path points at and on a loop node. On a function node it describes the `{"value": …}` object, so its `type` must be `"object"`. |
+| `fanout` | none | One copy per element of an array, or one copy per copy of another fanout node; see [Fanout](#fanout). |
+| `schema` | text node (a function node: unchecked JSON) | JSON Schema, with a top-level `type`, of the JSON value the node delivers. Required on a session node a `fanout` or `reads` path points at and on a loop node. A fanout node that another fanout follows needs none. On a function node it describes the `{"value": …}` object, so its `type` must be `"object"`. |
 | `model` | the caller's model | A model id from `router::models::list`; an unregistered id is refused at start. |
 | `provider` | the routed provider | Only with `model` or `profile`. |
 | `profile` | none | Agent profile id (lowercase letters, digits, `-` and `_`, at most 64 characters) sent as the harness `options.agent`. It excludes `system_prompt`, and a model it pins wins over `model`. |
@@ -154,7 +154,7 @@ for each moved key.
 | `timeout_ms` | `default_pending_timeout_ms` (30 min) | Wall clock an attempt may run, from its send, not counting time a call of the attempt's session, or of a direct sub-agent, waits in an approval hold. At least 1000. |
 | `retries` | `max_node_retries` (1) | Refires after a timeout, each in a new `@r<n>` session. At most 10. A failed turn is not refired; see `read_only`. |
 | `read_only` | `false` | `true` states that the node has no side effects, so a turn that fails on a transient provider failure is continued once in its own session; see [Transient provider failures](#transient-provider-failures). The worker does not check it. |
-| `on_error` | `"fail"` | `"continue"`: a failed or cancelled node counts as finished with a `null` result, so its readers run and the run can complete. The error stays in `node_errors`. |
+| `on_error` | `"fail"`; `"continue"` on a fanout that follows another or is followed by one | `"continue"`: a failed or cancelled node counts as finished with a `null` result, so its readers run and the run can complete, except a copy of a fanout that follows it, which is skipped; see [Fanout](#fanout). The error stays in `node_errors`. |
 | `effort` | the profile's `reasoning_effort`, else the provider default | Reasoning effort of the node's session, 1 to 80 characters, trimmed. `default` (any case) means unset, as in a profile. `off`, `minimal`, `low`, `medium`, `high` and `xhigh` (any case) are sent as the harness `options.thinking_level`; the provider maps a level the model does not support (for example `off` only where the model can turn thinking off). Any other string (`max`, `ultra`, …) is provider-native and is sent as `options.provider_options.<provider>.reasoning_effort` under the node's provider: the written `provider`, or the caller's provider a node without `profile` inherits with the caller's model. When the node has none (a `profile` node, a written `model` without `provider`, or a caller whose provider is unknown), start refuses the run; set `provider`, and `model` on a node without `profile`. Fanout copies, loop passes and retries keep it. On a `profile` node it overrides the profile's `reasoning_effort` only on a harness with the MOT-6007 precedence change; on an older harness the profile's effort wins. A node without `profile`, or whose profile sets no `reasoning_effort`, gets it on any harness. |
 | `label` | none | Session title (fanout copies get ` #<i>`, loop passes ` #it<k>`, a copy in a pass ` #it<k>#<i>`) and `node_details.label`. 1 to 80 characters. |
 | `phase` | none | Group counted in `workflow::status` `phases`. 1 to 80 characters. |
@@ -194,20 +194,21 @@ A fanout node runs one copy per element of an array.
 |---|---|---|
 | `"plan.items"` | The `items` array of `plan`'s JSON result, read once. | When `plan` and every node in `reads` are settled. |
 | `["security","cost"]` | The array as written. | When every node in `reads` is settled; without `reads`, at once. |
+| `"read"`, a fanout node named whole | One copy per copy of `read`, in the same order. | Copy i when copy i of `read` is done and every node in `reads` is settled. It does not wait for the other copies of `read`. |
 
 | The node has | A copy receives |
 |---|---|
 | `fanout` only | its element |
 | `fanout` and `reads: "draft"` | `{"input": <draft's result>, "fanout_item": <its element>}` |
 | `fanout` and `reads: ["draft","spec"]` | `{"input": {"draft": …, "spec": …}, "fanout_item": <its element>}` |
+| `fanout: "<fanout node>"` | `{"fanout_item": <copy i's result of that node>, "original_item": <the element the first fanout of the chain ran copy i over>, "index": <i>}` |
+| the same and `reads` | the same object plus `"input": <what reads delivers>` |
 
 `input` is what a plain node with the same `reads` receives. A copy never
 receives the run `input`. The node's result, for its readers and `output`, is
 the array of its copies' results in element order (the order written, for a
 written array); a failed copy of an `on_error: "continue"` node reads as
-`null`. A fanout cannot iterate another fanout's result: flatten it with a
-[function node](#function-nodes), or read it with a join node that returns one
-array. In a loop body a fanout runs again in each pass; see [Loops](#loops).
+`null`. In a loop body a fanout runs again in each pass; see [Loops](#loops).
 
 Several critics, each with an angle, over one draft:
 
@@ -222,6 +223,75 @@ Several critics, each with an angle, over one draft:
 
 Three `critic` copies start when `draft` is done; `final` receives
 `{"draft": "<the draft>", "critic": ["…", "…", "…"]}` and is the run's result.
+
+**Item by item.** A fanout that names another fanout node whole, as
+`"fanout": "read"`, follows it item by item: its copy i starts on the result
+of copy i of `read` as soon as that copy is done. Each fanout node of such a
+chain is a stage, and one item can reach a later stage while others are still
+in the first. The node it follows needs no `schema`, since a copy receives
+that node's result whole.
+
+```jsonc
+{"nodes": {
+   "read":   {"fanout": ["a.rs", "b.rs", "c.rs"],
+              "task": "Read the file named in your input. List its bugs."},
+   "verify": {"fanout": "read",
+              "task": "Check each bug in `fanout_item` against the file named in `original_item`."}}}
+```
+
+`verify#1` starts when `read#1` is done, while `read#0` may still run. The
+run's result is `[<verify#0>, <verify#1>, <verify#2>]`, with `null` where a
+file dropped out. To fail the run on the first failed file instead, write
+`"on_error": "fail"` on `read` and `verify`.
+
+- **A dropped item.** When copy i of a stage is skipped, or fails or is
+  cancelled under `on_error: "continue"`, copy i of every later stage settles
+  as `skipped`: it never runs and never reads `null`. A skipped copy is not a
+  failure and has no entry in `node_errors`, so the run goes on.
+- **`on_error`.** A stage that writes no `on_error` gets `"continue"`, so a
+  failed copy drops its item. With `"on_error": "fail"` a failed copy fails
+  the run, as for any node, and copy i of the later stages never starts. A
+  fanout outside any chain keeps the `"fail"` default, so adding a fanout that
+  follows it changes its default.
+- **The result.** A stage's result has one entry per item, in the first
+  stage's order, and `null` for a dropped item. A plain node that reads a
+  stage waits for every copy. A run where every item dropped completes with an
+  array of `null`; the errors are in `node_errors`.
+- **Copies.** A stage gets all its copies at once, after the stage it follows
+  got its own, and is skipped whole when that stage is. A stage that cannot
+  get them (its path does not resolve, its array has over 10,000 items, or the
+  run would pass 50,000 nodes; every stage's copies count) fails the run
+  whatever its `on_error`, when the output needs it: on a stage `on_error` is
+  about items, not the array.
+- **`reads` on a stage.** `reads` still waits for every copy of a fanout it
+  names. So start refuses a stage that reads a fanout of its own chain (the
+  stage it follows, or one before it): a copy already receives its item's
+  previous result as `fanout_item`. Only the previous stage's result arrives,
+  so a stage in between passes on what a later one needs in its own result.
+  A stage may read a node outside its chain;
+  it waits for that node once.
+- **Slots.** Under `max_concurrency`, a free slot goes to a ready copy of the
+  latest stage first, then to the other ready nodes in node-id order, so the
+  items already started move on before new ones start.
+- **A path into a fanout node** (`"fanout": "scan.files"`) still fails when it
+  expands: flatten the copies' results with a
+  [function node](#function-nodes) and fan out over that.
+
+Three stages, a plain node before and a join after:
+
+```jsonc
+{"nodes": {
+   "plan":   {"task": "List the files to migrate.",
+              "schema": {"type": "object", "properties": {"files": {"type": "array"}}, "required": ["files"]}},
+   "read":   {"fanout": "plan.files", "task": "Read the file. Say what must change."},
+   "patch":  {"fanout": "read", "reads": "plan",
+              "task": "Apply the change in `fanout_item` to the file in `original_item`. The plan is in `input`."},
+   "check":  {"fanout": "patch", "task": "Verify the patch in `fanout_item` for the file in `original_item`."},
+   "report": {"reads": "check", "task": "Summarize. A `null` entry is a file that dropped out."}}}
+```
+
+`original_item` is the file name at every stage. `report` waits for every
+`check` copy.
 
 ### Reading one field
 
@@ -305,9 +375,12 @@ between agents: drop nulls, dedupe, flatten, count votes.
   non-empty array of them. `value` then carries the value there, or for an
   array the array of the values, in order; a pointer that finds nothing gives
   `null`. A body node of a loop receives `{"input", "loop_previous",
-  "own_previous"}` (the loop node has no `own_previous`) and a fanout copy
-  with `reads` `{"input", "fanout_item"}`,
-  so `"at": "/input"` hands a transform the array itself.
+  "own_previous"}` (the loop node has no `own_previous`), a fanout copy
+  with `reads` `{"input", "fanout_item"}`, and a copy of a fanout that follows
+  another `{"fanout_item", "original_item", "index"}`,
+  so `"at": "/input"` hands a transform the array itself, and
+  `"at": "/fanout_item"` the result of the copy it follows. In a loop body a
+  copy's object sits under `input`: there it is `"at": "/input/fanout_item"`.
 - **Result.** The function's response as is: `{"value": <the transformed
   value>}` for a transform. Readers pick the field: `"reads": "dedupe.value"`,
   `"fanout": "flat.value"`, a loop `while` on `"field": "value…"`. The result
@@ -536,7 +609,9 @@ run behaves as before.
   A node only a `when` reads is not unread, so name it in `output` to keep its
   result (`["discover", "apply"]` above).
 - A fanout node with `when` is gated once as a whole: skipped, it has no
-  copies and its readers receive `null`, not `[]`.
+  copies and its readers receive `null`, not `[]`. A copy of a fanout that
+  follows another is `skipped` when the copy it follows ends without a result
+  (skipped, or failed or cancelled under `on_error: "continue"`).
 - If/else is two nodes with opposite conditions (`equals` / `not_equals`,
   `is: true` / `is: false`); a join that reads both receives `null` for the
   branch that did not run.
@@ -607,9 +682,10 @@ condition on a field of its JSON result holds, as a do-while:
   reader in the loop receives the array of its own pass's copies, and
   `output` naming the fanout returns the copies of the last pass. A copy gets
   `own_previous: null`, since copy `i` of one pass has nothing to do with copy
-  `i` of the next; the previous pass reaches it through `loop_previous`. Each
-  pass's copies count toward the run's 50,000 nodes: a pass that would go past
-  it fails its fanout. The loop node cannot fan out.
+  `i` of the next; the previous pass reaches it through `loop_previous`. A
+  body fanout that follows another body fanout follows its copies of the same
+  pass. Each pass's copies count toward the run's 50,000 nodes: a pass that
+  would go past it fails its fanout. The loop node cannot fan out.
 - Every node of the loop receives `{"input": <its input>, "loop_previous":
   <the loop node's result of the previous pass>}`, and a body node also
   `"own_previous": <its own result of the previous pass>`. Both are null on
@@ -640,8 +716,10 @@ condition on a field of its JSON result holds, as a do-while:
 - Every body node must feed the loop node, a body node must not read its loop
   node, a node belongs to at most one loop, and the loop node must not declare
   `fanout`.
-- Under `max_concurrency`, free slots go to ready uids in node-id order, so an
-  earlier node's pass can take a slot before a later node's first pass.
+- Under `max_concurrency`, free slots go first to the copies of a fanout that
+  follows another, the latest stage first (see [Fanout](#fanout)), then to
+  ready uids in node-id order, so an earlier node's pass can take a slot
+  before a later node's first pass.
 
 ## Reusing an earlier run
 
@@ -663,7 +741,9 @@ the worker decides per node. A node is reused when all of these hold:
 
 A fanout node that passes these keeps the earlier run's array: each copy that
 was `done` is reused and the others run; its readers are reused only when every
-copy was. A changed `fanout` array reruns every copy.
+copy was. A changed `fanout` array reruns every copy. A fanout that follows
+another is reused only when every copy of the one it follows was, so after a
+run that dropped items every copy of the later stages runs again.
 
 Never reused: the nodes of a loop and every node that reads one (the loop runs
 again from its first pass), and a failed or cancelled node, `on_error:
@@ -701,7 +781,9 @@ out when no node was reused: read a missing list as empty.
 
 - `nodes` also lists the nodes that have not started as `pending`. An
   unexpanded fanout appears once under its node id (in a loop, each unexpanded
-  pass of it under `<id>#it<k>`); a fanout over an empty array lists nothing. A node whose `when` did not hold is `skipped` (a
+  pass of it under `<id>#it<k>`); a fanout over an empty array lists nothing.
+  A copy of a fanout that follows another is `pending` until the copy it
+  follows ends. A node whose `when` did not hold is `skipped` (a
   skipped fanout once, under its node id), apart from `failed` and
   `cancelled`; it has no entry in `node_errors`. So is a node a person
   settled with `workflow::skip`, which may have run partway. Each loop pass is listed under its own `<id>#it<k>` uid
@@ -847,7 +929,8 @@ only its own runs. The console's Workflow section calls it.
   - A bare fanout id skips the whole fanout before it expands (readers get
     `null`), and every copy that has not ended after it expanded. Skipping one
     copy gives readers `null` at its position, and does not count as a
-    skipped fanout for `skip_if_read_skipped`.
+    skipped fanout for `skip_if_read_skipped`. It also skips that item's
+    copies in the fanouts that follow its fanout, whatever their `on_error`.
   - In a loop it skips that pass only. A pass repeats only when every node of
     it is done, so the loop ends after that pass; the pass's other nodes still
     run, and read `null` for the skipped one.
@@ -935,7 +1018,8 @@ only its own runs. The console's Workflow section calls it.
   check: a node with side effects that sets it gets continued too, though the
   continue asks it not to repeat calls that already returned.
 - **No ordering-only dependency.** A node runs after the nodes it names in
-  `reads` or `fanout`, and receives their results, so in "do X, then
+  `reads` or `fanout` (a copy of a fanout that follows another, after the copy
+  it follows), and receives their results, so in "do X, then
   validate" over shared state the validator reads X's result, which may be
   text.
 - **Loops are bounded and quiet.** Each pass is a new session; continuity is
@@ -945,7 +1029,8 @@ only its own runs. The console's Workflow section calls it.
   a value of another type, when its `stall` stop fires, or when the next
   pass's nodes, before its fanouts expand, would push the run past 50,000
   materialized nodes. A body fanout that would push it past fails instead,
-  which fails the run unless that node has `on_error: "continue"`. Put the
+  which fails the run unless that node has `on_error: "continue"` and is not a
+  stage of a fanout chain (see [Fanout](#fanout)). Put the
   loop node in `output`, or read it from a later node: a last result that
   still meets `while` means the loop gave up (the repeats ran out, `stall`
   ended it, or a node of the last pass failed; see `failed_nodes`), any other
@@ -973,7 +1058,8 @@ only its own runs. The console's Workflow section calls it.
   `timeout_ms` refire when it stays parked. A message sent into a node session
   after the sweep collected its run fails with `harness.budget_unavailable`.
 - **Stopping an idle caller.** Stopping an idle caller cancels the running
-  nodes, but consumers of `on_error: continue` nodes still fire. Use
+  nodes, but consumers of `on_error: continue` nodes still fire, except a copy
+  of a fanout that follows a cancelled copy, which is skipped. Use
   `workflow::stop` to end the run.
 - **`finished_at` after an upgrade.** Nodes that ended before the upgrade get
   the time of the run's next write as `finished_at`; a run that had already

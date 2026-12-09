@@ -32,7 +32,10 @@ pub enum OnError {
     #[default]
     Fail,
     /// A failed or cancelled node counts as finished with a `null` result: its
-    /// consumers still fire, and a fan-in keeps the `null` at its position.
+    /// consumers still fire, and a fan-in keeps the `null` at its position. A
+    /// copy of a fanout that follows it is skipped instead. Start writes it on a
+    /// fanout that follows another or is followed by one when the request names
+    /// no `on_error`.
     Continue,
 }
 
@@ -199,7 +202,8 @@ pub struct NodeDef {
     pub agent: AgentSpec,
     pub input: InputSpec,
     /// Prerequisite node ids; the node fires only once all of them are Done (the
-    /// barrier / join).
+    /// barrier / join). A fanout that follows another (`dag::follows`) waits for
+    /// that one copy by copy instead.
     #[serde(default)]
     pub depends_on: Vec<String>,
     /// Fan out: one child agent runs per item of the referenced array; in a loop
@@ -439,7 +443,8 @@ pub enum InputFrom {
     /// `"run_input"` (the run's top-level input), `"node:<id>"` (that dependency's
     /// result; a text node's result arrives as a JSON string), `"node:<id>.<path>"`
     /// (one field of that JSON result, `null` when missing), or `"fanout_item"`
-    /// (this fanout child's array element).
+    /// (this fanout child's array element; a follower's child gets
+    /// `{"fanout_item", "original_item", "index"}`).
     // `"workflow.input"` is accepted as an alias of `"run_input"`.
     One(String),
     /// Several `"node:<id>"` or `"node:<id>.<path>"` sources, each node also listed
@@ -493,11 +498,16 @@ impl Default for InputSpec {
 /// Per-item parallelism: expand a node into one child per element of an array.
 /// A child whose `input.from` is `"fanout_item"` receives its element; any other
 /// source gives it `{"input": <the gathered input>, "fanout_item": <its element>}`.
+/// A follower (`over` names a fanout node whole) gets one child per child of that
+/// node; child i receives `{"fanout_item": <that node's child i result>,
+/// "original_item": <the element of the chain's first fanout>, "index": i}`, plus
+/// `input` from any other source.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FanoutSpec {
     /// `"node:<dep>.<path>"` to an array the dependency's `agent.output` schema declares;
-    /// one child runs per element. Empty when `items` is set.
+    /// one child runs per element. `"node:<fanout id>"` follows that fanout child by
+    /// child. Empty when `items` is set.
     // An undeclared path fails at expansion time naming what the dep DID produce.
     // The group's result is the array of child results, in order.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -543,7 +553,8 @@ pub struct WorkflowRunRecord {
     #[serde(default)]
     pub nodes: BTreeMap<String, NodeCheckpoint>,
     /// Fanout group uid (the node id, or `<id>#it<k>` for loop pass k) → FROZEN
-    /// `over` snapshot; N = len
+    /// `over` snapshot; N = len. A follower's entry holds one `null` per child:
+    /// the elements stay in the first fanout of its chain.
     #[serde(default)]
     pub fanout_src: BTreeMap<String, Vec<Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

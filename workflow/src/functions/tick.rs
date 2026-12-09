@@ -496,20 +496,45 @@ fn node_input(
     results: &BTreeMap<String, Value>,
 ) -> Value {
     // A copy's element sits in its pass's group: `find#it2#3` → `fanout_src["find#it2"][3]`.
-    let (base_id, pass, copy) = ids::split_uid(node_uid);
-    let element = || {
+    let element = |uid: &str| {
+        let (id, pass, copy) = ids::split_uid(uid);
         record
             .fanout_src
-            .get(&ids::iter_uid(base_id, pass))
+            .get(&ids::iter_uid(id, pass))
             .and_then(|items| items.get(copy? as usize))
             .cloned()
             .unwrap_or(Value::Null)
     };
+    let (base_id, _, copy) = ids::split_uid(node_uid);
     let input = match node.fanout {
-        Some(_) if node.input.from.is_literal("fanout_item") => element(),
+        Some(_) if dag::follows(def, base_id).is_some() => {
+            let src = dag::followed_copy(def, record, node_uid).and_then(|u| results.get(&u));
+            debug_assert!(
+                src.is_some(),
+                "a follower copy fires only after its source copy is Done"
+            );
+            // The chain's first copy holds the item; later stages hold placeholders.
+            let mut first = node_uid.to_string();
+            for _ in 0..def.nodes.len() {
+                match dag::followed_copy(def, record, &first) {
+                    Some(up) => first = up,
+                    None => break,
+                }
+            }
+            let mut v = json!({
+                "fanout_item": src.cloned().unwrap_or(Value::Null),
+                "original_item": element(&first),
+                "index": copy,
+            });
+            if !node.input.from.is_literal("fanout_item") {
+                v["input"] = dag::gather_input(def, record, node_uid, results);
+            }
+            v
+        }
+        Some(_) if node.input.from.is_literal("fanout_item") => element(node_uid),
         Some(_) => json!({
             "input": dag::gather_input(def, record, node_uid, results),
-            "fanout_item": element(),
+            "fanout_item": element(node_uid),
         }),
         None => dag::gather_input(def, record, node_uid, results),
     };
@@ -2981,6 +3006,107 @@ mod tests {
             node_input(&def, &record, node, "w#it1#1", &results),
             json!({"input": "b1", "loop_previous": {"verdict": "reject"}, "own_previous": null}),
             "a copy has no previous copy of its own"
+        );
+    }
+
+    #[test]
+    fn a_body_follower_copy_reads_its_source_copy_of_that_pass() {
+        let def: WorkflowDef = serde_json::from_value(json!({
+            "nodes": {
+                "a": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "fanout": {"items": ["x", "y"]}},
+                "b": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "depends_on": ["a"], "fanout": {"over": "node:a"}},
+                "v": {"agent": {"model": "m", "output": {"type": "json"}},
+                      "input": {"from": "node:b"}, "depends_on": ["b"],
+                      "loop": {"body": ["a", "b"], "while": {"field": "verdict", "equals": "reject"},
+                               "max_repeats": 2}}
+            },
+            "output": {"from": "node:v"}
+        }))
+        .expect("def");
+        let mut record = fresh_record();
+        record
+            .fanout_src
+            .insert("a".into(), vec![json!("x0"), json!("y0")]);
+        record
+            .fanout_src
+            .insert("a#it1".into(), vec![json!("x1"), json!("y1")]);
+        for group in ["b", "b#it1"] {
+            record
+                .fanout_src
+                .insert(group.into(), vec![Value::Null, Value::Null]);
+        }
+        let results = BTreeMap::from([
+            ("a#0".to_string(), json!("pass 0")),
+            ("a#it1#0".to_string(), json!("pass 1")),
+            ("v".to_string(), json!({"verdict": "reject"})),
+        ]);
+        assert_eq!(
+            node_input(&def, &record, &def.nodes["b"], "b#it1#0", &results),
+            json!({"input": {"fanout_item": "pass 1", "original_item": "x1", "index": 0},
+                   "loop_previous": {"verdict": "reject"}, "own_previous": null})
+        );
+    }
+
+    #[test]
+    fn a_follower_copy_receives_result_item_and_index() {
+        let mut def: WorkflowDef = serde_json::from_value(json!({
+            "nodes": {
+                "plan": {"agent": {"model": "m"}, "input": {"from": "run_input"}},
+                "a": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "fanout": {"items": ["x", "y"]}},
+                "b": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "depends_on": ["a"], "fanout": {"over": "node:a"}},
+                "c": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                      "depends_on": ["b"], "fanout": {"over": "node:b"}}
+            },
+            "output": {"from": "node:c"}
+        }))
+        .expect("def");
+        let mut record = fresh_record();
+        record
+            .fanout_src
+            .insert("a".into(), vec![json!("x"), json!("y")]);
+        for stage in ["b", "c"] {
+            record
+                .fanout_src
+                .insert(stage.into(), vec![Value::Null, Value::Null]);
+        }
+        let results = BTreeMap::from([
+            ("plan".to_string(), json!("the plan")),
+            ("a#1".to_string(), json!({"bugs": 2})),
+            ("b#1".to_string(), json!("verified")),
+        ]);
+        let input = |def: &WorkflowDef, uid: &str| {
+            node_input(def, &record, &def.nodes[&uid[..1]], uid, &results)
+        };
+        assert_eq!(
+            input(&def, "b#1"),
+            json!({"fanout_item": {"bugs": 2}, "original_item": "y", "index": 1})
+        );
+        assert_eq!(
+            input(&def, "c#1"),
+            json!({"fanout_item": "verified", "original_item": "y", "index": 1}),
+            "the first stage's item at every stage"
+        );
+
+        let b = def.nodes.get_mut("b").unwrap();
+        b.input.from = "node:plan".into();
+        b.depends_on.push("plan".into());
+        assert_eq!(
+            input(&def, "b#1"),
+            json!({"fanout_item": {"bugs": 2}, "original_item": "y", "index": 1,
+                   "input": "the plan"})
+        );
+
+        def.nodes.get_mut("b").unwrap().call = Some(
+            serde_json::from_value(json!({"function_id": "fp::size", "at": "/fanout_item"}))
+                .unwrap(),
+        );
+        assert_eq!(
+            call_request(&def, &record, "b#1", &results),
+            Some(("fp::size".to_string(), json!({"value": {"bugs": 2}})))
         );
     }
 
