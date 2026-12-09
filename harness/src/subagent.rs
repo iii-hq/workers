@@ -1,10 +1,11 @@
 //! Sub-agent spawning (harness.md § Sub-agents). A child is an ordinary
 //! harness run in a child session, seeded through the same CAS as
-//! `harness::send`. A spawn returns the child's ids at once. An in-turn spawn
-//! first arms a harness-owned once wake for the parent (`child_report`), so
-//! the child's end wakes the parent with its final reply, or only with a
-//! failure when the parent armed its own wake in that turn. The `ParentLink`
-//! serves event filters, console nesting and the stop cascade.
+//! `harness::send`. A spawn returns the child's ids at once. An in-turn spawn,
+//! or a direct one naming `parent_session_id`, first arms a harness-owned once
+//! wake for the parent (`child_report`), so the child's end wakes the parent
+//! with its final reply, or only with a failure when the parent armed its own
+//! wake in that turn. The `ParentLink` serves event filters, console nesting
+//! and the stop cascade.
 
 use std::collections::BTreeMap;
 
@@ -25,7 +26,7 @@ use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::{Model, ThinkingLevel};
 use crate::types::turn::{
-    ExposeMode, FunctionPolicy, ParentLink, TurnOptions, TurnRecord, fs_scope_metadata,
+    ExposeMode, FunctionPolicy, ParentLink, TurnOptions, TurnRecord, TurnStatus, fs_scope_metadata,
 };
 
 /// The ids of a freshly-seeded child turn.
@@ -153,36 +154,32 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     } else {
         ""
     };
-    let (wait, report) = match child.report {
-        Report::On(Mode::All) => (
+    let wait = match child.report {
+        Report::On(Mode::All) => {
             "\nWhen it ends, its final reply wakes you as `[notification] child <name> finished: …` \
              (a failed or max_turns end as `[notification] child ended: …`). End your turn once \
              every child is spawned; do not poll, and do not state its result before that \
              notification. `harness::status` gives child health; its transcript is partial \
-             while status is running.",
-            "all",
-        ),
-        Report::On(Mode::Failures) => (
+             while status is running."
+        }
+        Report::On(Mode::Failures) => {
             "\nThe wake you armed carries its result; only a failed or max_turns end also wakes \
              you, as `[notification] child ended: …`. End your turn once every child is spawned. \
              `harness::status` gives child health; its transcript is partial while status is \
-             running.",
-            "failures",
-        ),
-        Report::Capacity => (
+             running."
+        }
+        Report::Capacity => {
             "\nNo report will come: this session already holds 64 observers. To wait for its \
              result, arm a wake on the destination its task writes and read it once, or \
              unobserve one you no longer need. `harness::status` gives child health; its \
-             transcript is partial while status is running.",
-            "capacity",
-        ),
-        Report::Off => (
+             transcript is partial while status is running."
+        }
+        Report::Off => {
             "\nTo wait for its result: arm a wake on the destination its task \
              writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
              arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
-             child health; its transcript is partial while status is running.",
-            "off",
-        ),
+             child health; its transcript is partial while status is running."
+        }
     };
     ResultData {
         content: vec![ContentBlock::text(format!("{ids}{reuse_note}{wait}"))],
@@ -191,14 +188,15 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
             "child_session_id": child.session_id,
             "child_turn_id": child.turn_id,
             "reused": child.reused,
-            "report": report,
+            "report": child.report.as_str(),
         }),
     }
 }
 
 /// Direct-call entry (a consumer starting a linked child). No parent linkage
 /// or subsetting — the request's policy applies as-is, minus the leaf deny
-/// set unless the spawn passed `options.orchestrator: true`.
+/// set unless the spawn passed `options.orchestrator: true`. A named
+/// `parent_session_id` gets the child's report.
 pub async fn spawn_child(
     deps: &Deps,
     req: &SpawnRequest,
@@ -1012,17 +1010,44 @@ async fn seed_child(
                 crate::child_report::arm(
                     deps,
                     link,
-                    record,
+                    Some(record),
                     &child_session_id,
                     title.unwrap_or(&child_session_id),
                 )
                 .await?,
             )
         }
-        // A direct spawn has no turn to park.
+        // A direct spawn reports to the parent it names, the same way, with no policy from it.
+        (None, None) => match lineage.display_parent_session_id.clone() {
+            Some(display) => {
+                let _topology = deps.topology.lock().await;
+                crate::functions::delete_session_tree::ensure_live(deps, &display).await?;
+                if takes_wake(deps, cfg, &display).await? {
+                    // No parent call id: the spawn's own entry id keeps the report id unique.
+                    let link = ParentLink {
+                        session_id: display,
+                        turn_id: entry_id.clone().unwrap_or_default(),
+                        function_call_id: child_session_id.clone(),
+                    };
+                    Some(
+                        crate::child_report::arm(
+                            deps,
+                            &link,
+                            None,
+                            &child_session_id,
+                            title.unwrap_or(&child_session_id),
+                        )
+                        .await?,
+                    )
+                } else {
+                    None
+                }
+            }
+            None => None,
+        },
         _ => None,
     };
-    let report = armed.as_ref().map_or(Report::Off, Armed::report);
+    let mut report = armed.as_ref().map_or(Report::Off, Armed::report);
     let delivered = send::deliver(
         deps,
         cfg,
@@ -1051,6 +1076,35 @@ async fn seed_child(
             return Err(e);
         }
     };
+    // A merge or queue joins the running turn, whose end reports to its own parent.
+    if parent.is_none()
+        && (outcome.merged || outcome.queued)
+        && let Some(Armed::Created(b)) = &armed
+    {
+        let same_parent = match crate::state::get_turn_unhydrated(
+            &deps.iii,
+            &child_session_id,
+            cfg.session_timeout_ms,
+        )
+        .await
+        {
+            Ok(running) => {
+                running
+                    .as_ref()
+                    .and_then(crate::child_report::report_parent)
+                    == lineage.display_parent_session_id.as_deref()
+            }
+            // A report the running turn never sends parks the parent until it expires; `off` tells the caller to wait itself.
+            Err(error) => {
+                tracing::warn!(%child_session_id, %error, "could not read the running turn's parent; the spawn reports off");
+                false
+            }
+        };
+        if !same_parent {
+            crate::child_report::disarm(deps, b).await;
+            report = Report::Off;
+        }
+    }
 
     // A reused session's project follows the root only once a turn really
     // runs there: after every fallible step above, and only for a freshly
@@ -1089,6 +1143,31 @@ async fn seed_child(
         reused,
         report,
     })
+}
+
+/// Whether a wake reaches `session_id`: a session another harness runs, or an
+/// iii one with a turn to run it on (`send::inject`) that was not stopped (the
+/// report gate drops a report to a stopped parent).
+async fn takes_wake(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    session_id: &str,
+) -> Result<bool, HarnessError> {
+    let Some(stored) = deps.session().await.stored(session_id).await? else {
+        return Ok(false);
+    };
+    if stored
+        .harness
+        .as_deref()
+        .is_some_and(|h| !h.is_empty() && h != crate::functions::harnesses::III)
+    {
+        return Ok(true);
+    }
+    Ok(
+        crate::state::get_turn_unhydrated(&deps.iii, session_id, cfg.session_timeout_ms)
+            .await?
+            .is_some_and(|record| record.status != TurnStatus::Cancelled && !record.abort),
+    )
 }
 
 fn child_skill_previous(reused: bool, previous_child: Option<&TurnRecord>) -> Option<&TurnOptions> {
@@ -1422,7 +1501,6 @@ mod tests {
     use super::*;
     use crate::functions::spawn::{SubagentColor, SubagentIcon};
     use crate::types::output::OutputContract;
-    use crate::types::turn::TurnStatus;
 
     fn parent_record(metadata: Option<Value>) -> TurnRecord {
         TurnRecord {

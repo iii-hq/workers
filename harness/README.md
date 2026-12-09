@@ -1875,7 +1875,39 @@ CLI, a worker, an agent another harness runs) names the session with
 create, under the session's last turn policy, or `default_functions` when no
 iii turn ran. A wake for a session another harness runs starts a turn there
 (queued behind a running one); a wake for an iii session that never ran a
-turn is refused, since it has no model to run on:
+turn is refused, since it has no model to run on.
+
+To be woken when another iii session's turn ends (a session you started with
+`harness::send`, or any other this harness runs), arm a wake on
+`session::on-status-changed` before the send. A turn ends, with success or
+error, when the session goes from `working` to `done` or `error` (a change of
+reason alone stays `working`); read its reply from
+`harness::status { session_id, verbose: true }`, field `result` (the lean
+report cuts it at 600 characters). A failed turn may have no `result` (a hook
+refused it before it ran, say): its reason is in `result_error` and `failure`.
+It is final only when `status` there is `completed`, `failed` or `cancelled`
+and `expects_wake` is false: a turn that waits on a wake of its own, or one a
+queued message's turn follows at once, is not the last. Otherwise arm the wake
+again, then read it once more. When a read right after arming a wake is final,
+that wake stays armed with nothing to wait for (it counts toward the 64 and
+sends an expiry notice later): remove it with
+`harness::unobserve { session_id, id }`, `id` the `observer_id` that
+`harness::observe` returned. A session another harness runs has no `result` in
+`harness::status`. A call from a turn omits `session_id`:
+
+```json
+harness::observe {
+  "session_id": "<your session>",
+  "function_id": "session::on-status-changed",
+  "filters": {
+    "input.session_id": { "$eq": "<the other session>" },
+    "input.previous_status": { "$eq": "working" },
+    "input.status": { "$in": ["done", "error"] }
+  }
+}
+```
+
+The request:
 
 ```ts
 // harness::observe
@@ -1925,7 +1957,9 @@ translated at boot, or retired with a notice to their owner. `harness::observers
 read and teardown over a session's observers; new transcript records use the
 custom type `observer_fired`.
 
-A spawn from a turn also gives the parent a harness-owned once wake (none when the parent already holds 64 bindings; the spawn result then says no report will come): source
+A spawn from a turn also gives the parent a harness-owned once wake (none when the parent already holds 64 bindings; the spawn result then says no report will come). So does a direct `harness::spawn` that names `parent_session_id`, for that session, which takes no turn and grants no policy: the report always brings the final reply, and the response's `report` is `all`, `capacity`, or `off` (no parent, an iii session that never ran a turn or whose last turn
+was stopped, or a task merged into a running turn that reports to another
+parent or cannot be read). Source
 `harness::child-report`, args `{ session_id, name, report }`, 6 h deadline,
 backed by an engine observer on the private event `harness::child-report`. The
 child's end delivers its final reply through it. `harness::observers::list`

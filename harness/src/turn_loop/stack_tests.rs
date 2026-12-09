@@ -2426,6 +2426,128 @@ async fn status_expects_a_wake_on_a_finished_turn_that_continues() {
     assert_eq!(expects, [true, false], "no binding is stored");
 }
 
+/// A wake that seeds the next turn and retires between the turn read and the
+/// wakes read leaves no wake row: the newer turn must win, not the stale one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_does_not_call_final_a_turn_a_wake_replaced_under_the_read() {
+    let seeded = json!({
+        "session_id": "s", "turn_id": "t2", "status": "running",
+        "step": 0, "turn_count": 3, "depth": 0,
+        "options": {"model": "fake", "max_turns": 16},
+        "created_at": 5, "updated_at": 5
+    });
+    let hooks = json!({ "turn_seeded_by_a_wake": seeded });
+    let (report, _, _) = run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
+        let cfg = deps.cfg().await;
+        let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+            .await
+            .unwrap()
+            .unwrap();
+        record.status = TurnStatus::Completed;
+        record.continues = false;
+        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+            .await
+            .unwrap();
+        let req = crate::functions::status::StatusRequest {
+            session_id: "s".into(),
+            verbose: false,
+        };
+        crate::functions::status::handle(&deps, req)
+            .await
+            .unwrap()
+            .unwrap()
+    })
+    .await;
+    assert_eq!(report.turn_id.as_deref(), Some("t2"));
+    assert_eq!(report.status, TurnStatus::Running);
+}
+
+/// A late queue drain marks the same turn as continuing under the read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_does_not_call_final_a_turn_a_queue_drain_continued_under_the_read() {
+    let continued = json!({
+        "session_id": "s", "turn_id": "t1", "status": "completed", "continues": true,
+        "step": 0, "turn_count": 3, "depth": 0,
+        "options": {"model": "fake", "max_turns": 16},
+        "created_at": 5, "updated_at": 5
+    });
+    let hooks = json!({ "turn_seeded_by_a_wake": continued });
+    let (report, _, _) = run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
+        let cfg = deps.cfg().await;
+        let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.turn_id, "t1");
+        record.status = TurnStatus::Completed;
+        record.continues = false;
+        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+            .await
+            .unwrap();
+        let req = crate::functions::status::StatusRequest {
+            session_id: "s".into(),
+            verbose: false,
+        };
+        crate::functions::status::handle(&deps, req)
+            .await
+            .unwrap()
+            .unwrap()
+    })
+    .await;
+    assert_eq!(report.turn_id.as_deref(), Some("t1"));
+    assert!(report.expects_wake);
+}
+
+/// A failed re-check keeps the first read's answer and fails closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_keeps_the_first_read_when_the_turn_re_read_fails() {
+    static WAKES_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    fn after_wakes_read(function: &str, data: &Value) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        if function == "harness::state::list" && data["scope"] == crate::state::BINDING_SCOPE {
+            WAKES_READ.store(true, SeqCst);
+        }
+        WAKES_READ.load(SeqCst)
+            && function.ends_with("state::get")
+            && data["scope"] == "harness_turn"
+    }
+    let (report, _, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        after_wakes_read,
+        |deps| async move {
+            let cfg = deps.cfg().await;
+            let mut record =
+                crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            record.status = TurnStatus::Completed;
+            record.continues = false;
+            crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+                .await
+                .unwrap();
+            let req = crate::functions::status::StatusRequest {
+                session_id: "s".into(),
+                verbose: false,
+            };
+            crate::functions::status::handle(&deps, req)
+                .await
+                .unwrap()
+                .unwrap()
+        },
+    )
+    .await;
+    assert_eq!(report.turn_id.as_deref(), Some("t1"));
+    assert_eq!(report.status, TurnStatus::Completed);
+    assert!(
+        report.expects_wake,
+        "an unconfirmed final answer fails closed"
+    );
+}
+
 /// The ide's post_call answer after a `git worktree add`: move the session to
 /// `root`.
 fn moves_to(root: &str) -> Value {
@@ -3036,6 +3158,10 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
                     json!({})
                 }
                 "harness::state::list" if data["scope"] == crate::state::BINDING_SCOPE => {
+                    // A wake that fired, seeded this turn and retired just before this read.
+                    if !hooks["turn_seeded_by_a_wake"].is_null() {
+                        *stored_turn.lock().unwrap() = hooks["turn_seeded_by_a_wake"].clone();
+                    }
                     Value::Array(bindings.values().cloned().collect())
                 }
                 "state::list" | "harness::state::list" => json!([]),

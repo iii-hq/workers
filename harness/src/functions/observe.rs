@@ -1362,7 +1362,16 @@ fn reject_forbidden_source(function_id: &str) -> Result<(), HarnessError> {
              what a child writes, arm this BEFORE \
              `harness::spawn`: `harness::observe {{ \"function_id\": \
              \"state::on-changed\", \"filters\": {{ \"input.scope\": {{ \"$eq\": \"<scope>\" }}, \
-             \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. An agent observes only \
+             \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. To be woken when \
+             another iii session's turn ends (success or error; not a child you spawn, whose \
+             report wakes you), observe `session::on-status-changed` with `\"filters\": {{ \
+             \"input.session_id\": {{ \"$eq\": \"<session>\" }}, \"input.previous_status\": \
+             {{ \"$eq\": \"working\" }}, \"input.status\": {{ \"$in\": [\"done\", \"error\"] }} }}`, \
+             then read its reply with `harness::status` and `verbose: true` (a failed turn's \
+             reason is in `result_error` and `failure`); it is final only when its `status` is \
+             terminal and `expects_wake` is false, else observe again; when the read right after \
+             arming is already final, `harness::unobserve` that observer. Of \
+             harness functions, an agent observes only \
              `{}`, and `{}` with a validator `target` scoped to its own session or to \
              the children it names under the `<session_id>-` prefix.",
             crate::timer::ON_TIMER_FN,
@@ -2375,6 +2384,17 @@ pub(crate) mod tests {
             assert!(
                 err.contains("observe the state keys"),
                 "{id} must point at the medium instead: {err}"
+            );
+            assert!(
+                err.contains("`session::on-status-changed`")
+                    && err.contains("input.session_id")
+                    && err.contains("\"input.previous_status\": { \"$eq\": \"working\" }")
+                    && err.contains("\"input.status\": { \"$in\": [\"done\", \"error\"] }")
+                    && err.contains("`verbose: true`")
+                    && err.contains("`expects_wake` is false")
+                    && err.contains("`result_error` and `failure`")
+                    && err.contains("when the read right after arming is already final, `harness::unobserve` that observer"),
+                "{id} must name the status change that ends another session's turn: {err}"
             );
             assert!(
                 err.contains("BEFORE `harness::spawn`")

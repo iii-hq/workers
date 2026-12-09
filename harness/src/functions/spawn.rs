@@ -1,9 +1,9 @@
 //! `harness::spawn` — spawn a sub-agent in a child session (harness.md §
-//! Sub-agents). Returns the child's ids immediately; a spawn from a turn
-//! first arms the parent's child report (`child_report`), which wakes the
-//! parent when the child ends. Designed to be called by the model through
-//! `agent_call`; the dispatch layer records the child linkage on a `Done`
-//! checkpoint (creation count, status, stop cascade).
+//! Sub-agents). Returns the child's ids immediately; a spawn from a turn, or a
+//! direct one naming `parent_session_id`, first arms the parent's child report
+//! (`child_report`), which wakes the parent when the child ends. Designed to be
+//! called by the model through `agent_call`; the dispatch layer records the
+//! child linkage on a `Done` checkpoint (creation count, status, stop cascade).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -156,8 +156,9 @@ pub struct SpawnRequest {
     /// an existing id only for a child the caller spawned, never the caller's own session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// Display-only parent for the console tree when there is no live parent
-    /// turn; grants no policy inheritance.
+    /// Parent for the console tree when there is no live parent turn: the
+    /// child's end wakes it with the child's final reply (see `report`); grants
+    /// no policy inheritance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,18 +174,27 @@ pub struct SpawnResponse {
     /// `session_id`).
     #[serde(default)]
     pub reused: bool,
+    /// What the child's end tells `parent_session_id`: `all` wakes it once
+    /// with the final reply; `capacity` means no report, as that session
+    /// already holds 64 observers; `off` means no report, as no parent was
+    /// named or it cannot take a wake (an iii session that never ran a turn, or
+    /// whose last turn was stopped), or the task joined a running turn that
+    /// reports to another parent.
+    pub report: String,
 }
 
 /// Direct-call entry (a consumer starting a linked child). Dispatched from a
 /// turn, the dispatch layer handles linkage + guards; here we start a child
 /// and return its ids. Parent linkage is injected by the dispatcher, never
-/// trusted from model arguments — a direct call has no parent.
+/// trusted from model arguments — a direct call has no parent turn, and its
+/// `parent_session_id` only nests the child and takes its report.
 pub async fn handle(deps: &Deps, req: SpawnRequest) -> Result<SpawnResponse, HarnessError> {
     let ids = crate::subagent::spawn_child(deps, &req, None).await?;
     Ok(SpawnResponse {
         child_session_id: ids.session_id,
         child_turn_id: ids.turn_id,
         reused: ids.reused,
+        report: ids.report.as_str().into(),
     })
 }
 

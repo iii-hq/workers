@@ -25,6 +25,8 @@ struct Data {
     pass_binding_cas: usize,
     /// Sessions whose turn-record reads always fail.
     fail_turn_gets: std::collections::BTreeSet<String>,
+    /// Reads of `fail_turn_gets` sessions that pass before they fail.
+    pass_turn_gets: usize,
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
@@ -57,6 +59,10 @@ impl Data {
             "state::get" | "harness::state::get"
                 if scope == crate::state::TURN_SCOPE && self.fail_turn_gets.contains(key) =>
             {
+                if self.pass_turn_gets > 0 {
+                    self.pass_turn_gets -= 1;
+                    return Ok(self.get(scope, key));
+                }
                 Err("turn read unavailable".into())
             }
             "state::get" | "harness::state::get"
@@ -3502,20 +3508,171 @@ mod child_reports {
         assert!(report_keys(&stack).is_empty());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_direct_spawn_arms_no_report() {
-        let stack = Stack::new().await;
-        let parent = spawning_parent(&stack).await;
-        let link = crate::types::turn::ParentLink {
-            session_id: parent.session_id.clone(),
-            turn_id: parent.turn_id.clone(),
-            function_call_id: "call-1".into(),
-        };
-        let req: crate::functions::spawn::SpawnRequest =
-            serde_json::from_value(json!({"task": "say hi", "model": "m"})).unwrap();
-        let child = crate::subagent::spawn_child(&stack.deps, &req, Some(&link))
+    async fn direct_spawn(stack: &Stack, args: Value) -> crate::subagent::ChildIds {
+        let req: crate::functions::spawn::SpawnRequest = serde_json::from_value(args).unwrap();
+        crate::subagent::spawn_child(&stack.deps, &req, None)
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    // Prevents: an agent outside any iii turn (one another harness runs, through the
+    // CLI) that names itself as the parent and is never woken when the child ends.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_direct_spawn_naming_a_parent_wakes_it_once_with_the_reply() {
+        let stack = Stack::new().await;
+        park(&stack, "parent").await;
+        let child = direct_spawn(
+            &stack,
+            json!({"task": "say hi", "model": "m", "parent_session_id": "parent",
+                   "display": {"name": "Reader"}}),
+        )
+        .await;
+        assert_eq!(child.report, crate::child_report::Report::On(Mode::All));
+        let keys = report_keys(&stack);
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        let b = stored_binding(&stack, &keys[0]).await.unwrap();
+        assert_eq!(b.owner.session_id, "parent");
+        assert_eq!(b.target.payload, Some(json!({"session_id": "parent"})));
+        assert_eq!(
+            b.source.as_ref().unwrap().args,
+            Some(json!({"session_id": "created-child", "name": "Reader", "report": "all"}))
+        );
+        // Display and report only: the child takes no policy, depth or link from it.
+        let seeded = stored(&stack, "created-child").await;
+        assert!(seeded.parent.is_none());
+        assert_eq!(seeded.depth, 0);
+        assert_eq!(seeded.display_parent_session_id.as_deref(), Some("parent"));
+
+        let c = store_end(&stack, "parent", "created-child", "completed", "42").await;
+        let event = json!(crate::child_report::ended(&c, true).unwrap());
+        assert!(
+            deliver_one(&stack, &keys[0], "parent", event.clone())
+                .await
+                .delivered
+        );
+        assert!(
+            !deliver_one(&stack, &keys[0], "parent", event)
+                .await
+                .delivered
+        );
+        let fired = fires(&stack, "parent");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert!(
+            fired[0]
+                .1
+                .starts_with("[notification] child Reader finished: session created-child"),
+            "{}",
+            fired[0].1
+        );
+        assert!(report_keys(&stack).is_empty());
+    }
+
+    // A session another harness runs has no iii turn, and a wake still starts one there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_direct_spawn_reports_to_a_parent_another_harness_runs() {
+        let stack = Stack::new().await;
+        stack.data.lock().unwrap().harness = json!("acp-x");
+        let child = direct_spawn(
+            &stack,
+            json!({"task": "say hi", "model": "m", "parent_session_id": "acp-parent"}),
+        )
+        .await;
+        assert_eq!(child.report, crate::child_report::Report::On(Mode::All));
+        let keys = report_keys(&stack);
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        let b = stored_binding(&stack, &keys[0]).await.unwrap();
+        assert_eq!(b.target.payload, Some(json!({"session_id": "acp-parent"})));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_direct_spawn_reports_nothing_without_a_parent_that_takes_a_wake() {
+        let stack = Stack::new().await;
+        let child = direct_spawn(&stack, json!({"task": "say hi", "model": "m"})).await;
+        assert_eq!(child.report, crate::child_report::Report::Off);
+        // An iii session that never ran a turn has no model to run a wake on.
+        let child = direct_spawn(
+            &stack,
+            json!({"task": "say hi", "model": "m", "parent_session_id": "never-ran"}),
+        )
+        .await;
+        assert_eq!(child.report, crate::child_report::Report::Off);
+        assert!(report_keys(&stack).is_empty());
+    }
+
+    // Prevents: a direct spawn that promises a report to a parent the report gate drops.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_direct_spawn_reports_nothing_to_a_stopped_parent() {
+        let stack = Stack::new().await;
+        stack.reset("parent", TurnStatus::Cancelled).await;
+        let child = direct_spawn(
+            &stack,
+            json!({"task": "say hi", "model": "m", "parent_session_id": "parent"}),
+        )
+        .await;
+        assert_eq!(child.report, crate::child_report::Report::Off);
+        assert!(report_keys(&stack).is_empty());
+    }
+
+    // Prevents: a task merged into another parent's running turn, whose end never reports
+    // to the parent the spawn named, leaving a report armed until its expiry.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_direct_spawn_merged_into_a_running_turn_of_another_parent_reports_nothing() {
+        let stack = Stack::new().await;
+        park(&stack, "parent").await;
+        stack.reset("busy", TurnStatus::Running).await;
+        let child = direct_spawn(
+            &stack,
+            json!({"task": "say hi", "model": "m", "session_id": "busy",
+                   "parent_session_id": "parent"}),
+        )
+        .await;
+        assert!(child.reused);
+        assert_eq!(child.report, crate::child_report::Report::Off);
+        assert!(report_keys(&stack).is_empty());
+    }
+
+    // Prevents: a report kept on an unreadable running turn that may never send it,
+    // parking the named parent with `expects_wake` until the report expires.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_direct_spawn_merged_reports_off_when_the_running_turn_is_unreadable() {
+        async fn merged(fail_last_read: bool) -> (Stack, crate::subagent::ChildIds) {
+            let stack = Stack::new().await;
+            park(&stack, "parent").await;
+            stack.reset("busy", TurnStatus::Running).await;
+            let mut busy = stored(&stack, "busy").await;
+            busy.display_parent_session_id = Some("parent".into());
+            put(&stack, &busy).await;
+            stack.data.lock().unwrap().calls.clear();
+            let reads = |stack: &Stack| {
+                let data = stack.data.lock().unwrap();
+                data.calls
+                    .iter()
+                    .filter(|(f, p)| {
+                        f.ends_with("state::get")
+                            && p["scope"] == crate::state::TURN_SCOPE
+                            && p["key"] == "busy"
+                    })
+                    .count()
+            };
+            if fail_last_read {
+                // The same spawn without the failure counts the reads; only the last one fails.
+                let (dry, _) = Box::pin(merged(false)).await;
+                let mut data = stack.data.lock().unwrap();
+                data.pass_turn_gets = reads(&dry) - 1;
+                data.fail_turn_gets.insert("busy".into());
+            }
+            let child = direct_spawn(
+                &stack,
+                json!({"task": "say hi", "model": "m", "session_id": "busy",
+                       "parent_session_id": "parent"}),
+            )
+            .await;
+            (stack, child)
+        }
+        let (_, ok) = merged(false).await;
+        assert_eq!(ok.report, crate::child_report::Report::On(Mode::All));
+        let (stack, child) = merged(true).await;
+        assert!(child.reused);
         assert_eq!(child.report, crate::child_report::Report::Off);
         assert!(report_keys(&stack).is_empty());
     }

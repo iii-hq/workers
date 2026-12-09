@@ -1,8 +1,9 @@
 //! A spawned child's report: a harness-owned once wake on the parent, armed by
-//! an in-turn `harness::spawn` before the child is seeded. Its source is a
-//! private event the harness emits at the child's end, observed per report;
-//! the deliver hop's report gate ([`gate`]) rebuilds the report from the
-//! child's record. Agents can neither call nor observe it.
+//! an in-turn `harness::spawn`, or a direct one naming `parent_session_id`,
+//! before the child is seeded. Its source is a private event the harness emits
+//! at the child's end, observed per report; the deliver hop's report gate
+//! ([`gate`]) rebuilds the report from the child's record. Agents can neither
+//! call nor observe it.
 
 use crate::bindings::{Binding, BindingTarget, Lifecycle, OwnerScope, ReserveOutcome, SourceSpec};
 use crate::deps::Deps;
@@ -80,7 +81,7 @@ pub struct ChildEnded {
 
 /// The session a child's report is for. A direct spawn's display parent may
 /// re-task it in-turn; its turn keeps no parent link.
-fn report_parent(record: &TurnRecord) -> Option<&str> {
+pub(crate) fn report_parent(record: &TurnRecord) -> Option<&str> {
     record
         .parent
         .as_ref()
@@ -721,11 +722,23 @@ pub(crate) async fn child_gone(deps: &Deps, child: &str) {
 /// What a spawn's result tells the parent about its report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Report {
-    /// No report: a direct spawn.
+    /// No report: a direct spawn that names no parent able to take a wake.
     Off,
     On(Mode),
     /// The parent already holds `MAX_BINDINGS_PER_SESSION` bindings.
     Capacity,
+}
+
+impl Report {
+    /// The `report` a spawn's result names.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Report::Off => "off",
+            Report::On(Mode::All) => "all",
+            Report::On(Mode::Failures) => "failures",
+            Report::Capacity => "capacity",
+        }
+    }
 }
 
 pub(crate) enum Armed {
@@ -746,21 +759,25 @@ impl Armed {
 }
 
 /// Store the parent's report on `child` before the child is seeded, so no end can miss it.
+/// `parent` is the spawning turn; a direct spawn has none and reports everything.
 pub(crate) async fn arm(
     deps: &Deps,
     link: &ParentLink,
-    parent: &TurnRecord,
+    parent: Option<&TurnRecord>,
     child: &str,
     name: &str,
 ) -> Result<Armed, HarnessError> {
     let store = deps.bindings().await;
-    let report = match store.list_for_owner(&link.session_id).await {
-        Ok(owned) => spawn_mode(&owned, parent),
-        Err(error) => {
-            // A double report costs one short turn; a lost one strands the parent.
-            tracing::warn!(%error, "child report: own-wake read failed; reporting everything");
-            Mode::All
-        }
+    let report = match parent {
+        None => Mode::All,
+        Some(parent) => match store.list_for_owner(&link.session_id).await {
+            Ok(owned) => spawn_mode(&owned, parent),
+            Err(error) => {
+                // A double report costs one short turn; a lost one strands the parent.
+                tracing::warn!(%error, "child report: own-wake read failed; reporting everything");
+                Mode::All
+            }
+        },
     };
     let now = AgentMessage::now_ms();
     let binding = Binding {
@@ -836,44 +853,52 @@ pub(crate) async fn arm(
 
 /// After `harness::retry` of a sub-agent's failed turn (chat-ux W3.6): arm a
 /// new once report on its parent, so the parent wakes again when the
-/// retried turn ends. Only for a child spawned by its parent's turn whose
-/// parent still exists and holds no unfired report on it (an unfired one
-/// still reports the retried end). Best effort: `None` when nothing was
-/// armed. The caller holds the child's lock; the parent's is not taken.
+/// retried turn ends. Only for a child whose parent (its spawning turn's
+/// session, or the one a direct spawn named) still exists and holds no
+/// unfired report on it (an unfired one still reports the retried end). Best
+/// effort: `None` when nothing was armed. The caller holds the child's lock;
+/// the parent's is not taken.
 pub(crate) async fn rearm_for_retry(deps: &Deps, child: &TurnRecord) -> Option<Binding> {
-    let link = child.parent.as_ref()?;
-    crate::functions::delete_session_tree::ensure_live(deps, &link.session_id)
+    let owner = report_parent(child)?;
+    crate::functions::delete_session_tree::ensure_live(deps, owner)
         .await
         .ok()?;
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let parent = match crate::state::get_turn_unhydrated(&deps.iii, &link.session_id, timeout).await
-    {
-        Ok(Some(parent)) => parent,
-        Ok(None) => return None,
-        Err(error) => {
-            tracing::warn!(parent = %link.session_id, %error, "retry: could not read the parent to re-arm its report");
-            return None;
+    // A direct spawn's parent has no spawning turn: its report brings everything.
+    let parent = match &child.parent {
+        Some(link) => {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            match crate::state::get_turn_unhydrated(&deps.iii, &link.session_id, timeout).await {
+                Ok(Some(parent)) => Some(parent),
+                Ok(None) => return None,
+                Err(error) => {
+                    tracing::warn!(parent = %link.session_id, %error, "retry: could not read the parent to re-arm its report");
+                    return None;
+                }
+            }
         }
+        None => None,
     };
-    match deps.bindings().await.list_for_owner(&link.session_id).await {
+    match deps.bindings().await.list_for_owner(owner).await {
         Ok(owned) if owned.iter().any(|b| is_report_on(b, &child.session_id)) => return None,
         Ok(_) => {}
         Err(error) => {
-            tracing::warn!(parent = %link.session_id, %error, "retry: could not read the parent's reports");
+            tracing::warn!(parent = %owner, %error, "retry: could not read the parent's reports");
             return None;
         }
     }
     let name = child_name(deps, &child.session_id).await;
     let retry_link = ParentLink {
-        session_id: link.session_id.clone(),
-        turn_id: parent.turn_id.clone(),
+        session_id: owner.to_string(),
+        turn_id: parent
+            .as_ref()
+            .map_or_else(|| child.session_id.clone(), |p| p.turn_id.clone()),
         function_call_id: format!("retry_{}", child.turn_id),
     };
-    match arm(deps, &retry_link, &parent, &child.session_id, &name).await {
+    match arm(deps, &retry_link, parent.as_ref(), &child.session_id, &name).await {
         Ok(Armed::Created(b)) => Some(b),
         Ok(Armed::Standing(_) | Armed::Capacity) => None,
         Err(error) => {
-            tracing::warn!(parent = %link.session_id, %error, "retry: could not re-arm the parent's report");
+            tracing::warn!(parent = %owner, %error, "retry: could not re-arm the parent's report");
             None
         }
     }
