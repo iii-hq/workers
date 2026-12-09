@@ -731,3 +731,90 @@ fn the_pr_cache_is_bounded() {
     );
     assert_eq!(cache.len(), 3);
 }
+
+fn descendant(id: &str, message_count: u64, updated_at: i64, status: &str) -> Descendant {
+    Descendant {
+        summary: SessionSummary {
+            session_id: id.into(),
+            status: Some(status.into()),
+            message_count,
+            updated_at,
+            ..SessionSummary::default()
+        },
+        by: files::FileBy {
+            session_id: id.into(),
+            name: None,
+        },
+        link_entry_id: None,
+    }
+}
+
+/// The tree's state changes with any of its sessions, and tells its newest
+/// change and whether one of them works.
+#[test]
+fn the_tree_state_follows_every_session() {
+    let root = descendant("s", 10, 100, "done").summary;
+    let children = vec![
+        descendant("s_a", 4, 300, "done"),
+        descendant("s_b", 2, 200, "done"),
+    ];
+    let (key, newest, working) = tree_state(&root, &children);
+    assert_eq!((newest, working), (300, false));
+    assert_eq!(tree_state(&root, &children).0, key);
+    for changed in [
+        vec![descendant("s_a", 5, 300, "done"), children[1].clone()],
+        vec![descendant("s_a", 4, 301, "done"), children[1].clone()],
+        vec![children[0].clone()],
+    ] {
+        assert_ne!(tree_state(&root, &changed).0, key);
+    }
+    let busy = vec![children[0].clone(), descendant("s_b", 2, 200, "working")];
+    let (busy_key, _, working) = tree_state(&root, &busy);
+    assert!(working);
+    assert_ne!(busy_key, key);
+}
+
+fn inputs(key: u64, settled: bool, read_at: Instant, turn_files: usize) -> FilesInputs {
+    let file = files::TurnFile {
+        path: "/w/a.ts".into(),
+        action: files::Action::Edited,
+        by: None,
+        at_ms: 1,
+        entry_id: "e_t_1_0_assistant".into(),
+    };
+    FilesInputs {
+        key,
+        read_at,
+        settled,
+        turn_files: Arc::new(vec![file; turn_files]),
+        stale: Arc::new(files::StalePaths::new()),
+    }
+}
+
+/// Settled inputs serve until the tree changes; others only for a moment.
+#[test]
+fn the_inputs_serve_until_the_tree_changes() {
+    let now = Instant::now();
+    let Some(past) = now.checked_sub(INPUTS_TTL + Duration::from_millis(10)) else {
+        return;
+    };
+    assert!(inputs(1, true, past, 0).serves(1));
+    assert!(!inputs(1, true, now, 0).serves(2));
+    assert!(inputs(1, false, now, 0).serves(1));
+    assert!(!inputs(1, false, past, 0).serves(1));
+}
+
+#[test]
+fn the_inputs_cache_is_bounded() {
+    let mut cache = InputsCache::default();
+    for i in 0..=INPUTS_SESSIONS {
+        cache.put(&format!("s{i}"), inputs(1, true, Instant::now(), 1));
+    }
+    assert_eq!(cache.map.len(), INPUTS_SESSIONS);
+    assert!(!cache.map.contains_key("s0"));
+    cache.put("big", inputs(1, true, Instant::now(), INPUTS_WEIGHT));
+    assert_eq!(cache.map.len(), 1);
+    assert_eq!(cache.weight, INPUTS_WEIGHT + 1);
+    cache.remove("big");
+    assert_eq!((cache.map.len(), cache.weight), (0, 0));
+}

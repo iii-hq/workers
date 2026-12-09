@@ -49,7 +49,9 @@
   per change; the in-memory indexes are bounded by their size as well as their number
   (256 sessions). Line counts are read only for the rows it sends, and a row with a
   change the ide no longer has asks for no more. The subagent tree is listed a level at
-  a time, 8 lists at once.
+  a time, 8 lists at once. The shell's turn log and the read ledger a call read serve
+  the next calls until the conversation or a subagent changes, once they had all been
+  idle for 10 s (else for 3 s).
 - `harness::context-items` links include the pages the agent fetched
   (`source: "fetched"`, `title`, `session_id`).
 - A conversation in a folder starts with the coder, shell and web::fetch contracts

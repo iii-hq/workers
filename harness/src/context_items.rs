@@ -43,6 +43,19 @@ const INDEX_SESSIONS: usize = 256;
 /// items they hold (one is about 160 bytes): past it the least recently used
 /// go. A single session heavier than this stays, alone.
 const INDEX_WEIGHT: usize = 400_000;
+/// How long the shell's turn log and the read ledger one call read serve the
+/// next calls while the conversation or a subagent of it works, or changed
+/// within [`INPUTS_SETTLE_MS`].
+const INPUTS_TTL: Duration = Duration::from_secs(3);
+/// How long a conversation and its subagents must have been idle and
+/// unchanged for its turn log and ledger to be settled: they then serve
+/// every call until one of them changes. The ide still gives a session the
+/// writes its workspace watch sees up to about 2.5 s after its last call.
+const INPUTS_SETTLE_MS: i64 = 10_000;
+/// Conversations whose turn log and ledger stay in memory.
+const INPUTS_SESSIONS: usize = 64;
+/// Turn files and stale paths they hold together, at most.
+const INPUTS_WEIGHT: usize = 50_000;
 /// Transcript page size for `session::messages-range`.
 const PAGE: u64 = 200;
 /// How long one PR's reading stays fresh.
@@ -808,6 +821,63 @@ struct IndexCache {
     map: HashMap<String, Arc<SessionIndex>>,
     order: VecDeque<String>,
     weight: usize,
+    inputs: InputsCache,
+}
+
+/// What `files` reads besides the transcripts, per conversation: the
+/// shell's turn log and the read ledger's stale paths, as one call read them.
+#[derive(Clone)]
+struct FilesInputs {
+    /// The conversation and its subagents when read ([`tree_state`]).
+    key: u64,
+    read_at: Instant,
+    /// Read while they were all idle and unchanged for [`INPUTS_SETTLE_MS`]:
+    /// good until one of them changes. Else for [`INPUTS_TTL`].
+    settled: bool,
+    turn_files: Arc<Vec<files::TurnFile>>,
+    stale: Arc<files::StalePaths>,
+}
+
+impl FilesInputs {
+    fn weight(&self) -> usize {
+        1 + self.turn_files.len() + self.stale.len()
+    }
+
+    fn serves(&self, key: u64) -> bool {
+        self.key == key && (self.settled || self.read_at.elapsed() < INPUTS_TTL)
+    }
+}
+
+/// [`FilesInputs`] per conversation: an LRU of [`INPUTS_SESSIONS`] weighing
+/// [`INPUTS_WEIGHT`] at most.
+#[derive(Default)]
+struct InputsCache {
+    map: HashMap<String, FilesInputs>,
+    order: VecDeque<String>,
+    weight: usize,
+}
+
+impl InputsCache {
+    fn remove(&mut self, session_id: &str) {
+        if let Some(inputs) = self.map.remove(session_id) {
+            self.order.retain(|id| id != session_id);
+            self.weight = self.weight.saturating_sub(inputs.weight());
+        }
+    }
+
+    fn put(&mut self, session_id: &str, inputs: FilesInputs) {
+        self.remove(session_id);
+        self.weight += inputs.weight();
+        self.map.insert(session_id.to_string(), inputs);
+        self.order.push_back(session_id.to_string());
+        while self.order.len() > 1
+            && (self.order.len() > INPUTS_SESSIONS || self.weight > INPUTS_WEIGHT)
+        {
+            if let Some(evicted) = self.order.pop_front() {
+                self.remove(&evicted);
+            }
+        }
+    }
 }
 
 impl IndexCache {
@@ -867,7 +937,29 @@ impl ContextIndex {
 
     /// Drop a deleted session's index.
     pub fn forget(&self, session_id: &str) {
-        self.lock().remove(session_id);
+        let mut cache = self.lock();
+        cache.remove(session_id);
+        cache.inputs.remove(session_id);
+    }
+
+    /// A conversation's turn log and stale paths, when those read last still
+    /// serve the tree in state `key`.
+    fn inputs(&self, session_id: &str, key: u64) -> Option<FilesInputs> {
+        self.lock()
+            .inputs
+            .map
+            .get(session_id)
+            .filter(|inputs| inputs.serves(key))
+            .cloned()
+    }
+
+    fn put_inputs(&self, session_id: &str, inputs: FilesInputs) {
+        self.lock().inputs.put(session_id, inputs);
+    }
+
+    /// Conversations whose turn log and ledger are in memory (tests).
+    pub fn inputs_len(&self) -> usize {
+        self.lock().inputs.map.len()
     }
 
     /// Sessions indexed now (tests).
@@ -1443,6 +1535,62 @@ fn file_sources<'a>(
 /// [`FILES_SESSIONS`] most recently active), the shell's turn log and the
 /// read ledger's stale paths, then the line counts of the rows sent. Also
 /// the pages those subagents fetched, for `links`.
+/// The state of a conversation and its subagents as far as `files` goes:
+/// a key that changes with any of them (`message_count`, `updated_at`,
+/// `status`), their newest `updated_at`, and whether one of them works.
+fn tree_state(summary: &SessionSummary, descendants: &[Descendant]) -> (u64, i64, bool) {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut newest = i64::MIN;
+    let mut working = false;
+    for session in std::iter::once(summary).chain(descendants.iter().map(|d| &d.summary)) {
+        session.session_id.hash(&mut hasher);
+        session.message_count.hash(&mut hasher);
+        session.updated_at.hash(&mut hasher);
+        session.status.hash(&mut hasher);
+        newest = newest.max(session.updated_at);
+        working |= session.status.as_deref() == Some("working");
+    }
+    (hasher.finish(), newest, working)
+}
+
+/// The shell's turn log and the read ledger's stale paths of the
+/// conversation, its tree in `state` ([`tree_state`]): from memory while
+/// they still serve ([`FilesInputs`]), else read (and kept when both
+/// answered).
+async fn files_inputs(
+    deps: &Deps,
+    session_id: &str,
+    (key, newest, working): (u64, i64, bool),
+) -> (Arc<Vec<files::TurnFile>>, Arc<files::StalePaths>) {
+    if let Some(inputs) = deps.context_items.inputs(session_id, key) {
+        return (inputs.turn_files, inputs.stale);
+    }
+    let read_at = Instant::now();
+    let now_ms = crate::types::message::AgentMessage::now_ms();
+    let (turn_files, stale) = tokio::join!(
+        files::read_turn_files(deps, session_id),
+        crate::file_ledger::stale_paths(deps, session_id),
+    );
+    let read = turn_files.is_some() && stale.is_some();
+    let turn_files = Arc::new(turn_files.unwrap_or_default());
+    let stale = Arc::new(stale.unwrap_or_default());
+    if read {
+        deps.context_items.put_inputs(
+            session_id,
+            FilesInputs {
+                key,
+                read_at,
+                settled: !working && now_ms.saturating_sub(newest) >= INPUTS_SETTLE_MS,
+                turn_files: turn_files.clone(),
+                stale: stale.clone(),
+            },
+        );
+    }
+    (turn_files, stale)
+}
+
 async fn files_of(
     deps: &Deps,
     session: &SessionClient,
@@ -1451,21 +1599,27 @@ async fn files_of(
     mut descendants: Vec<Descendant>,
 ) -> (Vec<files::FileItem>, Option<u32>, Vec<ChildLink>) {
     let id = summary.session_id.as_str();
-    let mut scanned: Vec<(Descendant, Arc<SessionIndex>)> = Vec::new();
-    let mut child_links = Vec::new();
+    let state = tree_state(summary, &descendants);
     descendants.sort_by_key(|d| std::cmp::Reverse(d.summary.updated_at));
-    for descendant in descendants.into_iter().take(FILES_SESSIONS) {
-        let child_id = descendant.summary.session_id.as_str();
-        match refresh(session, &descendant.summary, &deps.context_items).await {
-            Ok(child_index) => {
-                child_links.extend(fetched_links(&child_index, child_id));
-                scanned.push((descendant, child_index));
-            }
-            Err(error) => {
-                tracing::debug!(session_id = child_id, %error, "could not scan a subagent for files");
+    let children = async {
+        let mut scanned: Vec<(Descendant, Arc<SessionIndex>)> = Vec::new();
+        let mut child_links = Vec::new();
+        for descendant in descendants.into_iter().take(FILES_SESSIONS) {
+            let child_id = descendant.summary.session_id.as_str();
+            match refresh(session, &descendant.summary, &deps.context_items).await {
+                Ok(child_index) => {
+                    child_links.extend(fetched_links(&child_index, child_id));
+                    scanned.push((descendant, child_index));
+                }
+                Err(error) => {
+                    tracing::debug!(session_id = child_id, %error, "could not scan a subagent for files");
+                }
             }
         }
-    }
+        (scanned, child_links)
+    };
+    let ((scanned, child_links), (turn_files, stale)) =
+        tokio::join!(children, files_inputs(deps, id, state));
     let root = summary
         .metadata
         .as_ref()
@@ -1474,10 +1628,6 @@ async fn files_of(
         .and_then(Value::as_str)
         .filter(|root| !root.is_empty())
         .map(str::to_string);
-    let (turn_files, stale) = tokio::join!(
-        files::read_turn_files(deps, id),
-        crate::file_ledger::stale_paths(deps, id),
-    );
     let mut table = files::table_of(
         &file_sources(index, &scanned),
         &turn_files,

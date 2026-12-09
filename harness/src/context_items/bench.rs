@@ -7,8 +7,8 @@
 //! cargo test --release --lib context_items::bench -- --ignored --nocapture --test-threads 1
 //! ```
 //!
-//! RPCs are not timed here (the engine's own numbers are in
-//! `projects/chat-ux/workers.md`); each call's RPC count is printed instead.
+//! RPCs are not timed here; each call's RPC count, and the bytes the turn
+//! log and the ledger bring when read, are printed instead.
 
 use std::time::{Duration, Instant};
 
@@ -257,11 +257,80 @@ fn fresh(cache: &ContextIndex, summary: &SessionSummary) -> Arc<SessionIndex> {
     index
 }
 
+/// What `files` reads besides the transcripts, as the engine sends it: the
+/// shell's turn log (40 turns of 30 files, about the test engine's at its
+/// largest) and the conversation's read ledger.
+struct Inputs {
+    turns: Vec<u8>,
+    ledger: Vec<u8>,
+}
+
+impl Inputs {
+    fn of(built: &Built, ledger: &Ledger) -> Self {
+        let turns: Vec<Value> = (0..40)
+            .map(|t| {
+                let files: Vec<Value> = (0..30)
+                    .map(|f| {
+                        let n = t * 30 + f;
+                        let mut file = json!({
+                            "kind": if n % 5 == 0 { "created" } else { "modified" },
+                            "path": format!("{ROOT}/src/mod_{:02}/file_{n:05}.ts", n % 40),
+                            "root": ROOT,
+                        });
+                        if let Some((child, _)) = built.children.get(n % 3) {
+                            file["agent"] = json!({ "session_id": child.summary.session_id });
+                        }
+                        file
+                    })
+                    .collect();
+                json!({
+                    "turn_id": format!("t_{t:032x}"),
+                    "title": format!("Turn {t}: continue."),
+                    "started_at": 1_765_000_000_000_i64 + t as i64 * 60_000,
+                    "ended_at": 1_765_000_030_000_i64 + t as i64 * 60_000,
+                    "file_count": files.len(),
+                    "files": files,
+                })
+            })
+            .collect();
+        let mut ledger = ledger.clone();
+        for (n, entry) in ledger.files.values_mut().enumerate() {
+            entry.stale = n % 10 == 0;
+        }
+        Self {
+            turns: serde_json::to_vec(&json!({ "session_id": "s_root", "turns": turns }))
+                .expect("json"),
+            ledger: serde_json::to_vec(&ledger).expect("json"),
+        }
+    }
+
+    /// What a call makes of them once read.
+    fn read(&self) -> (Arc<Vec<files::TurnFile>>, Arc<files::StalePaths>) {
+        let turns: Value = serde_json::from_slice(&self.turns).expect("json");
+        let ledger: Ledger = serde_json::from_slice(&self.ledger).expect("json");
+        (
+            Arc::new(files::turn_files(&turns, "s_root")),
+            Arc::new(ledger.stale_paths()),
+        )
+    }
+}
+
+/// How a call gets the turn log and the ledger: read (and parsed) on every
+/// call, as before they were kept, or kept from an earlier call.
+enum Fetch<'a> {
+    Read(&'a Inputs),
+    Kept(&'a (Arc<Vec<files::TurnFile>>, Arc<files::StalePaths>)),
+}
+
 /// One call's in-memory work, as [`handle`] and [`files_of`] do it with
 /// every session unchanged since the last call (so `refresh` reads
 /// nothing): the cache, the lists, the `files` rows, their counts and the
-/// response.
-fn warm_call(cache: &ContextIndex, built: &Built) -> (ContextItemsResponse, usize) {
+/// response. Its RPCs and the bytes they bring are counted.
+fn warm_call(
+    cache: &ContextIndex,
+    built: &Built,
+    fetch: Fetch<'_>,
+) -> (ContextItemsResponse, usize, usize) {
     let mut rpcs = 1; // session::get
     let index = fresh(cache, &built.root);
     let (pull_requests, mut links, attachments, images, mut truncated) =
@@ -276,12 +345,21 @@ fn warm_call(cache: &ContextIndex, built: &Built) -> (ContextItemsResponse, usiz
         child_links.extend(fetched_links(&child_index, &descendant.summary.session_id));
         scanned.push((descendant.clone(), child_index));
     }
-    rpcs += 3; // state::get (the ledger), shell::turns::list, session::list (side chats)
+    rpcs += 1; // session::list (side chats)
+    let mut fetched = 0;
+    let (turn_files, stale) = match fetch {
+        Fetch::Read(inputs) => {
+            rpcs += 2; // shell::turns::list, state::get (the ledger)
+            fetched += inputs.turns.len() + inputs.ledger.len();
+            inputs.read()
+        }
+        Fetch::Kept((turn_files, stale)) => (turn_files.clone(), stale.clone()),
+    };
     let mut table = files::table_of(
         &file_sources(&index, &scanned),
-        &[],
+        &turn_files,
         Some(ROOT),
-        &files::StalePaths::new(),
+        &stale,
     );
     let known = files::known_counts(table.changes.iter().flatten());
     // coder::change-diff, the 50 newest missing; the ide answers each as
@@ -310,7 +388,7 @@ fn warm_call(cache: &ContextIndex, built: &Built) -> (ContextItemsResponse, usiz
         files: table.rows,
         truncated,
     };
-    (response, rpcs)
+    (response, rpcs, fetched)
 }
 
 /// A rough heap size of an index: strings and vectors by their length.
@@ -393,6 +471,24 @@ fn measure(shape: Shape, iterations: usize) {
     }
     let counted = files::counts_cached();
 
+    // The read ledger after every read of the conversation (a subagent
+    // keeps its own; the conversation's is the largest), and what the turn
+    // log and it weigh as the engine sends them.
+    let mut ledger = Ledger::default();
+    for (path, at) in &built.reads {
+        let touch = files::Touch {
+            path: path.clone(),
+            action: files::Action::Read,
+            from: None,
+            change_id: None,
+            mtime_ms: Some(*at),
+        };
+        ledger.record_reads(&[touch], *at, "e_perf_read_entry_0123456789");
+    }
+    let ledger_bytes = serde_json::to_vec(&ledger).expect("json").len();
+    let inputs = Inputs::of(&built, &ledger);
+    let kept = inputs.read();
+
     // A call while a turn runs: the conversation grew by its last turn
     // since the previous call (the index brought up to date in place, its
     // file summary built again), its subagents unchanged.
@@ -412,28 +508,46 @@ fn measure(shape: Shape, iterations: usize) {
         index.message_count = built.root.message_count;
         index.updated_at = built.root.updated_at;
         cache.put(&built.root.session_id, Arc::new(index));
-        let (response, _) = warm_call(&cache, &built);
+        let (response, _, _) = warm_call(&cache, &built, Fetch::Read(&inputs));
         let _ = serde_json::to_vec(&response).expect("json");
         changed.push(started.elapsed());
     }
     changed.sort();
 
+    // Unchanged since the last call: the turn log and the ledger read again
+    // (before the cache), then kept.
+    let mut read_times = Vec::with_capacity(iterations);
+    let mut read_rpcs = 0;
+    let mut read_bytes = 0;
+    let mut read_json = Vec::new();
+    for _ in 0..iterations {
+        let started = Instant::now();
+        let (response, calls, fetched) = warm_call(&cache, &built, Fetch::Read(&inputs));
+        read_json = serde_json::to_vec(&response).expect("json");
+        read_times.push(started.elapsed());
+        read_rpcs = calls;
+        read_bytes = fetched;
+    }
+    read_times.sort();
     let mut times = Vec::with_capacity(iterations);
     let mut bytes = 0;
     let mut files_bytes = 0;
     let mut rows = 0;
     let mut left = None;
     let mut rpcs = 0;
+    let mut kept_bytes = 0;
     for _ in 0..iterations {
         let started = Instant::now();
-        let (response, calls) = warm_call(&cache, &built);
+        let (response, calls, fetched) = warm_call(&cache, &built, Fetch::Kept(&kept));
         let json = serde_json::to_vec(&response).expect("json");
         times.push(started.elapsed());
+        assert_eq!(json, read_json, "the same answer either way");
         bytes = json.len();
         files_bytes = serde_json::to_vec(&response.files).expect("json").len();
         rows = response.files.len();
         left = response.truncated.files;
         rpcs = calls;
+        kept_bytes = fetched;
     }
     times.sort();
 
@@ -451,21 +565,7 @@ fn measure(shape: Shape, iterations: usize) {
             .map(|(d, _)| file_hits(&fresh(&cache, &d.summary), None, None).len())
             .sum::<usize>();
 
-    // The read ledger after every read of the conversation (a subagent
-    // keeps its own; the conversation's is the largest), and the writers
-    // map after every write.
-    let mut ledger = Ledger::default();
-    for (path, at) in &built.reads {
-        let touch = files::Touch {
-            path: path.clone(),
-            action: files::Action::Read,
-            from: None,
-            change_id: None,
-            mtime_ms: Some(*at),
-        };
-        ledger.record_reads(&[touch], *at, "e_perf_read_entry_0123456789");
-    }
-    let ledger_bytes = serde_json::to_vec(&ledger).expect("json").len();
+    // The writers map after every write.
     let writer = Writer {
         session_id: "s_0123456789abcdef0123456789abcdef".into(),
         at_ms: 1_765_000_000_000,
@@ -475,13 +575,14 @@ fn measure(shape: Shape, iterations: usize) {
     let writers_kept = built.writes.min(WRITERS_KEPT);
 
     println!(
-        "| {:>5} | {:>5} | {:>2} | {:>6} | {:>7} | {:>8.1} | {:>6.2} | {:>6.2} | {:>6.2} | {:>3} {:>5} | {:>7} | {:>6} | {:>4} | {:>8} | {:>3} | {:>7} | {:>6} | {:>7} | {:>7} |",
+        "| {:>5} | {:>5} | {:>2} | {:>6} | {:>7} | {:>8.1} | {:>6.2} | {:>6.2} | {:>6.2} | {:>6.2} | {:>3} {:>5} | {:>7} | {:>6} | {:>2} → {:>2} | {:>4} → {:>1} | {:>8} | {:>3} | {:>7} | {:>6} | {:>7} | {:>7} |",
         shape.entries,
         shape.files,
         shape.subagents,
         built.root_items.len(),
         child_entries,
         ms(cold_scan),
+        ms(percentile(&read_times, 0.95)),
         ms(percentile(&times, 0.5)),
         ms(percentile(&times, 0.95)),
         ms(percentile(&changed, 0.95)),
@@ -489,7 +590,10 @@ fn measure(shape: Shape, iterations: usize) {
         left.map_or("-".into(), |l| l.to_string()),
         bytes,
         files_bytes,
+        read_rpcs,
         rpcs,
+        read_bytes / 1024,
+        kept_bytes / 1024,
         hits,
         cache.len(),
         index_total / 1024,
@@ -506,7 +610,7 @@ fn measure(shape: Shape, iterations: usize) {
 #[ignore = "a benchmark: run with --release --ignored --nocapture"]
 fn context_items_files_bench() {
     println!(
-        "| entries | files | sub | root entries | child entries | cold scan ms | warm p50 ms | warm p95 ms | grown p95 ms | rows left | response B | files B | rpcs | hits | cached | index KB | counts | ledger B | writers KB |"
+        "| entries | files | sub | root entries | child entries | cold scan ms | inputs read p95 ms | warm p50 ms | warm p95 ms | grown p95 ms | rows left | response B | files B | rpcs read → kept | fetched KB read → kept | hits | cached | index KB | counts | ledger B | writers KB |"
     );
     let _ = (LEDGER_FILES, writers_past(Vec::new(), WRITERS_KEPT));
     for entries in [200, 1_000, 5_000] {

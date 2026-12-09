@@ -451,39 +451,49 @@ fn legacy_gone() -> bool {
     LEGACY_GONE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A ledger in state: `None` when there is none (or it could not be read).
+/// A ledger in state: `None` when there is none.
 async fn read_ledger(
     deps: &Deps,
     scope: &str,
     key: &str,
     session_id: &str,
     timeout: u64,
-) -> Option<Ledger> {
-    match crate::state::state_get(&deps.iii, scope, key, timeout).await {
-        Ok(Value::Null) => None,
-        Ok(value) => Some(serde_json::from_value(value).unwrap_or_else(|error| {
+) -> Result<Option<Ledger>, HarnessError> {
+    let value = crate::state::state_get(&deps.iii, scope, key, timeout).await?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_value(value).unwrap_or_else(
+        |error| {
             tracing::warn!(session_id, %error, "unreadable read ledger; starting over");
             Ledger::default()
-        })),
-        Err(error) => {
-            tracing::debug!(session_id, %error, "could not read the read ledger");
-            None
-        }
+        },
+    )))
+}
+
+/// A session's ledger (empty when it has none); `Err` when state could not
+/// be read.
+async fn try_load(deps: &Deps, session_id: &str) -> Result<Ledger, HarnessError> {
+    let timeout = timeout(deps).await;
+    let scope = ledger_scope(session_id);
+    if let Some(ledger) = read_ledger(deps, &scope, LEDGER_KEY, session_id, timeout).await? {
+        return Ok(ledger);
     }
+    if legacy_gone() {
+        return Ok(Ledger::default());
+    }
+    Ok(
+        read_ledger(deps, LEGACY_LEDGER_SCOPE, session_id, session_id, timeout)
+            .await?
+            .unwrap_or_default(),
+    )
 }
 
 pub async fn load(deps: &Deps, session_id: &str) -> Ledger {
-    let timeout = timeout(deps).await;
-    let scope = ledger_scope(session_id);
-    if let Some(ledger) = read_ledger(deps, &scope, LEDGER_KEY, session_id, timeout).await {
-        return ledger;
-    }
-    if legacy_gone() {
-        return Ledger::default();
-    }
-    read_ledger(deps, LEGACY_LEDGER_SCOPE, session_id, session_id, timeout)
-        .await
-        .unwrap_or_default()
+    try_load(deps, session_id).await.unwrap_or_else(|error| {
+        tracing::debug!(session_id, %error, "could not read the read ledger");
+        Ledger::default()
+    })
 }
 
 /// Write a session's ledger (the caller holds its lock); now and then the
@@ -564,9 +574,16 @@ async fn guard(deps: &Deps, session_id: &str) -> crate::locks::LockGuard {
     deps.locks.guard(&format!("read_ledger:{session_id}")).await
 }
 
-/// The stale paths of `session_id`'s ledger, for `context-items.files`.
-pub async fn stale_paths(deps: &Deps, session_id: &str) -> StalePaths {
-    load(deps, session_id).await.stale_paths()
+/// The stale paths of `session_id`'s ledger, for `context-items.files`;
+/// `None` when state could not be read.
+pub async fn stale_paths(deps: &Deps, session_id: &str) -> Option<StalePaths> {
+    match try_load(deps, session_id).await {
+        Ok(ledger) => Some(ledger.stale_paths()),
+        Err(error) => {
+            tracing::debug!(session_id, %error, "could not read the read ledger");
+            None
+        }
+    }
 }
 
 /// After a call's result is in the transcript: its reads into the session's

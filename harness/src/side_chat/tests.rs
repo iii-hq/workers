@@ -1621,3 +1621,50 @@ async fn usage_ledger_counts_a_conversation_its_subagent_and_side_chat() {
     );
     assert!(!answer.complete);
 }
+
+/// While a conversation and its subagents are idle and unchanged, a second
+/// context-items call reads neither the shell's turn log nor the read ledger
+/// again; a change to the conversation reads them anew, and while it works
+/// they serve only for a moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_items_reads_the_turn_log_and_ledger_once_while_nothing_changes() {
+    let fake = Fake::with_conversation().await;
+    let call = || {
+        crate::context_items::handle(
+            &fake.deps,
+            crate::context_items::ContextItemsRequest {
+                session_id: MAIN.into(),
+            },
+        )
+    };
+    let ledger = crate::file_ledger::ledger_scope(MAIN);
+    let reads = || {
+        let data = fake.data.lock().unwrap();
+        let turn_logs = data
+            .calls
+            .iter()
+            .filter(|(f, _)| f == "shell::turns::list")
+            .count();
+        let ledgers = data
+            .calls
+            .iter()
+            .filter(|(f, p)| f == "state::get" && p["scope"] == ledger.as_str())
+            .count();
+        (turn_logs, ledgers)
+    };
+    call().await.unwrap();
+    assert_eq!(reads(), (1, 1));
+    call().await.unwrap();
+    assert_eq!(reads(), (1, 1), "settled: nothing read again");
+    fake.data.lock().unwrap().sessions.get_mut(MAIN).unwrap()["updated_at"] = json!(600);
+    call().await.unwrap();
+    assert_eq!(reads(), (2, 2), "the conversation changed");
+    fake.data.lock().unwrap().sessions.get_mut(MAIN).unwrap()["status"] = json!("working");
+    call().await.unwrap();
+    call().await.unwrap();
+    assert_eq!(
+        reads(),
+        (3, 3),
+        "working: read once, then served for a moment"
+    );
+}

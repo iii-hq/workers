@@ -560,13 +560,13 @@ async fn ledger_survives_compaction() {
     );
     assert_eq!(
         stale_paths(deps, "s_main").await,
-        StalePaths::from([(
+        Some(StalePaths::from([(
             RETRY.to_string(),
             Some(ChangedBy {
                 session_id: "s_w".into(),
                 title: Some("Webhook retries".into())
             })
-        )])
+        )]))
     );
 
     // The step sent it: the next step and the same turn's step 0 again say nothing.

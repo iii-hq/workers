@@ -1140,11 +1140,11 @@ pub async fn read_change_counts(deps: &Deps, table: &mut Table) {
     table.fill_counts(|id| known.get(id).copied());
 }
 
-/// The shell's turn log for `session_id`; empty without the shell worker or
+/// The shell's turn log for `session_id`; `None` without the shell worker or
 /// when it does not answer in time.
-pub async fn read_turn_files(deps: &Deps, session_id: &str) -> Vec<TurnFile> {
+pub async fn read_turn_files(deps: &Deps, session_id: &str) -> Option<Vec<TurnFile>> {
     if deps.function_known_absent(SHELL_TURNS_LIST_ID).await {
-        return Vec::new();
+        return None;
     }
     let request = iii_sdk::protocol::CallRequest {
         function_id: SHELL_TURNS_LIST_ID.into(),
@@ -1154,14 +1154,14 @@ pub async fn read_turn_files(deps: &Deps, session_id: &str) -> Vec<TurnFile> {
     };
     match tokio::time::timeout(TURNS_BUDGET, deps.iii.call(request)).await {
         Ok(Ok(out)) => {
-            let out = out.get("value").cloned().unwrap_or(out);
-            turn_files(&out, session_id)
+            let out = out.get("value").unwrap_or(&out);
+            Some(turn_files(out, session_id))
         }
         Ok(Err(error)) => {
             tracing::debug!(session_id, %error, "could not read the shell's turn log");
-            Vec::new()
+            None
         }
-        Err(_) => Vec::new(),
+        Err(_) => None,
     }
 }
 
