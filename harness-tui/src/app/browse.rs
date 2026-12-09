@@ -6,6 +6,7 @@ use super::{
 };
 use crate::engine::Call;
 use crate::images;
+use crate::model::{blocks, entries_from, role};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -339,6 +340,34 @@ impl App {
         });
     }
 
+    /// The images of message `entry`, read from the entry itself (see
+    /// `message_image_rows`); one image opens at once.
+    pub(super) fn open_message_images(&mut self, entry: String) {
+        let Some(id) = self.current.clone() else {
+            self.notify("Open a conversation first", Tone::Info);
+            return;
+        };
+        self.browse.ticket += 1;
+        let ticket = self.browse.ticket;
+        let mut picker = Picker::new("Message images", Purpose::Artifacts, Vec::new());
+        picker.ticket = ticket;
+        picker.status = "Loading…".into();
+        picker.image_entry = Some(entry.clone());
+        self.browse.rows.clear();
+        self.popup = Some(Popup::Picker(picker));
+        let engine = self.engine.clone();
+        self.spawn(async move {
+            let result = engine
+                .call(
+                    "session::messages-range",
+                    json!({"session_id":id,"entry_ids":[entry],"include_image_data":false}),
+                )
+                .await
+                .and_then(|v| message_image_rows(&id, &entry, &v));
+            Reply::Browser(Response::Panel(ticket, result.map_err(err)))
+        });
+    }
+
     pub(super) fn open_row(&mut self, back: Picker, value: &str) {
         let Some(row) = value
             .parse::<usize>()
@@ -439,13 +468,7 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok(mut rows) => {
-                        if let Some(entry) = &p.image_entry {
-                            rows.retain(|row| {
-                                row.entry.as_ref() == Some(entry) && row.image.is_some()
-                            });
-                            p.title = "Message images".into();
-                        }
+                    Ok(rows) => {
                         self.browse.append_rows(p, rows);
                         p.status = if p.items.is_empty() {
                             "No items found".into()
@@ -799,6 +822,45 @@ fn artifact_rows(v: Value) -> Result<Vec<PanelRow>> {
     Ok(rows)
 }
 
+/// The image rows of message `entry` in session `session`, from its own
+/// blocks in a `session::messages-range` answer. The
+/// `harness::context-items` aggregate keeps only the conversation's newest
+/// images, so an older message's images can be missing from it. An image
+/// with an attachment loads through it, one without from its block's inline
+/// data; a file block's bytes are only reachable through its attachment.
+fn message_image_rows(session: &str, entry: &str, v: &Value) -> Result<Vec<PanelRow>> {
+    let message = entries_from(v)
+        .into_iter()
+        .find(|e| e.entry_id == entry)
+        .and_then(|e| e.message)
+        .context("Message is no longer in this conversation")?;
+    let direction = if role(&message) == "user" {
+        "sent"
+    } else {
+        "received"
+    };
+    let images: Vec<Value> = blocks(&message)
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| {
+            let mime = block["mime"].as_str();
+            let attachment_id = block["attachment_id"].as_str().filter(|id| !id.is_empty());
+            let image = match block["type"].as_str()? {
+                "image" => true,
+                "file" => mime?.starts_with("image/") && attachment_id.is_some(),
+                _ => false,
+            };
+            image.then(|| {
+                json!({
+                    "attachment_id":attachment_id,"mime":mime.unwrap_or("image/png"),
+                    "direction":direction,"entry_id":entry,"block_index":index
+                })
+            })
+        })
+        .collect();
+    artifact_rows(json!({"session_id":session,"images":images}))
+}
+
 impl PanelRow {
     pub(super) fn detail(
         label: String,
@@ -891,6 +953,28 @@ mod tests {
         assert!(rows[0].detail.contains("failing"));
         assert!(rows[0].body.contains("https://example.org/pr/9"));
         assert_eq!(rows[1].session.as_deref(), Some("side"));
+    }
+
+    #[test]
+    fn a_messages_images_come_from_its_own_blocks() {
+        let range = json!({"messages":[{"entry_id":"e","message":{"role":"user","content":[
+            {"type":"text","text":"see both"},
+            {"type":"image","mime":"image/png","attachment_id":"a1"},
+            {"type":"image","mime":"image/jpeg"},
+            {"type":"file","name":"shot.png","mime":"image/png","attachment_id":"a2"},
+            {"type":"file","name":"shot.png","mime":"image/png"},
+            {"type":"file","name":"notes.txt","mime":"text/plain","attachment_id":"a3"}
+        ]}}]});
+        let rows = message_image_rows("s", "e", &range).unwrap();
+        let sources: Vec<String> = rows.iter().map(|row| format!("{:?}", row.image)).collect();
+        assert_eq!(
+            sources,
+            [
+                r#"Some(Attachment("a1"))"#,
+                r#"Some(Block { entry: "e", index: 2 })"#,
+                r#"Some(Attachment("a2"))"#,
+            ]
+        );
     }
 
     #[test]

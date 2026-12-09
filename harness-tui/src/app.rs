@@ -2710,11 +2710,8 @@ impl App {
                 self.view_version += 1;
             }
             "preview" => {
-                let entry = self.selected_item().map(|item| item.entry_id().to_owned());
-                self.open_panel(Purpose::Artifacts);
-                if let Some(Popup::Picker(p)) = &mut self.popup {
-                    p.image_entry = entry;
-                    p.items.clear();
+                if let Some(entry) = self.selected_item().map(|item| item.entry_id().to_owned()) {
+                    self.open_message_images(entry);
                 }
             }
             "artifacts" => self.open_panel(Purpose::Artifacts),
