@@ -353,6 +353,11 @@ jobs:
           "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
           "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
           'CMAKE_GENERATOR=Ninja' >> $env:GITHUB_ENV
+          # MSVC cannot open the nested shader compiler probe's PDB under the default
+          # target path (266 characters). Only relocate Cargo's intermediate files:
+          # packaging and the SDK-free smoke test still read voice/target/.../voice.exe.
+          $buildDir = Join-Path ([IO.Path]::GetPathRoot($env:RUNNER_TEMP)) 'target'
+          "CARGO_BUILD_BUILD_DIR=$buildDir" >> $env:GITHUB_ENV
           "$sdk/Bin" >> $env:GITHUB_PATH
 
       - name: Provision Whisper build tools (Voice)
