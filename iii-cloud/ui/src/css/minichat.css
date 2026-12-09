@@ -466,7 +466,13 @@
   min-height: 44px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-ask .iii-cloud-mini-more {
-  min-height: 0;
+  min-height: 44px;
+  min-width: 44px;
+}
+/* The pill sits over the foot of the page: the place's scroller leaves room, so its last control stays reachable.
+   A place with its own bottom bar (Check, Deploys, Logs) has the pill lifted above that bar: no room is left there. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow]:has(.iii-cloud-mini-pill):not(:has(.iii-cloud-cs-bar, .iii-cloud-recbar, .iii-cloud-logs-bar)) .iii-cloud-scroll {
+  padding-bottom: 76px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-foot button,
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-chips > button,

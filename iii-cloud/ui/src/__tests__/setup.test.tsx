@@ -82,7 +82,7 @@ describe('sign in (First1)', () => {
   it('waiting: the code, the wait, the page again, one note, the API key under a disclosure; no list of steps, no rail', async () => {
     await board('setup-signin')
     expect(el.querySelector('h2#iii-cloud-signin')?.textContent).toBe('Sign in to iii cloud')
-    expect(text()).toContain('check that it shows this code, then approve.')
+    expect(text()).toContain('type this code there, check the device it names, then approve it.')
     expect(el.querySelector('.iii-cloud-setup-lead')?.textContent).not.toContain('opened')
     expect(text()).toContain('WXYZ-1234')
     expect(text()).toMatch(/Waiting for your approval · the code expires in 9 min/)
@@ -90,13 +90,15 @@ describe('sign in (First1)', () => {
     expect(link?.getAttribute('target')).toBe('_blank')
     expect(link?.textContent).toBe('Open cloud.iii.dev/device (opens in a new tab)')
     expect(el.innerHTML).not.toMatch(/href="[^"]*WXYZ/)
-    expect(text()).toContain('The session stays on this machine. Your agent can use it but never reads it.')
+    expect(text()).toContain(
+      'The session stays on this machine. If you ask your agent to help, it deploys with this session but never sees it.',
+    )
     expect(text()).toContain('After you approve, this page goes on by itself.')
     expect(text()).not.toMatch(/You step in|Where you step in/)
     expect(el.querySelector('aside')).toBeNull()
     // A waiting sign-in can always be cancelled, on the first run too: it ends in the worker.
     expect(btn('Cancel')).toBeTruthy()
-    expect(path()).toBe('Put this project on iii cloud')
+    expect(path()).toBe('Put a project on iii cloud')
   })
 
   it('with projects on this machine, Cancel ends the sign-in and goes back to Projects', async () => {
@@ -114,7 +116,7 @@ describe('sign in (First1)', () => {
     const h = await board('setup-signin')
     await click(btn('Cancel'))
     expect(of(h, 'iii-cloud::disconnect')).toEqual([{}])
-    expect(path()).toBe('Put this project on iii cloud')
+    expect(path()).toBe('Put a project on iii cloud')
   })
 
   it('a key iii cloud refuses stays typed: Save works again without typing it twice', async () => {
@@ -140,7 +142,7 @@ describe('sign in (First1)', () => {
     const h = await mount({ ...boards['setup-signin'].status, connection: { ...cardRecords.signedOut } })
     expect(text()).not.toContain('Waiting for your approval')
     // The browser button calls connect; the API key waits behind a disclosure, named IIICLOUD_API_KEY.
-    await click(btn('Sign in with the browser'))
+    await click(btn('Sign in with your browser'))
     expect(lastCall(h.calls)).toEqual({ id: 'iii-cloud::connect', payload: { method: 'browser' } })
     expect(el.querySelector('#iii-cloud-secret-name')).toBeNull()
     await click(btn("Can't use a browser here? Use an API key"))
@@ -191,7 +193,7 @@ describe('sign in (First1)', () => {
     await click(btn('Save key'))
     expect(text()).toContain("can't sign in with an API key yet. Sign in with the browser instead.")
     expect(text()).not.toContain('Something went wrong')
-    await click(btn('Sign in with the browser'))
+    await click(btn('Sign in with your browser'))
     expect(lastCall(h.calls)).toEqual({ id: 'iii-cloud::connect', payload: { method: 'browser' } })
   })
 
@@ -204,20 +206,24 @@ describe('sign in (First1)', () => {
       {},
       { 'iii-cloud::connect': err },
     )
-    await click(btn('Sign in with the browser'))
+    await click(btn('Sign in with your browser'))
     const panel = el.querySelector('[role=status][data-variant=warn]')?.textContent ?? ''
     expect(panel).toContain("Browser sign-in isn't available on this iii cloud yet")
     expect(panel).toContain('Use an API key below.')
-    expect(btn('Sign in with the browser')).toBeNull()
+    expect(btn('Sign in with your browser')).toBeNull()
     expect(btn('Try again')?.getAttribute('data-variant')).toBe('secondary')
     expect(document.activeElement?.id).toBe('iii-cloud-secret-name')
   })
 
-  it('SIGN_IN_REQUIRED brings the page back to the sign-in, which goes on by itself afterwards', async () => {
+  it('a kept SIGN_IN_REQUIRED sends the page to the sign-in only while the connection is not connected', async () => {
     const p = { ...base.check!.problems[0], id: 'sir', code: 'SIGN_IN_REQUIRED', owner: 'person' as const }
-    const h = await mount({ ...base, check: { ...base.check!, problems: [p] } }, ctx({ at: 'setup' }, 2))
-    expect(text()).toContain('Your sign-in expired')
-    await click(btn('Sign in again'))
+    const kept = { ...base, check: { ...base.check!, problems: [p] } }
+    // Connected: a record the worker left behind from before the sign-in must not hide the page.
+    await mount(kept, ctx({ at: 'setup' }, 2))
+    expect(text()).not.toContain('Sign in to iii cloud')
+    const h = await mount({ ...kept, connection: { ...cardRecords.signedOut } }, ctx({ at: 'setup' }, 3))
+    expect(text()).toContain('Sign in to iii cloud')
+    await click(btn('Sign in with your browser'))
     expect(of(h, 'iii-cloud::connect')).toEqual([{ method: 'browser' }])
   })
 

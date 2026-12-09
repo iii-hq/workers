@@ -142,6 +142,8 @@ pub struct State {
     pub pr_error: Option<WorkerError>,
     pub deploys: Vec<Deploy>,
     pub refreshed_at: Option<String>,
+    /// The last refresh could not reach iii cloud.
+    pub refresh_error: Option<WorkerError>,
     /// What the last refresh read: `iii --version` here, the cloud's engine.
     pub iii_version: Option<String>,
     pub cloud_engine: Option<String>,
@@ -157,7 +159,9 @@ pub struct State {
 
 const MAX_CHECKS: usize = 20;
 const MAX_DEPLOYS: usize = 20;
-const MAX_RECENT_PROJECTS: usize = 8;
+// ponytail: Home reads every recent project (no cap there), so this is the ceiling of what it shows; raise with care
+// (each one costs iii cloud reads on Home).
+const MAX_RECENT_PROJECTS: usize = 30;
 
 /// Not stopped, and not a finished one that has been quiet for 30 minutes (retired).
 fn handoff_going(h: &Handoff) -> bool {

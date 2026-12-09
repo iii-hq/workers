@@ -1136,6 +1136,39 @@ fn project_of(id: &str, name: &str, repo: &str, removed: bool) -> Value {
     p
 }
 
+/// After a switch to an account outside the project's team, the list can't have the project: that is not
+/// "removed in iii cloud".
+#[tokio::test]
+async fn an_account_outside_the_projects_team_does_not_see_it_deleted() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = cloud(&server, true).await;
+    use_project(&h.ctx, use_req(&r.checkout, Some(P1), Some(E1)))
+        .await
+        .unwrap();
+    let elsewhere = "eeeeeee1-0000-4000-8000-000000000001";
+    get_first(&server, "/me", json!({"user": {"id": "u2", "email": "bob@example.test"}, "teams": [{"id": elsewhere, "name": "Other", "slug": "other", "personal": true, "role": "owner"}]})).await;
+    get_first(
+        &server,
+        &format!("/teams/{elsewhere}/projects"),
+        json!({"projects": []}),
+    )
+    .await;
+    let status = iii_cloud::status::status(
+        &h.ctx,
+        StatusRequest {
+            refresh: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        status.problems.iter().all(|p| p.code != "PROJECT_DELETED"),
+        "{:?}",
+        status.problems
+    );
+}
+
 #[tokio::test]
 async fn removed_projects_and_environments_are_dropped_and_other_repositories_are_listed_apart() {
     let server = MockServer::start().await;
@@ -1450,9 +1483,11 @@ async fn a_folder_used_before_is_offered_again_and_switched_to_with_use_alone() 
         vec![second.path.clone()],
         "the current one left the list"
     );
-    // A folder that is gone is not offered.
+    // A folder that is gone stays in the list, said so: the page tells the person and offers Remove.
     std::fs::remove_dir_all(&r2.checkout).unwrap();
-    assert!(recent().await.is_empty());
+    let gone = recent().await;
+    assert_eq!(gone.len(), 1);
+    assert!(gone[0].missing);
 }
 
 #[tokio::test]
@@ -1536,6 +1571,7 @@ async fn a_recent_project_iii_cloud_no_longer_lists_is_dropped_only_when_its_tea
                 environment_name: None,
                 mode: WorkspaceMode::Worktree,
                 used_at: "t".into(),
+                missing: false,
             })
         })
     };

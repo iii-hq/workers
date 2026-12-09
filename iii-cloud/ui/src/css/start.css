@@ -69,18 +69,68 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-start-cols {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-areas: 'main aside';
   align-items: start;
   gap: 32px;
+}
+/* Needs you comes first in the page (a screen reader reads it before the cards) and is placed beside them. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-cols[data-needs] {
+  grid-template-areas:
+    'main needs'
+    'main aside';
+  grid-template-rows: auto 1fr;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-cols > .iii-cloud-start-needs {
+  grid-area: needs;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-cols > .iii-cloud-home {
+  grid-area: main;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-cols > .iii-cloud-start-aside {
+  grid-area: aside;
 }
 @container iii-cloud-start (max-width: 959px) {
   [data-iii-ui='iii-cloud'] .iii-cloud-start-cols,
   [data-iii-ui='iii-cloud'] .iii-cloud-start-cols[data-solo] {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'main' 'aside';
+    grid-template-rows: auto;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-start-cols[data-needs] {
+    grid-template-areas: 'needs' 'main' 'aside';
+    grid-template-rows: auto;
   }
 }
 /* Nothing beside the cards (signed out): they take the whole width. */
 [data-iii-ui='iii-cloud'] .iii-cloud-start-cols[data-solo] {
   grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'main';
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-panel-title {
+  margin: 0;
+  font: inherit;
+  color: inherit;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-needs-reading {
+  margin-left: auto;
+  font-weight: 400;
+}
+/* A calm Home says it where the panel would be. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-calm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-recent {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-recent > li + li {
+  border-top: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start-aside {
   display: flex;
@@ -189,6 +239,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The team under the folder: only a phone, whose card has no foot. */
+[data-iii-ui='iii-cloud'] .iii-cloud-home-id > .iii-cloud-home-team {
+  display: none;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-id > .iii-cloud-home-team {
+  display: block;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-home-name {
   font-size: 14px;
   font-weight: 600;
@@ -237,13 +296,17 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* What waits on the person is said in ink: the row does not look calm. */
+[data-iii-ui='iii-cloud'] .iii-cloud-home-row[data-tone] .iii-cloud-home-last {
+  color: var(--color-ink);
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-home-last .iii-cloud-mono {
   font-size: 12px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-open {
   min-width: 0;
   overflow: hidden;
-  padding: 0;
+  padding: 0 1px 0 0;
   border: 0;
   background: none;
   color: inherit;
@@ -269,6 +332,11 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-home-open:disabled {
   cursor: default;
 }
+/* A row that can't be pressed (a project is opening, the page is out of date, signed out) looks it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-home-row:has(.iii-cloud-home-open:disabled),
+[data-iii-ui='iii-cloud'] .iii-cloud-home-cards[data-opening] .iii-cloud-home-row {
+  opacity: 0.55;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-home-now .iii-cloud-skeleton-row {
   width: 64px;
 }
@@ -283,12 +351,11 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  overflow: hidden;
+  white-space: normal;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-msg .iii-cloud-home-now > .iii-cloud-desc {
-  overflow: hidden;
   font-weight: 400;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-msg .iii-cloud-home-last {
   overflow: visible;
@@ -332,6 +399,9 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-home-foot > span:not(.iii-cloud-home-repo) {
   white-space: nowrap;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-home-foot > .iii-cloud-home-remove {
+  margin-left: auto;
+}
 /* The way to the next project, in the next cell: dashed, the plus in a circle. */
 [data-iii-ui='iii-cloud'] .iii-cloud-home-addtile {
   display: flex;
@@ -372,8 +442,10 @@
   width: 16px;
   height: 16px;
 }
-/* Phone: 16 around, one column; Add under the title, 44 high; rows 48 and the chevron goes (the row opens whole). */
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-start-head {
+/* Phone: 16 around, one column; Add under the cards, 44 high; rows 48. */
+/* Home's head grows with its status line: the 56 px of every other narrow page head would hide it under the cards. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-envhead.iii-cloud-start-head {
+  height: auto;
   padding: 20px 16px 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body.iii-cloud-start {
@@ -383,15 +455,40 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-start-title {
   font-size: 22px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-row > .iii-cloud-chev {
-  display: none;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-row {
-  grid-template-columns: 95px max-content minmax(0, 1fr);
+/* A phone's calm row stays one line: the name, the state, what to know (cut short), the chevron. A row with a need, a
+   note or a deployment going has the name and the state on one line with the chevron, and what it says on its own
+   full-width line under them, wrapping (it is what says what is wrong). The state keeps its width: the name gives. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-row:not(.iii-cloud-home-msg) {
+  grid-template-columns: minmax(78px, max-content) max-content minmax(0, 1fr) 14px;
   min-height: 48px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-row[data-more]:not(.iii-cloud-home-msg) {
+  grid-template-columns: minmax(78px, max-content) minmax(min-content, 1fr) 14px;
+  padding-block: 8px;
+  row-gap: 2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-row[data-more]:not(.iii-cloud-home-msg) > .iii-cloud-chev {
+  grid-column: 3;
+  grid-row: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-row[data-more]:not(.iii-cloud-home-msg) > .iii-cloud-home-last {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-row[data-more]:not(.iii-cloud-home-msg) > .iii-cloud-home-last:empty {
+  display: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-msg {
   grid-template-columns: minmax(0, 96px) minmax(0, 1fr) auto;
+}
+/* What a message row says (not in the team, a folder gone) takes the card's whole width, under its action. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-msg .iii-cloud-home-now {
+  grid-column: 1 / -1;
+  grid-row: 2;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] :is(.iii-cloud-home-project, .iii-cloud-home-row) {
   padding-inline: 16px;
@@ -409,4 +506,18 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-cards {
   grid-auto-rows: auto;
+}
+/* The age in the Needs you panel is not clamped away with the sentence. */
+[data-iii-ui='iii-cloud'] .iii-cloud-needs-age {
+  font-weight: 400;
+  white-space: nowrap;
+}
+/* A side list's item that can't be pressed (a project is opening, signed out) looks it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-cols button.iii-cloud-listrow:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+/* A card whose latest read failed shows an earlier answer: dimmed, and its rows say "as of". */
+[data-iii-ui='iii-cloud'] .iii-cloud-start .iii-cloud-home-group[data-held] .iii-cloud-home-rows {
+  opacity: 0.6;
 }

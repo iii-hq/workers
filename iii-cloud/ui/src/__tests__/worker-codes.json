@@ -814,5 +814,13 @@
   {
     "code": "WORKERS_NOT_READY",
     "message": "api exited before it connected. Did not connect: api, web."
+  },
+  {
+    "code": "CHAT_UNSUPPORTED",
+    "message": "This machine's harness can't read the agent's chat. Update the harness worker."
+  },
+  {
+    "code": "FOLDER_MISSING",
+    "message": "The folder is no longer at ~/work/hello-iii: put it back, or remove the project from this list."
   }
 ]

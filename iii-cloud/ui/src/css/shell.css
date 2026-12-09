@@ -993,7 +993,8 @@
   color: var(--color-ink);
   font-size: 13px;
   font-weight: 500;
-  white-space: nowrap;
+  max-width: calc(100% - 24px);
+  white-space: normal;
   transform: translateX(-50%);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-switching > svg {
@@ -1032,4 +1033,10 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-menunote {
   padding: 4px 8px 6px;
   font-size: 12px;
+}
+
+/* A button that is busy keeps focus (`aria-disabled`) and still reads as unavailable. */
+[data-iii-ui='iii-cloud'] button[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
 }

@@ -752,6 +752,11 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             problem_ids: request.problem_ids.clone().unwrap_or_default(),
             draft: request.draft == Some(true),
             unreachable: false,
+            chat_unsupported: false,
+            pr_open: None,
+            environment_id: Some(sel.env.id.clone()),
+            path: None,
+            cloud_project_id: None,
         },
         checked: false,
         pending_text: None,
@@ -886,6 +891,18 @@ pub(crate) async fn deliver(
 }
 
 fn emit(ctx: &Ctx, agent: &AgentState) {
+    // Every event says which environment it is for: the page drops another environment's.
+    let mut tagged = agent.clone();
+    if matches!(tagged.state, AgentPhase::Done | AgentPhase::Stopped) {
+        tagged.chat_unsupported = false;
+    }
+    tagged.environment_id = ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .find(|h| h.id == agent.handoff_id)
+            .map(|h| h.environment_id.clone())
+    });
+    let agent = &tagged;
     let terminal = matches!(agent.state, AgentPhase::Done | AgentPhase::Stopped);
     let summary = match (&agent.state, &agent.current) {
         (AgentPhase::Working, Some(c)) => format!("the agent is working: {c}"),
@@ -1231,6 +1248,11 @@ async fn count_steps(ctx: &Ctx, session: &str, local: &mut Local) {
     }
 }
 
+/// The engine has no such function (an older harness): not a failed read, a missing feature.
+pub(crate) fn function_missing(e: &CloudError) -> bool {
+    e.code == "function_not_found" || e.message.contains("(function_not_found)")
+}
+
 /// Failed reads of the agent's chat in a row before its state is marked as not current.
 const UNREACHABLE_AFTER: u32 = 6;
 
@@ -1241,7 +1263,11 @@ fn unread(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     if local.failed_reads == UNREACHABLE_AFTER {
         let marked = ctx.store.update(|s| {
             let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
-            if h.agent.unreachable || h.agent.state == AgentPhase::Stopped {
+            // No chat to read is not a chat that can't be reached.
+            if h.agent.unreachable
+                || h.agent.chat_unsupported
+                || h.agent.state == AgentPhase::Stopped
+            {
                 return None;
             }
             h.agent.unreachable = true;
@@ -1397,16 +1423,23 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let secrets = env_values(ctx);
     let mut current = agent.current.clone();
     let confirm_pending;
-    // A failed read judges nothing (a pending folder confirmation could hide in it).
-    let Ok(tail) = ctx
+    // A failed read judges nothing (a pending folder confirmation could hide in it). A harness without the
+    // function can't be read at all: its chat is unsupported, not unreachable.
+    let mut unsupported = false;
+    let tail = match ctx
         .plat
         .call(
             "session::messages-tail",
             json!({ "session_id": session, "limit": 4 }),
         )
         .await
-    else {
-        return unread(ctx, id, local);
+    {
+        Ok(tail) => tail,
+        Err(e) if function_missing(&e) => {
+            unsupported = true;
+            json!({})
+        }
+        Err(_) => return unread(ctx, id, local),
     };
     {
         let items = tail
@@ -1449,23 +1482,37 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         }
     }
     // An open question for the person.
-    let Ok(asks) = ctx
+    let asks = match ctx
         .plat
         .call(
             "harness::ask::list",
             json!({ "session_id": session, "state": "open", "limit": 3 }),
         )
         .await
-    else {
-        return unread(ctx, id, local);
+    {
+        Ok(asks) => Some(asks),
+        Err(e) if function_missing(&e) => {
+            unsupported = true;
+            None
+        }
+        Err(_) => return unread(ctx, id, local),
     };
-    // Every read answered: whatever the page showed as unreachable is reachable again.
+    // Every read answered (or can't be asked): whatever the page showed as unreachable is reachable again.
     local.failed_reads = 0;
     agent.unreachable = false;
-    obs.question = asks
-        .pointer("/entries/0/questions/0/question")
-        .and_then(Value::as_str)
-        .map(|q| cut(q.trim(), QUESTION_MAX));
+    agent.chat_unsupported = unsupported;
+    obs.question = match &asks {
+        Some(asks) => asks
+            .pointer("/entries/0/questions/0/question")
+            .and_then(Value::as_str)
+            .map(|q| cut(q.trim(), QUESTION_MAX)),
+        // No way to ask the harness: the question stays what was stored.
+        None => handoff
+            .agent
+            .question
+            .clone()
+            .filter(|_| handoff.agent.question_source == Some(QuestionSource::Agent)),
+    };
     local.seen_working |= obs.status == "working";
     obs.has_assistant |= local.steps > 0;
     let phase = derive_phase(
@@ -1843,6 +1890,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         &before.question,
         &before.waiting_for,
         before.unreachable,
+        before.chat_unsupported,
     ) != (
         agent.state,
         &agent.session_id,
@@ -1851,6 +1899,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         &agent.question,
         &agent.waiting_for,
         agent.unreachable,
+        agent.chat_unsupported,
     );
     if changed {
         emit(ctx, &agent);

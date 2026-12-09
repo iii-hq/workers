@@ -14,7 +14,7 @@ import type { Status } from './types'
 /** First time, from the route: sign in until the person is signed in, then add the project. */
 export function SetupArea(props: AreaProps<RouteAt<'setup'>>) {
   const { host, status, route, go, narrow } = props
-  const signedOut = needsConnect(status) || signInRequired(status)
+  const signedOut = needsConnect(status) || (status.connection.status !== 'connected' && signInRequired(status))
   // Leaving the sign-in goes back to Projects once there is a project to go back to.
   const cancel: Route | null =
     route.adding || status.project?.workspace || status.recent_projects?.length ? { at: 'start' } : null

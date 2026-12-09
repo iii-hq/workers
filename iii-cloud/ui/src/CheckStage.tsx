@@ -75,6 +75,7 @@ import {
   envPageUrl,
   fixWords,
   inAgentScope,
+  isConnected,
   isFailedDeploy,
   isPersonValue,
   lastWentLive,
@@ -1645,13 +1646,18 @@ export function CheckStage(props: CheckStageProps) {
       // A cause that will not pass by itself (403, 404) says the worker's sentence and what helps; else "in a moment".
       const lasting = !!why?.status && why.status >= 400 && why.status < 500 && why.status !== 408 && why.status !== 429
       const consoleUrl = envPageUrl(s, '')
+      // This page is connected: a refusal worded as a sign-in is a read that failed, and checking again is the way.
+      const signInShaped =
+        isConnected(s.connection) && !!why && (why.code === 'NOT_CONNECTED' || /sign in/i.test(plainMessage(why)))
       stops.push({
         key: 'plan',
         variant: 'warn',
         headline: "iii cloud's plan could not be read",
-        detail: why
-          ? `${sentence(plainMessage(why))}${why.fix && !agentSpeak(why.fix) ? ` ${sentence(why.fix)}` : ''}${lasting || /in a moment/i.test(plainMessage(why)) ? '' : ' Check again in a moment.'}`
-          : "iii cloud couldn't check this commit just now. Check again in a moment.",
+        detail: signInShaped
+          ? "iii cloud didn't take this session just now. Check again in a moment."
+          : why
+            ? `${sentence(plainMessage(why))}${why.fix && !agentSpeak(why.fix) ? ` ${sentence(why.fix)}` : ''}${lasting || /in a moment/i.test(plainMessage(why)) ? '' : ' Check again in a moment.'}`
+            : "iii cloud couldn't check this commit just now. Check again in a moment.",
         acts: [
           { label: 'Check again', onClick: checkAgain },
           ...(lasting && consoleUrl ? [{ label: 'Open in iii cloud', href: consoleUrl }] : []),

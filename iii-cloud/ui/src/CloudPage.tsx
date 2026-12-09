@@ -1,5 +1,5 @@
 import type { Host, PageRenderProps } from '@iii-dev/console-ui'
-import { Button, EmptyState, PageBody, PageHeader, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
+import { EmptyState, PageBody, PageHeader, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cloud } from 'lucide-react'
 import { useCallback, useEffect, useRef } from 'react'
@@ -10,8 +10,8 @@ import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
 import { ManageArea } from './Manage'
 import { WithMiniChat } from './MiniChat'
-import { drafts, isConnected, needsConnect, needsProject, signInRequired, whoLine } from './model'
-import { ErrorPanel, Guard, Notice, ResetNotice } from './parts'
+import { drafts, needsConnect, needsProject, signInRequired, whoLine } from './model'
+import { ErrorPanel, Guard, Notice, ResetNotice, RetryButton } from './parts'
 import { type AreaProps, defaultRoute, envState, type Route, routeFromContext } from './route'
 import { SetupArea } from './Setup'
 import { ProjectShell } from './Sidebar'
@@ -130,12 +130,8 @@ export function CloudPage({
             <Notice
               variant="alert"
               headline="The iii cloud worker is not answering"
-              detail="Check that the worker is running. This page keeps trying."
-              action={
-                <Button size="sm" variant="secondary" onClick={() => refresh(true)}>
-                  Retry
-                </Button>
-              }
+              detail="Open the console's Workers page to see if iii-cloud runs. This page keeps trying."
+              action={<RetryButton label="Retry" onRetry={() => refresh(true)} />}
             />
           ) : loaded ? (
             <EmptyState icon={Cloud} title="No status yet" description="The iii-cloud worker has not reported." />
@@ -221,10 +217,8 @@ export function CloudPage({
         <PageHeader
           icon={<Cloud />}
           title="iii cloud"
-          // Home says who is signed in itself, with its own Sign out: not twice.
-          description={
-            status && !(route?.at === 'start' && isConnected(status.connection)) ? whoLine(status) : undefined
-          }
+          // Every place, Home included, says who is signed in here: Home's Account panel can be below the fold.
+          description={status ? whoLine(status) : undefined}
           onClose={onRequestClose}
         />
       )}

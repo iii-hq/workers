@@ -239,9 +239,7 @@ export function pathOf(r: Route, s: Status, _narrow = false): PathItem[] {
     case 'logs':
       return [projects, env(r.env), { label: PLACE_LABEL.logs }]
     case 'setup':
-      return known(s) || r.adding
-        ? [projects, { label: 'Add a project' }]
-        : [{ label: 'Put this project on iii cloud' }]
+      return known(s) || r.adding ? [projects, { label: 'Add a project' }] : [{ label: 'Put a project on iii cloud' }]
   }
 }
 

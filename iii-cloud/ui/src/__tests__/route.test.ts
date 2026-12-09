@@ -137,7 +137,7 @@ describe('pathOf', () => {
       'Secrets & variables',
     ])
     // Setup: the first project has no way out; with others known, and adding, back goes to Projects.
-    expect(path({ at: 'setup' }, target)).toEqual(['Put this project on iii cloud'])
+    expect(path({ at: 'setup' }, target)).toEqual(['Put a project on iii cloud'])
     expect(path({ at: 'setup', step: 'confirm' })).toEqual(['Home→start', 'Add a project'])
     expect(path({ at: 'setup', step: 'confirm', adding: true, newProject: true })).toEqual([
       'Home→start',

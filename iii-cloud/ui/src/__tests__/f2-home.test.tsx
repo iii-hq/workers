@@ -6,7 +6,7 @@ import { cloudDeploy } from '../fixtures/manage'
 import { ACME, billing, startCloud, startStatus } from '../fixtures/start'
 import type { Status } from '../types'
 import type { Call } from './host'
-import { btn, click, cloudAnswers, ctx, flush, homeGroup, homeOpen, homeRow, mount, text, usePage } from './util'
+import { btn, click, cloudAnswers, ctx, flush, homeGroup, homeRow, mount, text, usePage } from './util'
 
 usePage()
 
@@ -43,7 +43,7 @@ describe("Home: a team added after sign-in is not 'Not in team'", () => {
     const h = await showStart({ ...startStatus, recent_projects: left, agent: agent('working') })
     await click(homeGroup('old')?.querySelector('button') ?? null)
     expect(callsOf(h, 'iii-cloud::disconnect')).toHaveLength(0)
-    expect(document.body.textContent).toContain('Sign out while something is going on?')
+    expect(document.body.textContent).toContain('Switch account?')
     await click(
       [...document.querySelectorAll('[role=alertdialog] button, [role=dialog] button')].find(
         (b) => b.textContent === 'Switch account',
@@ -64,22 +64,24 @@ describe('SC-02: a held deployment only iii cloud knows', () => {
     }
     await showStart({ ...startStatus, deploys: [], running_deploys: [] }, cloudAnswers(cloud))
     expect(text()).toContain('iii cloud holds #41: open it in iii cloud')
-    await click(homeOpen('registry', 'production'))
+    await click(document.querySelector('button[aria-label^="Open registry · production"]'))
     expect(open).toHaveBeenCalledTimes(1)
     expect(String(open.mock.calls[0][0])).toMatch(/\/deployments\/41$/)
     open.mockRestore()
   })
 })
 
-describe('UX-10: the agent question on Home is clamped', () => {
-  it('its sentence sits in a two-line clamp', async () => {
+describe('UX-10: the agent question on Home is not cut', () => {
+  it('its sentence is whole, with its title', async () => {
     const q = 'Keep path:// for http and storage, or download the binaries in the build? '.repeat(5)
     await showStart({
       ...startStatus,
       secrets: [],
       agent: { ...agent('waiting_for_you'), question: q, question_source: 'agent' as const },
     })
-    expect(document.querySelector('.iii-cloud-home-last .iii-cloud-clamp2')?.textContent).toContain('Keep path://')
+    // No clamp that hides the end of the question in a nowrap cell: the sentence is whole, and its title says it all.
+    expect(document.querySelector('.iii-cloud-clamp2')).toBeNull()
+    expect(document.querySelector('.iii-cloud-home-last[title]')?.getAttribute('title')).toContain(q.trim())
   })
 })
 void btn

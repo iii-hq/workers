@@ -67,12 +67,29 @@ const takesUp = (s: Status, env: { id: string; name: string; production: boolean
 }
 
 describe('step 2: the review of a project iii cloud does not have yet (Ov16)', () => {
+  it('a team whose role cannot create says so above Create', async () => {
+    const b = boards['setup-new']
+    const member = {
+      ...b.status,
+      connection: { ...b.status.connection, teams: b.status.connection.teams.map((t) => ({ ...t, role: 'Member' })) },
+    } as Status
+    await mount(member, ctx(b.context), cloudAnswers(b.cloud ?? {}))
+    expect(note()).toContain('takes Owner or Admin. You are Member.')
+  })
+
   it('the rows, filled with what the page found, and the step the person is on', async () => {
     await board('setup-new')
     expect(stepOf()).toBe('Add a project, step 2 of 3')
     expect(el.querySelector('.iii-cloud-add h1')?.textContent).toBe('Put registry on iii cloud')
     expect(text()).toContain('iii cloud has no project built from iii-hq/registry yet.')
-    expect(labels()).toEqual(['Folder', 'Project', 'First environment', 'Compose file', 'Your agent', 'GitHub'])
+    expect(labels()).toEqual([
+      'Folder',
+      'Project',
+      'First environment',
+      'Compose file',
+      'If you ask an agent',
+      'GitHub',
+    ])
     expect(detail('Folder')).toMatchObject({
       value: '~/workspaces/registry',
       note: 'iii-hq/registry on GitHub · you are on main · 4 uncommitted changes stay in your folder',
@@ -87,8 +104,8 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
       value: FILE,
       note: "The file the cloud runs · 1 of 2 on GitHub's main (api/worker-compose.yaml is the other) · Has its iii cloud settings · 9 workers",
     })
-    expect(detail('Your agent')?.value).toBe('Works in a clean copy of what is committed')
-    expect(detail('Your agent')?.note).toContain('the 4 uncommitted changes are not in the copy')
+    expect(detail('If you ask an agent')?.value).toBe('It works in a separate copy of what is committed')
+    expect(detail('If you ask an agent')?.note).toContain('the 4 uncommitted changes are not in the separate copy')
     expect(detail('GitHub')?.value).toBe('iii cloud can see iii-hq/registry')
     // What happens next, and the bar with the one action.
     expect(text()).toContain('Create registry and its test environment')
@@ -225,7 +242,7 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
   it('the copy sentence has no second part for a clean folder, and never counts secret-like files', async () => {
     const clean = { ...notImported, checkout: { ...notImported.checkout, changed_files: [] } }
     await mount({ ...base, project: clean, check: null }, ctx({ at: 'setup', step: 'confirm' }))
-    expect(detail('Your agent')?.note).toBe('Your folder stays as it is.')
+    expect(detail('If you ask an agent')?.note).toBe('Your folder stays as it is.')
     expect(detail('Folder')?.note).not.toContain('uncommitted')
     const secrets = { ...notImported, checkout: { ...notImported.checkout, changed_files: ['.env', '.env.local'] } }
     await mount({ ...base, project: secrets, check: null }, ctx({ at: 'setup', step: 'confirm' }, 2))
@@ -238,7 +255,7 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
     await click(btn('Edit this folder instead'))
     expect(el.querySelector('[role=alertdialog]')?.textContent).toContain('Let your agent edit your own files?')
     await click(btn('Edit my own files'))
-    expect(detail('Your agent')?.value).toBe('Works in your own files')
+    expect(detail('If you ask an agent')?.value).toBe('It works in your own files')
     await click(go())
     expect(of(h, 'iii-cloud::project::use')[0]).toMatchObject({ mode: 'checkout' })
   })
@@ -256,7 +273,7 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
 describe('step 2: a project iii cloud has (Ov16 for its project)', () => {
   it('the project of this repository, its live environment that is not production, the file; the button opens it', async () => {
     await board('setup-existing')
-    expect(labels()).toEqual(['Folder', 'Project', 'Environment', 'Compose file', 'Your agent', 'GitHub'])
+    expect(labels()).toEqual(['Folder', 'Project', 'Environment', 'Compose file', 'If you ask an agent', 'GitHub'])
     expect(detail('Project')).toMatchObject({
       value: 'registry',
       note: 'Built from this repository · 2 environments',
@@ -899,6 +916,7 @@ describe('step 1: a folder on this machine (Ov14)', () => {
     })
     await mount(status, add, answers({ 'iii-cloud::folders': err }))
     expect(text()).toContain('There is no folder at')
+    expect(text()).toContain('Check the path, or pick the folder with Browse.')
     expect(text()).not.toContain('os error')
   })
 
@@ -943,6 +961,35 @@ describe('step 1: a folder on this machine (Ov14)', () => {
     expect(detail('Folder')?.value).toBe('~/workspaces/notes-app')
     await click(btn('Back'))
     expect(stepOf()).toBe('Add a project, step 1 of 3')
+  })
+
+  it('a chat folder that failed is forgotten once another folder is read: Back does not bring it back', async () => {
+    const gone = Object.assign(new Error('The folder does not exist.'), { code: 'NOT_A_GIT_REPO' })
+    let n = 0
+    const none: Status = { ...status, project: null, candidate: null }
+    let now = none
+    await mount(
+      () => now,
+      { ...ctx({ at: 'setup' }), workingDir: `${dir}/registry-iii-cloud` },
+      answers({
+        'iii-cloud::project::resolve': () => {
+          if (++n === 1) throw gone
+          now = { ...status, candidate }
+          return candidate
+        },
+      }),
+    )
+    const field = () => el.querySelector('input[aria-label=Folder]') as HTMLInputElement
+    expect(field().value).toBe('~/workspaces/registry-iii-cloud')
+    await click(
+      [...el.querySelectorAll('.iii-cloud-listrow-item button')].find((b) => b.textContent?.startsWith('notes-app')),
+    )
+    await flush()
+    await flush()
+    expect(stepOf()).toBe('Add a project, step 2 of 3')
+    await click(btn('Back'))
+    expect(stepOf()).toBe('Add a project, step 1 of 3')
+    expect(field().value).not.toContain('registry-iii-cloud')
   })
 
   it("the agent's copy is refused in place, with the main checkout offered", async () => {
@@ -998,6 +1045,23 @@ describe('step 1: a folder on this machine (Ov14)', () => {
     expect(text()).not.toContain('does not exist')
     expect(stepOf()).toBe('Add a project, step 1 of 3')
     expect(btn('Back to Projects')).toBeNull()
+  })
+
+  it('a chat folder that could not be read stays in the Folder field', async () => {
+    const gone = Object.assign(new Error('The folder does not exist.'), { code: 'NOT_A_GIT_REPO' })
+    await mount(
+      { ...boards['setup-new'].status, project: null },
+      { ...ctx({ at: 'setup' }), workingDir: '/home/you/workspaces/registry-iii-cloud' },
+      answers({ 'iii-cloud::project::resolve': gone }),
+    )
+    expect((el.querySelector('input[aria-label="Folder"]') as HTMLInputElement | null)?.value).toBe(
+      '~/workspaces/registry-iii-cloud',
+    )
+  })
+
+  it("step 1's lead says iii cloud builds from GitHub", async () => {
+    await mount({ ...base, candidate: null }, ctx({ at: 'setup', newProject: true }), answers())
+    expect(text()).toContain('iii cloud builds your app from its GitHub repository')
   })
 
   it('the old context with newProject lands on step 1 with nothing read', async () => {
@@ -1213,7 +1277,7 @@ describe('the ways out: every refusal or odd state says what to do, and the page
     expect(sw.checked).toBe(true)
     await click(sw)
     expect(text()).toContain('Named production but not production: turn Production on, or pick another name.')
-    expect(labels()).toContain('Your agent')
+    expect(labels()).toContain('If you ask an agent')
   })
 
   it('a phone shows the folder path cut at its start: the path box carries the full path (UX-16)', async () => {
@@ -1296,7 +1360,7 @@ describe('the ways out: every refusal or odd state says what to do, and the page
       },
     )
     await click(go())
-    await click(btn('Sign in with the browser'))
+    await click(btn('Sign in with your browser'))
     expect(of(h, 'iii-cloud::connect')).toEqual([{ method: 'browser' }])
   })
 

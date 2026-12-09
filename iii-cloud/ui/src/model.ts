@@ -44,6 +44,16 @@ export const ago = (iso: string | null | undefined) => {
   const r = iso ? formatRelative(iso) : ''
   return r === 'just now' ? r : r ? `${r} ago` : ''
 }
+/** "just now", "12 min ago", "2 h ago", then the short date: how long ago, for a line that must be true when read. */
+export function agoWords(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return ''
+  const mins = Math.floor((now - Date.parse(iso)) / 60_000)
+  if (Number.isNaN(mins)) return ''
+  if (mins < 1) return 'just now'
+  if (mins < 60) return `${mins} min ago`
+  if (mins < 24 * 60) return `${Math.floor(mins / 60)} h ago`
+  return shortDate(iso)
+}
 export const duration = (ms: number | null | undefined) => (ms == null ? '–' : formatDuration(ms))
 
 /** `cloud.iii.dev/device` out of the verification URI (never carries the code). */
@@ -164,6 +174,8 @@ export function cloudStageLabel(name: string): string {
 }
 
 const PLAIN: Record<string, string> = {
+  CHAT_UNSUPPORTED: "This machine can't show your agent's chat here. Update the worker that runs your agent.",
+  FOLDER_MISSING: 'The folder is no longer there: put it back, or remove the project from this list.',
   WORKTREE_FAILED: 'A separate copy of your code could not be prepared. Nothing was changed in your own files.',
   RUN_WAITS_FOR_VALUES: 'The local run starts once the value is saved.',
   RUN_BUSY: 'A local run is going. Stop it, or wait for it to end.',
@@ -204,7 +216,7 @@ const PLAIN: Record<string, string> = {
   OWN_BRANCH_TAKEN: "GitHub already has a branch of the environment's own name with other commits. Nothing changed.",
   BRANCH_NOT_MOVED: 'The environment could not move to its own branch. Nothing was deployed. Deploy again to retry.',
   CLOUD_ERROR: 'iii cloud had a problem. Try again in a moment.',
-  TIMEOUT: 'This is taking longer than expected. Check again in a moment before you try once more.',
+  TIMEOUT: 'This is taking longer than expected. Wait a moment, then try again.',
   PROJECT_DELETED: 'That project no longer exists in iii cloud.',
   ENVIRONMENT_DELETED: 'That environment no longer exists in iii cloud.',
   NO_COMMITS: 'Commit something first: this folder has no commits yet, so there is nothing to put in iii cloud.',
@@ -281,6 +293,7 @@ const OWN_WORDS = new Set([
   'INVALID_REQUEST',
   'PROJECT_EXISTS',
   'NO_GITHUB_REMOTE',
+  'FOLDER_MISSING',
 ])
 /**
  * `values::save`, per value: what happened to it, after "Not saved." (`LOCAL_NOT_SAVED` comes with a saved one:
@@ -1006,7 +1019,8 @@ export function envHead(s: Status, envId = s.project?.environment?.id): string |
 /** The person's role on the project's team (`Owner`, `Admin`, `Developer`…), as iii cloud reports it. */
 export function roleOf(s: Status): string | null {
   const teams = s.connection.teams
-  return (teams.find((t) => t.id === s.project?.team?.id) ?? teams[0])?.role ?? null
+  // A project of a team the account isn't in has no role here: never another team's.
+  return teams.find((t) => t.id === s.project?.team?.id)?.role ?? null
 }
 
 export type RowTone = 'ok' | 'alert' | 'live' | 'edge' | 'warn'
@@ -1452,19 +1466,34 @@ export const workerError = (err: unknown, code: string | undefined, message: str
   }
 }
 
+let switchedFrom: string | null = null
+/** Set to who was signed in when Switch account is confirmed (`useLeave` does it), `null` once they are not waiting: the sign-in screen names them. */
+export const setSwitchedFrom = (who: string | null) => {
+  switchedFrom = who
+}
+/** Who was signed in when the person chose Switch account, while that sign-in waits. */
+export const getSwitchedFrom = () => switchedFrom
+
+/** A role as the person reads it: 'owner' is Owner; nothing gives nothing. */
+export const roleLabel = (role: string | null | undefined): string =>
+  role ? role.charAt(0).toUpperCase() + role.slice(1) : ''
+
 /** The header description: who is signed in, and for which team or key. */
 export function whoLine(s: Status): string {
   const c = s.connection
   // The Home notice says the sign-in expired: the header agrees.
   if (c.status === 'expired') return 'Sign-in expired'
-  if (!isConnected(c)) return 'Not connected'
-  const id = s.project?.team?.id ?? (c.api_key ? c.api_key.team_id : c.teams[0]?.id)
-  const team = c.teams.find((t) => t.id === id) ?? c.teams[0]
-  const name = s.project?.team?.name ?? team?.name
+  if (!isConnected(c)) return 'Not signed in'
+  // A team is named only when the connection lists it: the project's team may be one this account isn't in.
+  const id = c.api_key ? c.api_key.team_id : (s.project?.team?.id ?? c.teams[0]?.id)
+  const name = c.teams.find((t) => t.id === id)?.name
   if (c.api_key) return `API key${name ? ` · ${name}` : ''}`
-  const who = c.user?.name || c.user?.email || 'Signed in'
+  const who = whoName(c, 'Signed in')
   return `${who}${name ? ` · team ${name}` : ''}`
 }
+
+/** The account as the header, the switch dialog and Home name it: the name, else the email. */
+export const whoName = (c: Connection, fallback: string) => c.user?.name || c.user?.email || fallback
 
 export function expiresIn(c: Connection, now = Date.now()): string {
   if (!c.expires_at) return ''

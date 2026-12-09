@@ -44,6 +44,7 @@ export function FolderStep({
   account,
   reading,
   onPick,
+  initial = '',
   narrow = false,
 }: {
   host: Host
@@ -52,11 +53,13 @@ export function FolderStep({
   /** The folder being read (its row waits, the others cannot be picked meanwhile). */
   reading: string | null
   onPick: (path: string) => void
+  /** The path the field starts with (a folder that could not be read stays in it). */
+  initial?: string
   /** A phone: the title names the folder's last segment, so it is never cut at its end. */
   narrow?: boolean
 }) {
   // `typed` is what the field says; `listed` the folder the list shows (Enter or Browse sends it there).
-  const [typed, setTyped] = useState<string | null>(null)
+  const [typed, setTyped] = useState<string | null>(initial ? tilde(initial) : null)
   const [listed, setListed] = useState('')
   const { data, error, loading, refetch } = useFolders(host, listed)
   const where = typed ?? (data ? `${tilde(data.path)}/` : '')
@@ -87,7 +90,11 @@ export function FolderStep({
       {error ? (
         <Notice
           variant="warn"
-          headline={missing ? `There is no folder at ${here}.` : plainMessage(error)}
+          headline={
+            missing
+              ? `There is no folder at ${here}. Check the path, or pick the folder with Browse.`
+              : plainMessage(error)
+          }
           action={
             <Button size="sm" variant="secondary" onClick={refetch}>
               Try again

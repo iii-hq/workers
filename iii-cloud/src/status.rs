@@ -100,6 +100,10 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
             },
             connection,
             project: s.project.clone(),
+            project_missing: s
+                .project
+                .as_ref()
+                .is_some_and(|p| !Path::new(&p.path).exists()),
             candidate: s.candidate.clone(),
             skipped_values: env
                 .as_deref()
@@ -118,9 +122,14 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                             && p.cloud_project
                                 .as_ref()
                                 .is_some_and(|c| c.id == r.cloud_project_id)
-                    }) && Path::new(&r.path).exists()
+                    })
                 })
                 .cloned()
+                // A folder that is gone stays, said so: the page tells the person and offers Remove.
+                .map(|mut r| {
+                    r.missing = !Path::new(&r.path).exists();
+                    r
+                })
                 .collect(),
             secrets: open,
             variables: s.variables.clone(),
@@ -153,17 +162,46 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 .and_then(|e| s.handoffs.iter().find(|h| h.environment_id == e))
                 .map(|h| crate::handoff::brief(s, h, &secrets)),
             agent: env.as_deref().and_then(|e| {
-                s.handoffs.iter().find(|h| h.environment_id == e).map(|h| {
-                    let mut a = h.agent.clone();
-                    // Only what the newest check still has, and nothing once it ended.
-                    a.working_on = if matches!(a.state, AgentPhase::Done | AgentPhase::Stopped) {
-                        vec![]
-                    } else {
-                        crate::handoff::still_open(s, &h.environment_id, &a.working_on)
-                    };
-                    a
-                })
+                s.handoffs
+                    .iter()
+                    .find(|h| h.environment_id == e)
+                    .map(|h| agent_of(s, h))
             }),
+            agents: {
+                let pr_open = s.pr.as_ref().is_some_and(|p| p.state == PrState::Open);
+                let mut open: Vec<&Handoff> = s
+                    .handoffs
+                    .iter()
+                    .filter(|h| match h.agent.state {
+                        AgentPhase::Stopped => false,
+                        // A done one waits for the person while its pull request is open. Only the selected
+                        // environment's pull request is known; another project's is listed for a day after
+                        // it ended, with `pr_open` unknown.
+                        AgentPhase::Done => {
+                            if env.as_deref() == Some(h.environment_id.as_str()) {
+                                pr_open
+                            } else {
+                                ended_within_a_day(&h.agent)
+                            }
+                        }
+                        _ => true,
+                    })
+                    .collect();
+                open.sort_by_key(|h| std::cmp::Reverse(h.asked_at_ms));
+                open.into_iter()
+                    .map(|h| {
+                        let mut a = agent_of(s, h);
+                        a.pr_open = (a.state == AgentPhase::Done
+                            && env.as_deref() == Some(h.environment_id.as_str()))
+                        .then_some(true);
+                        if let Some(o) = origin_of(s, &h.environment_id) {
+                            a.path = Some(o.path);
+                            a.cloud_project_id = o.cloud_project_id;
+                        }
+                        a
+                    })
+                    .collect()
+            },
             deploys: s
                 .deploys
                 .iter()
@@ -183,13 +221,22 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                     let o = s.deploy_origins.get(&d.id);
                     let mut deploy = d.clone();
                     deploy.from_console = s.from_console(d);
+                    // No origin recorded: the project that owns the environment, when one does.
+                    let owner = o
+                        .is_none()
+                        .then(|| origin_of(s, &d.environment_id))
+                        .flatten();
                     RunningDeploy {
                         deploy,
-                        cloud_project_id: o.and_then(|o| o.cloud_project_id.clone()),
-                        project_name: o.and_then(|o| o.project_name.clone()),
+                        cloud_project_id: o
+                            .and_then(|o| o.cloud_project_id.clone())
+                            .or_else(|| owner.as_ref().and_then(|w| w.cloud_project_id.clone())),
+                        project_name: o
+                            .and_then(|o| o.project_name.clone())
+                            .or_else(|| owner.as_ref().and_then(|w| w.project_name.clone())),
                         repository: o.map(|o| o.repository.clone()),
                         environment_name: o.map(|o| o.environment_name.clone()),
-                        path: o.map(|o| o.path.clone()),
+                        path: o.map(|o| o.path.clone()).or_else(|| owner.map(|w| w.path)),
                     }
                 })
                 .collect(),
@@ -208,10 +255,89 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 .map(|e| crate::console::choices_of(s, e))
                 .unwrap_or_default(),
             refreshed_at: s.refreshed_at.clone(),
+            refresh_error: s.refresh_error.clone(),
             compose_files,
             candidate_compose_files,
         }
     }))
+}
+
+/// A done hand-off whose last word is under 24 h old (its pull request's state is not known).
+fn ended_within_a_day(a: &AgentState) -> bool {
+    a.last_activity_at
+        .as_deref()
+        .unwrap_or(&a.started_at)
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .is_ok_and(|t| chrono::Utc::now() - t < chrono::Duration::hours(24))
+}
+
+/// The hand-off's agent as the page shows it: its environment, and only what the newest check still has.
+fn agent_of(s: &crate::store::State, h: &Handoff) -> AgentState {
+    let mut a = h.agent.clone();
+    a.environment_id = Some(h.environment_id.clone());
+    // The flag matters only for a live chat.
+    a.chat_unsupported &= !matches!(a.state, AgentPhase::Done | AgentPhase::Stopped);
+    // Nothing is being worked on once it ended.
+    a.working_on = if matches!(a.state, AgentPhase::Done | AgentPhase::Stopped) {
+        vec![]
+    } else {
+        crate::handoff::still_open(s, &h.environment_id, &a.working_on)
+    };
+    a
+}
+
+/// Where an environment is used from: the folder and the cloud project, from the selected project, a recent
+/// one that owns it, or a deployment's recorded origin.
+struct Origin {
+    path: String,
+    cloud_project_id: Option<String>,
+    project_name: Option<String>,
+}
+
+fn origin_of(s: &crate::store::State, environment_id: &str) -> Option<Origin> {
+    if let Some(p) = &s.project
+        && let Some(c) = p
+            .cloud_projects
+            .iter()
+            .find(|c| c.environments.iter().any(|e| e.id == environment_id))
+    {
+        return Some(Origin {
+            path: p.path.clone(),
+            cloud_project_id: Some(c.id.clone()),
+            project_name: Some(c.name.clone()),
+        });
+    }
+    // The selected cloud project's own environment list (the project's environments need not be in `cloud_projects`).
+    if let Some(p) = &s.project
+        && p.environments.iter().any(|e| e.id == environment_id)
+    {
+        return Some(Origin {
+            path: p.path.clone(),
+            cloud_project_id: p.cloud_project.as_ref().map(|c| c.id.clone()),
+            project_name: p.cloud_project.as_ref().map(|c| c.name.clone()),
+        });
+    }
+    // ponytail: a recent project keeps only its last-used environment, so another one of it can't be placed here.
+    if let Some(r) = s
+        .recent_projects
+        .iter()
+        .find(|r| r.environment_id.as_deref() == Some(environment_id))
+    {
+        return Some(Origin {
+            path: r.path.clone(),
+            cloud_project_id: Some(r.cloud_project_id.clone()),
+            project_name: Some(r.cloud_project_name.clone()),
+        });
+    }
+    s.deploys
+        .iter()
+        .filter(|d| d.environment_id == environment_id)
+        .find_map(|d| s.deploy_origins.get(&d.id))
+        .map(|o| Origin {
+            path: o.path.clone(),
+            cloud_project_id: o.cloud_project_id.clone(),
+            project_name: o.project_name.clone(),
+        })
 }
 
 /// The worktree's compose files for the page's app file picker. Like the
@@ -270,14 +396,23 @@ pub async fn refresh_environment_of_project(
     ctx: &Arc<Ctx>,
     sel: &crate::check::Selected,
 ) -> Option<(EnvironmentInfo, Option<String>)> {
+    read_environment(ctx, sel).await.ok().flatten()
+}
+
+/// `Err`: iii cloud did not answer. `Ok(None)`: it answered with something this worker can't read.
+async fn read_environment(
+    ctx: &Arc<Ctx>,
+    sel: &crate::check::Selected,
+) -> Res<Option<(EnvironmentInfo, Option<String>)>> {
     let body = ctx
         .call(&Req::get(format!(
             "/teams/{}/environments/{}",
             sel.team_id, sel.env.id
         )))
-        .await
-        .ok()?;
-    let fresh = crate::project::env_info(&body)?;
+        .await?;
+    let Some(fresh) = crate::project::env_info(&body) else {
+        return Ok(None);
+    };
     let removed = crate::project::is_removed(&body);
     let project_id = body
         .get("project_id")
@@ -317,7 +452,7 @@ pub async fn refresh_environment_of_project(
             p.environment = Some(fresh.clone());
         }
     });
-    Some((fresh, project_id))
+    Ok(Some((fresh, project_id)))
 }
 
 /// `store.variables`: the environment's variables as iii cloud lists them,
@@ -515,32 +650,9 @@ async fn not_served(checkout: &Path, served: &str, tip: &str) -> Option<Vec<Comm
     Some(crate::check::commits_between(checkout, served, tip).await)
 }
 
-async fn refresh(ctx: &Arc<Ctx>) {
-    let cfg = ctx.config().await;
-    let iii = local_iii_version(&cfg.iii_bin).await;
-    let engine = match ctx
-        .http
-        .get(format!("{}/support-matrix", cfg.api_base()))
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => r
-            .json::<Value>()
-            .await
-            .ok()
-            .and_then(|v| v.get("engine")?.as_str().map(str::to_owned)),
-        _ => None,
-    };
-    ctx.store.update(|s| {
-        s.iii_version = iii;
-        s.cloud_engine = engine;
-    });
-    let Ok(sel) = selected(ctx) else {
-        ctx.store.update(|s| s.refreshed_at = Some(now()));
-        return;
-    };
-    // The environment as the cloud has it now (its manifest may have changed).
-    refresh_environment(ctx, &sel).await;
+/// What a refresh reads without iii cloud: the checkout and the pull request (GitHub). A refresh with iii cloud
+/// unreachable still picks up local changes.
+async fn refresh_local(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
     // The checkout.
     if let Some(project) = ctx.store.read(|s| s.project.clone())
         && let Ok(mut facts) = crate::project::checkout_facts(Path::new(&project.path)).await
@@ -596,6 +708,55 @@ async fn refresh(ctx: &Arc<Ctx>) {
             Err(e) => s.pr_error = Some(e.to_worker_error()),
         });
     }
+}
+
+async fn refresh(ctx: &Arc<Ctx>) {
+    let sel = selected(ctx);
+    if let Ok(sel) = &sel {
+        refresh_local(ctx, sel).await;
+    }
+    let cfg = ctx.config().await;
+    let iii = local_iii_version(&cfg.iii_bin).await;
+    // A transport failure here is iii cloud saying nothing: say so at once, the other reads would each wait as long.
+    let matrix = ctx
+        .http
+        .get(format!("{}/support-matrix", cfg.api_base()))
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await;
+    let silent = matrix.is_err();
+    let engine = match matrix {
+        Ok(r) if r.status().is_success() => r
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("engine")?.as_str().map(str::to_owned)),
+        _ => None,
+    };
+    ctx.store.update(|s| {
+        s.iii_version = iii;
+        s.cloud_engine = engine;
+    });
+    if silent {
+        stamp(ctx, Some(unreachable_error()));
+        return;
+    }
+    // Nothing selected to ask about: the stamp still moves, since Home's reads of the other projects key on it.
+    let Ok(sel) = sel else {
+        stamp(ctx, None);
+        return;
+    };
+    // The environment as the cloud has it now (its manifest may have changed). This read tells whether
+    // iii cloud answered at all: `refreshed_at` moves only then.
+    // Only a transport failure or a 5xx is no answer; any other error (404, 401, ...) is iii cloud speaking.
+    let no_answer = match read_environment(ctx, &sel).await {
+        Err(e) if e.code == "CLOUD_UNREACHABLE" => {
+            stamp(ctx, Some(e.to_worker_error()));
+            return;
+        }
+        Err(e) if e.status.is_some_and(|s| s >= 500) => Some(e.to_worker_error()),
+        _ => None,
+    };
     // The variables.
     refresh_variables(ctx, &sel).await;
     // Every cloud project of the repository, fresh (a project made in the console shows).
@@ -687,5 +848,23 @@ async fn refresh(ctx: &Arc<Ctx>) {
             }
         });
     }
-    ctx.store.update(|s| s.refreshed_at = Some(now()));
+    stamp(ctx, no_answer);
+}
+
+fn unreachable_error() -> WorkerError {
+    crate::error::CloudError::new(
+        "CLOUD_UNREACHABLE",
+        "iii cloud is unreachable: it did not answer.",
+    )
+    .to_worker_error()
+}
+
+/// A refresh ended: it answered (`refreshed_at` moves, no error) or iii cloud could not be reached (the time stays).
+fn stamp(ctx: &Ctx, error: Option<WorkerError>) {
+    ctx.store.update(|s| {
+        if error.is_none() {
+            s.refreshed_at = Some(now());
+        }
+        s.refresh_error = error;
+    });
 }
