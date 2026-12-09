@@ -261,11 +261,9 @@ it('adds a row of Antigravity rings under Claude Code', async () => {
     buttons.indexOf(quotaRow() as HTMLButtonElement),
   )
   const row = quotaRow()
-  // No router entry here, so no registered mark: the initial tile is the only text.
-  expect(
-    row?.querySelector('[data-provider-icon="initial"]')?.textContent,
-  ).toBe('A')
-  expect(row?.textContent).toBe('A')
+  // No router entry here: the bundled mark stands in, so the row has no text.
+  expect(row?.querySelector('[data-provider-icon="mark"]')).not.toBeNull()
+  expect(row?.textContent).toBe('')
   expect(row?.getAttribute('aria-label')).toBe(
     'Antigravity usage: Gemini Models: 5 hours 100% left · this week 99% left; ' +
       'Claude and GPT models: 5 hours 40% left · this week 70% left. ' +

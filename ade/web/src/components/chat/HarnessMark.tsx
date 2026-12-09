@@ -4,15 +4,22 @@ import { cn } from '@/lib/utils'
 import { ProviderIcon } from './ProviderIcon'
 
 /**
- * The provider marks this console ships that also name a harness: Claude
- * Code's is its provider's, Codex's OpenAI's, OpenCode's its Go provider's.
- * A harness without one gets the initial-letter tile.
+ * The provider marks this console ships that also name a harness, by harness
+ * id: acp-client's agents are `acp-<key>`. Claude Code's is its provider's,
+ * Codex's OpenAI's, Grok's xAI's. A harness without one gets the
+ * initial-letter tile.
  */
 const MARK_FOR_HARNESS: Record<string, string> = {
-  'claude-code': 'claude-code',
-  codex: 'openai-codex',
+  'acp-antigravity': 'antigravity',
+  'acp-claude': 'claude-code',
+  'acp-codex': 'openai-codex',
+  'acp-copilot': 'github-copilot',
+  'acp-cursor': 'cursor',
+  'acp-gemini': 'gemini',
+  'acp-grok': 'xai',
+  'acp-kimi': 'kimi',
+  'acp-opencode': 'opencode-go',
   cursor: 'cursor',
-  opencode: 'opencode-go',
 }
 
 /** iii's mark, in the text colour: the brand geometry (`lib/iii-mark`). */
