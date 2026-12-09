@@ -125,7 +125,7 @@ and in any case, including to guest root mounting the share again after the copy
 `iii sandbox run` presents a token scoped to its VM instead of the project token
 (HMAC-SHA256 keyed by the project token over `iii-sandbox/worker-scope/v1\0`
 followed by the VM's `state_key`, in lowercase hex), which gets S505 on any other VM,
-and on a build directory another VM recorded (see Builds). A VM started with a scoped token also has a lease: when its last
+on a build directory another VM recorded, and with a writable mount (see Builds). A VM started with a scoped token also has a lease: when its last
 log follower is gone and no client reattaches within 45 s, the adapter stops it
 (SIGTERM, then SIGKILL after 10 s). VMs started with the project token have no
 lease, because Compose supervises them itself.
@@ -250,11 +250,11 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   and the VM gets the canonical path: S501 when it is outside the roots,
   missing, not a directory, or has a `:` or bytes that are not UTF-8. The VM
   opens it with no symlink in any part, so a symlink put in its place since,
-  or in place of a parent, fails the boot with an error that names it. With a
-  scoped token, a writable folder at, under or above a build directory
-  another VM of the project recorded is S505, as a build into it is: a scoped
-  token cannot replace an image in a directory another VM recorded, through a
-  mount either. A `read_only` folder gets the backend of the source share: the
+  or in place of a parent, fails the boot with an error that names it. Only
+  the project token makes a writable mount: a request with a scoped token and
+  a writable mount is S505, so no VM can write into a build directory another
+  VM records, before or after its start (Compose's `worker-clients` mount is
+  read-only). A `read_only` folder gets the backend of the source share: the
   host answers every change with EROFS, also after a guest remounts it, and
   hides `.iii` at any depth and the guest init's `init.krun`. A writable
   folder gets the same backend, writable, without those two: unlike
@@ -329,9 +329,7 @@ Two races of a build are accepted:
   build) then gets S508 on its next start, and builds again.
 
 A mount whose `guest_path` the image holds as a file, or below one, is not
-mounted: iii-init logs the error and the VM boots without it. A build directory
-another VM records after a scoped start mounted a folder above it writable is
-not checked against that mount.
+mounted: iii-init logs the error and the VM boots without it.
 
 A destroy without `prune` takes `root/` for a legacy rootfs clone when it has
 a `bin` or a `usr`, and for an overlay trampoline otherwise (a legacy start

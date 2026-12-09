@@ -185,6 +185,10 @@ pub enum SandboxError {
     #[error("the token scoped to this VM cannot use this build directory: {0}")]
     BuildDirRefused(String),
 
+    /// A scoped token asked for what only the project token may do: S505.
+    #[error("the token scoped to this VM cannot {0}")]
+    ScopeRefused(String),
+
     #[error("worker prepare failed: {0}")]
     PrepareFailed(String),
 
@@ -300,7 +304,9 @@ impl SandboxError {
             Self::StateBusy { .. } => SandboxErrorCode::S502,
             Self::InstanceMismatch { .. } => SandboxErrorCode::S503,
             Self::VmNotFound(_) => SandboxErrorCode::S504,
-            Self::Unauthorized | Self::BuildDirRefused(_) => SandboxErrorCode::S505,
+            Self::Unauthorized | Self::BuildDirRefused(_) | Self::ScopeRefused(_) => {
+                SandboxErrorCode::S505
+            }
             Self::PrepareFailed(_) => SandboxErrorCode::S506,
             Self::BuildFailed(_) => SandboxErrorCode::S507,
             Self::BuildMismatch(_) => SandboxErrorCode::S508,
@@ -438,6 +444,7 @@ impl SandboxError {
                      or delete its build-dir record, or call with the project token",
                 ),
             ),
+            Self::ScopeRefused(_) => (None, Some("only the project token may do this")),
             Self::PrepareFailed(_) => (None, Some("transient: retry after a short delay")),
             Self::BuildFailed(_) => (
                 None,
@@ -861,6 +868,11 @@ mod tests {
                 SandboxError::Unauthorized,
                 "worker::* needs the project token this adapter was started with, or the token scoped to that VM",
                 Some("call worker::* through Compose, which passes the token"),
+            ),
+            (
+                SandboxError::ScopeRefused("x".into()),
+                "the token scoped to this VM cannot x",
+                Some("only the project token may do this"),
             ),
             (
                 SandboxError::BuildDirRefused("x".into()),

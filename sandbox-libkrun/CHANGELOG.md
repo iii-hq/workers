@@ -20,8 +20,9 @@ Sandbox contract 1.6: host folders in worker VMs. `adapter::info` advertises
   over 11 KiB of it (S001), and the legacy mode (S001). Each `host_path` is
   made canonical before the host-roots check, so a symlink cannot lead out of
   the roots; outside them, missing, not a directory, or with a `:` or bytes
-  that are not UTF-8, it is S501. With a scoped token, a writable folder at,
-  under or above a build directory another VM recorded is S505.
+  that are not UTF-8, it is S501. A writable folder needs the project token:
+  with a scoped token it is S505 (`ScopeRefused`), so no VM writes into a
+  build directory another VM records, before or after its start.
 - **No symlink at boot.** The VM opens each folder with no symlink in any
   part (`openat2` with `RESOLVE_NO_SYMLINKS` on Linux, else a walk with
   `O_NOFOLLOW` at each part): a symlink put in place of the folder or a

@@ -262,7 +262,7 @@ impl WorkerVms {
             ));
         }
         let dir = self.admit(source.host_path)?;
-        let mounts = self.admit_mounts(&req.auth, &req.state_key, &req.mounts)?;
+        let mounts = self.admit_mounts(&req.auth, &req.mounts)?;
         if req.build.is_some() && !crate::cli::overlay::overlay_active() {
             return Err(SandboxError::BootFailed(LEGACY_NO_BUILD.to_string()));
         }
@@ -401,7 +401,7 @@ impl WorkerVms {
         let source = Source::of(&req.source);
         let base_image = build_base_image(req.base_image.as_deref(), source.executable.is_some())?;
         let dir = self.admit(source.host_path)?;
-        let mounts = self.admit_mounts(&req.auth, &req.state_key, &req.mounts)?;
+        let mounts = self.admit_mounts(&req.auth, &req.mounts)?;
         let planned = self.plan_output(&req.output_dir)?;
         let id = vm_id(&req.state_key);
         // Dropped last of the locals below: the key is free only once the
@@ -1104,27 +1104,21 @@ impl WorkerVms {
     /// item of the guest's mount list), or any mount in the legacy rootfs mode,
     /// which does not advertise `worker.mounts`. S501 for a `host_path` that is
     /// not a directory under the host roots, or whose canonical form has a `:`
-    /// (which ends the host part of `__vm-boot --mount`) or is not UTF-8. S505,
-    /// with a scoped token, for a writable mount over a build directory another
-    /// VM recorded ([`Self::refuse_others_build_dirs`]).
+    /// (which ends the host part of `__vm-boot --mount`) or is not UTF-8. S505
+    /// for a writable mount with a scoped token: only the project token makes
+    /// one, so no VM can write into a build directory another VM records,
+    /// before or after its start (Compose's own mount is read-only).
     fn admit_mounts(
         &self,
         auth: &str,
-        state_key: &str,
         mounts: &[WorkerMount],
     ) -> Result<Vec<WorkerMount>, SandboxError> {
-        self.admit_mounts_in(
-            auth,
-            state_key,
-            mounts,
-            crate::cli::overlay::overlay_active(),
-        )
+        self.admit_mounts_in(auth, mounts, crate::cli::overlay::overlay_active())
     }
 
     fn admit_mounts_in(
         &self,
         auth: &str,
-        state_key: &str,
         mounts: &[WorkerMount],
         overlay: bool,
     ) -> Result<Vec<WorkerMount>, SandboxError> {
@@ -1138,6 +1132,15 @@ impl WorkerVms {
                  not advertise worker.mounts"
                     .to_string(),
             ));
+        }
+        if !self.is_project_token(auth)
+            && let Some(index) = mounts.iter().position(|m| !m.read_only)
+        {
+            return Err(SandboxError::ScopeRefused(format!(
+                "make a writable mount: mounts[{index}] ({} at {}) must be read_only, or the \
+                 request must carry the project token",
+                mounts[index].host_path, mounts[index].guest_path
+            )));
         }
         validate_mounts(mounts).map_err(SandboxError::InvalidRequest)?;
         // The guest paths ride the kernel command line (III_VIRTIOFS_MOUNTS).
@@ -1202,56 +1205,8 @@ impl WorkerVms {
                 read_only: mount.read_only,
             });
         }
-        self.refuse_others_build_dirs(auth, state_key, &admitted)?;
         Ok(admitted)
     }
-
-    /// With a scoped token, a writable mount (canonical) must not be at, under
-    /// or above a build directory another VM of the project recorded: the VM
-    /// could replace that VM's image there, which `claim_build_dir` refuses to
-    /// a build. S505, as for that build. A read-only mount, a VM's own
-    /// directory, and the project token pass.
-    fn refuse_others_build_dirs(
-        &self,
-        auth: &str,
-        state_key: &str,
-        mounts: &[WorkerMount],
-    ) -> Result<(), SandboxError> {
-        if self.is_project_token(auth) || mounts.iter().all(|m| m.read_only) || !self.base.is_dir()
-        {
-            return Ok(());
-        }
-        let token = self.token.as_deref().unwrap_or("");
-        let id = vm_id(state_key);
-        let _claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
-        let _lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
-        let recorded = recorded_build_dirs(&self.base, token);
-        for (index, mount) in mounts.iter().enumerate().filter(|(_, m)| !m.read_only) {
-            let host = Path::new(&mount.host_path);
-            for (vm, dir) in recorded.iter().filter(|(vm, _)| *vm != id) {
-                if is_within(host, dir) || is_within(dir, host) {
-                    return Err(SandboxError::BuildDirRefused(format!(
-                        "mounts[{index}].host_path {} is at, under or above {}, the build \
-                         directory of VM {vm}, recorded in {}, not of VM {id}; mount it \
-                         read-only, or destroy VM {vm}",
-                        host.display(),
-                        dir.display(),
-                        self.base.join(vm).join(BUILD_DIR_RECORD).display()
-                    )));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// `inner` is `outer` or below it: by name, or by device and inode for a
-/// directory on the way, so another spelling of `outer` counts.
-fn is_within(inner: &Path, outer: &Path) -> bool {
-    let outer_id = dir_identity(outer);
-    inner
-        .ancestors()
-        .any(|p| p == outer || (outer_id.is_some() && dir_identity(p) == outer_id))
 }
 
 /// Holds a `vm_id` for one build; frees it when dropped, the build cancelled or not.
@@ -3155,7 +3110,7 @@ mod tests {
         std::fs::write(project.join("file"), "x").unwrap();
         std::fs::create_dir_all(project.join("a:b")).unwrap();
         let vms = vms(t, Some("t"), vec![project.clone()]);
-        let admit = |mounts: &[WorkerMount]| vms.admit_mounts_in("t", "k", mounts, true);
+        let admit = |mounts: &[WorkerMount]| vms.admit_mounts_in("t", mounts, true);
         let canonical = clients.canonicalize().unwrap().display().to_string();
 
         assert_eq!(admit(&[]).unwrap(), []);
@@ -3194,7 +3149,7 @@ mod tests {
         let vms = vms(t, Some("t"), vec![t.into()]);
         let missing = t.join("missing");
         let refused = |mounts: &[WorkerMount], overlay: bool| {
-            let err = vms.admit_mounts_in("t", "k", mounts, overlay).unwrap_err();
+            let err = vms.admit_mounts_in("t", mounts, overlay).unwrap_err();
             assert_eq!(err.code().as_str(), "S001", "{err}");
             err.to_string()
         };
@@ -3219,12 +3174,11 @@ mod tests {
         assert!(err.contains("cannot pass to the guest"), "{err}");
         let err = refused(&[mount(t, "/worker-clients")], false);
         assert!(err.contains("legacy mode"), "{err}");
-        assert_eq!(vms.admit_mounts_in("t", "k", &[], false).unwrap(), []);
+        assert_eq!(vms.admit_mounts_in("t", &[], false).unwrap(), []);
         // Beside the adapter's folders, not at, under or above them.
         for guest in ["/mnt/data", "/opt/tools", "/optional", "/worker-clients"] {
             assert!(
-                vms.admit_mounts_in("t", "k", &[mount(t, guest)], true)
-                    .is_ok(),
+                vms.admit_mounts_in("t", &[mount(t, guest)], true).is_ok(),
                 "{guest}"
             );
         }
@@ -3279,7 +3233,7 @@ mod tests {
                 read_only,
                 ..mount(&project.join("a/clients"), "/worker-clients")
             };
-            let admitted = vms.admit_mounts_in("t", "k", &[asked], true).unwrap();
+            let admitted = vms.admit_mounts_in("t", &[asked], true).unwrap();
             // As `__vm-boot` gets it from `build_vm_command`.
             let boot = || {
                 let spec = vec![format!(
@@ -4245,7 +4199,7 @@ mod tests {
         let vms = vms(t, Some("t"), vec![t.into()]);
         let admit = |guests: &[String]| {
             let mounts: Vec<_> = guests.iter().map(|g| mount(t, g)).collect();
-            vms.admit_mounts_in("t", "k", &mounts, true)
+            vms.admit_mounts_in("t", &mounts, true)
         };
         for guest in ["/données", "/a\"b", "/a\tb", "/a\u{7f}b"] {
             let err = admit(&[guest.to_string()]).unwrap_err();
@@ -4271,51 +4225,41 @@ mod tests {
         assert!(bytes + CMDLINE_PLUMBING_RESERVE <= CMDLINE_ENV_BUDGET);
     }
 
-    /// With a scoped token, a writable mount at, under or above a build
-    /// directory another VM recorded is S505, as a build into it is, naming
-    /// the record. The VM's own directory, a read-only mount, and the project
-    /// token pass.
+    /// Only the project token makes a writable mount: a scoped token's is
+    /// S505, wherever it points, so no VM writes into a build directory another
+    /// VM records, before or after. A scoped read-only mount passes, also over
+    /// another VM's build directory, and so does the project token's writable.
     #[test]
-    fn a_scoped_writable_mount_never_covers_a_dir_another_vm_recorded() {
+    fn a_scoped_token_makes_read_only_mounts_only() {
         let t = tempfile::tempdir().unwrap();
         let t = t.path().canonicalize().unwrap();
-        let [dir_a, dir_b] = build_dirs(&t, ["a", "b"]);
-        std::fs::create_dir_all(dir_b.join("sub")).unwrap();
+        let [dir_b] = build_dirs(&t, ["b"]);
+        std::fs::create_dir_all(t.join("project/shared")).unwrap();
         let [a, b] = ["a", "b"].map(|key| scoped_auth_token("t", key));
         let vms = vms(&t, Some("t"), vec![t.clone()]);
-        claim(&vms, &a, "a", &dir_a).unwrap();
         claim(&vms, &b, "b", &dir_b).unwrap();
-        let admit = |auth: &str, key: &str, host: &Path, read_only: bool| {
-            let asked = WorkerMount {
-                read_only,
-                ..mount(host, "/data")
-            };
-            vms.admit_mounts_in(auth, key, &[asked], true).map(drop)
+        let mounts = |writable: &Path| {
+            vec![
+                mount(&t.join("project/shared"), "/clients"),
+                WorkerMount {
+                    read_only: false,
+                    ..mount(writable, "/data")
+                },
+            ]
         };
-
-        // At, under, above B's directory: S505 for A, naming B's record.
-        for host in [dir_b.clone(), dir_b.join("sub"), t.join("project")] {
-            let err = admit(&a, "a", &host, false).unwrap_err();
-            assert_eq!(err.code().as_str(), "S505", "{host:?}: {err}");
-            let message = err.to_string();
-            assert!(message.contains(&vm_id("b")), "{message}");
-            assert!(
-                message.contains(&record_of(&t, "b").display().to_string()),
-                "{message}"
-            );
-            // Read-only, or with the project token: allowed.
-            admit(&a, "a", &host, true).unwrap();
-            admit("t", "a", &host, false).unwrap();
+        for host in [t.join("project/shared"), dir_b.clone(), t.join("project")] {
+            for auth in [&a, &b] {
+                let err = vms.admit_mounts_in(auth, &mounts(&host), true).unwrap_err();
+                assert_eq!(err.code().as_str(), "S505", "{host:?}: {err}");
+                let message = err.to_string();
+                assert!(message.contains("mounts[1]"), "{message}");
+                assert!(message.contains("project token"), "{message}");
+                let read_only = [mount(&host, "/data")];
+                vms.admit_mounts_in(auth, &read_only, true).unwrap();
+            }
+            let admitted = vms.admit_mounts_in("t", &mounts(&host), true).unwrap();
+            assert!(!admitted[1].read_only, "{host:?}");
         }
-        // B's own directory, and a sibling of both: allowed.
-        admit(&b, "b", &dir_b, false).unwrap();
-        admit(&b, "b", &dir_b.join("sub"), false).unwrap();
-        std::fs::create_dir_all(t.join("project/other")).unwrap();
-        admit(&a, "a", &t.join("project/other"), false).unwrap();
-        // Another spelling of B's directory (a symlink the admission
-        // resolves) is still B's.
-        std::os::unix::fs::symlink(&dir_b, t.join("link")).unwrap();
-        assert_eq!(code(admit(&a, "a", &t.join("link"), false)), "S505");
     }
 
     /// A scoped token never takes a directory another VM of the project
