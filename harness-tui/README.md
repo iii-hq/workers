@@ -32,7 +32,6 @@ The harness stack must be up (for example `iii compose --up` in
 | `--cwd` | the current directory | The agent's filesystem scope (`fs_scope.root`) |
 | `--model`, `-m` | the agent profile's model | `provider::model` for the next sends |
 | `--agent`, `-a` | `default` | Agent profile of new conversations |
-| `--demo` | off | Interactive examples with an in-memory engine |
 | `--no-vim` | off | Plain editing keys instead of the vim bindings |
 | `--no-mouse` | off | Leave the mouse to the terminal: native selection, no wheel scrolling |
 
@@ -123,14 +122,6 @@ summary is ready. The parent draft's border pulses when the summary arrives.
 You can edit or send the draft. `:parent` returns to the parent, `:side-keep` makes the side chat
 independent, and `:side-close` closes it. A side chat with messages or a
 draft remains available through the parent's `F2` panel.
-
-### Interactive examples
-
-Run `cargo run --release --locked -- --demo` or use `:demo` inside a live
-conversation. Choose Side chat, Tool activity, Subworkers, or Review changes.
-The examples use local sample sessions and the normal keyboard controls.
-`F4` returns to the examples menu, where `Esc` exits the demo. In a live
-session, your draft and selection are available when you return.
 
 ### Images
 

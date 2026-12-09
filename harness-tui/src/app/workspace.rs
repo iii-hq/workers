@@ -78,10 +78,6 @@ impl Workspace {
             .unwrap_or(&self.main)
     }
 
-    pub fn take_demo_request(&mut self) -> bool {
-        std::mem::take(&mut self.active_mut().demo_requested)
-    }
-
     fn active_mut(&mut self) -> &mut App {
         self.side
             .as_mut()

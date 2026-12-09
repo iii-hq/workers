@@ -27,13 +27,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct Engine {
-    backend: Backend,
-}
-
-#[derive(Clone)]
-enum Backend {
-    Live(Arc<Inner>),
-    Demo(Arc<crate::demo::Examples>),
+    inner: Arc<Inner>,
 }
 
 struct Inner {
@@ -47,15 +41,16 @@ struct Inner {
 /// One live observer and the local function it targets. Dropping it leaves
 /// both registered until the process exits; [`Subscription::dispose`]
 /// removes them.
-pub struct Subscription(Option<(FunctionRef, ObserverHandle)>);
+pub struct Subscription {
+    function: FunctionRef,
+    observer: ObserverHandle,
+}
 
 impl Subscription {
     pub async fn dispose(self) {
         // Best effort: the engine also drops both when this worker leaves.
-        if let Some((function, observer)) = self.0 {
-            let _ = observer.dispose().await;
-            function.unregister();
-        }
+        let _ = self.observer.dispose().await;
+        self.function.unregister();
     }
 }
 
@@ -83,12 +78,12 @@ impl Engine {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         Ok(Self {
-            backend: Backend::Live(Arc::new(Inner {
+            inner: Arc::new(Inner {
                 client,
                 instance,
                 next_handler: AtomicU64::new(0),
                 tx,
-            })),
+            }),
         })
     }
 
@@ -97,28 +92,17 @@ impl Engine {
     #[cfg(test)]
     pub fn offline(tx: UnboundedSender<AppEvent>) -> Self {
         Self {
-            backend: Backend::Live(Arc::new(Inner {
+            inner: Arc::new(Inner {
                 client: IIIClient::new("ws://127.0.0.1:0"),
                 instance: "test".to_string(),
                 next_handler: AtomicU64::new(0),
                 tx,
-            })),
-        }
-    }
-
-    pub fn demo(examples: Arc<crate::demo::Examples>) -> Self {
-        Self {
-            backend: Backend::Demo(examples),
+            }),
         }
     }
 
     pub fn is_connected(&self) -> bool {
-        match &self.backend {
-            Backend::Demo(_) => true,
-            Backend::Live(inner) => {
-                inner.client.get_connection_state() == IIIConnectionState::Connected
-            }
-        }
+        self.inner.client.get_connection_state() == IIIConnectionState::Connected
     }
 
     pub async fn call(&self, function_id: &str, payload: Value) -> Result<Value> {
@@ -132,11 +116,7 @@ impl Engine {
         payload: Value,
         timeout_ms: u64,
     ) -> Result<Value> {
-        let inner = match &self.backend {
-            Backend::Demo(examples) => return examples.call(function_id, payload),
-            Backend::Live(inner) => inner,
-        };
-        inner
+        self.inner
             .client
             .call(CallRequest {
                 function_id: function_id.to_string(),
@@ -158,13 +138,10 @@ impl Engine {
         function_id: &str,
         filters: Option<Value>,
     ) -> Subscription {
-        let Backend::Live(inner) = &self.backend else {
-            return Subscription(None);
-        };
-        let n = inner.next_handler.fetch_add(1, Ordering::Relaxed);
-        let target = format!("iii::harness-tui::{}::{n}", inner.instance);
-        let tx = inner.tx.clone();
-        let function = inner.client.register_function(
+        let n = self.inner.next_handler.fetch_add(1, Ordering::Relaxed);
+        let target = format!("iii::harness-tui::{}::{n}", self.inner.instance);
+        let tx = self.inner.tx.clone();
+        let function = self.inner.client.register_function(
             target.as_str(),
             RegisterFunction::new_async(move |envelope: Value| {
                 let tx = tx.clone();
@@ -180,14 +157,12 @@ impl Engine {
         if let Some(filters) = filters {
             source = source.filters(filters);
         }
-        let observer = inner.client.observe(source, target.as_str());
-        Subscription(Some((function, observer)))
+        let observer = self.inner.client.observe(source, target.as_str());
+        Subscription { function, observer }
     }
 
     pub fn shutdown(&self) {
-        if let Backend::Live(inner) = &self.backend {
-            inner.client.shutdown();
-        }
+        self.inner.client.shutdown();
     }
 }
 

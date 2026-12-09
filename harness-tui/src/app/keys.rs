@@ -1169,9 +1169,9 @@ impl App {
             "traces" => self.open_traces(None),
             "commands" | "palette" => self.open_palette(),
             "h" | "help" => self.popup = Some(Popup::Help),
-            "demo" | "artifacts" | "changes" | "side" | "side-close" | "side-keep"
-            | "summarize" | "bring-back" | "fork" | "approvals" | "queue" | "parent" | "reload"
-            | "sidebar" | "stop" | "delete" => {
+            "artifacts" | "changes" | "side" | "side-close" | "side-keep" | "summarize"
+            | "bring-back" | "fork" | "approvals" | "queue" | "parent" | "reload" | "sidebar"
+            | "stop" | "delete" => {
                 self.run_command(name);
             }
             _ => return false,

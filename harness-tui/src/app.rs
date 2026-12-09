@@ -74,7 +74,6 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
 ];
 
 const COMMANDS: &[(&str, &str, &str)] = &[
-    ("demo", "Try the interactive demos", ":demo"),
     ("new", "New conversation", "Ctrl-N  :new"),
     (
         "sessions",
@@ -425,7 +424,6 @@ pub struct App {
     drafts: drafts::Drafts,
     direct_meta: Option<SessionMeta>,
     pub should_quit: bool,
-    pub demo_requested: bool,
     worker_return: Option<(Option<String>, Picker)>,
     pub view: View,
     pub focus: Focus,
@@ -780,7 +778,6 @@ impl App {
             tx,
             cwd: config.cwd.clone(),
             should_quit: false,
-            demo_requested: false,
             worker_return: None,
             view: View::Chat,
             focus: Focus::Composer,
@@ -2704,7 +2701,6 @@ impl App {
 
     fn run_command(&mut self, command: &str) {
         match command {
-            "demo" => self.demo_requested = true,
             "result" => {
                 self.toggle_selected(Some(true));
                 self.view_version += 1;

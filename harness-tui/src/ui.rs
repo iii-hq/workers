@@ -1717,7 +1717,7 @@ fn draw_suggest(frame: &mut Frame<'_>, anchor: Rect, suggest: &Suggest) {
 
 // ---------------------------------------------------------------- popups
 
-pub(crate) fn centered(area: Rect, width: u16, height: u16) -> Rect {
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width.saturating_sub(2));
     let height = height.min(area.height.saturating_sub(2));
     Rect {

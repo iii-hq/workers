@@ -7,7 +7,6 @@
 
 mod app;
 mod composer;
-mod demo;
 mod engine;
 mod event;
 mod folder;
@@ -61,9 +60,6 @@ const QUIT_WAIT: Duration = Duration::from_secs(3);
     about = "Terminal UI for the iii agent harness"
 )]
 struct Args {
-    /// Try interactive examples without connecting to an engine.
-    #[arg(long)]
-    demo: bool,
     /// Engine WebSocket URL. Falls back to III_URL, then to `engine.url` in
     /// the nearest worker-compose.yaml, then to ws://127.0.0.1:49134.
     #[arg(long)]
@@ -294,21 +290,13 @@ async fn main() -> Result<()> {
     let url = engine_url(&args, &cwd);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let engine = if args.demo {
-        demo::Examples::idle(tx.clone())
-    } else {
-        eprintln!("harness-tui: connecting to {url}…");
-        Engine::connect(&url, tx.clone()).await?
-    };
+    eprintln!("harness-tui: connecting to {url}…");
+    let engine = Engine::connect(&url, tx.clone()).await?;
     let cwd_text = cwd.to_string_lossy().into_owned();
 
     // The folder's last conversation is read before the terminal switches
     // to the UI.
-    let (session, notice) = match if args.demo {
-        Start::New
-    } else {
-        start_of(args.session.as_deref(), args.new)
-    } {
+    let (session, notice) = match start_of(args.session.as_deref(), args.new) {
         Start::Session(id) => (Some(id), None),
         Start::New => (None, None),
         Start::LastInFolder => {
@@ -347,35 +335,29 @@ async fn main() -> Result<()> {
     graphics::Graphics::query(terminal.backend_mut())?;
     let mut displayed = graphics::Display::default();
     spawn_input(tx);
-    if !args.demo {
-        workspace.main.start(config.session.clone());
-    }
-    let mut demo = args.demo.then(demo::Demo::default);
+    workspace.main.start(config.session);
     if let Some((text, tone)) = notice {
         workspace.main.notify(text, tone);
     }
 
     let mut tick = tokio::time::interval(TICK);
     let mut block_cursor: Option<bool> = None;
-    let mut intro_started = (!args.demo).then(Instant::now);
+    let mut intro_started = Some(Instant::now());
     let result: Result<()> = async {
         loop {
             let intro_elapsed = intro_started
                 .map(|start| start.elapsed())
                 .filter(|&elapsed| elapsed < intro::DURATION);
-            terminal.draw(|frame| {
-                if let Some(example) = &mut demo {
-                    example.draw(frame);
-                } else if let Some(elapsed) = intro_elapsed {
-                    intro::draw(frame, elapsed);
-                } else {
+            terminal.draw(|frame| match intro_elapsed {
+                Some(elapsed) => intro::draw(frame, elapsed),
+                None => {
                     intro_started = None;
                     workspace.draw(frame);
                 }
             })?;
             let app = workspace.active();
             if let Some(graphics) = app.graphics {
-                let target = match app.popup.as_ref().filter(|_| demo.is_none()) {
+                let target = match &app.popup {
                     Some(app::Popup::Detail {
                         preview: Some(app::preview::Preview::Ready(ticket, picture)),
                         ..
@@ -388,8 +370,7 @@ async fn main() -> Result<()> {
             }
             let app = workspace.active();
             // A block cursor in NORMAL mode, a bar while typing, as in vim.
-            let block = demo.is_none()
-                && app.vim
+            let block = app.vim
                 && app.view == View::Chat
                 && app.focus == Focus::Composer
                 && app.mode == Mode::Normal
@@ -404,11 +385,7 @@ async fn main() -> Result<()> {
                 execute!(terminal.backend_mut(), style)?;
                 block_cursor = Some(block);
             }
-            let animate = intro_elapsed.is_some()
-                || match &demo {
-                    Some(example) => example.animating_transition(),
-                    None => workspace.animating_transition(),
-                };
+            let animate = intro_elapsed.is_some() || workspace.animating_transition();
             let first = tokio::select! {
                 event = rx.recv() => match event {
                     Some(event) => Some(event),
@@ -434,27 +411,9 @@ async fn main() -> Result<()> {
                 {
                     intro_started = None;
                 }
-                if let Some(example) = &mut demo {
-                    match event {
-                        AppEvent::Input(input) => {
-                            if example.input(input, &config) {
-                                demo = None;
-                                if args.demo {
-                                    break;
-                                }
-                            }
-                            continue;
-                        }
-                        AppEvent::Tick => example.tick(),
-                        _ => {}
-                    }
-                }
                 workspace.handle(event);
-                if workspace.take_demo_request() {
-                    demo = Some(demo::Demo::default());
-                }
             }
-            if workspace.active().should_quit || args.demo && demo.is_none() {
+            if workspace.active().should_quit {
                 break;
             }
         }
