@@ -295,6 +295,12 @@ impl Data {
                 self.state.remove(&(scope, key));
                 json!({ "ok": true })
             }
+            "state::list_keys" => json!({ "keys": self
+                .state
+                .keys()
+                .filter(|(s, _)| *s == scope)
+                .map(|(_, key)| key.clone())
+                .collect::<Vec<_>>() }),
             "state::list" => Value::Array(
                 self.state
                     .iter()
@@ -633,4 +639,84 @@ async fn the_writers_map_is_capped() {
         data.state
             .contains_key(&(WRITERS_SCOPE.to_string(), writer_key("/w/3")))
     );
+}
+
+fn ledger_of(session_id: Option<&str>, read_at_ms: i64) -> Ledger {
+    let mut ledger = Ledger {
+        session_id: session_id.map(str::to_string),
+        ..Ledger::default()
+    };
+    ledger.record_reads(&[read(RETRY, Some(READ_MTIME_MS))], read_at_ms, "e_read");
+    ledger
+}
+
+/// Past the cap, the ledgers that do not name their session go first, then
+/// those read least recently.
+#[test]
+fn ledgers_past_the_most_recently_read_are_kept() {
+    let keys: Vec<String> = ["s_a", "s_b", "s_c", "s_old"].map(String::from).to_vec();
+    let ledgers = vec![
+        ledger_of(Some("s_a"), 300),
+        ledger_of(Some("s_b"), 100),
+        ledger_of(Some("s_c"), 200),
+        ledger_of(None, 900),
+    ];
+    assert!(ledgers_past(&keys, &ledgers, 4).is_empty());
+    assert_eq!(ledgers_past(&keys, &ledgers, 3), ["s_old"]);
+    assert_eq!(ledgers_past(&keys, &ledgers, 2), ["s_old", "s_b"]);
+    assert_eq!(ledgers_past(&keys, &ledgers, 0).len(), 4);
+    assert_eq!(Ledger::default().newest_read_ms(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_ledger_scope_is_capped() {
+    let fake = Fake::new().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        for i in 0..(LEDGERS_KEPT as i64 + 2) {
+            let id = format!("s_{i:04}");
+            data.state.insert(
+                (LEDGER_SCOPE.to_string(), id.clone()),
+                serde_json::to_value(ledger_of(Some(&id), 1_000 + i)).unwrap(),
+            );
+        }
+        // A pre-release build's ledger, read last but without its session.
+        data.state.insert(
+            (LEDGER_SCOPE.to_string(), "s_legacy".into()),
+            serde_json::to_value(ledger_of(None, 99_999)).unwrap(),
+        );
+    }
+    prune_ledgers(&fake.deps, 2_000).await;
+    let data = fake.data.lock().unwrap();
+    let kept: Vec<&String> = data
+        .state
+        .keys()
+        .filter(|(scope, _)| scope == LEDGER_SCOPE)
+        .map(|(_, key)| key)
+        .collect();
+    assert_eq!(kept.len(), LEDGERS_KEPT);
+    for gone in ["s_legacy", "s_0000", "s_0001"] {
+        assert!(!kept.iter().any(|key| *key == gone), "{gone}");
+    }
+    assert!(kept.iter().any(|key| *key == "s_0002"));
+}
+
+/// A saved ledger names its session, and goes with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_session_forgets_its_ledger() {
+    let fake = Fake::new().await;
+    save(&fake.deps, "s_main", &ledger()).await;
+    let stored = load(&fake.deps, "s_main").await;
+    assert_eq!(stored.session_id.as_deref(), Some("s_main"));
+    assert_eq!(stored.files.len(), 2);
+    forget(&fake.deps, "s_main", 2_000).await.unwrap();
+    assert!(
+        !fake
+            .data
+            .lock()
+            .unwrap()
+            .state
+            .contains_key(&(LEDGER_SCOPE.to_string(), "s_main".into()))
+    );
+    assert_eq!(load(&fake.deps, "s_main").await, Ledger::default());
 }

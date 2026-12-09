@@ -4,7 +4,10 @@
 //! - **Ledger.** Per session, in harness state (`harness_read_ledger/<session_id>`,
 //!   not the transcript, so it survives compaction): `path → {mtime_ms,
 //!   read_at_ms, entry_id}`, from successful `coder::read-file` results (the
-//!   `mtime` of each entry). A subagent keeps its own.
+//!   `mtime` of each entry). A subagent keeps its own. A ledger keeps its 200
+//!   most recently read paths and goes with its session; the scope keeps the
+//!   500 ledgers read most recently (the first write after the start, and
+//!   every 200th after it, drops the rest).
 //! - **Writers.** Harness-wide, `harness_file_writers/<sha256(path)>` →
 //!   `{session_id, at_ms, path}`, after every successful write call a session
 //!   of this harness makes. The map keeps the 5,000 newest (by `at_ms`): the
@@ -33,6 +36,7 @@ use crate::call::ResultData;
 use crate::clients::session::SessionClient;
 use crate::context_items::files::{self, Action, ChangedBy, FileFunction, StalePaths, Touch};
 use crate::deps::Deps;
+use crate::error::HarnessError;
 use crate::types::turn::TurnRecord;
 
 pub const LEDGER_SCOPE: &str = "harness_read_ledger";
@@ -43,6 +47,10 @@ pub const FILE_CHANGED: &str = "file-changed";
 pub const STAT_BATCH: usize = 50;
 /// Paths a ledger keeps (the most recently read).
 pub const LEDGER_FILES: usize = 200;
+/// Ledgers the scope keeps (of the sessions that read most recently).
+pub const LEDGERS_KEPT: usize = 500;
+/// Ledger writes between two prunes of the ledger scope.
+const LEDGERS_PRUNE_EVERY: u64 = 200;
 /// Writers the writers map keeps (the newest, by `at_ms`).
 pub const WRITERS_KEPT: usize = 5_000;
 /// Writes between two prunes of the writers map.
@@ -56,6 +64,10 @@ const READ_FILE_ID: &str = "coder::read-file";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ledger {
+    /// Its session, so a listing of the scope names it (absent in a ledger
+    /// a pre-release build wrote).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(default)]
     pub files: BTreeMap<String, LedgerEntry>,
     /// The turn whose first step ran the check.
@@ -197,6 +209,15 @@ impl Ledger {
         out
     }
 
+    /// When it last took a read (0 when empty).
+    pub fn newest_read_ms(&self) -> i64 {
+        self.files
+            .values()
+            .map(|entry| entry.read_at_ms)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn stale_paths(&self) -> StalePaths {
         self.files
             .iter()
@@ -284,6 +305,83 @@ fn prune_due() -> bool {
         .is_multiple_of(WRITERS_PRUNE_EVERY)
 }
 
+/// Whether this ledger write prunes the ledger scope: the first after the
+/// start, then every [`LEDGERS_PRUNE_EVERY`]th.
+fn ledger_prune_due() -> bool {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    WRITES
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(LEDGERS_PRUNE_EVERY)
+}
+
+/// The sessions whose ledgers go when the scope holds `keys`: past the
+/// [`LEDGERS_KEPT`] read most recently. A ledger that does not name its
+/// session (a pre-release build's) is older than any that does: those go
+/// first.
+pub fn ledgers_past(keys: &[String], ledgers: &[Ledger], kept: usize) -> Vec<String> {
+    if keys.len() <= kept {
+        return Vec::new();
+    }
+    let mut named: Vec<(i64, &str)> = ledgers
+        .iter()
+        .filter_map(|ledger| Some((ledger.newest_read_ms(), ledger.session_id.as_deref()?)))
+        .filter(|(_, id)| keys.iter().any(|key| key == id))
+        .collect();
+    named.sort_by(|a, b| b.cmp(a));
+    let names: std::collections::HashSet<&str> = named.iter().map(|(_, id)| *id).collect();
+    let mut out: Vec<String> = keys
+        .iter()
+        .filter(|key| !names.contains(key.as_str()))
+        .cloned()
+        .collect();
+    let over = keys.len() - kept;
+    if out.len() >= over {
+        out.truncate(over);
+        return out;
+    }
+    let more = over - out.len();
+    out.extend(
+        named
+            .iter()
+            .rev()
+            .take(more)
+            .map(|(_, id)| (*id).to_string()),
+    );
+    out
+}
+
+/// Drop the ledgers past the [`LEDGERS_KEPT`] read most recently. Best
+/// effort; the scope is listed only when it holds too many.
+async fn prune_ledgers(deps: &Deps, timeout: u64) {
+    let keys = match crate::state::list_keys(&deps.iii, LEDGER_SCOPE, timeout).await {
+        Ok(keys) => keys,
+        Err(error) => {
+            tracing::debug!(%error, "could not list the read ledgers");
+            return;
+        }
+    };
+    if keys.len() <= LEDGERS_KEPT {
+        return;
+    }
+    let ledgers: Vec<Ledger> =
+        match crate::state::state_list(&deps.iii, LEDGER_SCOPE, timeout).await {
+            Ok(listed) => crate::state::parse_list(&listed),
+            Err(error) => {
+                tracing::debug!(%error, "could not list the read ledgers");
+                return;
+            }
+        };
+    for session_id in ledgers_past(&keys, &ledgers, LEDGERS_KEPT) {
+        let _guard = guard(deps, &session_id).await;
+        if let Err(error) =
+            crate::state::state_delete(&deps.iii, LEDGER_SCOPE, &session_id, timeout).await
+        {
+            tracing::debug!(%error, "could not drop an old read ledger");
+            return;
+        }
+    }
+}
+
 /// Drop the writers past the newest [`WRITERS_KEPT`]. Best effort.
 async fn prune_writers(deps: &Deps, timeout: u64) {
     let listed = match crate::state::state_list(&deps.iii, WRITERS_SCOPE, timeout).await {
@@ -332,8 +430,20 @@ pub async fn load(deps: &Deps, session_id: &str) -> Ledger {
     }
 }
 
+/// Write a session's ledger (the caller holds its lock); now and then the
+/// scope is pruned ([`prune_ledgers`]) after it.
 async fn save(deps: &Deps, session_id: &str, ledger: &Ledger) {
     let timeout = timeout(deps).await;
+    let named;
+    let ledger = if ledger.session_id.as_deref() == Some(session_id) {
+        ledger
+    } else {
+        named = Ledger {
+            session_id: Some(session_id.to_string()),
+            ..ledger.clone()
+        };
+        &named
+    };
     let Ok(value) = serde_json::to_value(ledger) else {
         return;
     };
@@ -341,7 +451,18 @@ async fn save(deps: &Deps, session_id: &str, ledger: &Ledger) {
         crate::state::state_set(&deps.iii, LEDGER_SCOPE, session_id, value, timeout).await
     {
         tracing::warn!(session_id, %error, "could not write the read ledger");
+        return;
     }
+    if ledger_prune_due() {
+        let deps = deps.clone();
+        tokio::spawn(async move { prune_ledgers(&deps, timeout).await });
+    }
+}
+
+/// A deleted session's ledger goes with it.
+pub async fn forget(deps: &Deps, session_id: &str, timeout: u64) -> Result<(), HarnessError> {
+    let _guard = guard(deps, session_id).await;
+    crate::state::state_delete(&deps.iii, LEDGER_SCOPE, session_id, timeout).await
 }
 
 async fn guard(deps: &Deps, session_id: &str) -> crate::locks::LockGuard {
