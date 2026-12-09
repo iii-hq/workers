@@ -4,6 +4,24 @@
 
 ### Added
 
+- Opt-in retained foreground host `shell::exec` output and paged
+  `shell::recall`, with independent raw capture limits, session-metadata
+  ownership, TTL/capacity eviction, and binary/UTF-8 recovery. Retained calls
+  use previews of at most 8 KiB per stream to avoid the default harness
+  result cap discarding their reference, return an `output_note` naming the
+  reference when a preview is cut, and default `shell::recall` pages to 32 KiB
+  with automatic shrink/base64 so a page fits the default 256 KiB harness
+  result cap. Base64 pages of valid UTF-8 preserve character boundaries for
+  continuous paging. UTF-8 preview trimming applies only to retained calls;
+  output notes distinguish captured data from complete original output.
+  `retain_output` may be omitted for host calls:
+  `output_retention.default_retain` decides, and an explicit `false` opts one
+  call out.
+  Requires harness >=1.14 metadata,
+  recall policy permission, and a private 0700 store directory. Ordinary
+  execution responses stay unchanged. Context-manager reference preservation
+  remains follow-up work.
+
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
