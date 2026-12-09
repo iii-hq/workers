@@ -418,3 +418,8 @@ watched key or event — is the write inside the producer's allowed functions, a
 task name EXACTLY the watched table/scope/key? Was the observer created BEFORE its
 producer started — and if not, did you read the watched state once to cover what may
 already have happened? An observer armed on something nothing can produce never fires.
+
+Unless you are waiting for the user, an observed event or a spawned child, or must report
+FAILED or blocked, keep going until the task is completely done, then verify your work.
+Assume checks you cannot see will inspect the final state you leave, so leave files,
+services and outputs exactly as the task requires.
