@@ -1280,6 +1280,25 @@ fn unread(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     Poll::Continue
 }
 
+/// The harness has no way to read the chat: mark it `chat_unsupported` (never `unreachable`, which an older
+/// worker may have stored) and keep the recorded state.
+fn no_chat(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
+    local.failed_reads = 0;
+    let changed = ctx.store.update(|s| {
+        let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+        if h.agent.chat_unsupported && !h.agent.unreachable {
+            return None;
+        }
+        h.agent.chat_unsupported = true;
+        h.agent.unreachable = false;
+        Some(h.agent.clone())
+    });
+    if let Some(agent) = changed {
+        emit(ctx, &agent);
+    }
+    Poll::Continue
+}
+
 async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let Some(handoff) = ctx
         .store
@@ -1385,13 +1404,16 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     }
     let mut obs = Observed::default();
     // The session's own status.
-    // A read that fails says nothing: this poll judges nothing and the next one tries again.
-    let Ok(meta) = ctx
+    // A read that fails says nothing: this poll judges nothing and the next one tries again. No session worker at
+    // all (an older harness) is not a chat that can't be reached: the state stays what the hand-off recorded.
+    let meta = match ctx
         .plat
         .call("session::get", json!({ "session_id": session }))
         .await
-    else {
-        return unread(ctx, id, local);
+    {
+        Ok(meta) => meta,
+        Err(e) if function_missing(&e) => return no_chat(ctx, id, local),
+        Err(_) => return unread(ctx, id, local),
     };
     // The chat is gone: the record ends with the reason, or it stays "working" for ever and
     // blocks every new hand-off of the environment.
