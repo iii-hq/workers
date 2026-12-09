@@ -1335,6 +1335,8 @@ class ProfileContractTests(unittest.TestCase):
             "When the run has more copies than the card's `Items` (a longer array, or a `<k>-work#<n>` in `nodes`, "
             "n the number of Items",
             "read nothing from them: each item left did not pass, with the reason `not read`",
+            "When the status reply was omitted, read `nodes` first, as Step D reads `node_errors` but with path `/nodes`, "
+            "and apply the test above to it.",
             "(`attempts` bounds this ticket's waves instead: Outcome)",
             "with every result its `**Passed**` comments hold, is one of the `Inputs:`"])
         self.assertLess(listfile.index("post one comment on the ticket that opens `**Passed**`"),
