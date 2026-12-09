@@ -1,5 +1,6 @@
 import { CURSOR_ICON_SVG } from '../../../../cursor/src/provider-icon'
 import anthropic from '../../../../provider-anthropic/assets/icon.svg?raw'
+import antigravity from '../../../../provider-antigravity/assets/icon.svg?raw'
 import claude from '../../../../provider-claude-code/assets/icon.svg?raw'
 import commandCode from '../../../../provider-command-code/assets/icon.svg?raw'
 import deepseek from '../../../../provider-deepseek/assets/icon.svg?raw'
@@ -23,6 +24,7 @@ import zai from '../../../../provider-zai/assets/icon.svg?raw'
  */
 const MARKS: Record<string, string> = {
   anthropic,
+  antigravity,
   'claude-code': claude,
   openai,
   'openai-codex': openai,
