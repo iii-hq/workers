@@ -15,13 +15,24 @@ Sandbox contract 1.6: host folders in worker VMs. `adapter::info` advertises
   holds nothing of a mounted folder.
 - **Checks.** The contract's `validate_mounts` (S001, the message names the
   item), the adapter's own guest folders `/mnt/host-src` and `/opt/iii`, at,
-  under or above (S001), a `;` in `guest_path` (S001), and the legacy mode
-  (S001). Each `host_path` is made canonical before the host-roots check, so a
-  symlink cannot lead out of the roots; outside them, missing, not a
-  directory, or with a `:` or bytes that are not UTF-8, it is S501.
+  under or above (S001), a `;` in `guest_path` (S001), a `guest_path` the
+  kernel command line cannot carry (not printable ASCII, or a `"`) or a list
+  over 11 KiB of it (S001), and the legacy mode (S001). Each `host_path` is
+  made canonical before the host-roots check, so a symlink cannot lead out of
+  the roots; outside them, missing, not a directory, or with a `:` or bytes
+  that are not UTF-8, it is S501. With a scoped token, a writable folder at,
+  under or above a build directory another VM recorded is S505.
+- **No symlink at boot.** The VM opens each folder with no symlink in any
+  part (`openat2` with `RESOLVE_NO_SYMLINKS` on Linux, else a walk with
+  `O_NOFOLLOW` at each part): a symlink put in place of the folder or a
+  parent after the check fails the boot. iii-filesystem's
+  `PassthroughFsBuilder` gets `refuse_root_symlinks` and `list_init`.
 - **Read-only on the host.** A `read_only` folder is served by the source
   share's backend: every change gets EROFS from the host, whatever the guest
-  mounts, and `.iii` stays hidden. A writable folder is a plain share.
+  mounts, and `.iii` stays hidden. A writable folder gets the same backend,
+  writable, in place of msb_krun's own share: mknod, extended attributes,
+  fallocate and copy_file_range get ENOSYS there. A worker's folder follows
+  its own `read_only`, also when it is the worker's source folder.
 
 ### Changed
 

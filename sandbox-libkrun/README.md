@@ -243,16 +243,26 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   the VM mount each folder, after the VM's own shares. S001 for a list that
   breaks the contract's rules (`validate_mounts`), and for a `guest_path` at,
   under or above `/mnt/host-src` or `/opt/iii`, the folders the adapter mounts
-  itself, or with a `;`. Each `host_path` is made canonical, its symlinks
-  resolved, before the host roots are checked, and the VM gets the canonical
-  path: S501 when it is outside the roots, missing, not a directory, or has a
-  `:` or bytes that are not UTF-8. A `read_only` folder gets the backend of the
-  source share: the host answers every change with EROFS, also after a guest
-  remounts it, and hides `.iii` at any depth and the guest init's
-  `init.krun`. A writable folder is a plain share. The image a build writes
-  holds nothing of a mounted folder, as of `/mnt/host-src`: the export does
-  not cross into a share. Since 0.5.3 the source share answers a change with
-  EROFS too, where it answered ENOSYS.
+  itself, or with a `;`. The guest paths reach the guest on the kernel command
+  line: S001 for one with a character other than printable ASCII, or a `"`,
+  and for a list that would take more than 11 KiB of it. Each `host_path` is
+  made canonical, its symlinks resolved, before the host roots are checked,
+  and the VM gets the canonical path: S501 when it is outside the roots,
+  missing, not a directory, or has a `:` or bytes that are not UTF-8. The VM
+  opens it with no symlink in any part, so a symlink put in its place since,
+  or in place of a parent, fails the boot with an error that names it. With a
+  scoped token, a writable folder at, under or above a build directory
+  another VM of the project recorded is S505, as a build into it is: a scoped
+  token cannot replace an image in a directory another VM recorded, through a
+  mount either. A `read_only` folder gets the backend of the source share: the
+  host answers every change with EROFS, also after a guest remounts it, and
+  hides `.iii` at any depth and the guest init's `init.krun`. A writable
+  folder gets the same backend, writable, without those two: unlike
+  msb_krun's own share, it answers mknod, extended attributes, fallocate and
+  copy_file_range with ENOSYS. The image a build writes holds nothing of a
+  mounted folder, as of `/mnt/host-src`: the export does not cross into a
+  share. Since 0.5.3 the source share answers a change with EROFS too, where
+  it answered ENOSYS.
 - **`base_image`.** From 0.5.0 `worker::build` takes a `base_image` that
   overrides the manifest's `runtime.base_image` for any source; a local
   worker's manifest may then leave it out, as it may for a start that boots a
@@ -319,8 +329,9 @@ Two races of a build are accepted:
   build) then gets S508 on its next start, and builds again.
 
 A mount whose `guest_path` the image holds as a file, or below one, is not
-mounted: iii-init logs the error and the VM boots without it. A `host_path` is
-checked when the request arrives; the VM opens it when it boots.
+mounted: iii-init logs the error and the VM boots without it. A build directory
+another VM records after a scoped start mounted a folder above it writable is
+not checked against that mount.
 
 A destroy without `prune` takes `root/` for a legacy rootfs clone when it has
 a `bin` or a `usr`, and for an overlay trampoline otherwise (a legacy start
