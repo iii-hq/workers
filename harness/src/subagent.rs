@@ -23,7 +23,7 @@ use crate::policy;
 use crate::prompt;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
-use crate::types::model::ThinkingLevel;
+use crate::types::model::{Model, ThinkingLevel};
 use crate::types::turn::{
     ExposeMode, FunctionPolicy, ParentLink, TurnOptions, TurnRecord, fs_scope_metadata,
 };
@@ -277,6 +277,39 @@ pub(crate) const MAX_SEEDED_CONTRACTS: usize = 30;
 const CHILD_SEED_SCOPE: &str = "this sub-agent task";
 /// Who preloaded a folder conversation's, in its block.
 pub(crate) const FOLDER_SEED_SCOPE: &str = "this conversation's folder";
+/// The share of its model's input window, in percent, a folder
+/// conversation's preloaded contracts may take.
+pub(crate) const FOLDER_PRELOAD_WINDOW_PERCENT: u64 = 5;
+/// The smallest input window, in tokens, a folder conversation is preloaded
+/// for.
+pub(crate) const FOLDER_PRELOAD_MIN_WINDOW: u64 = 32_000;
+
+/// How many tokens a folder conversation's preloaded contracts may take
+/// (chat-ux W3.1): 5 % of the model's input window, which is the catalog's
+/// `input_limit`, else `context_window - max_output_tokens`, as
+/// context-manager counts it. Nothing below a 32,000-token window, and
+/// nothing for a model the router does not list, for which context-manager
+/// assumes an 8,192-token window. So a local model with a small window keeps
+/// its room for the conversation, while the default eight contracts (about
+/// 5,000 tokens) still fit whole from a 128k model up: those get 5,580 to
+/// 6,000 tokens, 200k ones 6,800 or more.
+pub(crate) fn folder_preload_budget(model: Option<&Model>) -> u64 {
+    let Some(model) = model else {
+        return 0;
+    };
+    let window = model
+        .input_limit
+        .unwrap_or_else(|| model.context_window.saturating_sub(model.max_output_tokens));
+    if window < FOLDER_PRELOAD_MIN_WINDOW {
+        return 0;
+    }
+    window.saturating_mul(FOLDER_PRELOAD_WINDOW_PERCENT) / 100
+}
+
+/// A block's size in tokens, at the harness's four characters a token.
+fn estimated_tokens(text: &str) -> u64 {
+    (text.chars().count() as u64).div_ceil(4)
+}
 
 /// The ids a conversation in a folder is seeded with (chat-ux W3.1): the
 /// configured `folder_preload` the profile does not already preload, so the
@@ -381,7 +414,20 @@ pub(crate) async fn seed_contracts(
     policy: &crate::policy::CompiledPolicy,
     scope: &str,
 ) -> (Option<String>, BTreeMap<String, Option<String>>) {
-    if ids.is_empty() {
+    seed_contracts_within(deps, ids, policy, scope, None).await
+}
+
+/// [`seed_contracts`], kept within `max_tokens` when given: the contracts
+/// are dropped from the end of `ids` until the block fits, and a block that
+/// fits none is not seeded. Only the kept contracts' digests are returned.
+pub(crate) async fn seed_contracts_within(
+    deps: &Deps,
+    ids: Vec<String>,
+    policy: &crate::policy::CompiledPolicy,
+    scope: &str,
+    max_tokens: Option<u64>,
+) -> (Option<String>, BTreeMap<String, Option<String>>) {
+    if ids.is_empty() || max_tokens == Some(0) {
         return (None, BTreeMap::new());
     }
     let snapshot = deps.functions().await;
@@ -403,14 +449,25 @@ pub(crate) async fn seed_contracts(
     if listed.is_empty() {
         return (None, BTreeMap::new());
     }
-    let (contracts, _, digests) = crate::agents::preload_contracts(deps, &listed, policy).await;
+    let (mut contracts, _, digests) = crate::agents::preload_contracts(deps, &listed, policy).await;
+    let render = |contracts: &[crate::agents::PreloadedContract]| {
+        crate::agents::render_preloaded_functions(contracts, &[], &[], scope)
+    };
+    let mut block = render(&contracts);
+    if let Some(max_tokens) = max_tokens {
+        while !contracts.is_empty() && estimated_tokens(&block) > max_tokens {
+            contracts.pop();
+            block = render(&contracts);
+        }
+    }
     if contracts.is_empty() {
         return (None, BTreeMap::new());
     }
-    let block = crate::agents::render_preloaded_functions(&contracts, &[], &[], scope);
     let digests = digests
         .into_iter()
-        .filter(|(_, digest)| digest.is_some())
+        .filter(|(id, digest)| {
+            digest.is_some() && contracts.iter().any(|kept| kept.function_id == *id)
+        })
         .collect();
     (Some(block), digests)
 }
@@ -2772,6 +2829,22 @@ mod tests {
         }
     }
 
+    /// A catalog row with this window, output cap and input limit.
+    fn window(context_window: u64, max_output_tokens: u64, input_limit: Option<u64>) -> Model {
+        serde_json::from_value(json!({
+            "id": "m", "provider": "p",
+            "context_window": context_window,
+            "max_output_tokens": max_output_tokens,
+            "input_limit": input_limit,
+        }))
+        .unwrap()
+    }
+
+    /// Claude Haiku 4.5's row: 200k, 64k out. The default block fits whole.
+    fn large_window() -> Model {
+        window(200_000, 64_000, None)
+    }
+
     /// chat-ux W3.1: a conversation in a folder starts with the coder, shell
     /// and web::fetch contracts, from the registry, without a lookup.
     #[tokio::test]
@@ -2782,7 +2855,12 @@ mod tests {
         let mut options = folder_options(allow_all());
         tokio::time::timeout(
             std::time::Duration::from_millis(200),
-            crate::functions::send::seed_folder_contracts(&deps, &cfg, &mut options),
+            crate::functions::send::seed_folder_contracts(
+                &deps,
+                &cfg,
+                &mut options,
+                Some(&large_window()),
+            ),
         )
         .await
         .expect("no engine lookup");
@@ -2829,6 +2907,7 @@ mod tests {
             &deps,
             &WorkerConfig::default(),
             &mut options,
+            Some(&large_window()),
         )
         .await;
         let block = options.seeded_contracts.unwrap();
@@ -2858,7 +2937,13 @@ mod tests {
             deny: vec!["shell::*".into()],
             ..Default::default()
         });
-        crate::functions::send::seed_folder_contracts(&deps, &cfg, &mut options).await;
+        crate::functions::send::seed_folder_contracts(
+            &deps,
+            &cfg,
+            &mut options,
+            Some(&large_window()),
+        )
+        .await;
         let block = options.seeded_contracts.unwrap();
         for absent in ["web::fetch", "coder::tree", "shell::exec"] {
             assert!(!block.contains(&format!("### `{absent}`")), "{absent}");
@@ -2870,7 +2955,13 @@ mod tests {
             expose: ExposeMode::Native,
             ..allow_all()
         });
-        crate::functions::send::seed_folder_contracts(&deps, &cfg, &mut native).await;
+        crate::functions::send::seed_folder_contracts(
+            &deps,
+            &cfg,
+            &mut native,
+            Some(&large_window()),
+        )
+        .await;
         assert_eq!(native.seeded_contracts, None);
         let mut none = folder_options(allow_all());
         crate::functions::send::seed_folder_contracts(
@@ -2880,9 +2971,186 @@ mod tests {
                 ..WorkerConfig::default()
             },
             &mut none,
+            Some(&large_window()),
         )
         .await;
         assert_eq!(none.seeded_contracts, None);
         assert_eq!(none.preloaded_contracts, None);
+    }
+
+    /// The folder preload's share: 5 % of the input window (`input_limit`,
+    /// else the window less the output cap), none under 32,000 tokens.
+    #[test]
+    fn folder_preload_budget_follows_the_window() {
+        let budget = |model: Model| folder_preload_budget(Some(&model));
+        // A model the router does not list: context-manager assumes 8,192.
+        assert_eq!(folder_preload_budget(None), 0);
+        // llama.cpp without a declared window (4,096, half of it for output).
+        assert_eq!(budget(window(4_096, 2_048, None)), 0);
+        // llama.cpp at 32k: 8,192 out leaves 24,576 of input.
+        assert_eq!(budget(window(32_768, 8_192, None)), 0);
+        assert_eq!(budget(window(40_192, 8_192, None)), 1_600);
+        // llama.cpp at 64k: room for some of the contracts.
+        assert_eq!(budget(window(65_536, 8_192, None)), 2_867);
+        // 128k models keep the whole default block (about 5,000 tokens).
+        assert_eq!(budget(window(128_000, 16_384, None)), 5_580);
+        assert_eq!(budget(window(128_000, 8_000, None)), 6_000);
+        assert_eq!(budget(large_window()), 6_800);
+        assert_eq!(budget(window(1_000_000, 128_000, None)), 43_600);
+        // The catalog's input limit wins over the window.
+        assert_eq!(budget(window(400_000, 128_000, Some(272_000))), 13_600);
+        assert_eq!(budget(window(400_000, 128_000, Some(20_000))), 0);
+        // A malformed row (output cap over the window) preloads nothing.
+        assert_eq!(budget(window(8_000, 16_000, None)), 0);
+    }
+
+    /// A small-window model, or one the router does not list, starts its
+    /// folder conversation without preloaded contracts, as before 1.15.
+    #[tokio::test]
+    async fn small_or_unknown_window_seeds_nothing() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        crate::discovery::apply(&deps.functions, folder_registry()).await;
+        let cfg = WorkerConfig::default();
+        for model in [
+            Some(window(32_768, 8_192, None)),
+            Some(window(4_096, 2_048, None)),
+            None,
+        ] {
+            let mut options = folder_options(allow_all());
+            crate::functions::send::seed_folder_contracts(
+                &deps,
+                &cfg,
+                &mut options,
+                model.as_ref(),
+            )
+            .await;
+            assert_eq!(options.seeded_contracts, None, "{model:?}");
+            assert_eq!(options.preloaded_contracts, None, "{model:?}");
+        }
+    }
+
+    /// A block over its share keeps the list's first contracts that fit, and
+    /// only their digests; one that fits none is not seeded.
+    #[tokio::test]
+    async fn the_folder_block_is_cut_to_its_share() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        crate::discovery::apply(&deps.functions, folder_registry()).await;
+        let ids = WorkerConfig::default().folder_preload;
+        let policy = crate::policy::CompiledPolicy::from(Some(&allow_all()));
+        let (whole, whole_digests) =
+            seed_contracts(&deps, ids.clone(), &policy, FOLDER_SEED_SCOPE).await;
+        let whole = whole.expect("seeded");
+        assert_eq!(whole_digests.len(), ids.len());
+        let tokens = estimated_tokens(&whole);
+
+        // Room for all of it: the same block as without a bound.
+        let (same, _) =
+            seed_contracts_within(&deps, ids.clone(), &policy, FOLDER_SEED_SCOPE, Some(tokens))
+                .await;
+        assert_eq!(same.as_deref(), Some(whole.as_str()));
+
+        // One token short: the last of the list goes first.
+        let (cut, digests) = seed_contracts_within(
+            &deps,
+            ids.clone(),
+            &policy,
+            FOLDER_SEED_SCOPE,
+            Some(tokens - 1),
+        )
+        .await;
+        let cut = cut.expect("the others fit");
+        assert!(estimated_tokens(&cut) < tokens);
+        assert!(!cut.contains("### `web::fetch`"));
+        assert!(cut.contains("### `shell::exec`"));
+        assert!(cut.contains("### `coder::read-file`"));
+        assert_eq!(digests.len(), ids.len() - 1);
+        assert!(!digests.contains_key("web::fetch"));
+
+        // Room for the heading alone: nothing.
+        for max in [Some(10), Some(0)] {
+            let (none, digests) =
+                seed_contracts_within(&deps, ids.clone(), &policy, FOLDER_SEED_SCOPE, max).await;
+            assert_eq!(none, None);
+            assert!(digests.is_empty());
+        }
+    }
+
+    /// The default folder list with contracts the size of the real ones:
+    /// the block measured on an engine was 20,123 characters (chat-ux W3).
+    fn measured_folder_registry() -> Vec<crate::clients::FunctionDescriptor> {
+        folder_registry()
+            .into_iter()
+            .map(|mut descriptor| {
+                descriptor.description = Some("x".repeat(2_400));
+                descriptor
+            })
+            .collect()
+    }
+
+    /// From a 128k window up, today's block is unchanged; a 64k local model
+    /// keeps the list's first contracts.
+    #[tokio::test]
+    async fn large_windows_keep_the_whole_block() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        crate::discovery::apply(&deps.functions, measured_folder_registry()).await;
+        let cfg = WorkerConfig::default();
+        let policy = crate::policy::CompiledPolicy::from(Some(&allow_all()));
+        let (whole, _) = seed_contracts(
+            &deps,
+            cfg.folder_preload.clone(),
+            &policy,
+            FOLDER_SEED_SCOPE,
+        )
+        .await;
+        let tokens = estimated_tokens(whole.as_deref().unwrap());
+        assert!((4_900..5_400).contains(&tokens), "{tokens}");
+        for model in [
+            window(128_000, 16_384, None),
+            large_window(),
+            window(1_000_000, 128_000, None),
+        ] {
+            let mut options = folder_options(allow_all());
+            crate::functions::send::seed_folder_contracts(&deps, &cfg, &mut options, Some(&model))
+                .await;
+            assert_eq!(options.seeded_contracts, whole, "{model:?}");
+            assert_eq!(
+                options.preloaded_contracts.map(|digests| digests.len()),
+                Some(cfg.folder_preload.len())
+            );
+        }
+
+        let mut options = folder_options(allow_all());
+        crate::functions::send::seed_folder_contracts(
+            &deps,
+            &cfg,
+            &mut options,
+            Some(&window(65_536, 8_192, None)),
+        )
+        .await;
+        let block = options.seeded_contracts.expect("some fit");
+        assert!(estimated_tokens(&block) <= 2_867);
+        let kept: Vec<&String> = options
+            .preloaded_contracts
+            .as_ref()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                "coder::create-file",
+                "coder::read-file",
+                "coder::search",
+                "coder::update-file"
+            ]
+        );
+        for left_out in [
+            "coder::tree",
+            "coder::list-folder",
+            "shell::exec",
+            "web::fetch",
+        ] {
+            assert!(!block.contains(&format!("### `{left_out}`")), "{left_out}");
+        }
     }
 }

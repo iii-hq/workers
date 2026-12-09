@@ -44,7 +44,9 @@
 - `harness::context-items` links include the pages the agent fetched
   (`source: "fetched"`, `title`, `session_id`).
 - A conversation in a folder starts with the coder, shell and web::fetch contracts
-  preloaded (`folder_preload`).
+  preloaded (`folder_preload`), as many as fit in 5 % of its model's input window
+  (the list's last ones are left out first); none for a model with a window under
+  32,000 tokens or one the router does not list.
 - After a conversation's first turn the harness writes its title once
   (`title_by: "harness"`), unless the person or the agent named it; a client's
   provisional title (`title_by: "client"`) may be replaced. Chat settings say
