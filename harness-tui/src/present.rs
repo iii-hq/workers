@@ -471,52 +471,83 @@ pub fn file_diff(function: &str, file: &Value) -> Vec<(DiffKind, String)> {
             );
         }
         "coder::update-file" => {
-            for op in file
-                .get("ops")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let number = |key: &str| op.get(key).and_then(Value::as_u64).unwrap_or(0);
-                match op_kind(op).unwrap_or_default() {
-                    "replace" => {
-                        out.extend(
-                            str_at(op, "pattern")
-                                .lines()
-                                .map(|l| (DiffKind::Del, l.to_string())),
-                        );
-                        out.extend(
-                            str_at(op, "replacement")
-                                .lines()
-                                .map(|l| (DiffKind::Add, l.to_string())),
-                        );
-                    }
-                    "update_lines" => {
-                        out.push(removed_range(number("from_line"), number("to_line")));
-                        out.extend(
-                            str_at(op, "content")
-                                .lines()
-                                .map(|l| (DiffKind::Add, l.to_string())),
-                        );
-                    }
-                    "insert" => {
-                        out.push((DiffKind::Hunk, format!("before line {}", number("at_line"))));
-                        out.extend(
-                            str_at(op, "content")
-                                .lines()
-                                .map(|l| (DiffKind::Add, l.to_string())),
-                        );
-                    }
-                    "remove" => {
-                        out.push(removed_range(number("from_line"), number("to_line")));
-                    }
-                    _ => {}
-                }
+            let mut unshown = false;
+            for op in update_ops(file) {
+                unshown |= !op_diff(&op, &mut out);
+            }
+            // Part of the spec has no diff form: the spec itself shows it,
+            // or that part would vanish behind the lines that do.
+            if unshown && !out.is_empty() {
+                out.push((
+                    DiffKind::Hunk,
+                    serde_json::to_string_pretty(file).unwrap_or_default(),
+                ));
             }
         }
         _ => {}
     }
     out
+}
+
+/// The op names `coder::update-file` also reads as keys of a file spec, each
+/// holding one op body or an array of them, in the order it reads them.
+const GROUPED_OPS: [&str; 4] = ["insert", "remove", "update_lines", "replace"];
+
+/// Every op of a `coder::update-file` file spec, as the worker reads them:
+/// those in `ops`, then those grouped under their op name
+/// (`"replace": [...]`), tagged with it. One spec may carry both.
+pub fn update_ops(file: &Value) -> Vec<Value> {
+    let mut ops = file
+        .get("ops")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for tag in GROUPED_OPS {
+        let bodies = match file.get(tag) {
+            None => continue,
+            Some(Value::Array(bodies)) => bodies.clone(),
+            Some(body) => vec![body.clone()],
+        };
+        for mut body in bodies {
+            if let Some(keys) = body.as_object_mut() {
+                keys.entry("op").or_insert_with(|| tag.into());
+            }
+            ops.push(body);
+        }
+    }
+    ops
+}
+
+/// Append what `op` changes to `out`; false when it has no diff form.
+fn op_diff(op: &Value, out: &mut Vec<(DiffKind, String)>) -> bool {
+    let number = |key: &str| op.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let added = |key: &str| {
+        str_at(op, key)
+            .lines()
+            .map(|l| (DiffKind::Add, l.to_string()))
+            .collect::<Vec<_>>()
+    };
+    match op_kind(op).unwrap_or_default() {
+        "replace" => {
+            out.extend(
+                str_at(op, "pattern")
+                    .lines()
+                    .map(|l| (DiffKind::Del, l.to_string())),
+            );
+            out.extend(added("replacement"));
+        }
+        "update_lines" => {
+            out.push(removed_range(number("from_line"), number("to_line")));
+            out.extend(added("content"));
+        }
+        "insert" => {
+            out.push((DiffKind::Hunk, format!("before line {}", number("at_line"))));
+            out.extend(added("content"));
+        }
+        "remove" => out.push(removed_range(number("from_line"), number("to_line"))),
+        _ => return false,
+    }
+    true
 }
 
 /// The op a `coder::update-file` entry names. Without its `op` tag the
@@ -692,6 +723,33 @@ mod tests {
             ]}]}),
         );
         assert_eq!(diff_counts(&diff(&c)), (4, 7));
+    }
+
+    #[test]
+    fn grouped_ops_show_beside_the_ops_list() {
+        let c = call(
+            "coder::update-file",
+            json!({ "path": "a.rs",
+                "ops": [{ "at_line": 3, "content": "a" }],
+                "replace": [{ "pattern": "x", "replacement": "y" }],
+                "remove": { "from_line": 8, "to_line": 9 }
+            }),
+        );
+        assert_eq!(diff_counts(&diff(&c)), (2, 3));
+    }
+
+    #[test]
+    fn an_op_without_a_diff_keeps_the_raw_spec_in_view() {
+        let file = json!({ "path": "a.rs", "ops": [
+            { "at_line": 3, "content": "a" },
+            { "op": "rename", "to": "b.rs" }
+        ]});
+        let lines = file_diff("coder::update-file", &file);
+        assert!(
+            lines
+                .iter()
+                .any(|(kind, text)| *kind == DiffKind::Hunk && text.contains("rename"))
+        );
     }
 
     #[test]

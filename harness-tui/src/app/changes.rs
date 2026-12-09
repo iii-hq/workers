@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::browse::PanelRow;
 use crate::engine::Engine;
 use crate::model::{CallStatus, CallView, Entry, Item, TailPage, build_items, role};
-use crate::present::{DiffKind, edit_files, file_diff};
+use crate::present::{DiffKind, edit_files, file_diff, update_ops};
 
 /// Entries asked for per `session::messages-range` page.
 const RANGE_LIMIT: usize = 1000;
@@ -187,12 +187,14 @@ fn group_edits(items: Vec<Item>) -> Vec<PanelRow> {
                     lines,
                 });
             };
-            if let Some(ops) = file["ops"].as_array().filter(|ops| !ops.is_empty()) {
-                for op in ops {
-                    add(&json!({"ops":[op]}));
-                }
-            } else {
+            // Each op on its own, grouped ones included, so a question can
+            // quote just one.
+            let ops = update_ops(file);
+            if ops.is_empty() {
                 add(file);
+            }
+            for op in &ops {
+                add(&json!({"ops":[op]}));
             }
         }
     }
@@ -229,6 +231,23 @@ mod tests {
                 && excerpt.contains("+ second")
         );
         assert!(!excerpt.contains("first"));
+    }
+
+    #[test]
+    fn an_untagged_insert_and_a_grouped_replace_both_show() {
+        let entries:Vec<Entry> = serde_json::from_value(json!([
+            {"entry_id":"edit","message":{"role":"assistant","content":[{"type":"function_call","id":"c","function_id":"coder::update-file","arguments":{"files":[{"path":"lib.rs","ops":[{"at_line":2,"content":"first"}],"replace":[{"pattern":"old","replacement":"new"}]}]}}]}},
+            {"entry_id":"ok","message":{"role":"function_result","function_call_id":"c","content":[{"type":"text","text":"{}"}]}}
+        ])).unwrap();
+        let files = group_edits(build_items(&entries, false));
+        let excerpts: Vec<_> = files[0].hunks.iter().map(|h| h.excerpt("lib.rs")).collect();
+        assert!(
+            excerpts.len() == 2
+                && excerpts[0].contains("before line 2")
+                && excerpts[0].contains("+ first")
+                && excerpts[1].contains("- old")
+                && excerpts[1].contains("+ new")
+        );
     }
 
     #[test]
