@@ -34,6 +34,7 @@ use crate::cli::local_worker::{
     image_build_command, local_vm_command, open_build_export, validate_binary, validate_source,
     validate_source_with,
 };
+use crate::cli::source_watcher::is_compose_state;
 use crate::cli::vm_boot::{
     CMDLINE_ENV_BUDGET, CMDLINE_PLUMBING_RESERVE, cmdline_carries, worker_mounts_cmdline_bytes,
 };
@@ -1104,7 +1105,10 @@ impl WorkerVms {
     /// item of the guest's mount list), or any mount in the legacy rootfs mode,
     /// which does not advertise `worker.mounts`. S501 for a `host_path` that is
     /// not a directory under the host roots, or whose canonical form has a `:`
-    /// (which ends the host part of `__vm-boot --mount`) or is not UTF-8. S505
+    /// (which ends the host part of `__vm-boot --mount`) or is not UTF-8. S001,
+    /// for every token, for one at or under Compose's state, which holds the
+    /// project token ([`in_compose_state`]): checked before it must be a
+    /// directory, so `.iii/.../state.json` gets it too. S505
     /// for a writable mount with a scoped token: only the project token makes
     /// one, so no VM can write into a build directory another VM records,
     /// before or after its start (Compose's own mount is read-only).
@@ -1152,6 +1156,7 @@ impl WorkerVms {
                  {budget} this adapter gives them: fewer or shorter guest paths"
             )));
         }
+        let states = self.compose_states();
         let mut admitted = Vec::with_capacity(mounts.len());
         for (index, mount) in mounts.iter().enumerate() {
             let guest = mount.guest_path.as_str();
@@ -1182,6 +1187,14 @@ impl WorkerVms {
                 SandboxError::SourceRejected(why) => refused(format!(": {why}")),
                 e => e,
             })?;
+            if in_compose_state(&host, &states) {
+                return Err(SandboxError::InvalidRequest(format!(
+                    "mounts[{index}].host_path {:?} resolves to {}, at or under Compose's \
+                     state (`.iii`), which holds the project token: no mount may show it",
+                    mount.host_path,
+                    host.display()
+                )));
+            }
             if !host.is_dir() {
                 return Err(refused(format!(
                     ".host_path {:?} is not a directory",
@@ -1207,6 +1220,29 @@ impl WorkerVms {
         }
         Ok(admitted)
     }
+
+    /// The identity of each host root's `.iii`, through a symlink.
+    fn compose_states(&self) -> Vec<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        self.roots
+            .iter()
+            .filter_map(|root| std::fs::metadata(root.join(".iii")).ok())
+            .filter(|m| m.is_dir())
+            .map(|m| (m.dev(), m.ino()))
+            .collect()
+    }
+}
+
+/// Whether the canonical `host` is at or under Compose's state: a part named
+/// `.iii` in any case, or a folder with the identity of one of `states` (a
+/// root's `.iii` reached by a bind mount, a symlinked `.iii`, or a name the
+/// filesystem folds to it).
+fn in_compose_state(host: &Path, states: &[(u64, u64)]) -> bool {
+    host.ancestors().any(|dir| {
+        dir.file_name()
+            .is_some_and(|name| is_compose_state(name.as_encoded_bytes()))
+            || dir_identity(dir).is_some_and(|id| states.contains(&id))
+    })
 }
 
 /// Holds a `vm_id` for one build; frees it when dropped, the build cancelled or not.
@@ -4259,6 +4295,62 @@ mod tests {
             }
             let admitted = vms.admit_mounts_in("t", &mounts(&host), true).unwrap();
             assert!(!admitted[1].read_only, "{host:?}");
+        }
+    }
+
+    /// No mount shows Compose's state, which holds the project token: S001 for
+    /// every token, read-only or writable, at or under `.iii` in any case, a
+    /// file in it, a symlink to it, and a root's `.iii` under another name. A
+    /// folder beside it passes, and so does the project above it, whose
+    /// read-only share hides `.iii`.
+    #[test]
+    fn no_mount_shows_compose_state() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        let project = t.join("project");
+        let state = project.join(".iii/compose/default");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("state.json"), "{}").unwrap();
+        std::fs::create_dir_all(project.join("worker-clients")).unwrap();
+        // A separate folder on a case-sensitive filesystem, `.iii` elsewhere.
+        std::fs::create_dir_all(project.join(".III/compose")).unwrap();
+        std::os::unix::fs::symlink(&state, project.join("link")).unwrap();
+        // A root whose `.iii` is a symlink: no part of the target is `.iii`.
+        let other = t.join("other");
+        std::fs::create_dir_all(other.join("real/compose/default")).unwrap();
+        std::os::unix::fs::symlink(other.join("real"), other.join(".iii")).unwrap();
+        let vms = vms(&t, Some("t"), vec![project.clone(), other.clone()]);
+        let scoped = scoped_auth_token("t", "k");
+
+        for host in [
+            state.clone(),
+            project.join(".iii"),
+            state.join("state.json"),
+            project.join(".III"),
+            project.join(".III/compose"),
+            project.join("link"),
+            other.join("real"),
+            other.join("real/compose/default"),
+        ] {
+            for (auth, read_only) in [("t", true), ("t", false), (scoped.as_str(), true)] {
+                let mounts = [WorkerMount {
+                    read_only,
+                    ..mount(&host, "/data")
+                }];
+                let err = vms.admit_mounts_in(auth, &mounts, true).unwrap_err();
+                assert_eq!(err.code().as_str(), "S001", "{host:?}: {err}");
+                let err = err.to_string();
+                assert!(
+                    err.contains("mounts[0]") && err.contains("Compose's state"),
+                    "{err}"
+                );
+            }
+        }
+        for host in [project.join("worker-clients"), project.clone()] {
+            for auth in ["t", scoped.as_str()] {
+                let admitted = vms.admit_mounts_in(auth, &[mount(&host, "/data")], true);
+                assert!(admitted.is_ok(), "{host:?}: {admitted:?}");
+            }
         }
     }
 

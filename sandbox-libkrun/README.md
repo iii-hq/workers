@@ -248,7 +248,13 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   and for a list that would take more than 11 KiB of it. Each `host_path` is
   made canonical, its symlinks resolved, before the host roots are checked,
   and the VM gets the canonical path: S501 when it is outside the roots,
-  missing, not a directory, or has a `:` or bytes that are not UTF-8. The VM
+  missing, not a directory, or has a `:` or bytes that are not UTF-8. S001,
+  for every token, when that path is at or under Compose's state, which holds
+  the project token: a part named `.iii` in any case, or a folder that is a
+  host root's `.iii` by device and inode (a bind mount of it, or a `.iii` that
+  is a symlink). A file in it gets S001 too, not S501. So no folder of `.iii`
+  is mounted, Compose's package copies and builds among them, nor any folder
+  of a root under a `.iii` (the package cache, `~/.iii/compose/packages`). The VM
   opens it with no symlink in any part, so a symlink put in its place since,
   or in place of a parent, fails the boot with an error that names it. Only
   the project token makes a writable mount: a request with a scoped token and
@@ -380,10 +386,12 @@ the worker wrote in `/workspace` and the host does not have. GNU tar escapes suc
 names, so it never happens with it.
 
 `.iii` is hidden by name, so `III_COMPOSE_STATE_DIR` pointing at another name
-inside a worker's directory puts the token in that guest. The name hides the whole
-directory, so a VM also misses anything else a project keeps there: `.iii/project.ini`,
-and Compose's package copies and builds (`.iii/workers/<c>`, `.iii/build/<c>`), which
-no guest needs.
+inside a worker's directory puts the token in that guest, and so does a mount of
+that folder or of one above it. A writable mount, which only the project token
+makes, does not hide `.iii`: one of the project shows the token. The name hides
+the whole directory, so a VM also misses anything else a project keeps there:
+`.iii/project.ini`, and Compose's package copies and builds (`.iii/workers/<c>`,
+`.iii/build/<c>`), which no guest needs.
 
 `data/` is not hidden. A managed engine keeps its trace store there, so a VM whose
 directory contains it can read the traced payloads, and the token too when an older
