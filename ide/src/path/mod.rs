@@ -14,6 +14,8 @@
 //! C2xx vs S2xx error spaces) — they have different contracts and different
 //! golden tests, so unifying them is deliberately out of scope.
 
+pub(crate) mod retained;
+
 use std::path::{Component, Path, PathBuf};
 
 /// Resolve `p` to a canonical path that is symlink-free for every existing

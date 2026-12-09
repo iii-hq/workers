@@ -2,7 +2,37 @@
 
 ## Unreleased
 
+### Fixed
+
+- Reject unsafe enabled retention directories before reserving file/code paths.
+  Corrupt record cleanup no longer blocks subsequent saves. Failed replacements
+  restore staged live records; interrupted evictions are recovered on the next
+  save or recall. Committed-record capacity excludes temporary staging overhead.
+
+- Retained-output deadlines now start after store-lock/capacity waits, are
+  checked before returning a reference, and drive expiry cleanup independently
+  of live TTL changes. Capacity eviction preserves subsecond ordering.
+- Retained records share a bounded read/write format limit covering escaped
+  session metadata and separate base64 padding. Host file/code APIs protect
+  default/custom retention directories, including recursive searches and
+  symlink aliases; arbitrary host execution remains trusted.
+
 ### Added
+
+- Opt-in retained foreground host `shell::exec` output and paged
+  `shell::recall`, with independent raw capture limits, session-metadata
+  ownership, TTL/capacity eviction, and binary/UTF-8 recovery. Retained calls
+  use previews of at most 8 KiB per stream to avoid the default harness
+  result cap discarding their reference, return an `output_note` naming the
+  reference when a preview is cut, and default `shell::recall` pages to 32 KiB
+  with automatic shrink/base64 so a page fits the default 256 KiB harness
+  result cap. Base64 pages of valid UTF-8 preserve character boundaries for
+  continuous paging. UTF-8 preview trimming applies only to retained calls;
+  output notes distinguish captured data from complete original output.
+  Requires harness >=1.14 metadata,
+  recall policy permission, and a private 0700 store directory. Ordinary
+  execution responses stay unchanged. Context-manager reference preservation
+  remains follow-up work.
 
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args

@@ -395,9 +395,10 @@ fn inner(
     // body below.
     let filter_resolver = resolver.clone();
     walker.filter_entry(move |e| {
-        !(use_default_excludes
-            && e.file_type().is_some_and(|t| t.is_dir())
-            && filter_resolver.is_default_excluded_dir(e.path()))
+        !crate::path::retained::contains(e.path())
+            && !(use_default_excludes
+                && e.file_type().is_some_and(|t| t.is_dir())
+                && filter_resolver.is_default_excluded_dir(e.path()))
     });
 
     // Files that survive every filter, in walk order, for content scanning.

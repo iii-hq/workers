@@ -126,6 +126,9 @@ fn inner(
     let read_dir = std::fs::read_dir(&abs).map_err(|e| CoderError::io_for_path(e, &req.path))?;
     for entry in read_dir {
         let e = entry?;
+        if crate::path::retained::contains(&e.path()) {
+            continue;
+        }
         let name = e.file_name().to_string_lossy().into_owned();
         let entry_md = match e.metadata() {
             Ok(m) => m,

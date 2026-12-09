@@ -33,11 +33,17 @@ pub struct ShellConfig {
     #[serde(default = "default_default_timeout_ms")]
     pub default_timeout_ms: u64,
 
-    /// Per-stream cap, in bytes, on captured stdout and stderr. Output beyond
-    /// the cap is dropped and the response flags `stdout_truncated` /
-    /// `stderr_truncated`. Default 1048576 (1 MiB).
+    /// Per-stream cap on inline stdout/stderr previews. Output beyond this
+    /// cap sets `stdout_truncated` / `stderr_truncated`. Default 1048576 (1 MiB).
+    /// Retained calls also apply output_retention.preview_bytes; their raw
+    /// capture limit is independently set by output_retention.max_stream_bytes.
     #[serde(default = "default_max_output_bytes")]
     pub max_output_bytes: usize,
+
+    /// Optional host foreground-output retention. Disabled by default;
+    /// callers also opt in with retain_output: true.
+    #[serde(default)]
+    pub output_retention: crate::exec::output::OutputRetentionConfig,
 
     /// Default working directory for spawned commands. `null` (the default)
     /// runs children in the worker's own cwd. A per-call `cwd` or a
@@ -624,6 +630,7 @@ impl Default for ShellConfig {
             max_bg_timeout_ms: default_max_bg_timeout_ms(),
             default_timeout_ms: default_default_timeout_ms(),
             max_output_bytes: default_max_output_bytes(),
+            output_retention: crate::exec::output::OutputRetentionConfig::default(),
             working_dir: None,
             env: EnvConfig::default(),
             denylist_patterns: Vec::new(),

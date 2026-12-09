@@ -450,6 +450,9 @@ pub(crate) fn confine_path(
             ));
         }
     }
+    if crate::path::retained::contains(&canon) {
+        return Err(FsError::not_found_or_denied(path));
+    }
     for deny_canon in denylist_canon {
         if canon.starts_with(deny_canon) {
             // Operator denylist folds into the redacted S211 too — approval
@@ -476,6 +479,9 @@ fn path_is_non_accessible(
     host_roots_canon: &[PathBuf],
     non_accessible: &GlobSet,
 ) -> bool {
+    if crate::path::retained::contains(canon) {
+        return true;
+    }
     if non_accessible.is_empty() {
         return false;
     }
@@ -1046,6 +1052,9 @@ impl FsBackend for HostFsBackend {
                     Ok(e) => e,
                     Err(_) => continue,
                 };
+                if crate::path::retained::contains(&ent.path()) {
+                    continue;
+                }
                 let md = match ent.path().symlink_metadata() {
                     Ok(m) => m,
                     Err(_) => continue,
@@ -1160,6 +1169,9 @@ impl FsBackend for HostFsBackend {
             &extra,
             crate::fs::scope_boundary(req.fs_scope.as_ref()),
         )?;
+        if crate::path::retained::overlaps(&p) {
+            return Err(FsError::not_found_or_denied(&req.path));
+        }
 
         // The symlink_metadata stat, recursive remove_dir_all, the non-recursive
         // read_dir emptiness probe, and the unlink are all blocking std::fs work
@@ -1223,6 +1235,9 @@ impl FsBackend for HostFsBackend {
             &extra,
             crate::fs::scope_boundary(req.fs_scope.as_ref()),
         )?;
+        if crate::path::retained::overlaps(&p) {
+            return Err(FsError::not_found_or_denied(&req.path));
+        }
         let bits = crate::fs::error::parse_mode(&req.mode)?;
         check_special_bits(bits, self.cfg.allow_special_bits)?;
 
@@ -1317,12 +1332,18 @@ impl FsBackend for HostFsBackend {
             &extra,
             crate::fs::scope_boundary(req.fs_scope.as_ref()),
         )?;
+        if crate::path::retained::overlaps(&src_p) {
+            return Err(FsError::not_found_or_denied(&req.src));
+        }
         let dst_p = self.lexical_operand_scoped(
             &req.dst,
             base.as_deref(),
             &extra,
             crate::fs::scope_boundary(req.fs_scope.as_ref()),
         )?;
+        if crate::path::retained::overlaps(&dst_p) {
+            return Err(FsError::not_found_or_denied(&req.dst));
+        }
         if !src_p.exists() {
             return Err(FsError::new("S211", format!("src not found: {}", req.src)));
         }
