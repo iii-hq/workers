@@ -120,6 +120,7 @@ async fn run(
         env: &entry.env,
         engine_url,
         iii_env,
+        session: None,
         path: agent_path,
         cwd,
     };

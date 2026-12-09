@@ -1869,7 +1869,13 @@ gets only the refusal; update approval-gate with this harness.
 
 An agent observes with `harness::observe` and removes an observer with
 `harness::unobserve { id }`; the harness intercepts both in the turn loop and
-creates the observer itself, for the calling session:
+creates the observer itself, for the calling session. A direct call (the iii
+CLI, a worker, an agent another harness runs) names the session with
+`session_id` and is refused without it; the observer is the one a turn would
+create, under the session's last turn policy, or `default_functions` when no
+iii turn ran. A wake for a session another harness runs starts a turn there
+(queued behind a running one); a wake for an iii session that never ran a
+turn is refused, since it has no model to run on:
 
 ```ts
 // harness::observe

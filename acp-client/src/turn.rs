@@ -54,6 +54,7 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - Call a function: `iii call <function::id> key=value`, or `iii call <function::id> --json '{{"key": "value"}}'`. The result is printed as JSON.
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
+- This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation, such as `harness::observe`.
 - Wait for something to happen: `iii observe <function::id> --once --timeout-ms <ms>` prints the next call of that function as one JSON line and exits (`--filter` picks which call: `iii observe --help`). Use it instead of calling a function again and again, and wait for it in the same turn: a command left in the background does not bring you back once you have answered. This turn ends when you send nothing for {limit} ms, so keep `--timeout-ms` at most {bound} and run it again when it times out. If your `iii` has no `observe` command, poll with a pause instead.
 - When the `directory::` functions exist, the full guide to iii is `iii call directory::skills::get id=iii`.
 - Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these two answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
@@ -327,12 +328,15 @@ impl Turn {
         let engine_url = self.manager.iii_url();
         let agent_path = self.manager.agent_path_for(&self.entry);
         let entry = &self.entry;
+        let harness_id = entry.harness_id();
         let spec = SpawnSpec {
             command: &entry.command,
             args: &entry.args,
             env: &entry.env,
             engine_url: engine_url.as_deref(),
             iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
+            // A process serves one conversation for its whole life.
+            session: Some((&self.req.session_id, &harness_id)),
             path: agent_path.as_deref(),
             cwd: Path::new(cwd),
         };

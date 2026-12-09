@@ -146,6 +146,11 @@ impl Data {
             "session::messages" => {
                 Ok(json!({"messages":self.messages.get(session).cloned().unwrap_or_default()}))
             }
+            "session::get-message" => Ok(self
+                .messages
+                .get(session)
+                .and_then(|entries| entries.iter().find(|e| e["entry_id"] == p["entry_id"]))
+                .map_or(Value::Null, |entry| json!({ "entry": entry }))),
             "session::append" => {
                 if self.delete_on_append {
                     self.gone = true;
@@ -1216,9 +1221,10 @@ async fn a_stale_running_turn_cannot_queue_into_a_deleted_session() {
 }
 
 // Prevents: a notification starting iii's loop on a session another harness
-// runs (it would answer in the other harness's conversation).
+// runs (it would answer in the other harness's conversation). It goes to that
+// harness; with its worker gone it is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn inject_refuses_a_foreign_session() {
+async fn inject_never_runs_iii_on_a_foreign_session() {
     let stack = Stack::new().await;
     stack.reset("s", TurnStatus::Completed).await;
     stack.data.lock().unwrap().harness = json!("acp-x");
@@ -1231,8 +1237,11 @@ async fn inject_refuses_a_foreign_session() {
     )
     .await
     .err()
-    .expect("a foreign session refuses an iii turn");
-    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    .expect("a foreign session whose worker is gone refuses the notification");
+    assert_eq!(
+        error.rejected_code().as_deref(),
+        Some("harness_unavailable")
+    );
     assert!(
         !stack
             .data

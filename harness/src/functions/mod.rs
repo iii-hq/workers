@@ -375,25 +375,21 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { link_card::handle(&d, r).await },
     );
     // Catalog-visible so the model finds the observe controls; the turn loop
-    // intercepts the calls, and these handlers only answer direct calls
-    // (always an error).
+    // intercepts the calls, and these handlers answer direct calls, which
+    // name the session they act for.
     register(
         iii,
         deps,
         observe::OBSERVE_ID,
-        observe::OBSERVE_TOOL_DESC,
-        |_d, _r: observe::ObserveRequest| async move {
-            observe::direct_handle::<observe::ObserveResponse>(observe::OBSERVE_ID).await
-        },
+        observe::OBSERVE_DIRECT_DESC,
+        |d, r| async move { observe::direct_observe(&d, r).await },
     );
     register(
         iii,
         deps,
         observe::UNOBSERVE_ID,
-        observe::UNOBSERVE_TOOL_DESC,
-        |_d, _r: observe::UnobserveRequest| async move {
-            observe::direct_handle::<observe::UnobserveResponse>(observe::UNOBSERVE_ID).await
-        },
+        observe::UNOBSERVE_DIRECT_DESC,
+        |d, r| async move { observe::direct_unobserve(&d, r).await },
     );
     // The ONE target every agent-created observer delivers to. Registered,
     // kept off the catalog: agents describe their target when they observe

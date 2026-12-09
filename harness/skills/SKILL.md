@@ -95,6 +95,8 @@ Consumer-facing:
   session with the child's final reply.
 - `harness::observe` / `harness::unobserve` — the agent's observe tools,
   intercepted by the turn loop for the calling session (see Agent observers).
+  Called directly (outside a turn) they need `session_id`, the session to act
+  for; a wake for a session another harness runs starts a turn there.
 - `harness::observers::list` / `harness::observers::dispose` — read and remove a
   session's agent observers (in-turn calls default to the calling session); rows
   include the harness-owned child reports (`harness::child-report`).

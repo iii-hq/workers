@@ -4,7 +4,8 @@ An agent reacts to an event by observing the function that emits it. It calls
 `harness::observe`; the harness intercepts the call in the turn loop, records
 a durable binding for the calling session, and creates one iii observer for
 it. Each call of the observed function then either wakes the session or calls
-one plain function.
+one plain function. Outside a turn, a direct call names the session in
+`session_id` and gets the same binding (README § Agent observers).
 
 - **How to use it** — [The payload](#the-payload) is the reference.
 - **How the harness delivers** — [observer-bindings.md](observer-bindings.md).
