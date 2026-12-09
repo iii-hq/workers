@@ -542,6 +542,10 @@ pub struct App {
     /// hidden from every pending-list snapshot until it settles.
     deciding: HashSet<(String, String)>,
     pub tree: Vec<TreeNode>,
+    /// Whether `tree` holds the open conversation's read. Until it does, it
+    /// is empty: a sub-agent picker brought back keeps the rows and the
+    /// selection it was left with, and the read reconciles them.
+    tree_loaded: bool,
     pub traces: TracesState,
 
     pub notice: Option<Notice>,
@@ -847,6 +851,7 @@ impl App {
             approval_log: None,
             deciding: HashSet::new(),
             tree: Vec::new(),
+            tree_loaded: false,
             traces: TracesState::default(),
             notice: None,
             spinner: 0,
@@ -1465,6 +1470,9 @@ impl App {
             return;
         };
         if p.purpose == Purpose::Tree {
+            if !self.tree_loaded {
+                return;
+            }
             let items = self.tree_items();
             if let Some(Popup::Picker(p)) = &mut self.popup {
                 p.replace_items(items);
@@ -1700,6 +1708,7 @@ impl App {
         self.ask = None;
         self.suggest = None;
         self.tree.clear();
+        self.tree_loaded = false;
         self.observer_count = 0;
         self.permission_mode = None;
         self.approval_sel = 0;
@@ -3834,6 +3843,7 @@ impl App {
                 }
                 if let Ok(tree) = result {
                     self.tree = tree;
+                    self.tree_loaded = true;
                     let items = self.tree_items();
                     if let Some(Popup::Picker(picker)) = self.popup.as_mut()
                         && picker.purpose == Purpose::Tree
@@ -4221,5 +4231,59 @@ mod tests {
         }
         let keys: Vec<ApprovalKey> = snapshot.iter().map(approval_key).collect();
         assert_eq!(keys, vec![("s".to_string(), "b".to_string())]);
+    }
+
+    /// The tree read of conversation "r": its first id is the root, the
+    /// others its sub-agents.
+    fn tree_of_r(ids: &[&str]) -> Reply {
+        let nodes = ids
+            .iter()
+            .enumerate()
+            .map(|(at, id)| TreeNode {
+                session_id: (*id).to_string(),
+                depth: usize::from(at > 0),
+            })
+            .collect();
+        Reply::Tree {
+            root: "r".to_string(),
+            result: Ok(nodes),
+        }
+    }
+
+    /// The rows of the open picker and the id of its selected row.
+    fn picker_rows(app: &App) -> (usize, Option<String>) {
+        match &app.popup {
+            Some(Popup::Picker(p)) => (p.items.len(), p.chosen().map(|row| row.value.clone())),
+            _ => (0, None),
+        }
+    }
+
+    #[tokio::test]
+    async fn going_back_up_the_tree_keeps_the_child_selected_while_the_tree_is_read() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let config = Config {
+            cwd: "/work".into(),
+            session: None,
+            model: None,
+            agent: "default".into(),
+            vim: true,
+        };
+        let engine = Engine::offline(tx.clone());
+        let writer = drafts::Writer::spawn(engine.clone());
+        let mut app = App::new(engine, tx, &config, &writer);
+        app.enter_session("r".to_string());
+        app.on_reply(tree_of_r(&["r", "d", "e"]));
+        app.open_tree();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for code in [KeyCode::Down, KeyCode::Enter, KeyCode::Left] {
+            app.on_key(key(code));
+        }
+        // Back in "r", whose tree is being read again.
+        let while_reading = picker_rows(&app);
+        app.on_reply(tree_of_r(&["r", "e", "d"]));
+        assert_eq!(
+            (while_reading, picker_rows(&app)),
+            ((3, Some("d".to_string())), (3, Some("d".to_string())))
+        );
     }
 }
