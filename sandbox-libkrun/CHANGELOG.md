@@ -27,7 +27,9 @@ Sandbox contract 1.6: host folders in worker VMs. `adapter::info` advertises
   part (`openat2` with `RESOLVE_NO_SYMLINKS` on Linux, else a walk with
   `O_NOFOLLOW` at each part): a symlink put in place of the folder or a
   parent after the check fails the boot. iii-filesystem's
-  `PassthroughFsBuilder` gets `refuse_root_symlinks` and `list_init`.
+  `PassthroughFsBuilder` gets `refuse_root_symlinks`, and `virtual_init`,
+  off for a worker's folder: a real `init.krun` there is a plain file to
+  every operation.
 - **Read-only on the host.** A `read_only` folder is served by the source
   share's backend: every change gets EROFS from the host, whatever the guest
   mounts, and `.iii` stays hidden. A writable folder gets the same backend,

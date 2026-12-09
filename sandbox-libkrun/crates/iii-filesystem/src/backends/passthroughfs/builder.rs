@@ -37,7 +37,7 @@ pub struct PassthroughFsBuilder {
     writeback: bool,
     read_only: bool,
     refuse_root_symlinks: bool,
-    list_init: bool,
+    virtual_init: bool,
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -55,7 +55,7 @@ impl PassthroughFsBuilder {
             writeback: false,
             read_only: false,
             refuse_root_symlinks: false,
-            list_init: true,
+            virtual_init: true,
         }
     }
 
@@ -109,10 +109,13 @@ impl PassthroughFsBuilder {
         self
     }
 
-    /// List the virtual init.krun at the root (default). A LOOKUP finds it
-    /// either way. Off for a share that is not the guest's root.
-    pub fn list_init(mut self, enabled: bool) -> Self {
-        self.list_init = enabled;
+    /// Serve the virtual init.krun at the root when init is embedded
+    /// (default): its LOOKUP, both listings, and its name kept from create,
+    /// mkdir, link, rename and unlink. Off for a share that is not the
+    /// guest's root: a real `init.krun` there is a plain file, as in a build
+    /// without an embedded init.
+    pub fn virtual_init(mut self, enabled: bool) -> Self {
+        self.virtual_init = enabled;
         self
     }
 
@@ -171,7 +174,7 @@ impl PassthroughFsBuilder {
 
         // When init is embedded: inode 2 = init, handle 0 = init handle.
         // When init is NOT embedded: inode 2 and handle 0 are available for real files.
-        let (start_inode, start_handle) = if init_binary::has_init() {
+        let (start_inode, start_handle) = if init_binary::has_init() && self.virtual_init {
             (3u64, 1u64) // 1=root, 2=init (reserved)
         } else {
             (2u64, 0u64) // 1=root, no reserved init inode
@@ -180,7 +183,7 @@ impl PassthroughFsBuilder {
         Ok(PassthroughFs {
             cfg,
             root_fd,
-            list_init: self.list_init,
+            virtual_init: self.virtual_init,
             inodes: RwLock::new(MultikeyBTreeMap::new()),
             next_inode: AtomicU64::new(start_inode),
             handles: DashMap::new(),

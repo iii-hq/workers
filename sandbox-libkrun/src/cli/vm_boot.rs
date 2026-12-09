@@ -352,13 +352,13 @@ fn source_share(
 /// A worker's mount (`worker.mounts`). Its host path was canonical when the
 /// adapter admitted it; the root is opened with no symlink in any part, so a
 /// symlink swapped in since, in the last part or a parent, fails the boot
-/// here. A read-only mount gets [`ReadOnlyShareFs`]; a writable one is the
-/// plain backend, the virtual init.krun out of its listing as with `fs.path`.
+/// here. No virtual init.krun: a real one there is a plain file. A read-only
+/// mount gets [`ReadOnlyShareFs`]; a writable one is the plain backend.
 pub(crate) fn worker_share(entry: &VirtiofsMountEntry) -> Result<Box<dyn DynFileSystem>, String> {
     let fs = iii_filesystem::PassthroughFs::builder()
         .root_dir(&entry.host_path)
         .refuse_root_symlinks(true)
-        .list_init(false)
+        .virtual_init(false)
         .read_only(entry.read_only)
         .build()
         .map_err(|e| {
@@ -382,8 +382,11 @@ pub(crate) fn worker_share(entry: &VirtiofsMountEntry) -> Result<Box<dyn DynFile
 /// here, before the backend, and any other op keeps the trait's ENOSYS.
 struct ReadOnlyShareFs(iii_filesystem::PassthroughFs);
 
-fn is_listed_init(dir: u64, name: &[u8]) -> bool {
-    dir == 1 && iii_filesystem::init::has_init() && name == b"init.krun"
+impl ReadOnlyShareFs {
+    /// The virtual init.krun the backend lists at the root, when it serves one.
+    fn is_listed_init(&self, dir: u64, name: &[u8]) -> bool {
+        dir == 1 && self.0.serves_init() && name == b"init.krun"
+    }
 }
 
 /// The guest's errno, whatever the host's numbering.
@@ -506,7 +509,7 @@ impl DynFileSystem for ReadOnlyShareFs {
     ) -> io::Result<()> {
         self.0
             .readdir_for_each(ctx, ino, handle, size, offset, &mut |e: DirEntry<'_>| {
-                if is_listed_init(ino, e.name) || is_compose_state(e.name) {
+                if self.is_listed_init(ino, e.name) || is_compose_state(e.name) {
                     Ok(1)
                 } else {
                     add_entry(e)
@@ -535,7 +538,7 @@ impl DynFileSystem for ReadOnlyShareFs {
                     // served one at a time, so no other request can name this inode.
                     self.0.forget(ctx, e.inode, 1);
                     Ok(1)
-                } else if is_listed_init(ino, d.name) {
+                } else if self.is_listed_init(ino, d.name) {
                     Ok(1)
                 } else {
                     add_entry(d, e)
@@ -1927,6 +1930,90 @@ mod tests {
                 assert_eq!(path.join(format!("d{i}")).is_dir(), writable, "entry {i}");
             }
             std::fs::remove_dir(path.join("d1")).unwrap();
+        }
+    }
+
+    /// A worker mount serves a real `init.krun` at its root as a plain file,
+    /// read-only or not: the host's bytes, in both listings, and, writable,
+    /// unlink and create reach the host. The virtual init is the guest
+    /// root's, not a worker mount's.
+    #[test]
+    fn a_worker_mount_serves_a_real_init_krun_as_a_plain_file() {
+        use std::ffi::CString;
+        use std::os::unix::fs::FileExt;
+
+        struct Sink(Vec<u8>);
+        impl ZeroCopyWriter for Sink {
+            fn write_from(
+                &mut self,
+                f: &std::fs::File,
+                count: usize,
+                off: u64,
+            ) -> io::Result<usize> {
+                let mut buf = vec![0u8; count];
+                let n = f.read_at(&mut buf, off)?;
+                self.0.extend_from_slice(&buf[..n]);
+                Ok(n)
+            }
+        }
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 1,
+        };
+        let name = CString::new("init.krun").unwrap();
+        for read_only in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let host = root.join("init.krun");
+            std::fs::write(&host, b"host").unwrap();
+            let spec = vec![format!("{}:/data", root.display())];
+            let plan = if read_only {
+                build_virtiofs_mount_plan(&[], &[], &spec)
+            } else {
+                build_virtiofs_mount_plan(&[], &spec, &[])
+            };
+            let fs = worker_share(&plan.unwrap().entries[0]).unwrap();
+            fs.init(FsOptions::empty()).unwrap();
+
+            let entry = fs.lookup(ctx, 1, &name).unwrap();
+            let (handle, _) = fs
+                .open(ctx, entry.inode, false, libc::O_RDONLY as u32)
+                .unwrap();
+            let mut sink = Sink(Vec::new());
+            fs.read(
+                ctx,
+                entry.inode,
+                handle.unwrap(),
+                &mut sink,
+                1 << 20,
+                0,
+                None,
+                0,
+            )
+            .unwrap();
+            assert_eq!(sink.0, b"host", "read_only={read_only}");
+            for plus in [false, true] {
+                let names = share_listing(&*fs, 1, plus);
+                let inits = names.iter().filter(|n| *n == b"init.krun").count();
+                assert_eq!(inits, 1, "read_only={read_only} plus={plus}: {names:?}");
+            }
+            if !read_only {
+                fs.unlink(ctx, 1, &name).unwrap();
+                assert!(!host.exists());
+                fs.create(
+                    ctx,
+                    1,
+                    &name,
+                    0o644,
+                    false,
+                    libc::O_WRONLY as u32,
+                    0,
+                    Extensions::default(),
+                )
+                .unwrap();
+                assert!(host.exists());
+            }
         }
     }
 

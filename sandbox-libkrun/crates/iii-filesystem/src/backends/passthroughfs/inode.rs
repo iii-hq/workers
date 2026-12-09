@@ -582,7 +582,7 @@ pub(crate) fn stat_inode(
     use crate::backends::shared::init_binary;
 
     // Init binary has a synthetic stat (only when init is embedded).
-    if init_binary::has_init() && inode == init_binary::INIT_INODE {
+    if fs.serves_init() && inode == init_binary::INIT_INODE {
         return Ok(init_binary::init_stat());
     }
 

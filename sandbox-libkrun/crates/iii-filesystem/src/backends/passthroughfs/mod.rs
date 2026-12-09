@@ -95,9 +95,9 @@ pub struct PassthroughFs {
     /// Open file descriptor for the root directory.
     pub(crate) root_fd: File,
 
-    /// List the virtual init.krun at the root when init is embedded (the
-    /// builder's `list_init`). A LOOKUP finds it either way.
-    pub(crate) list_init: bool,
+    /// Serve the virtual init.krun at the root when init is embedded (the
+    /// builder's `virtual_init`).
+    pub(crate) virtual_init: bool,
 
     /// Inode table with dual-key lookup (FUSE inode + host identity).
     pub(crate) inodes: RwLock<MultikeyBTreeMap<u64, InodeAltKey, Arc<InodeData>>>,
@@ -142,6 +142,12 @@ impl PassthroughFs {
     /// Create a builder for constructing a `PassthroughFs` instance.
     pub fn builder() -> builder::PassthroughFsBuilder {
         builder::PassthroughFsBuilder::new()
+    }
+
+    /// Whether this share serves the virtual init.krun: init is embedded, and
+    /// the builder left `virtual_init` on.
+    pub fn serves_init(&self) -> bool {
+        init_binary::has_init() && self.virtual_init
     }
 
     /// Create a new passthrough filesystem backend.
@@ -195,7 +201,7 @@ impl PassthroughFs {
         Ok(Self {
             cfg,
             root_fd,
-            list_init: true,
+            virtual_init: true,
             inodes: RwLock::new(MultikeyBTreeMap::new()),
             next_inode: AtomicU64::new(start_inode),
             handles: DashMap::new(),
@@ -375,7 +381,7 @@ impl DynFileSystem for PassthroughFs {
 
     fn lookup(&self, _ctx: Context, parent: u64, name: &CStr) -> io::Result<Entry> {
         // Handle init.krun lookup in root directory (only when init is embedded).
-        if init_binary::has_init() && parent == 1 && init_binary::is_init_name(name.to_bytes()) {
+        if self.serves_init() && parent == 1 && init_binary::is_init_name(name.to_bytes()) {
             return Ok(init_binary::init_entry(
                 self.cfg.entry_timeout,
                 self.cfg.attr_timeout,
@@ -385,7 +391,7 @@ impl DynFileSystem for PassthroughFs {
     }
 
     fn forget(&self, _ctx: Context, ino: u64, count: u64) {
-        if init_binary::has_init() && ino == init_binary::INIT_INODE {
+        if self.serves_init() && ino == init_binary::INIT_INODE {
             return;
         }
         inode::forget_one(self, ino, count);
@@ -396,7 +402,7 @@ impl DynFileSystem for PassthroughFs {
         // batch_forget is called with hundreds of entries after directory traversals.
         let mut inodes = self.inodes.write().unwrap();
         for (ino, count) in requests {
-            if init_binary::has_init() && ino == init_binary::INIT_INODE {
+            if self.serves_init() && ino == init_binary::INIT_INODE {
                 continue;
             }
             inode::forget_one_locked(&mut inodes, ino, count);
@@ -595,7 +601,7 @@ impl DynFileSystem for PassthroughFs {
     }
 
     fn readlink(&self, _ctx: Context, ino: u64) -> io::Result<Vec<u8>> {
-        if init_binary::has_init() && ino == init_binary::INIT_INODE {
+        if self.serves_init() && ino == init_binary::INIT_INODE {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
 

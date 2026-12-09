@@ -256,10 +256,11 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   VM records, before or after its start (Compose's `worker-clients` mount is
   read-only). A `read_only` folder gets the backend of the source share: the
   host answers every change with EROFS, also after a guest remounts it, and
-  hides `.iii` at any depth and the guest init's `init.krun`. A writable
-  folder gets the same backend, writable, without those two: unlike
-  msb_krun's own share, it answers mknod, extended attributes, fallocate and
-  copy_file_range with ENOSYS. The image a build writes holds nothing of a
+  hides `.iii` at any depth. A writable folder gets the same backend,
+  writable, without hiding `.iii`: unlike msb_krun's own share, it answers
+  mknod, extended attributes, fallocate and copy_file_range with ENOSYS.
+  Neither serves the guest init's virtual `init.krun`: a real file of that
+  name in a mounted folder is a plain file. The image a build writes holds nothing of a
   mounted folder, as of `/mnt/host-src`: the export does not cross into a
   share. Since 0.5.3 the source share answers a change with EROFS too, where
   it answered ENOSYS.
