@@ -201,6 +201,123 @@ pub struct WorkerConfig {
     /// it is the default, so a harness older than 1.13 still boots on it.
     #[serde(default, skip_serializing_if = "AutocompactConfig::is_default")]
     pub autocompact: AutocompactConfig,
+
+    /// [`ChatEntry::default_model`], filled from the chat entry when the
+    /// configuration is read. Never in this entry: a harness older than 1.15
+    /// (`deny_unknown_fields`) would not boot on it.
+    #[serde(skip)]
+    pub default_model: Option<DefaultModel>,
+
+    /// [`ChatEntry::folder_preload`], filled from the chat entry when the
+    /// configuration is read. Never in this entry, as `default_model`.
+    #[serde(skip, default = "default_folder_preload")]
+    pub folder_preload: Vec<String>,
+}
+
+/// The harness's second configuration entry, `<id>-chat`
+/// (`default-harness-chat`; harness 1.15.0): the settings a harness older
+/// than 1.15 would refuse in its own entry, whose `WorkerConfig` denies
+/// unknown fields. An older harness never reads this one, so rolling back
+/// keeps booting. Read leniently: a key this harness cannot read is left at
+/// its default with a warning, so a later harness's entry never stops this
+/// one either.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct ChatEntry {
+    /// The model new conversations start with on this engine, for every
+    /// device (chat-ux W1.7): the last one picked for a new conversation,
+    /// also set from Settings. The harness does not apply it to sends:
+    /// clients send the model. Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out while unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<DefaultModel>,
+
+    /// The functions whose contracts a conversation in a folder starts with
+    /// (chat-ux W3.1): seeded as `<preloaded_functions>` on its first send,
+    /// those present on the engine and allowed by its policy. Left out while
+    /// it is the default.
+    #[serde(
+        default = "default_folder_preload",
+        skip_serializing_if = "is_default_folder_preload"
+    )]
+    pub folder_preload: Vec<String>,
+}
+
+/// The keys a pre-release build kept in the harness entry, which live in the
+/// chat entry.
+pub const CHAT_ENTRY_KEYS: [&str; 2] = ["default_model", "folder_preload"];
+
+impl Default for ChatEntry {
+    fn default() -> Self {
+        Self {
+            default_model: None,
+            folder_preload: default_folder_preload(),
+        }
+    }
+}
+
+impl ChatEntry {
+    /// The stored value, read key by key: a key that does not parse keeps
+    /// its default (and is logged), unknown keys are ignored.
+    pub fn from_stored(value: &Value) -> Self {
+        let mut entry = Self::default();
+        let Some(map) = value.as_object() else {
+            if !value.is_null() {
+                tracing::warn!("the harness chat entry is not an object; using its defaults");
+            }
+            return entry;
+        };
+        match map.get("default_model") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<DefaultModel>(stored.clone()) {
+                Ok(model) => entry.default_model = Some(model),
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable default_model in the harness chat entry; left unset");
+                }
+            },
+        }
+        if let Some(stored) = map.get("folder_preload") {
+            match serde_json::from_value::<Vec<String>>(stored.clone()) {
+                Ok(list) => entry.folder_preload = list,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable folder_preload in the harness chat entry; using the default");
+                }
+            }
+        }
+        entry
+    }
+
+    pub fn of(cfg: &WorkerConfig) -> Self {
+        Self {
+            default_model: cfg.default_model.clone(),
+            folder_preload: cfg.folder_preload.clone(),
+        }
+    }
+
+    /// Fill `cfg`'s chat fields with this entry's.
+    pub fn apply(self, cfg: &mut WorkerConfig) {
+        cfg.default_model = self.default_model;
+        cfg.folder_preload = self.folder_preload;
+    }
+
+    pub fn to_json(&self) -> Value {
+        serde_json::to_value(self).expect("ChatEntry serializes")
+    }
+
+    /// The JSON Schema registered for the chat entry.
+    pub fn json_schema() -> Value {
+        let root = schemars::schema_for!(ChatEntry);
+        let mut schema =
+            serde_json::to_value(&root.schema).expect("ChatEntry JSON Schema serializes");
+        if let Some(obj) = schema.as_object_mut()
+            && !root.definitions.is_empty()
+        {
+            obj.insert(
+                "definitions".into(),
+                serde_json::to_value(&root.definitions).expect("definitions serialize"),
+            );
+        }
+        schema
+    }
 }
 
 /// [`WorkerConfig::autocompact`]'s mode.
@@ -234,6 +351,21 @@ impl AutocompactConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// The model new conversations start with, and its thinking level
+/// ([`ChatEntry::default_model`]).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultModel {
+    /// The catalogue key `"<provider>::<id>"`, e.g.
+    /// `anthropic::claude-haiku-5-5`. Not checked against the catalogue: a
+    /// model can be offline.
+    pub model: String,
+    /// The thinking level (effort) it starts with; `null` for the model's
+    /// default.
+    #[serde(default)]
+    pub thinking_level: Option<String>,
 }
 
 /// [`WorkerConfig::descriptions`].
@@ -387,6 +519,23 @@ fn default_max_children() -> u32 {
 fn default_max_validation_retries() -> u32 {
     2
 }
+pub fn default_folder_preload() -> Vec<String> {
+    [
+        "coder::read-file",
+        "coder::update-file",
+        "coder::create-file",
+        "coder::search",
+        "coder::tree",
+        "coder::list-folder",
+        "shell::exec",
+        "web::fetch",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+fn is_default_folder_preload(list: &[String]) -> bool {
+    list == default_folder_preload().as_slice()
+}
 fn default_max_transient_resumes() -> u32 {
     // Provider overloads can span several generations of the same turn.
     3
@@ -519,8 +668,21 @@ impl Default for WorkerConfig {
             folders_file_path: default_folders_file_path(),
             descriptions: DescriptionsConfig::default(),
             autocompact: AutocompactConfig::default(),
+            default_model: None,
+            folder_preload: default_folder_preload(),
         }
     }
+}
+
+/// Harness 1.14.0's `WorkerConfig`, for the rollback tests: what this
+/// harness writes to its own entry must still parse with it.
+#[cfg(test)]
+#[allow(dead_code, clippy::all)]
+pub(crate) mod v1_14 {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/config_1_14.rs"
+    ));
 }
 
 #[cfg(test)]
@@ -600,6 +762,77 @@ mod tests {
             WorkerConfig::from_json(&serde_json::json!({ "autocompact": { "mode": "sometimes" } }))
                 .is_err()
         );
+    }
+
+    /// The chat fields never reach the harness entry: what this harness
+    /// writes there still parses with harness 1.14's `WorkerConfig`
+    /// (`deny_unknown_fields`), so a rollback boots. They live in the chat
+    /// entry instead, left out there while default.
+    #[test]
+    fn the_harness_entry_still_boots_harness_1_14() {
+        let cfg = WorkerConfig {
+            default_model: Some(DefaultModel {
+                model: "anthropic::claude-haiku-5-5".into(),
+                thinking_level: Some("low".into()),
+            }),
+            folder_preload: vec!["coder::read-file".into()],
+            autocompact: AutocompactConfig {
+                mode: AutocompactMode::Tokens,
+                tokens: Some(160_000),
+                instructions: Some("Keep the PR numbers.".into()),
+            },
+            descriptions: DescriptionsConfig {
+                agent_writes: false,
+            },
+            ..WorkerConfig::default()
+        };
+        let stored = cfg.to_json();
+        for key in CHAT_ENTRY_KEYS {
+            assert!(
+                stored.get(key).is_none(),
+                "{key} stays out of the harness entry"
+            );
+        }
+        let old = v1_14::WorkerConfig::from_json(&stored).expect("1.14 boots on it");
+        assert_eq!(old.default_max_turns, cfg.default_max_turns);
+        assert!(!old.descriptions.agent_writes);
+        assert!(v1_14::WorkerConfig::from_json(&WorkerConfig::default().to_json()).is_ok());
+        // What a pre-release build wrote is what 1.14 refuses, and what this
+        // harness moves out.
+        let mut written_by_a_pre_release = stored.clone();
+        written_by_a_pre_release["default_model"] = serde_json::json!({ "model": "a::b" });
+        assert!(v1_14::WorkerConfig::from_json(&written_by_a_pre_release).is_err());
+
+        let chat = ChatEntry::of(&cfg).to_json();
+        assert_eq!(
+            chat,
+            serde_json::json!({
+                "default_model": { "model": "anthropic::claude-haiku-5-5", "thinking_level": "low" },
+                "folder_preload": ["coder::read-file"],
+            })
+        );
+        let mut loaded = WorkerConfig::from_json(&stored).unwrap();
+        ChatEntry::from_stored(&chat).apply(&mut loaded);
+        assert_eq!(loaded, cfg);
+    }
+
+    #[test]
+    fn the_default_chat_entry_is_empty_and_read_key_by_key() {
+        let cfg = WorkerConfig::default();
+        assert_eq!(cfg.folder_preload.len(), 8);
+        assert_eq!(ChatEntry::default().to_json(), serde_json::json!({}));
+        assert_eq!(ChatEntry::from_stored(&Value::Null), ChatEntry::default());
+        let empty = ChatEntry::from_stored(&serde_json::json!({ "folder_preload": [] }));
+        assert!(empty.folder_preload.is_empty());
+        // A key it cannot read keeps its default; unknown keys are ignored.
+        let later = ChatEntry::from_stored(&serde_json::json!({
+            "default_model": { "model": "a::b", "speed": "fast" },
+            "folder_preload": ["coder::tree"],
+            "something_new": true,
+        }));
+        assert_eq!(later.default_model, None);
+        assert_eq!(later.folder_preload, ["coder::tree"]);
+        assert!(WorkerConfig::from_json(&serde_json::json!({ "default_model": null })).is_err());
     }
 
     #[test]

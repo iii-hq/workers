@@ -282,6 +282,9 @@ rules:
   # The accounts' week split by project reads tmux's measure of the usage
   # outside the Chat, which agents are denied (chat-projects phase 4).
   - '!harness::metrics::account-split'
+  # Usage over a window (chat-ux W1.9) names every conversation's title and
+  # cost; the person reads it on the settings page, agents never do.
+  - '!harness::metrics::usage'
   # Autocompact (chat-projects phase 3): the settings page's models with
   # their limits and the engine's log of automatic compactions, which names
   # every conversation's title; the person reads them, agents never do.

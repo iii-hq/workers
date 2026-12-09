@@ -11,15 +11,20 @@ pub const API_KEY_DESCRIPTION: &str = "Provider API key, or a secret://NAME refe
      worker, so the key itself stays out of this versioned entry. Unset falls back to the \
      provider's environment variable.";
 
+/// Shown beside the default slice's `max_tokens` field.
+pub const MAX_TOKENS_DESCRIPTION: &str =
+    "Maximum output tokens per request. Empty: the model's maximum.";
+
 pub fn default_provider_schema(defaults: &Value) -> Value {
     let mut api_url = json!({ "type": "string" });
     if let Some(u) = defaults.get("api_url").and_then(Value::as_str) {
         api_url["default"] = json!(u);
     }
-    let mut max_tokens = json!({ "type": "number" });
-    if let Some(m) = defaults.get("max_tokens").and_then(Value::as_u64) {
-        max_tokens["default"] = json!(m);
-    }
+    // No `default`, even when the provider declares one: a settings form
+    // pre-fills a schema default, and a saved value caps every request below
+    // the model's own maximum. The declared value stays a runtime fallback
+    // only (`router::chat` with a soft cap and a model of unknown ceiling).
+    let max_tokens = json!({ "type": "number", "description": MAX_TOKENS_DESCRIPTION });
     json!({
         "type": "object",
         "additionalProperties": true,
@@ -119,7 +124,22 @@ mod tests {
                 .contains("secret://NAME")
         );
         assert_eq!(s["properties"]["api_url"]["default"], "https://x");
-        assert_eq!(s["properties"]["max_tokens"]["default"], 8192);
+    }
+
+    /// chat-ux W1.8: a declared `max_tokens` is no schema default; empty
+    /// means the model's maximum.
+    #[test]
+    fn provider_schema_has_no_max_tokens_default() {
+        for defaults in [json!({ "max_tokens": 8192 }), json!({})] {
+            let s = default_provider_schema(&defaults);
+            let field = &s["properties"]["max_tokens"];
+            assert!(field.get("default").is_none(), "{field}");
+            assert_eq!(field["type"], "number");
+            assert_eq!(
+                field["description"],
+                "Maximum output tokens per request. Empty: the model's maximum."
+            );
+        }
     }
 
     #[test]

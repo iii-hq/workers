@@ -199,8 +199,7 @@ request handlers never poll `configuration::get`.
   "providers": {
     "anthropic": {
       "api_key": "secret://ANTHROPIC_API_KEY",
-      "api_url": "https://api.anthropic.com/v1/messages",
-      "max_tokens": 8192
+      "api_url": "https://api.anthropic.com/v1/messages"
     }
   },
   "routing_heuristics": [{ "pattern": "^gpt-", "provider": "openai" }],
@@ -219,6 +218,10 @@ request handlers never poll `configuration::get`.
 | `idle_timeout_ms` | `120000` | Max silence between provider frames before the attempt is cut. |
 | `retry_max` | `2` | Retries per turn for retryable failures before the first forwarded frame (`0`–`10`). |
 | `output_token_max` | unset | Optional ceiling on `max_output_tokens`. Unset forwards each model's own output ceiling, so providers run without an artificial limit; set it only to cap spend. |
+
+A provider slice's `max_tokens` caps every request's output for that
+provider; it has no default, and left empty each request gets the model's
+maximum (or `output_token_max` when that is set).
 
 Pasting a key into a provider's slice is the whole onboarding flow: the
 router diffs the changed slice, debounces ~2 s, and kicks that provider's
@@ -472,6 +475,17 @@ Sonnet 5.5 `between_tools`). `false` means the model always reasons or the
 provider has no switch; absent means the provider does not know. Consoles
 offer, hide or disable the Off choice accordingly. A provider that cannot
 switch reasoning off sends its lowest effort instead and reports a warning.
+
+### Pricing tiers
+
+A model's `pricing` is its card in USD per million tokens (`input`,
+`output`, `cache_read`, `cache_write`). A provider that bills a long prompt
+on another card publishes it as `tiers`, lowest threshold first:
+`[{"above_prompt_tokens": 100000, "input": 0.5, "output": 2.5, "cache_read": 0.05,
+"cache_write": 0.625}]` means a request whose prompt (input plus cache tokens)
+passes 100k is billed on that card; a rate a tier leaves out is the base
+card's. The router fills a missing `cost_usd` from the base card only, so a
+provider that bills tiers reports its own `cost_usd` (Anthropic does).
 
 ### Speed (fast mode)
 

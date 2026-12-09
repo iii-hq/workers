@@ -587,16 +587,27 @@ async fn wake_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<()
         .to_string();
     let message = AgentMessage::user_text(notification_text(binding, event));
     let entry_id = fire_entry_id(&binding.id, binding.fires);
+    let child_report = crate::child_report::read_origin_report(deps, binding).await;
     crate::functions::send::inject(
         deps,
         &session_id,
         message,
         Some(&entry_id),
-        Some(&json!({ "notification": true, "binding": binding.id })),
+        Some(&wake_origin(binding, child_report)),
     )
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
+}
+
+/// A wake message's origin: a notification of `binding`, with the ended
+/// sub-agent's `child_report` when it is a child report (chat-ux W3.6).
+pub(crate) fn wake_origin(binding: &Binding, child_report: Option<Value>) -> Value {
+    let mut origin = json!({ "notification": true, "binding": binding.id });
+    if let Some(report) = child_report {
+        origin["child_report"] = report;
+    }
+    origin
 }
 
 /// The frozen-capability gate for a call dispatch, factored pure for testing:

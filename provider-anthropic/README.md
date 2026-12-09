@@ -64,7 +64,7 @@ worker keeps no config of its own:
 "anthropic": {
   "api_key": "sk-ant-…",                               // or ANTHROPIC_API_KEY in the router's env
   "api_url": "https://api.anthropic.com/v1/messages",  // override for proxies / gateways
-  "max_tokens": 8192                                   // output ceiling when a request sets none
+  "max_tokens": 32000                                  // optional cap on every request's output; empty: the model's maximum
 }
 ```
 
@@ -120,7 +120,11 @@ The API does not publish pricing, so that is the one hand-maintained table:
 it only loses cost enrichment, and the harness refuses `max_cost_usd`
 budgets on it. Update the table against
 [platform.claude.com/docs/en/about-claude/pricing](https://platform.claude.com/docs/en/about-claude/pricing)
-when Anthropic ships or reprices a model.
+when Anthropic ships or reprices a model. A model billed on a second card
+past a prompt size publishes it as a pricing tier: Claude Haiku 5.5's
+`pricing.tiers` is `[{"above_prompt_tokens": 100000, "input": 0.5, "output": 2.5,
+"cache_read": 0.05, "cache_write": 0.625}]`, the card this provider bills a
+prompt past 100k on (it reports its own `cost_usd` for those requests).
 
 ## Fast mode
 

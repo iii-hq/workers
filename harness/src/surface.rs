@@ -160,6 +160,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::accounts::AccountSplitRequest, Vec<crate::accounts::AccountSplit>>(
             crate::accounts::ACCOUNT_SPLIT_ID,
         ),
+        // chat-ux W1.9
+        spec::<crate::usage_daily::UsageRequestV1, crate::usage_daily::UsageResponseV1>(
+            crate::usage_daily::USAGE_ID,
+        ),
         // chat-projects phase 3
         spec::<crate::autocompact::ModelsRequest, Vec<crate::autocompact::AutocompactModel>>(
             crate::autocompact::MODELS_ID,

@@ -95,6 +95,24 @@ describe('harness::context-items parsing (§1.2.4)', () => {
     expect(badgeCount(100)).toBe('99+')
   })
 
+  it("keeps the sub-agent a fetched link's entry belongs to (W3.4)", () => {
+    const items = parseContextItems({
+      links: [
+        {
+          url: 'https://nodejs.org/en/about/previous-releases',
+          host: 'nodejs.org',
+          source: 'fetched',
+          session_id: 's_child',
+          entry_id: 'e_t_ebf9_toolu_f866',
+          count: 1,
+        },
+        { url: 'https://docs.example.com/x', entry_id: 'e3', count: 2 },
+      ],
+    })
+    expect(items.links[0].session_id).toBe('s_child')
+    expect(items.links[1]).not.toHaveProperty('session_id')
+  })
+
   it('survives an empty or malformed answer', () => {
     expect(parseContextItems(null)).toMatchObject({ links: [], images: [] })
   })

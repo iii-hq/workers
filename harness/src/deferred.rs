@@ -510,6 +510,10 @@ pub async fn resolve(
             )
             .await;
             let moved_from = crate::turn_loop::adopt_moved_root(&mut record, &mut data, moved_root);
+            // A released file call feeds the read ledger (chat-ux W2.2).
+            let file_result = (namespace == implicit
+                && crate::context_items::files::file_function(&function_id).is_some())
+            .then(|| (function_id.clone(), data.clone()));
             let message = AgentMessage::FunctionResult(FunctionResultMessage {
                 role: FunctionResultRoleTag::FunctionResult,
                 function_call_id: req.function_call_id.clone(),
@@ -533,6 +537,18 @@ pub async fn resolve(
                 &req.function_call_id,
                 contract_updates,
             );
+            if let Some((function_id, data)) = file_result {
+                crate::file_ledger::record_result(
+                    deps,
+                    &record.session_id,
+                    &function_id,
+                    &arguments,
+                    &data,
+                    &entry_id,
+                    record.options.filesystem_root(),
+                )
+                .await;
+            }
             if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                 cp.state = CallState::Done;
                 cp.entry_id = Some(entry_id);

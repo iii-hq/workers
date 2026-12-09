@@ -51,6 +51,7 @@ pub struct SpeedTier {
     pub pricing: Option<Pricing>,
 }
 
+/// A model's price card, USD per million tokens.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Pricing {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,6 +61,33 @@ pub struct Pricing {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_read: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<f64>,
+    /// The prices past a prompt size, lowest threshold first, for a model
+    /// whose provider bills a long prompt on another card (Claude Haiku 5.5
+    /// past 100k prompt tokens). The rates above are the card below the
+    /// first tier's threshold. Absent when the model has one card.
+    /// Published for readers (a usage panel); the router fills `cost_usd`
+    /// from the rates above, and a provider that bills tiers reports its own
+    /// `cost_usd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiers: Option<Vec<PriceTier>>,
+}
+
+/// The card a request is billed on once its prompt passes
+/// `above_prompt_tokens`, USD per million tokens like the base card. A rate
+/// left out is the base card's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PriceTier {
+    /// The prompt size (input, cache read and cache write tokens) past which
+    /// this card applies.
+    pub above_prompt_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write: Option<f64>,
 }
 
@@ -180,4 +208,68 @@ pub struct AgentFunction {
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_mode: Option<String>, // "parallel" | "sequential"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// chat-ux W1.2: a model row with a long-prompt tier, as
+    /// `router::models::list|get` return it.
+    #[test]
+    fn pricing_tiers_round_trip() {
+        let row = json!({
+            "id": "claude-haiku-5-5", "provider": "anthropic",
+            "context_window": 1_000_000, "max_output_tokens": 128_000,
+            "pricing": {
+                "input": 0.1, "output": 0.5, "cache_read": 0.01, "cache_write": 0.125,
+                "tiers": [{
+                    "above_prompt_tokens": 100_000,
+                    "input": 0.5, "output": 2.5, "cache_read": 0.05, "cache_write": 0.625
+                }]
+            }
+        });
+        let model: Model = serde_json::from_value(row.clone()).unwrap();
+        let pricing = model.pricing.as_ref().unwrap();
+        assert_eq!(
+            pricing.tiers,
+            Some(vec![PriceTier {
+                above_prompt_tokens: 100_000,
+                input: Some(0.5),
+                output: Some(2.5),
+                cache_read: Some(0.05),
+                cache_write: Some(0.625),
+            }])
+        );
+        assert_eq!(serde_json::to_value(&model).unwrap(), row);
+
+        // A tier that names only some rates keeps the others absent.
+        let partial: PriceTier =
+            serde_json::from_value(json!({ "above_prompt_tokens": 200_000, "input": 6.0 }))
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(&partial).unwrap(),
+            json!({ "above_prompt_tokens": 200_000, "input": 6.0 })
+        );
+    }
+
+    #[test]
+    fn pricing_without_tiers_serializes_as_before() {
+        let card = Pricing {
+            input: Some(3.0),
+            output: Some(15.0),
+            cache_read: Some(0.3),
+            cache_write: Some(3.75),
+            tiers: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&card).unwrap(),
+            json!({ "input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75 })
+        );
+        // A row an older router stored reads back with no tiers.
+        let stored: Pricing =
+            serde_json::from_value(json!({ "input": 3.0, "output": 15.0 })).unwrap();
+        assert_eq!(stored.tiers, None);
+    }
 }

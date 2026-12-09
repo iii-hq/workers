@@ -139,6 +139,13 @@
               "null"
             ]
           },
+          "force": {
+            "description": "Only with a `/compact` message: compact even when the conversation still fits, keeping only the last exchange verbatim. Ignored on a prompt.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "functions": {
             "anyOf": [
               {
@@ -206,6 +213,13 @@
               }
             ],
             "description": "The turn's deliverable; default `{ type: \"text\" }`."
+          },
+          "parallel": {
+            "description": "Run this request in parallel (chat-ux W3.5): the turn's first step asks the agent to split it into the parts it names, one sub-agent each (a `parallel-request` notice). Ignored on a session that may not start sub-agents, and on `/compact`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "provider_options": {
             "additionalProperties": true,

@@ -218,11 +218,15 @@ pub struct TurnOptions {
     /// the frozen block itself is the shared cache prefix and never changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preloaded_contracts: Option<BTreeMap<String, Option<String>>>,
-    /// A spawned child's `<preloaded_functions>` block, rendered once at spawn
-    /// from its narrowed allow-list and the function ids its task names
-    /// (`subagent::child_contract_ids`). It rides AFTER the cache seam, in the
-    /// runtime aid, so default-identity sessions keep sharing the stable
-    /// prefix; its digests are merged into `preloaded_contracts`.
+    /// A seeded `<preloaded_functions>` block: a spawned child's, rendered once
+    /// at spawn from its narrowed allow-list and the function ids its task
+    /// names (`subagent::child_contract_ids`), or a folder conversation's,
+    /// rendered at its first send (`folder_preload`). It rides AFTER the cache
+    /// seam, so default-identity sessions keep sharing the stable prefix, and
+    /// before the per-session runtime aid, as a cache section of its own that
+    /// sessions with the same block share (a session from before 1.15 keeps
+    /// it at the end of its aid); its digests are merged into
+    /// `preloaded_contracts`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeded_contracts: Option<String>,
     /// The directory profiles this session added to its frozen prompt with

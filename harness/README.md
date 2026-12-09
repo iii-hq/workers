@@ -254,6 +254,30 @@ sweep_expression: "0 * * * * *"  # cron for the pending-call expiry sweep
 Other keys (RPC timeouts, stream coalescing, idempotency TTL, validation
 retries) and their defaults live in [`src/config.rs`](src/config.rs).
 
+The `harness-chat` entry (`default-harness-chat` on an engine; `<name>-chat`
+under `III_CONFIG_NAME`) holds the settings a harness older than 1.15 would
+refuse in the `harness` entry, whose keys it checks strictly: rolling back
+keeps booting, since an older harness never reads `harness-chat`. Keys left
+out keep their default; a key this harness cannot read is logged and left at
+its default, and unknown keys are ignored. It hot-reloads like the `harness`
+entry. A pre-release build kept both keys in the `harness` entry: the harness
+copies them into `harness-chat` and drops them from `harness` at boot.
+
+```yaml
+default_model:                   # the model new conversations start with on this engine (harness::chat-settings::set changes it); absent: none
+  model: anthropic::claude-haiku-5-5  # the catalogue key <provider>::<id>
+  thinking_level: low            # or null
+folder_preload:                  # contracts a conversation in a folder starts with, as <preloaded_functions> (those present and allowed, in order, up to 10 % of the model's input window); default below
+  - coder::read-file
+  - coder::update-file
+  - coder::create-file
+  - coder::search
+  - coder::tree
+  - coder::list-folder
+  - shell::exec
+  - web::fetch
+```
+
 ## Anonymous usage reporting
 
 The harness announces its own usage on the durable `harness:usage` topic. The
@@ -303,8 +327,10 @@ counted through their root session when its turn ends.
   catalog, and `llm.unknown` means the failure has no classification.
 - A session that an earlier harness release ran takes its usage so far as a
   baseline on its first turn after the upgrade. That usage is not counted again.
-- A fork (`session::fork`) takes the history it copied as its baseline, so
-  only the model calls the fork makes are counted.
+- A fork (`session::fork`) counts only the model calls it makes:
+  `harness::metrics` reports the history it copied apart (`forked`). A fork's
+  row written by an earlier release, whose baseline included that history,
+  drops it once.
 - The usage already counted is kept per session of the tree. When a session is
   deleted from the tree, the model calls of the other sessions are still
   counted.
@@ -398,11 +424,43 @@ the model, and the send response reports the choice as `reasoning`
 (`thinking_level` and the native `reasoning_effort`). Later sends inherit it
 like any explicit effort, and it beats an agent profile's `reasoning_effort`.
 
+`options.parallel: true` asks the agent to run the request in parallel: the
+turn's first step carries a `parallel-request` notice ("split it into the
+independent parts it names and start one sub-agent per part with
+harness::spawn in this turn"), once. It is ignored, with no error, on a session
+that may not start sub-agents (its policy denies `harness::spawn`, as a leaf
+child's does, or its depth is at `max_depth`) and on `/compact`; it applies to
+that send's turn only. The default prompt also treats a person's explicit
+request for sub-agents or parallel work as an instruction.
+
+A conversation in a folder (`metadata.fs_scope.root` on its first send) starts
+with the `folder_preload` contracts in a `<preloaded_functions>` block, those
+the engine lists once in this namespace and the policy allows, merged with an
+agent profile's own preload up to 30; later sends carry it with the prompt.
+The model calls them without a discovery round. The block takes at most 10 %
+of the first send's model's input window (the catalog's `input_limit`, else
+`context_window - max_output_tokens`), counted at three characters a token:
+the list's last contracts are left out until it fits, and a model with an
+input window under 32,000 tokens, or one the router does not list, starts
+without it, so a small local model keeps its room for the conversation. An id
+several providers serve (a send that names no provider) is sized by the
+smallest of their windows; a catalog lookup that fails preloads nothing and
+logs a warning. The default eight (about 20,000 characters) fit whole from
+about 67,000 tokens of input: Kimi's 131k models (98,304) and larger ones. The block sits after the
+stable prefix and before the per-session tail, as a cache section of its own
+(below), so later conversations on the same profile, policy and preload read it
+from the provider's cache.
+
 The prompt reaches `router::chat` in two forms: the flat `system_prompt`,
 and `system_sections` — the STABLE prefix (the frozen profile or identity
-prompt plus the frozen skills index, `cache_boundary: true`) followed by the
-per-session tail (session id, working directory, policy aid, and whatever
-context assembly and hooks append). Two sessions on the same profile send
+prompt plus the frozen skills index, `cache_boundary: true`), then a seeded
+`<preloaded_functions>` block when the session has one (`cache_boundary: true`
+as well: its bytes depend on the profile, the policy and the preload list,
+never on the session), then the per-session tail (session id, working
+directory, policy aid, and whatever context assembly and hooks append). With
+the tools marker and the messages anchor that is Anthropic's four cache
+breakpoints. A session whose frozen runtime context already ends with the
+block (started before 1.15) keeps it there. Two sessions on the same profile send
 the same stable bytes, and `cache_intent.surface_digest` (`sha256:` of that
 section) names them, so cache-aware providers can keep one prefix entry for
 all of them — when the provider supports it and the prefix meets its minimum
@@ -553,9 +611,10 @@ holds, capped at 30 contracts:
 Only ids the child may dispatch are seeded, and only when the registry lists
 them. Discovery grants and ids its profile already preloads are skipped, and
 `expose: native` seeds nothing, because the tools already carry the schemas.
-The block is frozen at spawn and rides after the cache seam (the runtime aid),
-so default-identity sessions keep sharing their stable prefix. Its digests join
-the preloaded-contract stale notice.
+The block is frozen at spawn and rides after the cache seam, in a cache
+section of its own before the runtime aid, so default-identity sessions keep
+sharing their stable prefix and children with the same block share it too. Its
+digests join the preloaded-contract stale notice.
 
 The harness ships one profile of its own, `worker-builder`
 (`agents/worker-builder.md`): an identity that
@@ -712,9 +771,14 @@ the call as a turn's would be (a side chat uses its lock's); see
 
 Every device watching the session learns about it, not only the one that asked:
 
-- a `notice` row "compacting the conversation…" lands when it starts — under
-  the send's `e_idem_<idempotency_key>` id, so the sender's optimistic
-  `/compact` row turns into it;
+- the person's command stays as a `command` row under the send's
+  `e_idem_<idempotency_key>` id (the sender's optimistic `/compact` row turns
+  into it), written only for a compaction that starts; a `notice` row
+  "compacting the conversation…" with its own id lands when it starts. A
+  `/compact` sent while another compaction of the session runs writes no
+  command row: its `busy` notice takes the `e_idem_` id instead. A retry with
+  the same key whose first send wrote its row is answered as a duplicate
+  (`deduplicated: true`), even when the idempotency record was lost;
 - a `/compact` send shows the session `working` / "compacting context" while it
   runs (a live turn keeps its own status line);
 - it ends with one row: the `compaction` record (the marker), or a `notice`
@@ -1150,9 +1214,9 @@ allows it. The turn loop answers it for the turn's own session, next to
 whitespace collapsed and cut at 140 characters; one `session::patch-meta`
 writes `description`, `description_by: "agent"`, `description_at_ms` and
 `description_history` (the previous one pushed in, newest first, five kept).
-`title` is written once, while `title_manual` is not set and the agent never
-named the conversation (`title_by: "agent"`), else the result carries
-`title_ignored: true`. A description the user wrote (`description_manual`)
+`title` is written once, while `title_manual` is not set and nobody but a
+client named the conversation (`title_by` absent or `"client"`), else the
+result carries `title_ignored: true`. A description the user wrote (`description_manual`)
 is refused with `The user wrote this description; leave it.`, an empty one
 with `empty`, and the same text is a no-op. A step whose only calls are
 `harness::set-description`, beside reply text, ends the turn on that text
@@ -1164,13 +1228,67 @@ the turn's result; a next step that is only descriptions with no text goes
 on like any call step (the reply stays kept for an empty end). A user
 message read after that reply drops it.
 
+**Titles.** When a root conversation's first turn completes (not failed or
+cancelled; not a sub-agent, a side chat or a structured-output turn; not a
+conversation a person did not start: one with an `external_source`, imported
+or from a channel, or a `kind: "automation"` session), the harness names it
+once, in the background: one `router::complete` on the
+session's model (and its Claude Code account, no reasoning knobs) reads the
+first user message and the final reply, each cut to 4,000 characters, and
+answers `{ title, description }`. One `session::patch-meta` writes the title
+(60 characters at most) with `title_by: "harness"`, and the description (200
+at most, `description_by: "agent"`) when `descriptions.agent_writes` is on and
+the conversation has none. It acts only while the title is empty or
+`title_by` is `"client"` (a client's provisional title), never over
+`title_manual`, the agent's title or its own; the stored title is read again
+before the write. The call's cost goes into the conversation's daily usage row
+([Usage over a window](#usage-over-a-window)); a call that reports no usage
+adds none. An answer with no title is logged (its stop reason and length,
+never its text, which can echo what the person pasted) and asked once more; a
+failure after that is logged and leaves the title as it was. With the
+description it writes `harness_description_at_ms`, equal to
+`description_at_ms`.
+
+Known limitation: `session::patch-meta` takes no precondition, so a rename
+that lands between that second read and the write (one RPC) is overwritten by
+the harness's title, with `title_manual` still set. The description refresh
+below has the same window.
+
+The description written after the first turn goes stale in a conversation whose
+sub-agents report later. So once, when a later turn of a root conversation
+ends terminal (no child report still due), it has sub-agents and none is
+`working`, and the description is still the one the title job wrote
+(`title_by: "harness"`, `description_by: "agent"`, not `description_manual`,
+`description_at_ms` equal to `harness_description_at_ms`), the harness asks
+again from the first message and that turn's reply and writes only the new
+description (`description_by: "agent"`, a new `description_at_ms`, the old one
+pushed into `description_history`). A description the person or the agent
+wrote since is never replaced.
+
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
-{ agent_writes }, autocompact: { mode, tokens?, instructions? } }`;
+{ agent_writes }, autocompact: { mode, tokens?, instructions? },
+default_model: { model, thinking_level } | null, titles: "harness" }`
+(`titles` is a constant, not settable: the probe that this harness names
+conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
-`harness` configuration on the server (an `autocompact` field set to `null`
+configuration on the server, `descriptions` and `autocompact` into the
+`harness` entry and `default_model` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
+
+`default_model` is the model new conversations start with on this engine, for
+every device: the last one picked for a new conversation, also set from
+Settings. The harness does not apply it to sends (clients send the model).
+The key is always in the answer and in `on-changed`, `null` when unset. `set`
+replaces it whole (`{ "patch": { "default_model": { "model":
+"anthropic::claude-haiku-5-5", "thinking_level": "low" } } }`; a level left
+out is `null`) and `{ "patch": { "default_model": null } }` clears it.
+`bad_setting` refuses a `model` that is not two non-empty parts around `::` or
+is over 200 characters, and a `thinking_level` that is empty or over 32
+characters; neither is checked against the catalogue (a model can be
+offline). It is kept in the `harness-chat` entry, which an older harness never
+reads.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with
@@ -1179,14 +1297,73 @@ count), `pull_requests` (GitHub PR URLs in user and assistant text and in
 function results, `source: created` for `github::pr::create`; `state` and
 `checks` read through `github::exec` when the github worker is present,
 cached 120 s, at most 3 s per call; `context_dismissed_prs` left out), `links`
-(http(s) URLs in user and assistant text, with a `count` and the Markdown link
-text as `title`), `attachments` and `images` (`direction: sent` in a user
+(http(s) URLs in user and assistant text, `source: "text"`, with a `count` and
+the Markdown link text as `title`; and the pages a successful `web::fetch` of
+the conversation or of its subagents read, `source: "fetched"`: the response's
+`final_url` after redirects, else the request URL, the first Markdown heading
+of a `format: "markdown"` body as `title`, the call's result as `entry_id`,
+and `session_id` when only a subagent fetched it; a URL both named and fetched
+is one `fetched` row), `attachments` and `images` (`direction: sent` in a user
 message, `received` otherwise; files the agent wrote outside its working
 folder count as received), and `side_chats` (see [Side chats](#side-chats)). Links,
 attachments and images stop at 200 / 100 / 200 and `truncated` says so. The
 transcript is read in pages through `session::messages-range` and indexed in
-memory per session (the 64 most recent), so a later call scans only the new
-entries.
+memory per session (the 256 most recent, within a size cap), so a later call
+scans only the new entries and an unchanged session is not read again.
+
+`files` lists what the conversation and its subagents read, created, edited,
+deleted or moved, newest `last_at_ms` first: `{ path, rel_path?, actions, by,
+own, entry_id, last_at_ms, read_at_ms?, count, added?, removed?, from?, stale?,
+changed_by? }`. A call counts when its result is not an error:
+`coder::read-file` (read; a `stat: true` entry is not a read),
+`coder::create-file` (created), `coder::update-file` (edited),
+`coder::delete-file` (deleted), `coder::move` (moved, with `from`) and the host
+writes `shell::fs::write` / `fs::write` (edited); the result's own rows (the
+canonical path, per-entry success) win over the arguments. `actions` are
+distinct in the order first seen; `by` names the subagents that touched the
+file (their transcripts are scanned too, the 32 most recently active, and
+their `entry_id` is the spawn's result in this conversation); `own` is true
+when the conversation itself did; `rel_path` is relative to
+`metadata.fs_scope.root`. `shell::turns::list` adds actions and authors when
+the shell worker answers within 3 s, and a file only it names (a change
+`shell::exec` made) becomes a row with the turn's first reply as `entry_id`.
+The turn log and the read ledger one call read serve the next calls (64
+conversations kept): until the conversation or one of its subagents changes
+(`message_count`, `updated_at`, `status`) when they had all been idle and
+unchanged for 10 s, else for 3 s.
+`added` / `removed` sum a line diff of each create and edit's
+`coder::change-diff`, read 50 at a time within 3 s and cached per change id;
+a change the ide no longer holds (it restarted) leaves both absent. 200 rows
+at most; `truncated.files` counts the rest. `stale` and `changed_by` come from
+the read ledger ([Files that changed since they were read](#files-that-changed-since-they-were-read)).
+
+### Files that changed since they were read
+
+The harness keeps, per session, the files the agent read with
+`coder::read-file` and their `mtime` (a state scope per session,
+`harness_read_ledger.<session_id>`, key `ledger`, so a read rewrites only its
+session's ledger; the 200 most recently read; it survives compaction and goes
+with its session; the 500 sessions that read most recently keep theirs), and,
+harness-wide, the last session that wrote each path
+(`harness_file_writers/<sha256(path)>` → `{session_id, at_ms, path}`). At a
+turn's first step, and before a `coder::update-file` to a path in the ledger,
+it stats the 50 most recently read paths in one `coder::read-file` call
+(`stat: true` per entry, scoped as the session's calls). A newer `mtime` is a
+change, unless this session or one of its subagents wrote the file after the
+read. A change:
+
+- appends a custom `notice` `{reason: "file-changed", message: "retry.ts changed
+  since it was read", tone: "info", path, rel_path?, read_at_ms, mtime_ms,
+  changed_by?}`, with `changed_by {session_id, title}` when another
+  conversation of this harness wrote it (an editor or git leaves it absent);
+- marks the path `stale` in `context-items.files`, until the agent reads it
+  again;
+- tells the model once, at the next step, as a `model_notice` of kind
+  `file-changed`: "src/webhooks/retry.ts changed since you last read it; read
+  it again before editing it."
+
+The ledger takes the new `mtime`, so each change is told once. The ide reports
+`mtime` in whole seconds: a second write within the same second goes unseen.
 
 ## Side chats
 
@@ -1319,7 +1496,7 @@ window?, resets_at_ms?, account }`. The lean status leaves `details` out.
 
 | Function | Request | Response |
 |---|---|---|
-| `harness::retry` | `{ session_id }` | `{ turn_id }` |
+| `harness::retry` | `{ session_id, report_to_parent? }` | `{ turn_id }` |
 | `harness::metrics::account-split` | `{}` | `[{ account, week_percent, resets_at_ms?, outside_measured, segments }]` |
 
 Both are internal, and agents are denied them.
@@ -1332,8 +1509,12 @@ those a send naming nothing would take: the last turn's model, provider,
 reasoning, prompt, skills and policy, the configured per-turn limits, and its
 working folder but none of its send's own metadata; the failed turn's output
 contract stays. A sub-agent's account resolves from its parent's current turn. A turn that had streamed part of an answer continues with the
-same nudge as a transient resume. Refusals: `nothing_to_retry` (no turn, or
-the last one did not fail) and `busy` (a turn is running).
+same nudge as a transient resume. A sub-agent spawned by its parent's turn,
+whose parent still exists and already heard it end, gets a new once report on
+the parent before the retried turn is seeded, so the parent wakes again when
+it ends; `report_to_parent: false` skips it, and an unfired report already on
+the child reports the retried end itself. Refusals: `nothing_to_retry` (no
+turn, or the last one did not fail) and `busy` (a turn is running).
 
 **The ledger.** `claude-code` turns have no price, so each model response's
 tokens (`input`, `output`, `cache_read`, `cache_write`) are added to the
@@ -1360,6 +1541,67 @@ tmux read it is at 0% with no segments; when tmux no longer knows its reset,
 it starts now. When tmux cannot measure the outside, `outside_measured` is false
 and the Chat's segments share the whole week. With no tmux worker the answer
 is `[]`; a failing tmux is `tmux_unavailable`.
+
+## Usage over a window
+
+`harness::metrics::usage { from_ms?, to_ms? }` (internal, agents are denied
+it) answers the tokens and cost spent in a window, by default the 30 days
+before now, counted in whole UTC days. A window is at most 366 days; a longer
+one is refused with `invalid_request`.
+
+```json
+{ "from_ms": 1762608000000, "to_ms": 1765200000000, "complete": true,
+  "totals": { "turns": 41, "input_tokens": 1900000, "output_tokens": 48000,
+              "cache_read_tokens": 1700000, "cache_write_tokens": 90000, "cost_usd": 0.108 },
+  "providers": [{ "provider": "anthropic", "turns": 41, "…": "…", "cost_usd": 0.108,
+                  "models": [{ "model": "anthropic::claude-haiku-5-5", "turns": 41, "…": "…" }] }],
+  "conversations": [{ "session_id": "s_retry", "title": "Retry policy per hook",
+                      "project_id": "prj_acme", "turns": 21, "…": "…", "cost_usd": 0.022,
+                      "subagents": { "count": 0, "cost_usd": 0 } }],
+  "conversations_truncated": 0,
+  "side_chats": { "count": 2, "cost_usd": 0.010 },
+  "projects": [{ "project_id": "prj_acme", "name": "acme-api", "conversations": 3, "cost_usd": 0.049 },
+               { "project_id": null, "name": "No project", "conversations": 1, "cost_usd": 0.029 }] }
+```
+
+- Every counter row is `{ turns, input_tokens, output_tokens,
+  cache_read_tokens, cache_write_tokens, cost_usd }`; `turns` counts root
+  turns (a conversation's or a side chat's). Rows are ordered by cost, highest
+  first.
+- `conversations` are root conversations (not sub-agents, not side chats), at
+  most 50; the rest count in `conversations_truncated`. A conversation's
+  counters include its sub-agents', which `subagents` also gives apart.
+- Side chats are in `totals` and `providers`, and otherwise only in
+  `side_chats`.
+- `projects` has one row per project of the window's conversations (`name`
+  from `harness::projects`, the id for a project deleted since) and a last
+  `project_id: null`, `"No project"` row. A conversation's project and
+  side-chat mark are the session's when it is read; a session deleted since
+  keeps those of the ledger, with `title: null`.
+- `complete` is false when the window starts before the ledger's first day
+  (usage from before harness 1.15 is not in it, nor rows dropped after 400
+  days), a provider left a cost unreported (counted 0), or a ledger row could
+  not be read.
+- Titles are read with one `session::list` of the newest root sessions (up to
+  500); a conversation not among them, deleted or older, has `title: null`.
+
+**The daily ledger.** Each generation adds its usage, when it ends, to the
+`state` scope `harness_usage_daily`, one row per UTC day and root
+conversation (`<yyyy-mm-dd>/<root session id>`): `{ side_chat, project_id?,
+models: { "<provider>::<model>": { turns, input_tokens, output_tokens,
+cache_read_tokens, cache_write_tokens, cost_usd, cost_unreported? } },
+subagents: { sessions, count?, cost_usd } }`. A sub-agent's generation goes
+to its root's row and to `subagents`, which lists the first 50 sub-agent
+sessions (each once) and past them counts one per turn of a sub-agent not
+listed; a root turn adds one `turns` when it ends, under the model it ran on;
+a failed generation with no usage adds nothing. A row takes its root's
+side-chat mark and project when it is made. Rows older than 400 days are
+dropped: the first write of each UTC day lists the scope's keys.
+
+The ledger assumes one harness process per engine: a row is read, changed and
+written under a lock of this process, and `state::set` has no
+compare-and-set, so two harness processes writing at once (an overlap during
+a redeploy or a rollback) can lose an increment.
 
 ## Harnesses
 
@@ -1683,7 +1925,11 @@ backed by an engine observer on the private event `harness::child-report`. The
 child's end delivers its final reply through it. `harness::observers::list`
 shows it, and so does `harness::status { verbose }` `armed_wakes` when it parks
 the turn (`report: "all"`); disposing a parking one wakes the parent with a
-`wake removed` notice; agents cannot observe it.
+`wake removed` notice; agents cannot observe it. The wake message's origin is
+`{ notification: true, binding, child_report? }`, where `child_report` is
+`{ child_session_id, name, status: "done" | "failed", duration_ms, error?,
+reply_first_line?, stop_reason? }` read from the child's final record (`failed`
+also for a turn that ran out of steps, with `stop_reason: "max_turns"`).
 
 The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`

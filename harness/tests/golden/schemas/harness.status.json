@@ -438,7 +438,7 @@
             "$ref": "#/definitions/SnapshotCategoriesV1"
           },
           "compacted": {
-            "description": "The context carries a conversation summary: compacted on this step, or anchored on an earlier compaction entry (a previous step, the console's `/compact`). The summary's tokens count in `system_prompt`.",
+            "description": "The context carries a conversation summary: compacted on this step, or anchored on an earlier compaction entry (a previous step, the console's `/compact`). The summary's tokens count in `categories.summary`, or in `system_prompt` without it.",
             "type": "boolean"
           },
           "effective_max_output_tokens": {
@@ -458,6 +458,17 @@
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "inherited": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/InheritedV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A side chat's context came from its conversation: the conversation's snapshot at the fork, carried into each next snapshot of the side chat until a compaction replaces the copied history (chat-ux W1.5)."
           },
           "model": {
             "type": "string"
@@ -688,6 +699,31 @@
           "function_result"
         ],
         "type": "string"
+      },
+      "InheritedV1": {
+        "description": "Where a side chat's context came from (chat-ux W1.5).",
+        "properties": {
+          "entry_id": {
+            "description": "The conversation's entry the side chat was forked at.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The conversation.",
+            "type": "string"
+          },
+          "tokens": {
+            "description": "The conversation's context total when the side chat opened.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entry_id",
+          "session_id",
+          "tokens"
+        ],
+        "type": "object"
       },
       "PrefixDivergenceV1": {
         "description": "One generation that rewrote a row an earlier request of the session had already sent: a prefix-matching provider cache (DeepSeek) stops reusing at that row.",
@@ -926,8 +962,17 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "summary": {
+            "description": "The compaction summary section of the system prompt, apart from `system_prompt` (0 without a summary). Absent when the context-manager predates `breakdown.summary_tokens` (1.4.0): the summary then counts in `system_prompt`, as before.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "system_prompt": {
-            "description": "Final assembled system prompt excluding tokens attributed to `skills`: identity, per-step aids, and any compaction summary section.",
+            "description": "Final assembled system prompt excluding tokens attributed to `skills` and `summary`: identity, per-step aids, and the compaction summary section only when the context-manager does not report it apart.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"

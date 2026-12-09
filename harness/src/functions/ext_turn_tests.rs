@@ -1393,6 +1393,7 @@ async fn retry_and_compact_are_refused_on_a_foreign_session() {
         &stack.deps,
         crate::accounts::RetryRequest {
             session_id: "s1".into(),
+            report_to_parent: None,
         },
     )
     .await

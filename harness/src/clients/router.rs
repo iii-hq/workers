@@ -421,6 +421,44 @@ const COUNT_TOKENS_TIMEOUT_MS: u64 = 10_000;
 /// whole generation timeout. Past it the answer is unknown.
 const MODEL_LISTED_TIMEOUT_MS: u64 = 5_000;
 
+/// What the catalog says of one model, for a caller that must tell a model
+/// it does not list from a lookup that failed ([`RouterClient::model_lookup`]).
+#[derive(Debug, Clone)]
+pub enum ModelLookup {
+    /// The model's row.
+    Found(Box<Model>),
+    /// A provider-less id several providers serve (`models::get` answers
+    /// `null` for it): every row that has it.
+    Shared(Vec<Model>),
+    /// The router answered: it does not list the model.
+    Unlisted,
+    /// No answer: the router is absent, timed out, or answered something
+    /// unreadable.
+    Failed(String),
+}
+
+/// The rows of a `router::models::list` page whose id is `id`, as the
+/// router's provider-less lookup matches them: one is the model's, several a
+/// shared id, none an unlisted one.
+fn rows_serving(models: &[Value], id: &str) -> ModelLookup {
+    let matching: Vec<&Value> = models
+        .iter()
+        .filter(|m| m.get("id").and_then(Value::as_str) == Some(id))
+        .collect();
+    if matching.is_empty() {
+        return ModelLookup::Unlisted;
+    }
+    let mut rows: Vec<Model> = matching
+        .into_iter()
+        .filter_map(|m| serde_json::from_value(m.clone()).ok())
+        .collect();
+    match rows.len() {
+        0 => ModelLookup::Failed(format!("unreadable catalog rows for {id}")),
+        1 => ModelLookup::Found(Box::new(rows.remove(0))),
+        _ => ModelLookup::Shared(rows),
+    }
+}
+
 /// Whether a `router::models::list` page holds `id`, bare or as
 /// `provider/model`.
 fn catalog_lists(models: &[Value], id: &str) -> bool {
@@ -933,7 +971,46 @@ impl RouterClient {
         Some(catalog_lists(resp.get("models")?.as_array()?, id))
     }
 
+    /// [`Self::models_get`] for a caller that must tell a model the catalog
+    /// does not list from a lookup that failed, and wants every row of a
+    /// provider-less id several providers serve. Capped like
+    /// [`Self::model_listed`]: it runs before a send's first turn.
+    pub async fn model_lookup(&self, provider: Option<&str>, id: &str) -> ModelLookup {
+        let mut payload = json!({ "id": id });
+        if let Some(p) = provider {
+            payload["provider"] = json!(p);
+        }
+        let resp = match self.catalog_request("router::models::get", payload).await {
+            Ok(resp) => resp,
+            Err(error) => return ModelLookup::Failed(error),
+        };
+        if let Some(model) = resp.get("model").filter(|m| !m.is_null()) {
+            return match serde_json::from_value::<Model>(model.clone()) {
+                Ok(model) => ModelLookup::Found(Box::new(model)),
+                Err(error) => ModelLookup::Failed(format!("unreadable catalog row: {error}")),
+            };
+        }
+        if provider.is_some() {
+            return ModelLookup::Unlisted;
+        }
+        let resp = match self
+            .catalog_request("router::models::list", json!({ "modality": "any" }))
+            .await
+        {
+            Ok(resp) => resp,
+            Err(error) => return ModelLookup::Failed(error),
+        };
+        match resp.get("models").and_then(Value::as_array) {
+            Some(models) => rows_serving(models, id),
+            None => ModelLookup::Failed("router::models::list answered no models".into()),
+        }
+    }
+
     async fn catalog_call(&self, function_id: &str, payload: Value) -> Option<Value> {
+        self.catalog_request(function_id, payload).await.ok()
+    }
+
+    async fn catalog_request(&self, function_id: &str, payload: Value) -> Result<Value, String> {
         self.iii
             .call(CallRequest {
                 function_id: function_id.into(),
@@ -942,7 +1019,7 @@ impl RouterClient {
                 timeout_ms: Some(self.timeout_ms.min(MODEL_LISTED_TIMEOUT_MS)),
             })
             .await
-            .ok()
+            .map_err(|error| format!("{function_id}: {error}"))
     }
 
     /// One provider's declared starting point (`None` when the router is
@@ -2056,5 +2133,37 @@ mod catalog_tests {
         assert!(catalog_lists(&models, "openrouter/m1"));
         assert!(!catalog_lists(&models, "m2"));
         assert!(!catalog_lists(&[], "m1"));
+    }
+
+    fn row(provider: &str, id: &str, context_window: u64) -> Value {
+        json!({
+            "id": id, "provider": provider,
+            "context_window": context_window, "max_output_tokens": 8_192,
+        })
+    }
+
+    /// chat-ux W3.1: a provider-less id two providers serve gives both
+    /// rows, so the folder preload can be sized by the smaller window.
+    #[test]
+    fn a_shared_id_gives_every_row_that_serves_it() {
+        let models = vec![
+            row("kimi", "kimi-k2.6", 262_144),
+            row("opencode-go", "kimi-k2.6", 131_072),
+            row("zai", "glm-5.2", 1_000_000),
+        ];
+        let ModelLookup::Shared(rows) = rows_serving(&models, "kimi-k2.6") else {
+            panic!("two providers serve it");
+        };
+        let providers: Vec<&str> = rows.iter().map(|m| m.provider.as_str()).collect();
+        assert_eq!(providers, ["kimi", "opencode-go"]);
+        assert!(matches!(
+            rows_serving(&models, "glm-5.2"),
+            ModelLookup::Found(model) if model.provider == "zai"
+        ));
+        assert!(matches!(rows_serving(&models, "m2"), ModelLookup::Unlisted));
+        assert!(matches!(
+            rows_serving(&[json!({ "id": "m1", "provider": "p" })], "m1"),
+            ModelLookup::Failed(_)
+        ));
     }
 }

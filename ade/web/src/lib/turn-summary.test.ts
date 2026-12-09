@@ -107,6 +107,22 @@ describe('turnDurationMs', () => {
     expect(turnDurationMs(messages, 'a2')).toBeNull()
     expect(turnDurationMs(messages.slice(1), 'a1')).toBeNull()
   })
+  it('skips a /compact sent while the turn ran', () => {
+    // The harness's command row carries no time of its own: a re-read gives
+    // it the time it was read, after the reply.
+    const compacted: Message[] = [
+      messages[0],
+      {
+        id: 'e_idem_c1',
+        role: 'user',
+        content: '/compact',
+        createdAt: 99_000,
+        command: true,
+      },
+      messages[1],
+    ]
+    expect(turnDurationMs(compacted, 'a1')).toBe(3200)
+  })
 
   // The live acceptance: the turn failed on its account's limit, Continue
   // re-ran it 27 s later, and the reply came in under a second.

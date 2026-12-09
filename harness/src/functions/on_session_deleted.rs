@@ -72,6 +72,8 @@ pub async fn handle(
     crate::ask_settlement::purge(deps, &event.session_id, cfg.session_timeout_ms).await?;
     crate::side_chat::delete_lock(deps, &event.session_id).await?;
     crate::usage_report::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
+    crate::file_ledger::forget(deps, &event.session_id, cfg.session_timeout_ms).await?;
+    deps.context_items.forget(&event.session_id);
     crate::hooks::recall::purge(deps, &event.session_id).await;
     // Last, so a failed purge above keeps the record for the handler's retry.
     // Under the step guards, as delete-session-tree's erase: a running step

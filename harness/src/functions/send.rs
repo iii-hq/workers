@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
@@ -15,6 +15,7 @@ use crate::ids;
 use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
 use crate::turn_loop;
+use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::model::{Model, ProviderDefaults, ThinkingLevel};
 use crate::types::output::OutputContract;
@@ -133,6 +134,17 @@ pub struct SendOptions {
     /// Per-turn override of the validation-retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_validation_retries: Option<u32>,
+    /// Run this request in parallel (chat-ux W3.5): the turn's first step
+    /// asks the agent to split it into the parts it names, one sub-agent
+    /// each (a `parallel-request` notice). Ignored on a session that may not
+    /// start sub-agents, and on `/compact`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel: Option<bool>,
+    /// Only with a `/compact` message: compact even when the conversation
+    /// still fits, keeping only the last exchange verbatim. Ignored on a
+    /// prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<bool>,
 }
 
 /// Session create/ensure options applied when this send creates the session.
@@ -416,6 +428,17 @@ fn is_ask_idempotency_key(key: &str) -> bool {
     key.starts_with("ask:") || key.starts_with("ask-expiry:")
 }
 
+/// The text a person typed, as the `command` row keeps it.
+fn message_text(message: &MessageInput) -> String {
+    match message {
+        MessageInput::Text(text) => text.trim().to_string(),
+        MessageInput::Message(message) => match message.as_ref() {
+            AgentMessage::User(user) => ContentBlock::join_text(&user.content).trim().to_string(),
+            _ => String::new(),
+        },
+    }
+}
+
 /// The `/compact` command, whatever client typed it.
 fn compact_command(message: &MessageInput) -> Option<crate::compaction::Command> {
     match message {
@@ -462,37 +485,103 @@ async fn start_compaction(
         None,
     )?;
     let compaction_id = ids::new_compaction_id();
+    // The person's command stays in the transcript as a `command` row, under
+    // the sender's `e_idem_` id so its optimistic row reconciles into it;
+    // the model never reads it (window.rs). The start notice has its own id.
     let entry_id = req
         .idempotency_key
         .as_deref()
         .map(ids::idem_user_entry_id)
-        .unwrap_or_else(|| ids::compaction_started_entry_id(&compaction_id));
+        .unwrap_or_else(|| ids::compaction_command_entry_id(&compaction_id));
+    let session = deps.session().await;
+    // A retry whose first send wrote its row but not its idempotency record:
+    // the row is there, so this is the same command, already answered.
+    let existing = match req.idempotency_key {
+        Some(_) => session
+            .entry(&session_id, &entry_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(session_id, %error, "could not look for the /compact row");
+                None
+            }),
+        None => None,
+    };
+    if let Some(existing) = existing {
+        let turn_id = prev.map(|record| record.turn_id).unwrap_or_else(|| {
+            existing["custom"]["data"]["compaction_id"]
+                .as_str()
+                .unwrap_or(&compaction_id)
+                .to_string()
+        });
+        remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
+        return Ok(SendResponse {
+            session_id,
+            turn_id,
+            accepted: true,
+            merged: None,
+            queued: None,
+            deduplicated: Some(true),
+            reasoning: None,
+            compaction: None,
+        });
+    }
+    let request = crate::compaction::Request {
+        instructions: command.instructions.clone(),
+        mark_working: true,
+        force: req
+            .options
+            .as_ref()
+            .and_then(|options| options.force)
+            .unwrap_or(false),
+        ..crate::compaction::Request::command(session_id.clone(), model, provider)
+    };
     // No turn starts: answer with the session's current one.
     let turn_id = prev
         .map(|record| record.turn_id)
         .unwrap_or_else(|| compaction_id.clone());
-    if let Some(key) = &req.idempotency_key {
-        let record = IdemRecord {
-            session_id: session_id.clone(),
-            turn_id: turn_id.clone(),
-            entry_id: entry_id.clone(),
-            ts: AgentMessage::now_ms(),
-        };
-        let _ = crate::state::put_idem(&deps.iii, key, &record, cfg.session_timeout_ms).await;
-    }
-    let request = crate::compaction::Request {
-        instructions: command.instructions,
-        entry_id: Some(entry_id.clone()),
-        mark_working: true,
-        ..crate::compaction::Request::command(session_id.clone(), model, provider)
-    };
     let background = deps.clone();
     let id = compaction_id.clone();
-    tokio::spawn(async move {
-        // The account is resolved in the background: tmux may take a while.
-        let request = request.on_conversation_account(&background).await;
-        crate::compaction::run(&background, request, id).await;
-    });
+    // The command row is written only for a compaction that starts. One
+    // already running answers `busy` under the command's id instead, so the
+    // sender's optimistic row becomes that notice.
+    match deps.compactions.begin(&session_id, &compaction_id) {
+        Some(running) => {
+            let written = session
+                .append_custom(
+                    &session_id,
+                    crate::compaction::COMMAND_ROW,
+                    crate::compaction::command_data(
+                        &message_text(&req.message),
+                        command.instructions.as_deref(),
+                        &compaction_id,
+                        AgentMessage::now_ms(),
+                    ),
+                    &entry_id,
+                    Some(&json!({ "compaction_id": compaction_id })),
+                )
+                .await;
+            if let Err(error) = written {
+                drop(running);
+                return Err(error);
+            }
+            remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
+            tokio::spawn(async move {
+                // The account is resolved in the background: tmux may take a while.
+                let request = request.on_conversation_account(&background).await;
+                crate::compaction::run_claimed(&background, request, id, running).await;
+            });
+        }
+        None => {
+            remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
+            let request = crate::compaction::Request {
+                entry_id: Some(entry_id.clone()),
+                ..request
+            };
+            tokio::spawn(async move {
+                crate::compaction::run_busy(&background, request, id).await;
+            });
+        }
+    }
     Ok(SendResponse {
         session_id,
         turn_id,
@@ -506,6 +595,30 @@ async fn start_compaction(
             entry_id,
         }),
     })
+}
+
+/// The idempotency record of a `/compact` send, so a retry is answered as a
+/// duplicate. Best effort: a retry that misses it finds the row instead.
+async fn remember_compact_send(
+    deps: &Deps,
+    req: &SendRequest,
+    session_id: &str,
+    turn_id: &str,
+    entry_id: &str,
+) {
+    let Some(key) = &req.idempotency_key else {
+        return;
+    };
+    let record = IdemRecord {
+        session_id: session_id.to_string(),
+        turn_id: turn_id.to_string(),
+        entry_id: entry_id.to_string(),
+        ts: AgentMessage::now_ms(),
+    };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    if let Err(error) = crate::state::put_idem(&deps.iii, key, &record, timeout).await {
+        tracing::warn!(session_id, %error, "the /compact send's idempotency record was not written");
+    }
 }
 
 /// Ensure the session, persist the message, and seed/merge the turn.
@@ -719,8 +832,24 @@ async fn start_with_delivery_lock(
         options.thinking_level = provider_default_thinking(deps, &options, provider_defaults).await;
     }
     options.functions = functions;
+    if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
+        turn_loop::mark_parallel_request(&mut options);
+    }
     if let (true, Some(prev)) = (inherits_prompt, prev.as_ref()) {
         inherit_prior_system_prompt(&mut options, &prev.options);
+    }
+    // A conversation in a folder starts with the folder functions'
+    // contracts preloaded (chat-ux W3.1), as many as fit its model's share
+    // (`subagent::folder_preload_budget`); later sends carry them with the
+    // prompt.
+    if prev.is_none() && options.filesystem_root().is_some() && !cfg.folder_preload.is_empty() {
+        let lookup = deps
+            .router()
+            .await
+            .model_lookup(options.provider.as_deref(), &options.model)
+            .await;
+        let model = folder_preload_model(&options.model, lookup);
+        seed_folder_contracts(deps, &cfg, &mut options, model.as_ref()).await;
     }
     if let (true, Some(prev)) = (
         reasoning_fields_omitted(req.options.as_ref()),
@@ -1491,7 +1620,7 @@ async fn delivery_guard(
     locks: &crate::locks::SessionLocks,
     session_id: &str,
     caller_holds_session_lock: bool,
-) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+) -> Option<crate::locks::LockGuard> {
     if caller_holds_session_lock {
         None
     } else {
@@ -2139,6 +2268,87 @@ pub(crate) async fn prepare_skill_context(
     Ok(())
 }
 
+/// The catalog row a folder conversation's preload is sized by: the model's,
+/// else for an id several providers serve (a send that names no provider)
+/// the row with the smallest input window, so the block fits whichever
+/// answers. A model the router does not list, or a lookup that failed, has
+/// none and gets no preload; a failure is a warning, the router being
+/// absent or stalled.
+pub(crate) fn folder_preload_model(
+    model_id: &str,
+    lookup: crate::clients::router::ModelLookup,
+) -> Option<Model> {
+    use crate::clients::router::ModelLookup;
+    match lookup {
+        ModelLookup::Found(model) => Some(*model),
+        ModelLookup::Shared(rows) => {
+            let smallest = rows.into_iter().min_by_key(crate::subagent::input_window)?;
+            tracing::info!(
+                model = %model_id,
+                provider = %smallest.provider,
+                "folder preload sized by the smallest window of the providers serving this model id"
+            );
+            Some(smallest)
+        }
+        ModelLookup::Unlisted => {
+            tracing::info!(model = %model_id, "no folder preload: the router does not list the model");
+            None
+        }
+        ModelLookup::Failed(error) => {
+            tracing::warn!(
+                model = %model_id,
+                %error,
+                "no folder preload: the model's catalog lookup failed"
+            );
+            None
+        }
+    }
+}
+
+/// Seed a folder conversation's first turn with the `folder_preload`
+/// contracts present on the engine and allowed by its policy, next to a
+/// profile's own preload (chat-ux W3.1). `model` is the conversation's
+/// catalog row: the block takes at most
+/// [`folder_preload_budget`](crate::subagent::folder_preload_budget) of its
+/// window, the list's last contracts left out first. Best effort: nothing
+/// resolvable, or nothing that fits, seeds nothing.
+pub(crate) async fn seed_folder_contracts(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    options: &mut TurnOptions,
+    model: Option<&Model>,
+) {
+    let ids = crate::subagent::folder_contract_ids(
+        &cfg.folder_preload,
+        options.functions.as_ref(),
+        options.preloaded_contracts.as_ref(),
+    );
+    let budget = crate::subagent::folder_preload_budget(model);
+    if budget == 0 && !ids.is_empty() && model.is_some() {
+        tracing::debug!(
+            model = %options.model,
+            "no folder preload: the model's input window is under 32,000 tokens"
+        );
+    }
+    let policy = crate::policy::CompiledPolicy::from(options.functions.as_ref());
+    let (block, digests) = crate::subagent::seed_contracts_within(
+        deps,
+        ids,
+        &policy,
+        crate::subagent::FOLDER_SEED_SCOPE,
+        Some(budget),
+    )
+    .await;
+    if block.is_none() {
+        return;
+    }
+    options.seeded_contracts = block;
+    options
+        .preloaded_contracts
+        .get_or_insert_with(BTreeMap::new)
+        .extend(digests);
+}
+
 /// True when the send names neither `system_prompt` nor
 /// `system_prompt_strategy` — the condition under which an existing session
 /// inherits the prior turn's prompt instead of resolving fresh.
@@ -2602,6 +2812,38 @@ mod tests {
             .unwrap()
             .extend(row.as_object().unwrap().clone());
         serde_json::from_value(base).unwrap()
+    }
+
+    /// chat-ux W3.1: the folder preload is sized by the model's row; an id
+    /// two providers serve by the smaller window; an unlisted model, or a
+    /// lookup that failed, has no row and gets no preload.
+    #[test]
+    fn the_folder_preload_is_sized_by_the_smallest_serving_window() {
+        use crate::clients::router::ModelLookup;
+        let kimi = catalog_model(serde_json::json!({
+            "id": "kimi-k2.6", "provider": "kimi",
+            "context_window": 262_144, "max_output_tokens": 32_768
+        }));
+        let opencode = catalog_model(serde_json::json!({
+            "id": "kimi-k2.6", "provider": "opencode-go",
+            "context_window": 262_144, "max_output_tokens": 65_536
+        }));
+        assert_eq!(
+            folder_preload_model("kimi-k2.6", ModelLookup::Found(Box::new(kimi.clone()))),
+            Some(kimi.clone())
+        );
+        assert_eq!(
+            folder_preload_model(
+                "kimi-k2.6",
+                ModelLookup::Shared(vec![kimi.clone(), opencode.clone()])
+            ),
+            Some(opencode)
+        );
+        assert_eq!(folder_preload_model("m", ModelLookup::Unlisted), None);
+        assert_eq!(
+            folder_preload_model("m", ModelLookup::Failed("timed out".into())),
+            None
+        );
     }
 
     #[test]
@@ -4311,6 +4553,71 @@ mod tests {
             icon: None,
             color: None,
         }
+    }
+
+    /// chat-ux W1.4: `options.force` belongs to `/compact`; on a prompt it
+    /// starts an ordinary turn and is frozen nowhere.
+    #[test]
+    fn force_ignored_on_a_prompt() {
+        let req: SendRequest = serde_json::from_value(serde_json::json!({
+            "session_id": "s_1", "message": "Explain the retry policy.",
+            "options": { "force": true }
+        }))
+        .unwrap();
+        assert_eq!(req.options.as_ref().and_then(|o| o.force), Some(true));
+        assert!(
+            compact_command(&req.message).is_none(),
+            "a prompt, not the command"
+        );
+        let options = build_options(
+            &WorkerConfig::default(),
+            &req,
+            "claude-haiku-5-5".into(),
+            Some("anthropic".into()),
+            None,
+            crate::prompt::DEFAULT,
+        );
+        let frozen = serde_json::to_value(&options).unwrap();
+        assert!(frozen.get("force").is_none(), "{frozen}");
+        // The command itself takes it.
+        let command: SendRequest = serde_json::from_value(serde_json::json!({
+            "session_id": "s_1", "message": "/compact", "options": { "force": true }
+        }))
+        .unwrap();
+        assert!(compact_command(&command.message).is_some());
+    }
+
+    /// chat-ux W3.5: `/compact` is a command, not a turn, so a `parallel`
+    /// beside it reaches nothing; on a prompt it marks the turn.
+    #[test]
+    fn parallel_ignored_for_compact() {
+        let compact: SendRequest = serde_json::from_value(json!({
+            "session_id": "s_1", "message": "/compact", "options": { "parallel": true }
+        }))
+        .unwrap();
+        assert!(compact_command(&compact.message).is_some());
+        let prompt: SendRequest = serde_json::from_value(json!({
+            "session_id": "s_1", "message": "Review send.ts, list the TODOs and check Node 26",
+            "options": { "parallel": true }
+        }))
+        .unwrap();
+        assert!(compact_command(&prompt.message).is_none());
+        assert_eq!(prompt.options.as_ref().unwrap().parallel, Some(true));
+        let cfg = WorkerConfig::default();
+        let options = build_options(
+            &cfg,
+            &prompt,
+            "m".into(),
+            None,
+            None,
+            crate::prompt::DEFAULT,
+        );
+        assert_eq!(
+            options.metadata, None,
+            "build_options leaves it to the send, which marks only a prompt's turn"
+        );
+        let schema = serde_json::to_value(schemars::schema_for!(SendOptions)).unwrap();
+        assert!(schema["properties"]["parallel"].is_object(), "the probe");
     }
 
     fn agent_send_request(options: SendOptions) -> SendRequest {

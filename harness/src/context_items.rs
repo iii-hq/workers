@@ -6,9 +6,13 @@
 //! `parsePullRequestUrl`, `collectChatFiles`, `collectChatImages`) and its
 //! tests moved with them (below). The transcript is read in pages through
 //! `session::messages-range`; an in-memory index per session, keyed by
-//! `message_count` (LRU of 64 sessions), keeps what each entry contributed, so
-//! a later call scans only the entries added since (plus the last one, which
-//! may have been streaming).
+//! `message_count` (an LRU of [`INDEX_SESSIONS`] sessions weighing
+//! [`INDEX_WEIGHT`] at most), keeps what each entry contributed, so a later
+//! call scans only the entries added since (plus the last one, which may have
+//! been streaming), and an unchanged session is read from it as it is.
+//!
+//! `files` (chat-ux W2.1) comes from the same scan, over this conversation
+//! and its subagents ([`files`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -25,14 +29,33 @@ use crate::error::HarnessError;
 
 pub const CONTEXT_ITEMS_ID: &str = "harness::context-items";
 pub const CONTEXT_ITEMS_DESC: &str = "Internal control-plane: what a conversation gathered, newest first — its subagents, \
-     pull requests (with their state when the github worker is present), links, attachments and \
-     images sent and received, and its side chats — for the context pane.";
+     pull requests (with their state when the github worker is present), links (named in what was \
+     said, or pages it and its subagents fetched with web::fetch), attachments and images sent and \
+     received, its side chats, and the files it and its subagents read, created, edited, deleted or \
+     moved — for the context pane.";
 
 pub const MAX_LINKS: usize = 200;
 pub const MAX_ATTACHMENTS: usize = 100;
 pub const MAX_IMAGES: usize = 200;
 /// Sessions whose index stays in memory.
-const INDEX_SESSIONS: usize = 64;
+const INDEX_SESSIONS: usize = 256;
+/// The most the indexes in memory weigh together, in entries kept plus the
+/// items they hold (one is about 160 bytes): past it the least recently used
+/// go. A single session heavier than this stays, alone.
+const INDEX_WEIGHT: usize = 400_000;
+/// How long the shell's turn log and the read ledger one call read serve the
+/// next calls while the conversation or a subagent of it works, or changed
+/// within [`INPUTS_SETTLE_MS`].
+const INPUTS_TTL: Duration = Duration::from_secs(3);
+/// How long a conversation and its subagents must have been idle and
+/// unchanged for its turn log and ledger to be settled: they then serve
+/// every call until one of them changes. The ide still gives a session the
+/// writes its workspace watch sees up to about 2.5 s after its last call.
+const INPUTS_SETTLE_MS: i64 = 10_000;
+/// Conversations whose turn log and ledger stay in memory.
+const INPUTS_SESSIONS: usize = 64;
+/// Turn files and stale paths they hold together, at most.
+const INPUTS_WEIGHT: usize = 50_000;
 /// Transcript page size for `session::messages-range`.
 const PAGE: u64 = 200;
 /// How long one PR's reading stays fresh.
@@ -43,6 +66,8 @@ const PR_BUDGET: Duration = Duration::from_secs(3);
 const PR_READS: usize = 20;
 /// Descendants counted per subagent before stopping.
 const DESCENDANTS_CAP: usize = 1000;
+/// Subagent transcripts scanned for `files` (the most recently active).
+const FILES_SESSIONS: usize = 32;
 /// Session metadata key: the PRs the user dismissed from the pane (the ADE's).
 pub const DISMISSED_PRS_KEY: &str = "context_dismissed_prs";
 
@@ -93,14 +118,34 @@ pub struct PullRequestItem {
 pub struct LinkItem {
     pub url: String,
     pub host: String,
-    /// The text of a Markdown `[text](url)`.
+    /// The text of a Markdown `[text](url)`, or the first heading of a page
+    /// the agent fetched as Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The newest entry naming it.
+    /// The newest entry naming it: for a fetched page, the call's result.
     pub entry_id: String,
     /// Mentions in the conversation.
     pub count: u64,
+    /// `text` (named in what was said) or `fetched` (a successful
+    /// `web::fetch` of this conversation or one of its subagents; a URL both
+    /// named and fetched is `fetched`). chat-ux W3.4.
+    #[serde(default = "text_source")]
+    pub source: String,
+    /// The subagent conversation that fetched it, when only a subagent did:
+    /// `entry_id` is in that conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
+
+fn text_source() -> String {
+    LINK_TEXT.into()
+}
+
+/// [`LinkItem::source`] of a link named in what was said.
+pub const LINK_TEXT: &str = "text";
+/// [`LinkItem::source`] of a page the agent fetched.
+pub const LINK_FETCHED: &str = "fetched";
+const WEB_FETCH: &str = "web::fetch";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AttachmentItem {
@@ -163,6 +208,9 @@ pub struct Truncated {
     pub attachments: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
+    /// The files left out past the first 200: how many.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -176,6 +224,9 @@ pub struct ContextItemsResponse {
     pub attachments: Vec<AttachmentItem>,
     pub images: Vec<ImageItem>,
     pub side_chats: Vec<SideChatItem>,
+    /// What the conversation and its subagents read, created, edited,
+    /// deleted or moved, newest first (chat-ux W2.1).
+    pub files: Vec<files::FileItem>,
     pub truncated: Truncated,
 }
 
@@ -254,11 +305,62 @@ pub fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_lowercase())
 }
 
-/// One link mention.
+/// One link mention, or one page fetched.
 #[derive(Debug, Clone, PartialEq)]
 struct LinkHit {
     url: String,
     title: Option<String>,
+    fetched: bool,
+}
+
+/// The page a `web::fetch` result says it read: the URL the response came
+/// from (`final_url` after redirects, else the request's) and, for a page
+/// read as Markdown, its first heading. `None` for a failed fetch.
+fn fetched_page(request_url: &str, markdown: bool, details: &Value) -> Option<LinkHit> {
+    if details.get("ok").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    if let Some(status) = details.get("status").and_then(Value::as_u64)
+        && !(200..400).contains(&status)
+    {
+        return None;
+    }
+    let url = details
+        .get("final_url")
+        .and_then(Value::as_str)
+        .filter(|url| host_of(url).is_some())
+        .unwrap_or(request_url)
+        .to_string();
+    host_of(&url)?;
+    let title = details
+        .get("body")
+        .and_then(Value::as_str)
+        .filter(|_| {
+            markdown || details.get("transformed").and_then(Value::as_str) == Some("markdown")
+        })
+        .and_then(first_heading);
+    Some(LinkHit {
+        url,
+        title,
+        fetched: true,
+    })
+}
+
+/// The text of the first ATX heading (`# Title`) of a Markdown body.
+fn first_heading(markdown: &str) -> Option<String> {
+    markdown.lines().find_map(|line| {
+        let line = line.trim_start();
+        let hashes = line.chars().take_while(|c| *c == '#').count();
+        if hashes == 0 || hashes > 6 {
+            return None;
+        }
+        let rest = &line[hashes..];
+        if !rest.starts_with([' ', '\t']) {
+            return None;
+        }
+        let text = rest.trim().trim_end_matches('#').trim();
+        (!text.is_empty()).then(|| crate::description::one_line(text, 200))
+    })
 }
 
 /// One PR mention.
@@ -275,22 +377,46 @@ struct WrittenFile {
     size: Option<u64>,
 }
 
+/// A file call waiting for its result: the host write's files (for
+/// attachments) and the files its arguments name.
+#[derive(Debug, Clone, PartialEq)]
+struct PendingCall {
+    written: Vec<WrittenFile>,
+    function: Option<files::FileFunction>,
+    touches: Vec<files::Touch>,
+    /// A `web::fetch`: its request URL and whether it asked for Markdown.
+    fetch: Option<(String, bool)>,
+}
+
 /// What one transcript entry contributes.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct EntryItems {
     entry_id: String,
+    /// The message's time.
+    at_ms: i64,
     links: Vec<LinkHit>,
     prs: Vec<PrHit>,
     attachments: Vec<AttachmentItem>,
     images: Vec<ImageItem>,
+    files: Vec<files::Touch>,
 }
 
 impl EntryItems {
+    /// What it weighs in the index: itself and each item.
+    fn weight(&self) -> usize {
+        1 + self.links.len()
+            + self.prs.len()
+            + self.attachments.len()
+            + self.images.len()
+            + self.files.len()
+    }
+
     fn is_empty(&self) -> bool {
         self.links.is_empty()
             && self.prs.is_empty()
             && self.attachments.is_empty()
             && self.images.is_empty()
+            && self.files.is_empty()
     }
 }
 
@@ -375,8 +501,8 @@ fn block_text(block: &Value) -> Option<&str> {
 }
 
 /// Extract one transcript item (a `session::messages-range` item). `pending`
-/// carries write calls from an assistant entry to their results.
-fn scan_entry(item: &Value, pending: &mut HashMap<String, Vec<WrittenFile>>) -> EntryItems {
+/// carries file calls from an assistant entry to their results.
+fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> EntryItems {
     let entry_id = item
         .get("entry_id")
         .and_then(Value::as_str)
@@ -389,6 +515,10 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, Vec<WrittenFile>>) -> 
     let Some(message) = item.get("message") else {
         return out;
     };
+    out.at_ms = message
+        .get("timestamp")
+        .and_then(Value::as_i64)
+        .unwrap_or_default();
     let role = message
         .get("role")
         .and_then(Value::as_str)
@@ -413,6 +543,7 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, Vec<WrittenFile>>) -> 
                     None => out.links.push(LinkHit {
                         title: titles.get(&url).cloned(),
                         url,
+                        fetched: false,
                     }),
                 }
             }
@@ -469,7 +600,7 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, Vec<WrittenFile>>) -> 
 
     match role {
         "assistant" => {
-            // Write calls wait for their results; call arguments are never
+            // File calls wait for their results; call arguments are never
             // scanned for links.
             for block in content {
                 if block.get("type").and_then(Value::as_str) != Some("function_call") {
@@ -482,11 +613,33 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, Vec<WrittenFile>>) -> 
                     .unwrap_or_default();
                 let arguments = block.get("arguments").cloned().unwrap_or(Value::Null);
                 let (target, payload) = call_target(function_id, &arguments);
-                if is_write_call(&target) {
-                    let files = written_files(&payload);
-                    if !files.is_empty() {
-                        pending.insert(id.to_string(), files);
-                    }
+                let written = if is_write_call(&target) {
+                    written_files(&payload)
+                } else {
+                    Vec::new()
+                };
+                let function = files::file_function(&target);
+                let touches = function
+                    .map(|function| files::arg_touches(function, &payload))
+                    .unwrap_or_default();
+                let fetch = (target == WEB_FETCH)
+                    .then(|| payload.get("url").and_then(Value::as_str))
+                    .flatten()
+                    .map(|url| {
+                        let markdown =
+                            payload.get("format").and_then(Value::as_str) == Some("markdown");
+                        (url.to_string(), markdown)
+                    });
+                if !written.is_empty() || function.is_some() || fetch.is_some() {
+                    pending.insert(
+                        id.to_string(),
+                        PendingCall {
+                            written,
+                            function,
+                            touches,
+                            fetch,
+                        },
+                    );
                 }
             }
         }
@@ -519,10 +672,28 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, Vec<WrittenFile>>) -> 
                 .get("function_call_id")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if let Some(files) = pending.remove(call_id)
+            let call = pending.remove(call_id);
+            if let Some(call) = &call
+                && let Some(function) = call.function
+            {
+                let details = message.get("details").unwrap_or(&Value::Null);
+                out.files = files::touches(function, &call.touches, details, is_error);
+            }
+            if let Some(call) = &call
+                && let Some((url, markdown)) = &call.fetch
+                && !is_error
+                && let Some(page) = fetched_page(
+                    url,
+                    *markdown,
+                    message.get("details").unwrap_or(&Value::Null),
+                )
+            {
+                out.links.push(page);
+            }
+            if let Some(call) = call
                 && !is_error
             {
-                for file in files {
+                for file in call.written {
                     let name = file
                         .path
                         .rsplit('/')
@@ -560,16 +731,48 @@ struct SessionIndex {
     last_entry_id: Option<String>,
     /// Entries that contributed something, oldest first.
     entries: Vec<EntryItems>,
-    /// Write calls still waiting for their results.
-    pending: HashMap<String, Vec<WrittenFile>>,
+    /// File calls still waiting for their results.
+    pending: HashMap<String, PendingCall>,
     /// `pending` as it was before `last_entry_id` was scanned.
-    pending_before_last: HashMap<String, Vec<WrittenFile>>,
+    pending_before_last: HashMap<String, PendingCall>,
+    /// The entries' [`EntryItems::weight`], summed.
+    weight: usize,
+    /// What the entries did to files, path by path: built by the first call
+    /// that needs it after a change.
+    files: FilesMemo,
+}
+
+/// [`SessionIndex::files`]' summary, once built. Not part of an index's
+/// identity: two indexes of the same entries are equal with or without it.
+#[derive(Debug, Clone, Default)]
+struct FilesMemo(std::sync::OnceLock<Arc<files::SessionFiles>>);
+
+impl PartialEq for FilesMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl SessionIndex {
+    /// What the entries did to files, path by path ([`files::SessionFiles`]),
+    /// built once per change of the index.
+    fn files(&self) -> &files::SessionFiles {
+        self.files.0.get_or_init(|| {
+            Arc::new(files::SessionFiles::from_touches(
+                self.entries.iter().flat_map(|entry| {
+                    entry
+                        .files
+                        .iter()
+                        .map(move |touch| (entry.at_ms, touch, entry.entry_id.as_str()))
+                }),
+            ))
+        })
+    }
+
     /// Scan `items` (path order). With `rescan_last`, the first item is
     /// the entry scanned last time: what it contributed is replaced.
     fn apply(&mut self, items: &[Value], rescan_last: bool) {
+        self.files = FilesMemo::default();
         let mut items = items.iter().peekable();
         if rescan_last
             && let Some(last) = self.last_entry_id.clone()
@@ -579,7 +782,15 @@ impl SessionIndex {
                 .and_then(Value::as_str)
                 == Some(last.as_str())
         {
-            self.entries.retain(|entry| entry.entry_id != last);
+            let mut dropped = 0;
+            self.entries.retain(|entry| {
+                let keep = entry.entry_id != last;
+                if !keep {
+                    dropped += entry.weight();
+                }
+                keep
+            });
+            self.weight = self.weight.saturating_sub(dropped);
             self.pending = self.pending_before_last.clone();
         }
         for item in items {
@@ -589,6 +800,7 @@ impl SessionIndex {
                 self.last_entry_id = Some(id.to_string());
             }
             if !scanned.is_empty() {
+                self.weight += scanned.weight();
                 self.entries.push(scanned);
             }
         }
@@ -596,7 +808,9 @@ impl SessionIndex {
     }
 }
 
-/// The in-memory indexes, an LRU of [`INDEX_SESSIONS`] sessions.
+/// The in-memory indexes, an LRU of [`INDEX_SESSIONS`] sessions weighing
+/// [`INDEX_WEIGHT`] at most. An index is shared, not copied: a call reads an
+/// unchanged session's index in place.
 #[derive(Clone, Default)]
 pub struct ContextIndex {
     inner: Arc<Mutex<IndexCache>>,
@@ -604,40 +818,279 @@ pub struct ContextIndex {
 
 #[derive(Default)]
 struct IndexCache {
-    map: HashMap<String, SessionIndex>,
+    map: HashMap<String, Arc<SessionIndex>>,
     order: VecDeque<String>,
+    weight: usize,
+    inputs: InputsCache,
+}
+
+/// What `files` reads besides the transcripts, per conversation: the
+/// shell's turn log and the read ledger's stale paths, as one call read them.
+#[derive(Clone)]
+struct FilesInputs {
+    /// The conversation and its subagents when read ([`tree_state`]).
+    key: u64,
+    read_at: Instant,
+    /// Read while they were all idle and unchanged for [`INPUTS_SETTLE_MS`]:
+    /// good until one of them changes. Else for [`INPUTS_TTL`].
+    settled: bool,
+    turn_files: Arc<Vec<files::TurnFile>>,
+    stale: Arc<files::StalePaths>,
+}
+
+impl FilesInputs {
+    fn weight(&self) -> usize {
+        1 + self.turn_files.len() + self.stale.len()
+    }
+
+    fn serves(&self, key: u64) -> bool {
+        self.key == key && (self.settled || self.read_at.elapsed() < INPUTS_TTL)
+    }
+}
+
+/// [`FilesInputs`] per conversation: an LRU of [`INPUTS_SESSIONS`] weighing
+/// [`INPUTS_WEIGHT`] at most.
+#[derive(Default)]
+struct InputsCache {
+    map: HashMap<String, FilesInputs>,
+    order: VecDeque<String>,
+    weight: usize,
+}
+
+impl InputsCache {
+    fn remove(&mut self, session_id: &str) {
+        if let Some(inputs) = self.map.remove(session_id) {
+            self.order.retain(|id| id != session_id);
+            self.weight = self.weight.saturating_sub(inputs.weight());
+        }
+    }
+
+    fn put(&mut self, session_id: &str, inputs: FilesInputs) {
+        self.remove(session_id);
+        self.weight += inputs.weight();
+        self.map.insert(session_id.to_string(), inputs);
+        self.order.push_back(session_id.to_string());
+        while self.order.len() > 1
+            && (self.order.len() > INPUTS_SESSIONS || self.weight > INPUTS_WEIGHT)
+        {
+            if let Some(evicted) = self.order.pop_front() {
+                self.remove(&evicted);
+            }
+        }
+    }
+}
+
+impl IndexCache {
+    fn touch(&mut self, session_id: &str) {
+        if let Some(at) = self.order.iter().position(|id| id == session_id)
+            && let Some(id) = self.order.remove(at)
+        {
+            self.order.push_back(id);
+        }
+    }
+
+    fn remove(&mut self, session_id: &str) -> Option<Arc<SessionIndex>> {
+        let index = self.map.remove(session_id)?;
+        self.order.retain(|id| id != session_id);
+        self.weight = self.weight.saturating_sub(index.weight);
+        Some(index)
+    }
 }
 
 impl ContextIndex {
-    fn take(&self, session_id: &str) -> SessionIndex {
-        let cache = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        cache.map.get(session_id).cloned().unwrap_or_default()
+    fn lock(&self) -> std::sync::MutexGuard<'_, IndexCache> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn put(&self, session_id: &str, index: SessionIndex) {
-        let mut cache = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        cache.order.retain(|id| id != session_id);
-        cache.order.push_back(session_id.to_string());
+    /// A session's index, made the most recently used.
+    fn get(&self, session_id: &str) -> Option<Arc<SessionIndex>> {
+        let mut cache = self.lock();
+        let index = cache.map.get(session_id).cloned()?;
+        cache.touch(session_id);
+        Some(index)
+    }
+
+    /// Take a session's index out, to change it.
+    fn remove(&self, session_id: &str) -> Option<Arc<SessionIndex>> {
+        self.lock().remove(session_id)
+    }
+
+    fn put(&self, session_id: &str, index: Arc<SessionIndex>) {
+        let mut cache = self.lock();
+        cache.remove(session_id);
+        cache.weight += index.weight;
         cache.map.insert(session_id.to_string(), index);
-        while cache.order.len() > INDEX_SESSIONS {
+        cache.order.push_back(session_id.to_string());
+        while cache.order.len() > 1
+            && (cache.order.len() > INDEX_SESSIONS || cache.weight > INDEX_WEIGHT)
+        {
             if let Some(evicted) = cache.order.pop_front() {
-                cache.map.remove(&evicted);
+                cache.remove(&evicted);
             }
         }
     }
 
+    /// Make a session the most recently used.
+    fn touch(&self, session_id: &str) {
+        self.lock().touch(session_id);
+    }
+
+    /// Drop a deleted session's index.
+    pub fn forget(&self, session_id: &str) {
+        let mut cache = self.lock();
+        cache.remove(session_id);
+        cache.inputs.remove(session_id);
+    }
+
+    /// A conversation's turn log and stale paths, when those read last still
+    /// serve the tree in state `key`.
+    fn inputs(&self, session_id: &str, key: u64) -> Option<FilesInputs> {
+        self.lock()
+            .inputs
+            .map
+            .get(session_id)
+            .filter(|inputs| inputs.serves(key))
+            .cloned()
+    }
+
+    fn put_inputs(&self, session_id: &str, inputs: FilesInputs) {
+        self.lock().inputs.put(session_id, inputs);
+    }
+
+    /// Conversations whose turn log and ledger are in memory (tests).
+    pub fn inputs_len(&self) -> usize {
+        self.lock().inputs.map.len()
+    }
+
     /// Sessions indexed now (tests).
     pub fn len(&self) -> usize {
-        self.inner
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .map
-            .len()
+        self.lock().map.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// What the indexes in memory weigh together.
+    pub fn weight(&self) -> usize {
+        self.lock().weight
+    }
+}
+
+/// Add one hit to the link rows (newest first): a new row, or one more
+/// mention of a row. A fetch makes the row `fetched`; a hit of this
+/// conversation anchors a subagent's row here.
+fn add_link(
+    links: &mut Vec<LinkItem>,
+    link_at: &mut HashMap<String, usize>,
+    truncated: &mut Truncated,
+    hit: &LinkHit,
+    entry_id: &str,
+    session_id: Option<&str>,
+) {
+    match link_at.get(&hit.url) {
+        Some(&at) => {
+            let row = &mut links[at];
+            row.count += 1;
+            if row.title.is_none() {
+                row.title = hit.title.clone();
+            }
+            if hit.fetched {
+                row.source = LINK_FETCHED.into();
+            }
+            if session_id.is_none() && row.session_id.is_some() {
+                row.session_id = None;
+                row.entry_id = entry_id.to_string();
+            }
+        }
+        None => {
+            let Some(host) = host_of(&hit.url) else {
+                return;
+            };
+            if links.len() >= MAX_LINKS {
+                truncated.links = Some(true);
+                return;
+            }
+            link_at.insert(hit.url.clone(), links.len());
+            links.push(LinkItem {
+                url: hit.url.clone(),
+                host,
+                title: hit.title.clone(),
+                entry_id: entry_id.to_string(),
+                count: 1,
+                source: if hit.fetched { LINK_FETCHED } else { LINK_TEXT }.into(),
+                session_id: session_id.map(str::to_string),
+            });
+        }
+    }
+}
+
+/// A page a subagent fetched, for this conversation's links.
+#[derive(Debug, Clone, PartialEq)]
+struct ChildLink {
+    at_ms: i64,
+    entry_id: String,
+    session_id: String,
+    hit: LinkHit,
+}
+
+/// The pages a subagent's scan fetched.
+fn fetched_links(index: &SessionIndex, session_id: &str) -> Vec<ChildLink> {
+    index
+        .entries
+        .iter()
+        .flat_map(|entry| {
+            entry
+                .links
+                .iter()
+                .filter(|hit| hit.fetched)
+                .map(move |hit| ChildLink {
+                    at_ms: entry.at_ms,
+                    entry_id: entry.entry_id.clone(),
+                    session_id: session_id.to_string(),
+                    hit: hit.clone(),
+                })
+        })
+        .collect()
+}
+
+/// This conversation's link rows with its subagents' fetched pages merged
+/// in by time, newest first.
+fn links_with(index: &SessionIndex, children: &[ChildLink]) -> (Vec<LinkItem>, Option<bool>) {
+    let mut hits: Vec<(i64, &str, Option<&str>, &LinkHit)> = index
+        .entries
+        .iter()
+        .rev()
+        .flat_map(|entry| {
+            entry
+                .links
+                .iter()
+                .map(move |hit| (entry.at_ms, entry.entry_id.as_str(), None, hit))
+        })
+        .collect();
+    hits.extend(children.iter().map(|child| {
+        (
+            child.at_ms,
+            child.entry_id.as_str(),
+            Some(child.session_id.as_str()),
+            &child.hit,
+        )
+    }));
+    hits.sort_by_key(|(at_ms, ..)| std::cmp::Reverse(*at_ms));
+    let mut links = Vec::new();
+    let mut link_at = HashMap::new();
+    let mut truncated = Truncated::default();
+    for (_, entry_id, session_id, hit) in hits {
+        add_link(
+            &mut links,
+            &mut link_at,
+            &mut truncated,
+            hit,
+            entry_id,
+            session_id,
+        );
+    }
+    (links, truncated.links)
 }
 
 /// The lists, newest first, from an index and the session's metadata (its
@@ -707,31 +1160,14 @@ fn aggregate(
             }
         }
         for hit in &entry.links {
-            match link_at.get(&hit.url) {
-                Some(&at) => {
-                    links[at].count += 1;
-                    if links[at].title.is_none() {
-                        links[at].title = hit.title.clone();
-                    }
-                }
-                None => {
-                    let Some(host) = host_of(&hit.url) else {
-                        continue;
-                    };
-                    if links.len() >= MAX_LINKS {
-                        truncated.links = Some(true);
-                        continue;
-                    }
-                    link_at.insert(hit.url.clone(), links.len());
-                    links.push(LinkItem {
-                        url: hit.url.clone(),
-                        host,
-                        title: hit.title.clone(),
-                        entry_id: entry.entry_id.clone(),
-                        count: 1,
-                    });
-                }
-            }
+            add_link(
+                &mut links,
+                &mut link_at,
+                &mut truncated,
+                hit,
+                &entry.entry_id,
+                None,
+            );
         }
         for attachment in &entry.attachments {
             if let (Some(path), Some(inside)) = (&attachment.path, &inside)
@@ -842,20 +1278,38 @@ async fn scan_range(
     }
 }
 
-/// Bring `index` up to the session as `summary` reports it: nothing when
-/// `message_count` and `updated_at` are unchanged, the new entries (and the
-/// last one again) when it only grew, everything when its path moved.
+/// The index of the session `summary` reports, from the cache: as it is when
+/// `message_count` and `updated_at` are unchanged; else taken out, brought up
+/// to date ([`rescan`]) and put back.
 async fn refresh(
     session: &SessionClient,
     summary: &SessionSummary,
-    mut index: SessionIndex,
-) -> Result<SessionIndex, HarnessError> {
-    if index.scanned
+    cache: &ContextIndex,
+) -> Result<Arc<SessionIndex>, HarnessError> {
+    let id = summary.session_id.as_str();
+    if let Some(index) = cache.get(id)
+        && index.scanned
         && index.message_count == summary.message_count
         && index.updated_at == summary.updated_at
     {
         return Ok(index);
     }
+    let index = cache
+        .remove(id)
+        .map(Arc::unwrap_or_clone)
+        .unwrap_or_default();
+    let index = Arc::new(rescan(session, summary, index).await?);
+    cache.put(id, index.clone());
+    Ok(index)
+}
+
+/// Bring `index` up to the session: the new entries (and the last one
+/// again) when it only grew, everything when its path moved.
+async fn rescan(
+    session: &SessionClient,
+    summary: &SessionSummary,
+    mut index: SessionIndex,
+) -> Result<SessionIndex, HarnessError> {
     let id = summary.session_id.as_str();
     let Some(newest) = newest_entry_id(session, id).await? else {
         return Ok(SessionIndex {
@@ -866,12 +1320,11 @@ async fn refresh(
         });
     };
     if let Some(last) = index.last_entry_id.clone() {
-        let mut incremental = index.clone();
-        match scan_range(session, id, &last, &newest, &mut incremental, true).await {
+        match scan_range(session, id, &last, &newest, &mut index, true).await {
             Ok(()) => {
-                incremental.message_count = summary.message_count;
-                incremental.updated_at = summary.updated_at;
-                return Ok(incremental);
+                index.message_count = summary.message_count;
+                index.updated_at = summary.updated_at;
+                return Ok(index);
             }
             Err(error) => {
                 tracing::debug!(session_id = id, %error, "context index rescans from the start");
@@ -935,29 +1388,254 @@ async fn children(
         .collect())
 }
 
+/// A subagent of the conversation, at any depth, for `files`: who it is and
+/// the entry of this conversation its work points to.
+#[derive(Debug, Clone)]
+struct Descendant {
+    summary: SessionSummary,
+    by: files::FileBy,
+    /// The spawn's result in this conversation (of its top-level subagent).
+    link_entry_id: Option<String>,
+}
+
+/// A subagent's name for `by`: its display name, else its title.
+fn subagent_name(child: &SessionSummary) -> Option<String> {
+    child
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get("subagent_display"))
+        .and_then(|d| d.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| (!child.title.trim().is_empty()).then(|| child.title.clone()))
+}
+
+/// The entry the spawn of `child` returned in its parent.
+fn spawn_entry_id(child: &SessionSummary) -> Option<String> {
+    Some(crate::ids::function_result_entry_id(
+        child.meta_str("parent_turn_id")?,
+        child.meta_str("function_call_id")?,
+    ))
+}
+
+/// `session::list` calls in flight while [`subagents`] walks the tree.
+const LIST_CONCURRENCY: usize = 8;
+
+/// The direct subagents (newest first), and every descendant met on the way:
+/// each subagent followed by its own, breadth first. The tree is walked a
+/// level at a time, [`LIST_CONCURRENCY`] children lists at once.
 async fn subagents(
     session: &SessionClient,
     session_id: &str,
-) -> Result<Vec<SubagentItem>, HarnessError> {
+) -> Result<(Vec<SubagentItem>, Vec<Descendant>), HarnessError> {
+    use futures_util::stream::{self, StreamExt, TryStreamExt};
+
     let mut direct = children(session, session_id).await?;
     direct.sort_by_key(|child| std::cmp::Reverse(child.created_at));
-    let mut out = Vec::with_capacity(direct.len());
-    for child in &direct {
-        let mut count = 0u64;
-        let mut queue = VecDeque::from([child.session_id.clone()]);
-        let mut seen = HashSet::new();
-        while let Some(id) = queue.pop_front() {
-            if !seen.insert(id.clone()) || seen.len() > DESCENDANTS_CAP {
-                continue;
-            }
-            for grandchild in children(session, &id).await? {
-                count += 1;
-                queue.push_back(grandchild.session_id);
+    // Per direct subagent: its spawn's entry here, what was seen below it,
+    // its descendants in breadth-first order.
+    let links: Vec<Option<String>> = direct.iter().map(spawn_entry_id).collect();
+    let mut seen: Vec<HashSet<String>> = vec![HashSet::new(); direct.len()];
+    let mut below: Vec<Vec<Descendant>> = vec![Vec::new(); direct.len()];
+    let mut level: Vec<(usize, String)> = direct
+        .iter()
+        .enumerate()
+        .map(|(top, child)| (top, child.session_id.clone()))
+        .collect();
+    while !level.is_empty() {
+        let expand: Vec<(usize, String)> = level
+            .into_iter()
+            .filter(|(top, id)| {
+                seen[*top].insert(id.clone()) && seen[*top].len() <= DESCENDANTS_CAP
+            })
+            .collect();
+        let found: Vec<(usize, Vec<SessionSummary>)> = stream::iter(expand)
+            .map(|(top, id)| async move { children(session, &id).await.map(|kids| (top, kids)) })
+            .buffered(LIST_CONCURRENCY)
+            .try_collect()
+            .await?;
+        level = Vec::new();
+        for (top, kids) in found {
+            for grandchild in kids {
+                level.push((top, grandchild.session_id.clone()));
+                below[top].push(Descendant {
+                    by: files::FileBy {
+                        session_id: grandchild.session_id.clone(),
+                        name: subagent_name(&grandchild),
+                    },
+                    summary: grandchild,
+                    link_entry_id: links[top].clone(),
+                });
             }
         }
-        out.push(subagent_item(child, count));
     }
-    Ok(out)
+    let mut out = Vec::with_capacity(direct.len());
+    let mut descendants = Vec::new();
+    for ((child, link_entry_id), below) in direct.iter().zip(links).zip(below) {
+        out.push(subagent_item(child, below.len() as u64));
+        descendants.push(Descendant {
+            summary: child.clone(),
+            by: files::FileBy {
+                session_id: child.session_id.clone(),
+                name: subagent_name(child),
+            },
+            link_entry_id,
+        });
+        descendants.extend(below);
+    }
+    Ok((out, descendants))
+}
+
+// ── files ──
+
+/// The file hits of one scanned transcript: this conversation's (`by`
+/// `None`), or a subagent's, pointing at its spawn in this conversation.
+/// Tests build [`files::table`], the reference [`files::table_of`] agrees
+/// with, from these.
+#[cfg(test)]
+fn file_hits(
+    index: &SessionIndex,
+    by: Option<&files::FileBy>,
+    link: Option<&str>,
+) -> Vec<files::Hit> {
+    index
+        .entries
+        .iter()
+        .flat_map(|entry| {
+            entry.files.iter().map(move |touch| files::Hit {
+                touch: touch.clone(),
+                at_ms: entry.at_ms,
+                entry_id: link.unwrap_or(&entry.entry_id).to_string(),
+                by: by.cloned(),
+            })
+        })
+        .collect()
+}
+
+/// The sessions' file summaries for [`files::table_of`]: this
+/// conversation's, then its subagents' (pointing at their spawns here).
+fn file_sources<'a>(
+    index: &'a SessionIndex,
+    children: &'a [(Descendant, Arc<SessionIndex>)],
+) -> Vec<files::Source<'a>> {
+    std::iter::once(files::Source {
+        files: index.files(),
+        by: None,
+        link: None,
+    })
+    .chain(children.iter().map(|(descendant, child)| files::Source {
+        files: child.files(),
+        by: Some(&descendant.by),
+        link: descendant.link_entry_id.as_deref(),
+    }))
+    .collect()
+}
+
+/// The `files` rows: this conversation's scan, its subagents' (the
+/// [`FILES_SESSIONS`] most recently active), the shell's turn log and the
+/// read ledger's stale paths, then the line counts of the rows sent. Also
+/// the pages those subagents fetched, for `links`.
+/// The state of a conversation and its subagents as far as `files` goes:
+/// a key that changes with any of them (`message_count`, `updated_at`,
+/// `status`), their newest `updated_at`, and whether one of them works.
+fn tree_state(summary: &SessionSummary, descendants: &[Descendant]) -> (u64, i64, bool) {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut newest = i64::MIN;
+    let mut working = false;
+    for session in std::iter::once(summary).chain(descendants.iter().map(|d| &d.summary)) {
+        session.session_id.hash(&mut hasher);
+        session.message_count.hash(&mut hasher);
+        session.updated_at.hash(&mut hasher);
+        session.status.hash(&mut hasher);
+        newest = newest.max(session.updated_at);
+        working |= session.status.as_deref() == Some("working");
+    }
+    (hasher.finish(), newest, working)
+}
+
+/// The shell's turn log and the read ledger's stale paths of the
+/// conversation, its tree in `state` ([`tree_state`]): from memory while
+/// they still serve ([`FilesInputs`]), else read (and kept when both
+/// answered).
+async fn files_inputs(
+    deps: &Deps,
+    session_id: &str,
+    (key, newest, working): (u64, i64, bool),
+) -> (Arc<Vec<files::TurnFile>>, Arc<files::StalePaths>) {
+    if let Some(inputs) = deps.context_items.inputs(session_id, key) {
+        return (inputs.turn_files, inputs.stale);
+    }
+    let read_at = Instant::now();
+    let now_ms = crate::types::message::AgentMessage::now_ms();
+    let (turn_files, stale) = tokio::join!(
+        files::read_turn_files(deps, session_id),
+        crate::file_ledger::stale_paths(deps, session_id),
+    );
+    let read = turn_files.is_some() && stale.is_some();
+    let turn_files = Arc::new(turn_files.unwrap_or_default());
+    let stale = Arc::new(stale.unwrap_or_default());
+    if read {
+        deps.context_items.put_inputs(
+            session_id,
+            FilesInputs {
+                key,
+                read_at,
+                settled: !working && now_ms.saturating_sub(newest) >= INPUTS_SETTLE_MS,
+                turn_files: turn_files.clone(),
+                stale: stale.clone(),
+            },
+        );
+    }
+    (turn_files, stale)
+}
+
+async fn files_of(
+    deps: &Deps,
+    session: &SessionClient,
+    summary: &SessionSummary,
+    index: &SessionIndex,
+    mut descendants: Vec<Descendant>,
+) -> (Vec<files::FileItem>, Option<u32>, Vec<ChildLink>) {
+    let id = summary.session_id.as_str();
+    let state = tree_state(summary, &descendants);
+    descendants.sort_by_key(|d| std::cmp::Reverse(d.summary.updated_at));
+    let children = async {
+        let mut scanned: Vec<(Descendant, Arc<SessionIndex>)> = Vec::new();
+        let mut child_links = Vec::new();
+        for descendant in descendants.into_iter().take(FILES_SESSIONS) {
+            let child_id = descendant.summary.session_id.as_str();
+            match refresh(session, &descendant.summary, &deps.context_items).await {
+                Ok(child_index) => {
+                    child_links.extend(fetched_links(&child_index, child_id));
+                    scanned.push((descendant, child_index));
+                }
+                Err(error) => {
+                    tracing::debug!(session_id = child_id, %error, "could not scan a subagent for files");
+                }
+            }
+        }
+        (scanned, child_links)
+    };
+    let ((scanned, child_links), (turn_files, stale)) =
+        tokio::join!(children, files_inputs(deps, id, state));
+    let root = summary
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY))
+        .and_then(|scope| scope.get("root"))
+        .and_then(Value::as_str)
+        .filter(|root| !root.is_empty())
+        .map(str::to_string);
+    let mut table = files::table_of(
+        &file_sources(index, &scanned),
+        &turn_files,
+        root.as_deref(),
+        &stale,
+    );
+    files::read_change_counts(deps, &mut table).await;
+    (table.rows, table.left, child_links)
 }
 
 // ── side chats ──
@@ -1001,6 +1679,9 @@ struct PrReading {
 
 /// When a PR was read, and what was read (`None`: the read failed).
 type PrCacheEntry = (Instant, Option<PrReading>);
+
+/// PR readings kept: past it, the expired ones go, then the oldest.
+const PR_CACHE_MAX: usize = 1_000;
 
 /// Readings by canonical PR URL, each fresh for [`PR_TTL`].
 static PR_CACHE: LazyLock<Mutex<HashMap<String, PrCacheEntry>>> =
@@ -1092,10 +1773,31 @@ async fn read_pr(iii: Arc<iii_sdk::IIIClient>, url: String) {
             None
         }
     };
-    PR_CACHE
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(url, (Instant::now(), reading));
+    let mut cache = PR_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    remember_pr(&mut cache, url, (Instant::now(), reading), PR_CACHE_MAX);
+}
+
+/// Keep `reading` for `url` in a cache of `max` readings at most.
+fn remember_pr(
+    cache: &mut HashMap<String, PrCacheEntry>,
+    url: String,
+    reading: PrCacheEntry,
+    max: usize,
+) {
+    if !cache.contains_key(&url) && cache.len() >= max {
+        cache.retain(|_, (at, _)| at.elapsed() <= PR_TTL);
+        while cache.len() >= max {
+            let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(url, _)| url.clone())
+            else {
+                break;
+            };
+            cache.remove(&oldest);
+        }
+    }
+    cache.insert(url, reading);
 }
 
 /// Fill each PR's state from the cache, reading the stale ones through
@@ -1144,14 +1846,20 @@ pub async fn handle(
         .summary(id)
         .await?
         .ok_or_else(|| HarnessError::InvalidRequest(format!("session {id} does not exist")))?;
-    let index = refresh(&session, &summary, deps.context_items.take(id)).await?;
-    let (mut pull_requests, links, attachments, images, truncated) =
+    let index = refresh(&session, &summary, &deps.context_items).await?;
+    let (mut pull_requests, mut links, attachments, images, mut truncated) =
         aggregate(&index, summary.metadata.as_ref());
-    deps.context_items.put(id, index);
-    let subagents = subagents(&session, id).await.unwrap_or_else(|error| {
+    let (subagents, descendants) = subagents(&session, id).await.unwrap_or_else(|error| {
         tracing::warn!(session_id = id, %error, "could not list the subagents");
-        Vec::new()
+        (Vec::new(), Vec::new())
     });
+    let (files, files_left, child_links) =
+        files_of(deps, &session, &summary, &index, descendants).await;
+    truncated.files = files_left;
+    if !child_links.is_empty() {
+        (links, truncated.links) = links_with(&index, &child_links);
+    }
+    deps.context_items.touch(id);
     let side_chats = side_chats(&session, id).await.unwrap_or_else(|error| {
         tracing::warn!(session_id = id, %error, "could not list the side chats");
         Vec::new()
@@ -1167,9 +1875,14 @@ pub async fn handle(
         attachments,
         images,
         side_chats,
+        files,
         truncated,
     })
 }
 
+pub mod files;
+
+#[cfg(test)]
+mod bench;
 #[cfg(test)]
 mod tests;

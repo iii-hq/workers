@@ -1,7 +1,7 @@
 //! `session-manager` client: ensure/create a session, append and update
 //! messages, set status, and load the active path. Required dependency.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use iii_sdk::IIIClient;
@@ -50,6 +50,8 @@ pub struct SessionLink {
     pub session_id: String,
     pub parent_session_id: String,
     pub parent_turn_id: Option<String>,
+    /// The child's session status as listed (`working`, `done`, …).
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -161,7 +163,15 @@ pub struct SessionSummary {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+    /// `user`, `automation` or `e2e`; `None` from a session-manager that
+    /// predates it.
+    #[serde(default)]
+    pub kind: Option<String>,
 }
+
+/// The root sessions [`SessionClient::root_summaries`] reads: session-manager's
+/// largest page.
+pub const ROOT_PAGE: u64 = 500;
 
 impl SessionSummary {
     /// A top-level metadata string, when set and non-empty.
@@ -383,6 +393,28 @@ impl SessionClient {
         Ok(out)
     }
 
+    /// The root sessions (no `spawned_by`) among `wanted`, by id, from one
+    /// `session::list { roots: true }` page of the newest [`ROOT_PAGE`]. A
+    /// session not on it (gone, or older) is left out: its title reads null.
+    /// One call whatever `wanted` holds: a deleted conversation never makes
+    /// it walk every page.
+    pub async fn root_summaries(
+        &self,
+        wanted: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, SessionSummary>, HarnessError> {
+        let payload = json!({ "limit": ROOT_PAGE, "order": "updated_desc", "roots": true });
+        let response = self.call("session::list", payload).await?;
+        let page: SummaryPage = serde_json::from_value(response).map_err(|error| {
+            HarnessError::Dependency(format!("session::list returned a malformed page: {error}"))
+        })?;
+        Ok(page
+            .sessions
+            .into_iter()
+            .filter(|summary| wanted.contains(&summary.session_id))
+            .map(|summary| (summary.session_id.clone(), summary))
+            .collect())
+    }
+
     /// Merge `patch` into the session's metadata on the server
     /// (`session::patch-meta`, D9). A session-manager that predates it gets a
     /// read-merge-write through `session::set-meta` instead. Returns the
@@ -450,6 +482,19 @@ impl SessionClient {
             harness: meta.harness,
             metadata: meta.metadata.unwrap_or_default(),
         }))
+    }
+
+    /// Whether a session exists and, for one `session::fork` created, when:
+    /// `Ok(None)` when it does not exist, `Ok(Some(None))` for one the fork
+    /// did not create. One `session::get`, like [`Self::exists`].
+    pub async fn existing_forked_at(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<Option<i64>>, HarnessError> {
+        Ok(self
+            .meta(session_id)
+            .await?
+            .map(|meta| meta.forked_from.is_some().then_some(meta.created_at)))
     }
 
     /// When `session::fork` created this session — `Ok(None)` for a session
@@ -581,6 +626,7 @@ impl SessionClient {
                         .get("parent_turn_id")
                         .and_then(Value::as_str)
                         .map(str::to_string),
+                    status: meta.status,
                 });
             }
 
@@ -767,6 +813,23 @@ impl SessionClient {
         )
         .await?;
         Ok(resp.get("revision").and_then(Value::as_u64).unwrap_or(0))
+    }
+
+    /// The stored entry `entry_id` (any kind, custom ones included), `None`
+    /// when the session or the entry is unknown.
+    pub async fn entry(
+        &self,
+        session_id: &str,
+        entry_id: &str,
+    ) -> Result<Option<Value>, HarnessError> {
+        let resp = self
+            .call(
+                "session::get-message",
+                json!({ "session_id": session_id, "entry_id": entry_id,
+                        "include_image_data": false }),
+            )
+            .await?;
+        Ok(resp.get("entry").filter(|entry| !entry.is_null()).cloned())
     }
 
     /// An entry's revision (0 when it is gone): every `update_message` moves it.

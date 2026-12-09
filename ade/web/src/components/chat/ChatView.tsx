@@ -163,11 +163,7 @@ import {
 } from '@/lib/onboarding/open'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
-import {
-  belongsToEntry,
-  entryIdOfMessage,
-  isCallSettled,
-} from '@/lib/sessions/entry-mapper'
+import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -182,7 +178,11 @@ import {
   shouldDropChatFocus,
   useChatMessageFocus,
 } from '@/lib/trace-links'
-import { turnAnchorMessageId, turnFirstEntryId } from '@/lib/turn-anchor'
+import {
+  entryAnchorMessageId,
+  turnAnchorMessageId,
+  turnFirstEntryId,
+} from '@/lib/turn-anchor'
 import { SEND_FAILED_CODE } from '@/lib/turn-failure'
 import {
   useExtComposerActions,
@@ -2457,10 +2457,13 @@ export function ChatView({
 
       if (compact) {
         // A server-backed session sends the command through `harness::send`:
-        // the harness compacts and every client watching the session sees it
-        // start (a notice that takes this row's entry id, and "compacting
-        // context" on the status line) and end (the marker, or a notice
-        // saying why not). Nothing here waits on the summariser.
+        // the harness keeps it as a `command` row under this row's entry id
+        // (so this row and the harness's are one, live or re-read), and
+        // every client watching the session sees the compaction start (a
+        // notice, and "compacting context" on the status line) and end (the
+        // marker, or a notice saying why not). One sent while another runs
+        // gets a `busy` notice under this row's id instead. Nothing here
+        // waits on the summariser.
         if (backend.sendCompactCommand) {
           try {
             await backend.sendCompactCommand(
@@ -3415,9 +3418,11 @@ export function ChatView({
       : undefined
   const focusMessageId = useMemo(
     () =>
-      chatFocus
-        ? turnAnchorMessageId(conversation.messages, chatFocus.turnId)
-        : null,
+      !chatFocus
+        ? null
+        : chatFocus.entryId
+          ? entryAnchorMessageId(conversation.messages, chatFocus.entryId)
+          : turnAnchorMessageId(conversation.messages, chatFocus.turnId),
     [chatFocus, conversation.messages],
   )
   /* The transcript is paged: the turn may be above the loaded window. When
@@ -3435,7 +3440,7 @@ export function ChatView({
     if (historyFetchedForFocusRef.current === chatFocus.id) return
     historyFetchedForFocusRef.current = chatFocus.id
     void conversationsCtx.loadOlderMessages(conversation.id, {
-      untilEntryId: turnFirstEntryId(chatFocus.turnId),
+      untilEntryId: chatFocus.entryId ?? turnFirstEntryId(chatFocus.turnId),
     })
   }, [
     chatFocus,
@@ -3496,11 +3501,12 @@ export function ChatView({
   )
   useEffect(() => {
     if (!entryFocus) return
-    const found = conversation.messages.find(
-      (message) => entryIdOfMessage(message.id) === entryFocus.entryId,
+    const found = entryAnchorMessageId(
+      conversation.messages,
+      entryFocus.entryId,
     )
     if (found) {
-      setQuoteFocusId(found.id)
+      setQuoteFocusId(found)
       setEntryFocus(null)
       return
     }

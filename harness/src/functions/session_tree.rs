@@ -167,6 +167,7 @@ mod tests {
             session_id: session.into(),
             parent_session_id: parent.into(),
             parent_turn_id: turn.map(str::to_string),
+            status: None,
         }
     }
 

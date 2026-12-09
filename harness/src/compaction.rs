@@ -9,14 +9,18 @@
 //! (the mobile apps sent `/compact` to the model as a prompt) and every device
 //! watching the session learns about it, not just the one that asked:
 //!
+//! - a `/compact` send keeps the person's command as a `command` row (under
+//!   the sender's `e_idem_` id, so its optimistic row reconciles into it);
+//!   the model never reads it;
 //! - a `notice` row "compacting the conversation…" (an automatic one:
-//!   "Auto-compacting at 160k…") lands in the transcript when it starts —
-//!   under the sender's `e_idem_` id, so its optimistic `/compact` row
-//!   reconciles into it;
+//!   "Auto-compacting at 160k…") lands in the transcript when it starts,
+//!   under its own id, with the context's size (`context_before`) and the
+//!   guidance (`instructions`);
 //! - a `/compact` send shows the session `working` / "compacting context"
 //!   while it runs (unless a live turn owns the status line);
 //! - it ends with one row: the `compaction` record, or a `notice` saying why
-//!   there is none;
+//!   there is none (with `context_before`; a record also has
+//!   `context_after`);
 //! - `harness::on-compaction` fires on start and on completion;
 //! - the `harness_context` snapshot is rewritten for the compacted window, so
 //!   the `context` chip and `harness::status` stop showing the old one.
@@ -45,6 +49,8 @@ use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
 pub const COMMAND: &str = "/compact";
+/// The custom type of the row that keeps a person's `/compact`.
+pub const COMMAND_ROW: &str = "command";
 /// The session status reason while a compaction runs.
 pub const STATUS_REASON: &str = "compacting context";
 
@@ -206,6 +212,10 @@ pub struct Request {
     pub context_before: Option<u64>,
     /// The turn whose Stop abandons the summary (an end-of-turn compaction).
     pub stop_turn: Option<String>,
+    /// Compact even when the conversation still fits: everything but the
+    /// last exchange is summarised (`/compact` with `options.force`,
+    /// `harness::compact {force}`).
+    pub force: bool,
 }
 
 impl Request {
@@ -225,6 +235,7 @@ impl Request {
             account: None,
             context_before: None,
             stop_turn: None,
+            force: false,
         }
     }
 
@@ -330,16 +341,61 @@ enum Summarised {
     Cancelled,
 }
 
+/// The whole context before: what the caller measured, else the stored
+/// snapshot (plus its last output, which the next request carries). Every
+/// notice of a compaction carries it.
+async fn context_before(deps: &Deps, req: &Request, timeout_ms: u64) -> Option<u64> {
+    match req.context_before {
+        Some(tokens) => Some(tokens),
+        None => context_snapshot::get(&deps.iii, &req.session_id, timeout_ms)
+            .await
+            .ok()
+            .flatten()
+            .map(|snapshot| crate::autocompact::measure(&snapshot)),
+    }
+}
+
 /// Run one compaction to completion. Never fails: whatever goes wrong becomes
 /// the outcome every client is told about.
 pub async fn run(deps: &Deps, req: Request, compaction_id: String) -> Outcome {
+    match deps.compactions.begin(&req.session_id, &compaction_id) {
+        Some(running) => run_claimed(deps, req, compaction_id, running).await,
+        None => run_busy(deps, req, compaction_id).await,
+    }
+}
+
+/// The answer when another compaction of the session runs: a `busy`
+/// outcome, under the caller's row when it names one (`/compact`'s, which
+/// then has no command row), else the outcome row.
+pub async fn run_busy(deps: &Deps, req: Request, compaction_id: String) -> Outcome {
     let session = deps.session().await;
+    let cfg = deps.cfg().await;
+    let entry = req
+        .entry_id
+        .clone()
+        .unwrap_or_else(|| ids::compaction_outcome_entry_id(&compaction_id));
+    let outcome = Outcome {
+        context_before: context_before(deps, &req, cfg.session_timeout_ms).await,
+        ..outcome(&req, &compaction_id, Status::Busy, ALREADY_RUNNING.into())
+    };
+    finish(deps, &session, outcome, Vec::new(), entry).await
+}
+
+/// [`run`] for a caller that claimed the session already
+/// ([`Compactions::begin`]).
+pub async fn run_claimed(
+    deps: &Deps,
+    req: Request,
+    compaction_id: String,
+    running: Running,
+) -> Outcome {
+    let session = deps.session().await;
+    let cfg = deps.cfg().await;
     let outcome_entry = ids::compaction_outcome_entry_id(&compaction_id);
-    let Some(running) = deps.compactions.begin(&req.session_id, &compaction_id) else {
-        // The sender's own row (if any) carries the answer.
-        let entry = req.entry_id.clone().unwrap_or(outcome_entry);
-        let outcome = outcome(&req, &compaction_id, Status::Busy, ALREADY_RUNNING.into());
-        return finish(deps, &session, outcome, Vec::new(), entry).await;
+    let context_before = context_before(deps, &req, cfg.session_timeout_ms).await;
+    let outcome = |status, message| Outcome {
+        context_before,
+        ..outcome(&req, &compaction_id, status, message)
     };
     let started_entry = req
         .entry_id
@@ -348,6 +404,9 @@ pub async fn run(deps: &Deps, req: Request, compaction_id: String) -> Outcome {
     let started_text = started_message(&req);
     let mut started_data = notice_data(&compaction_id, "compacting", &started_text, "info");
     annotate(&mut started_data, &req);
+    if let Some(tokens) = context_before {
+        started_data["context_before"] = json!(tokens);
+    }
     if let Err(error) = session
         .append_custom(
             &req.session_id,
@@ -360,14 +419,13 @@ pub async fn run(deps: &Deps, req: Request, compaction_id: String) -> Outcome {
     {
         drop(running);
         let message = failed(&format!("could not write to the conversation: {error}"));
-        let outcome = outcome(&req, &compaction_id, Status::Failed, message);
+        let outcome = outcome(Status::Failed, message);
         deps.events
             .emit_compaction(&req.session_id, event_payload("completed", &outcome))
             .await;
         return outcome;
     }
 
-    let cfg = deps.cfg().await;
     // Whether a turn is live decides which unanswered calls must stay in the
     // tail; without knowing, a cut could orphan a result.
     let live_turn =
@@ -380,7 +438,7 @@ pub async fn run(deps: &Deps, req: Request, compaction_id: String) -> Outcome {
             Err(error) => {
                 drop(running);
                 let message = failed(&format!("could not read the session's turn: {error}"));
-                let outcome = outcome(&req, &compaction_id, Status::Failed, message);
+                let outcome = outcome(Status::Failed, message);
                 return finish(deps, &session, outcome, vec![started_entry], outcome_entry).await;
             }
         };
@@ -392,21 +450,11 @@ pub async fn run(deps: &Deps, req: Request, compaction_id: String) -> Outcome {
             .set_status(&req.session_id, "working", Some(STATUS_REASON))
             .await
             .is_ok();
-    let started = outcome(&req, &compaction_id, Status::Ok, started_text);
+    let started = outcome(Status::Ok, started_text);
     deps.events
         .emit_compaction(&req.session_id, event_payload("started", &started))
         .await;
 
-    // The whole context before: what the caller measured, else the stored
-    // snapshot (plus its last output, which the next request carries).
-    let context_before = match req.context_before {
-        Some(tokens) => Some(tokens),
-        None => context_snapshot::get(&deps.iii, &req.session_id, cfg.session_timeout_ms)
-            .await
-            .ok()
-            .flatten()
-            .map(|snapshot| crate::autocompact::measure(&snapshot)),
-    };
     let summarise = summarise(deps, &session, &req, live_turn.as_deref());
     let summarised = match &req.stop_turn {
         Some(turn_id) => tokio::select! {
@@ -502,6 +550,12 @@ async fn finish(
     if let Some(failure) = &outcome.failure {
         data["failure"] = json!(failure);
     }
+    if let Some(tokens) = outcome.context_before {
+        data["context_before"] = json!(tokens);
+    }
+    if let Some(tokens) = outcome.context_after {
+        data["context_after"] = json!(tokens);
+    }
     match session
         .append_custom(
             &outcome.session_id,
@@ -541,7 +595,7 @@ async fn summarise(
     let candidate =
         crate::window::build(&req.session_id, &entries, anchor.window_start, None, None).candidate;
     let settled = settled_prefix(&candidate, live_turn);
-    if settled == 0 {
+    if settled == 0 || (req.force && last_exchange_start(&candidate[..settled]).is_none()) {
         return Summarised::Empty;
     }
     let messages = candidate[..settled]
@@ -559,6 +613,10 @@ async fn summarise(
             instructions: req.instructions.clone(),
             lease_key: req.session_id.clone(),
             provider_options: req.provider_options.clone(),
+            // Forced: no verbatim budget and one turn, so context-manager
+            // keeps the last exchange whole and summarises the rest.
+            preserve_recent_tokens: req.force.then_some(0),
+            tail_turns: req.force.then_some(1),
         })
         .await;
     match response {
@@ -767,16 +825,13 @@ async fn persist(
             tracing::warn!(session_id = %req.session_id, %error, "context snapshot not stored after compaction");
         }
     }
-    let message = match req.trigger {
-        Trigger::Command => format!("compacted {} tokens", grouped(summary.tokens_before)),
-        trigger => marker(
-            trigger,
-            req.threshold_tokens,
-            context_before,
-            context_after,
-            req.rule.as_ref(),
-        ),
-    };
+    let message = marker(
+        req.trigger,
+        req.threshold_tokens,
+        context_before,
+        context_after,
+        req.rule.as_ref(),
+    );
     Outcome {
         tokens_before: Some(summary.tokens_before),
         tokens_after: summary.tokens_after,
@@ -894,6 +949,43 @@ fn settled_prefix(candidate: &[(String, AgentMessage)], live_turn: Option<&str>)
             })
         })
         .unwrap_or(candidate.len())
+}
+
+/// The data of the `command` row that keeps a person's `/compact`:
+/// `{text, name: "compact", instructions?, compaction_id, timestamp}`, the
+/// time it was sent in ms (a client re-reading the row shows it there).
+pub fn command_data(
+    text: &str,
+    instructions: Option<&str>,
+    compaction_id: &str,
+    timestamp: i64,
+) -> Value {
+    let mut data = json!({
+        "text": text,
+        "name": "compact",
+        "compaction_id": compaction_id,
+        "timestamp": timestamp,
+    });
+    if let Some(instructions) = instructions {
+        data["instructions"] = json!(instructions);
+    }
+    data
+}
+
+/// Where the last exchange of `settled` opens, as context-manager cuts a
+/// forced tail (one turn, no token budget): the last user message above
+/// index 0 that carries no function results. `None`: one exchange or none,
+/// so even a forced compaction has nothing to summarise.
+fn last_exchange_start(settled: &[(String, AgentMessage)]) -> Option<usize> {
+    (1..settled.len())
+        .rev()
+        .find(|&index| match &settled[index].1 {
+            AgentMessage::User(user) => !user
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::FunctionResult { .. })),
+            _ => false,
+        })
 }
 
 /// The entry the verbatim tail opens at, from `context::compact`'s index into
@@ -1056,10 +1148,11 @@ fn notice_data(compaction_id: &str, reason: &str, message: &str, tone: &str) -> 
     })
 }
 
-/// The fields an automatic compaction's start notice carries.
+/// The fields a start notice carries: what started it (every trigger), the
+/// threshold and rule of an automatic one, and a command's guidance.
 fn annotate(data: &mut Value, req: &Request) {
-    if !req.is_auto() {
-        return;
+    if let Some(instructions) = &req.instructions {
+        data["instructions"] = json!(instructions);
     }
     data["trigger"] = json!(req.trigger);
     data["source"] = json!(req.trigger.source());
@@ -1112,19 +1205,6 @@ pub fn event_payload(phase: &str, outcome: &Outcome) -> Value {
         }
     }
     payload
-}
-
-/// `1234567` → `1,234,567`, as the clients render the marker.
-fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -1539,12 +1619,83 @@ mod tests {
         );
     }
 
+    /// chat-ux W1.3: a `/compact` that worked reads like the automatic ones.
     #[test]
-    fn token_counts_are_grouped_like_the_clients_render_them() {
-        assert_eq!(grouped(0), "0");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(1_000), "1,000");
-        assert_eq!(grouped(471_486), "471,486");
-        assert_eq!(grouped(1_234_567), "1,234,567");
+    fn command_success_uses_marker() {
+        assert_eq!(
+            marker(Trigger::Command, None, Some(33_000), Some(15_000), None),
+            "Compacted · 33k → 15k tokens"
+        );
+        // Without the sizes (no snapshot yet), the bare word.
+        assert_eq!(
+            marker(Trigger::Command, None, None, None, None),
+            "Compacted"
+        );
+        assert_eq!(
+            marker(Trigger::Command, None, Some(480_900), Some(9_100), None),
+            "Compacted · 481k → 9.1k tokens"
+        );
+    }
+
+    /// chat-ux W1.3: the command row's data, and the start notice's facts
+    /// for a command (trigger and source too, not only for automatic ones).
+    #[test]
+    fn the_command_row_and_the_start_notice_carry_their_facts() {
+        assert_eq!(
+            command_data(
+                "/compact keep the retry decisions",
+                Some("keep the retry decisions"),
+                "cmp_1",
+                1_700
+            ),
+            json!({
+                "text": "/compact keep the retry decisions", "name": "compact",
+                "instructions": "keep the retry decisions", "compaction_id": "cmp_1",
+                "timestamp": 1_700
+            })
+        );
+        assert_eq!(
+            command_data("/compact", None, "cmp_2", 1_800),
+            json!({
+                "text": "/compact", "name": "compact", "compaction_id": "cmp_2",
+                "timestamp": 1_800
+            })
+        );
+        let req = Request {
+            instructions: Some("keep the retry decisions".into()),
+            ..Request::command("s1".into(), "m".into(), None)
+        };
+        let mut data = notice_data("cmp_1", "compacting", STARTED, "info");
+        annotate(&mut data, &req);
+        assert_eq!(data["trigger"], "command");
+        assert_eq!(data["source"], "command");
+        assert_eq!(data["instructions"], "keep the retry decisions");
+        assert!(data.get("threshold_tokens").is_none());
+    }
+
+    /// chat-ux W1.4: a forced compaction keeps the last exchange; one
+    /// exchange (or a last user message that only carries results) leaves
+    /// nothing to summarise.
+    #[test]
+    fn force_keeps_the_last_exchange() {
+        let user = |text: &str| -> AgentMessage {
+            serde_json::from_value(json!({
+                "role": "user", "content": [{ "type": "text", "text": text }], "timestamp": 1
+            }))
+            .unwrap()
+        };
+        let rows = window(vec![
+            ("u1", user("first")),
+            ("a1", reply("one")),
+            ("u2", user("second")),
+            ("a2", calls(&["c1"])),
+            ("r1", result("c1")),
+            ("a3", reply("two")),
+        ]);
+        assert_eq!(last_exchange_start(&rows), Some(2));
+        assert_eq!(last_exchange_start(&rows[..2]), None, "one exchange");
+        assert_eq!(last_exchange_start(&rows[..0]), None);
+        // A window a compaction opened mid-turn: no user message above 0.
+        assert_eq!(last_exchange_start(&rows[3..]), None);
     }
 }

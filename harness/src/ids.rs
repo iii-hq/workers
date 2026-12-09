@@ -147,6 +147,12 @@ pub fn compaction_started_entry_id(compaction_id: &str) -> String {
     format!("e_{}_started", sanitize(compaction_id))
 }
 
+/// The `command` row a `/compact` sent without an idempotency key writes
+/// (`e_cmd_<compaction id>`); with a key it is the sender's `e_idem_` id.
+pub fn compaction_command_entry_id(compaction_id: &str) -> String {
+    format!("e_cmd_{}", sanitize(compaction_id))
+}
+
 /// The row an explicit compaction ends with: the `compaction` record, or the
 /// notice saying why there is none.
 pub fn compaction_outcome_entry_id(compaction_id: &str) -> String {

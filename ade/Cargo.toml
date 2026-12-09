@@ -2,7 +2,7 @@
 
 [package]
 name = "ade"
-version = "1.11.18"
+version = "1.11.19"
 edition = "2024"
 publish = false
 

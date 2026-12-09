@@ -160,7 +160,11 @@ pub fn decide(args: &Value, current: &SessionSummary, now_ms: i64) -> Decision {
         .as_deref()
         .map(|title| one_line(title, MAX_TITLE_CHARS))
         .filter(|title| !title.is_empty());
-    let title_allowed = !flag(metadata, "title_manual") && !metadata.contains_key("title_by");
+    // A client's provisional title (chat-ux W3.3) is no name yet.
+    let title_allowed = !flag(metadata, "title_manual")
+        && metadata
+            .get("title_by")
+            .is_none_or(|by| by.as_str() == Some(crate::titles::CLIENT));
     let title_ignored = request.title.is_some() && (!title_allowed || title.is_none());
     let write_title = title.filter(|_| title_allowed);
 
@@ -427,6 +431,24 @@ mod tests {
             3,
         ));
         assert_eq!(response.title_ignored, Some(true));
+
+        // Named by the harness after the first turn.
+        let response = answer(decide(
+            &json!({ "description": "Fixing login", "title": "Other" }),
+            &session("Fixing login", json!({ "title_by": "harness" })),
+            3,
+        ));
+        assert_eq!(response.title_ignored, Some(true));
+
+        // A client's provisional title is no name yet (chat-ux W3.3).
+        let (patch, response) = write(decide(
+            &json!({ "description": "Fixing login", "title": "Login form fix" }),
+            &session("Fixing login", json!({ "title_by": "client" })),
+            3,
+        ));
+        assert_eq!(patch.title.as_deref(), Some("Login form fix"));
+        assert_eq!(patch.set["title_by"], "agent");
+        assert_eq!(response.title_ignored, None);
 
         // The same description with a title still allowed writes the title only.
         let (patch, _) = write(decide(

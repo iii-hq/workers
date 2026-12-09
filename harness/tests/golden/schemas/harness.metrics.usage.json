@@ -1,0 +1,368 @@
+{
+  "function_id": "harness::metrics::usage",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Unknown fields are ignored: the engine adds `_caller_worker_id` to an internal function's payload.",
+    "properties": {
+      "from_ms": {
+        "default": null,
+        "description": "Window start, ms since epoch. Default: 30 days before `to_ms`.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "to_ms": {
+        "default": null,
+        "description": "Window end, ms since epoch. Default: now.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "title": "UsageRequestV1",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ConversationUsageV1": {
+        "properties": {
+          "cache_read_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cache_write_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cost_usd": {
+            "description": "A cost the provider did not report counts 0 (`complete` is false).",
+            "format": "double",
+            "type": "number"
+          },
+          "input_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "project_id": {
+            "description": "`null`: no project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "subagents": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/CostCountV1"
+              }
+            ],
+            "description": "The sub-agents' share, also in the counters above."
+          },
+          "title": {
+            "description": "`null` when the conversation is gone.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turns": {
+            "description": "Root turns (a sub-agent's are its root's).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cache_read_tokens",
+          "cache_write_tokens",
+          "cost_usd",
+          "input_tokens",
+          "output_tokens",
+          "session_id",
+          "subagents",
+          "turns"
+        ],
+        "type": "object"
+      },
+      "CostCountV1": {
+        "properties": {
+          "cost_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "count": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cost_usd",
+          "count"
+        ],
+        "type": "object"
+      },
+      "ModelUsageRowV1": {
+        "properties": {
+          "cache_read_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cache_write_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cost_usd": {
+            "description": "A cost the provider did not report counts 0 (`complete` is false).",
+            "format": "double",
+            "type": "number"
+          },
+          "input_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "model": {
+            "description": "The catalogue key `\"<provider>::<id>\"`.",
+            "type": "string"
+          },
+          "output_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "turns": {
+            "description": "Root turns (a sub-agent's are its root's).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cache_read_tokens",
+          "cache_write_tokens",
+          "cost_usd",
+          "input_tokens",
+          "model",
+          "output_tokens",
+          "turns"
+        ],
+        "type": "object"
+      },
+      "ProjectUsageV1": {
+        "properties": {
+          "conversations": {
+            "description": "Root conversations in the window.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cost_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "name": {
+            "description": "The harness project's name; `\"No project\"` for `null`.",
+            "type": "string"
+          },
+          "project_id": {
+            "description": "`null`: no project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "conversations",
+          "cost_usd",
+          "name"
+        ],
+        "type": "object"
+      },
+      "ProviderUsageV1": {
+        "properties": {
+          "cache_read_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cache_write_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cost_usd": {
+            "description": "A cost the provider did not report counts 0 (`complete` is false).",
+            "format": "double",
+            "type": "number"
+          },
+          "input_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "models": {
+            "description": "Highest cost first.",
+            "items": {
+              "$ref": "#/definitions/ModelUsageRowV1"
+            },
+            "type": "array"
+          },
+          "output_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "turns": {
+            "description": "Root turns (a sub-agent's are its root's).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cache_read_tokens",
+          "cache_write_tokens",
+          "cost_usd",
+          "input_tokens",
+          "models",
+          "output_tokens",
+          "provider",
+          "turns"
+        ],
+        "type": "object"
+      },
+      "UsageCountersV1": {
+        "properties": {
+          "cache_read_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cache_write_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cost_usd": {
+            "description": "A cost the provider did not report counts 0 (`complete` is false).",
+            "format": "double",
+            "type": "number"
+          },
+          "input_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "turns": {
+            "description": "Root turns (a sub-agent's are its root's).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cache_read_tokens",
+          "cache_write_tokens",
+          "cost_usd",
+          "input_tokens",
+          "output_tokens",
+          "turns"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "complete": {
+        "description": "False when the window starts before the ledger's first day (usage from before this harness version is not in it), a provider left a cost unreported (counted 0), or a ledger row could not be read.",
+        "type": "boolean"
+      },
+      "conversations": {
+        "description": "Root conversations (not sub-agents, not side chats), highest cost first, at most 50. Their counters include their sub-agents'.",
+        "items": {
+          "$ref": "#/definitions/ConversationUsageV1"
+        },
+        "type": "array"
+      },
+      "conversations_truncated": {
+        "description": "Root conversations past the first 50.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "from_ms": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "projects": {
+        "description": "One row per project of the window's root conversations, highest cost first; the conversations in no project last (`project_id: null`, `name: \"No project\"`).",
+        "items": {
+          "$ref": "#/definitions/ProjectUsageV1"
+        },
+        "type": "array"
+      },
+      "providers": {
+        "description": "Highest cost first.",
+        "items": {
+          "$ref": "#/definitions/ProviderUsageV1"
+        },
+        "type": "array"
+      },
+      "side_chats": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/CostCountV1"
+          }
+        ],
+        "description": "Side chats, in `totals` and `providers` but not in `conversations` or `projects`."
+      },
+      "to_ms": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "totals": {
+        "$ref": "#/definitions/UsageCountersV1"
+      }
+    },
+    "required": [
+      "complete",
+      "conversations",
+      "conversations_truncated",
+      "from_ms",
+      "projects",
+      "providers",
+      "side_chats",
+      "to_ms",
+      "totals"
+    ],
+    "title": "UsageResponseV1",
+    "type": "object"
+  }
+}

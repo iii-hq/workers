@@ -89,9 +89,16 @@ impl From<crate::clients::context::ByRoleTokens> for SnapshotMessagesV1 {
 /// unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SnapshotCategoriesV1 {
-    /// Final assembled system prompt excluding tokens attributed to `skills`:
-    /// identity, per-step aids, and any compaction summary section.
+    /// Final assembled system prompt excluding tokens attributed to `skills`
+    /// and `summary`: identity, per-step aids, and the compaction summary
+    /// section only when the context-manager does not report it apart.
     pub system_prompt: u64,
+    /// The compaction summary section of the system prompt, apart from
+    /// `system_prompt` (0 without a summary). Absent when the
+    /// context-manager predates `breakdown.summary_tokens` (1.4.0): the
+    /// summary then counts in `system_prompt`, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<u64>,
     /// Selected skill bodies contained in the system prompt.
     #[serde(default)]
     pub skills: u64,
@@ -131,7 +138,8 @@ pub struct ContextSnapshotV1 {
     pub categories: SnapshotCategoriesV1,
     /// The context carries a conversation summary: compacted on this step,
     /// or anchored on an earlier compaction entry (a previous step, the
-    /// console's `/compact`). The summary's tokens count in `system_prompt`.
+    /// console's `/compact`). The summary's tokens count in
+    /// `categories.summary`, or in `system_prompt` without it.
     pub compacted: bool,
     /// Size of the history that summary replaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,7 +176,60 @@ pub struct ContextSnapshotV1 {
     /// predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autocompact: Option<crate::autocompact::SnapshotAutocompactV1>,
+    /// A side chat's context came from its conversation: the conversation's
+    /// snapshot at the fork, carried into each next snapshot of the side
+    /// chat until a compaction replaces the copied history (chat-ux W1.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited: Option<InheritedV1>,
     pub timestamp: i64,
+}
+
+/// Where a side chat's context came from (chat-ux W1.5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InheritedV1 {
+    /// The conversation's context total when the side chat opened.
+    pub tokens: u64,
+    /// The conversation.
+    pub session_id: String,
+    /// The conversation's entry the side chat was forked at.
+    pub entry_id: String,
+}
+
+/// A side chat's first snapshot: its conversation's, under the side chat's
+/// session and turn, marked `inherited`, with its own cost at 0 and no
+/// usage of its own yet. The conversation's autocompact setting stays: a
+/// side chat follows its conversation's rule.
+pub fn inherited(
+    parent: &ContextSnapshotV1,
+    session_id: &str,
+    turn_id: &str,
+    entry_id: &str,
+    timestamp: i64,
+) -> ContextSnapshotV1 {
+    ContextSnapshotV1 {
+        session_id: session_id.to_string(),
+        turn_id: turn_id.to_string(),
+        step: 0,
+        session_cost_usd: Some(0.0),
+        usage: None,
+        prefix_divergences: Vec::new(),
+        inherited: Some(InheritedV1 {
+            tokens: parent.total,
+            session_id: parent.session_id.clone(),
+            entry_id: entry_id.to_string(),
+        }),
+        timestamp,
+        ..parent.clone()
+    }
+}
+
+/// What a step's snapshot takes from the session's previous one: the
+/// rewritten-row log and a side chat's `inherited` mark.
+pub fn carry_forward(next: &mut ContextSnapshotV1, prior: Option<&ContextSnapshotV1>) {
+    next.prefix_divergences = prior
+        .map(|prior| prior.prefix_divergences.clone())
+        .unwrap_or_default();
+    next.inherited = prior.and_then(|prior| prior.inherited.clone());
 }
 
 /// One generation that rewrote a row an earlier request of the session had
@@ -366,19 +427,27 @@ pub fn after_compaction(
 ) -> ContextSnapshotV1 {
     let mut next = last.clone();
     let categories = &mut next.categories;
-    // The previous summary is only in the prompt when the last window carried one.
-    let replaced = if last.compacted {
-        previous_summary_tokens
+    if categories.summary.is_some() {
+        // The summary has its own category: the new one replaces whatever
+        // the last window carried there; the prompt itself is unchanged.
+        categories.summary = Some(summary_tokens);
     } else {
-        0
-    };
-    categories.system_prompt = categories
-        .system_prompt
-        .saturating_sub(replaced)
-        .saturating_add(summary_tokens);
+        // An older context-manager: the summary lives in the prompt. The
+        // previous one is only there when the last window carried one.
+        let replaced = if last.compacted {
+            previous_summary_tokens
+        } else {
+            0
+        };
+        categories.system_prompt = categories
+            .system_prompt
+            .saturating_sub(replaced)
+            .saturating_add(summary_tokens);
+    }
     categories.messages = messages;
     categories.hook_guidance = 0;
     next.total = categories.system_prompt
+        + categories.summary.unwrap_or(0)
         + categories.skills
         + categories.tools
         + categories.messages.total()
@@ -387,6 +456,8 @@ pub fn after_compaction(
     next.compacted = true;
     next.summarized_head_tokens = Some(summarized_head_tokens);
     next.usage = None;
+    // The copied history is summarised now: the window is the side chat's.
+    next.inherited = None;
     next.timestamp = timestamp;
     next
 }
@@ -715,7 +786,19 @@ fn apply_exact_counts(
     };
 
     let skills = counted_skills.tokens.min(counted_system.tokens);
-    snapshot.categories.system_prompt = counted_system.tokens - skills;
+    let prompt = counted_system.tokens - skills;
+    // The provider counts the prompt whole: the summary keeps the share of
+    // it the estimate gave the summary.
+    let summary = snapshot.categories.summary.map(|estimated| {
+        let estimated_prompt = snapshot.categories.system_prompt + estimated;
+        if estimated_prompt == 0 {
+            0
+        } else {
+            (prompt as f64 * estimated as f64 / estimated_prompt as f64) as u64
+        }
+    });
+    snapshot.categories.system_prompt = prompt - summary.unwrap_or(0);
+    snapshot.categories.summary = summary;
     snapshot.categories.skills = skills;
     snapshot.categories.tools = counted_tools.tokens;
     snapshot.categories.messages = messages;
@@ -865,6 +948,178 @@ mod tests {
         assert_eq!(next.categories.system_prompt, 15_000);
     }
 
+    /// chat-ux W1.1: with a context-manager that reports the summary, the
+    /// new summary goes to `summary` and the prompt keeps its size.
+    #[test]
+    fn after_compaction_moves_summary_out_of_system_prompt() {
+        let mut last = step_snapshot(true);
+        last.categories.summary = Some(2_500);
+        let tail = SnapshotMessagesV1 {
+            user: 1_000,
+            assistant: 2_000,
+            function_result: 500,
+            custom: 0,
+        };
+        let next = after_compaction(&last, tail, 2_500, 3_000, 470_000, 2_000);
+        assert_eq!(
+            next.categories.system_prompt, 12_000,
+            "the prompt is unchanged"
+        );
+        assert_eq!(next.categories.summary, Some(3_000));
+        assert_eq!(next.total, 12_000 + 3_000 + 3_000 + 4_000 + 3_500 + 100);
+
+        // A first compaction, the field reported as 0 so far.
+        let mut first = step_snapshot(false);
+        first.categories.summary = Some(0);
+        let next = after_compaction(
+            &first,
+            SnapshotMessagesV1::default(),
+            2_500,
+            3_000,
+            1,
+            2_000,
+        );
+        assert_eq!(
+            (next.categories.system_prompt, next.categories.summary),
+            (12_000, Some(3_000))
+        );
+        let wire = serde_json::to_value(&next).unwrap();
+        assert_eq!(wire["categories"]["summary"], 3_000);
+    }
+
+    /// chat-ux W1.1: the provider counts the prompt whole; the summary keeps
+    /// its estimated share of it, and the categories still sum to the bill.
+    #[test]
+    fn exactify_scales_summary() {
+        let mut snapshot = step_snapshot(true);
+        snapshot.categories = SnapshotCategoriesV1 {
+            system_prompt: 6_000,
+            summary: Some(2_000),
+            skills: 1_000,
+            tools: 1_000,
+            messages: SnapshotMessagesV1 {
+                user: 5_000,
+                ..Default::default()
+            },
+            overhead: 100,
+            hook_guidance: 0,
+        };
+        let counted = |tokens| Counted {
+            tokens,
+            estimator: Some("provider".into()),
+        };
+        // The exact prompt is 10,000 with 1,200 of skills: 8,800 to split 3:1.
+        apply_exact_counts(
+            &mut snapshot,
+            20_000,
+            &counted(10_000),
+            &counted(1_200),
+            &counted(1_500),
+            "provider".into(),
+        );
+        assert_eq!(snapshot.categories.summary, Some(2_200));
+        assert_eq!(snapshot.categories.system_prompt, 6_600);
+        assert_eq!(snapshot.categories.skills, 1_200);
+        let c = &snapshot.categories;
+        assert_eq!(
+            c.system_prompt + c.summary.unwrap() + c.skills + c.tools + c.messages.total(),
+            20_000
+        );
+
+        // Without the field (an older context-manager) nothing is invented.
+        let mut older = step_snapshot(true);
+        older.categories.summary = None;
+        apply_exact_counts(
+            &mut older,
+            20_000,
+            &counted(10_000),
+            &counted(1_200),
+            &counted(1_500),
+            "provider".into(),
+        );
+        assert_eq!(
+            (older.categories.system_prompt, older.categories.summary),
+            (8_800, None)
+        );
+    }
+
+    fn parent_snapshot() -> ContextSnapshotV1 {
+        let mut parent = step_snapshot(true);
+        parent.session_id = "s_main".into();
+        parent.session_cost_usd = Some(0.42);
+        parent.usage = Some(Usage {
+            input: Some(480_000),
+            output: Some(900),
+            ..Default::default()
+        });
+        parent
+    }
+
+    /// chat-ux W1.5: a side chat opens with its conversation's numbers,
+    /// marked, at its own cost of 0.
+    #[test]
+    fn side_chat_cost_starts_at_zero() {
+        let parent = parent_snapshot();
+        let side = inherited(&parent, "s_side", "t_side", "e_a2", 9_000);
+        assert_eq!(side.session_id, "s_side");
+        assert_eq!((side.turn_id.as_str(), side.step), ("t_side", 0));
+        assert_eq!(side.session_cost_usd, Some(0.0));
+        assert_eq!(side.usage, None);
+        assert_eq!(side.total, parent.total);
+        assert_eq!(side.categories, parent.categories);
+        assert_eq!(side.autocompact, parent.autocompact);
+        assert_eq!(
+            side.inherited,
+            Some(InheritedV1 {
+                tokens: parent.total,
+                session_id: "s_main".into(),
+                entry_id: "e_a2".into(),
+            })
+        );
+        let wire = serde_json::to_value(&side).unwrap();
+        assert_eq!(
+            wire["inherited"],
+            json!({ "tokens": parent.total, "session_id": "s_main", "entry_id": "e_a2" })
+        );
+        assert_eq!(wire["session_cost_usd"], 0.0);
+        assert!(wire.get("usage").is_none());
+        // A conversation's own snapshot carries no mark.
+        assert!(
+            serde_json::to_value(&parent)
+                .unwrap()
+                .get("inherited")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn inherited_is_carried_forward() {
+        let side = inherited(&parent_snapshot(), "s_side", "t_side", "e_a2", 9_000);
+        let mut next = step_snapshot(false);
+        next.session_id = "s_side".into();
+        carry_forward(&mut next, Some(&side));
+        assert_eq!(next.inherited, side.inherited);
+        // Absent in the store (an ordinary conversation), absent after.
+        let mut plain = step_snapshot(false);
+        carry_forward(&mut plain, Some(&step_snapshot(false)));
+        assert_eq!(plain.inherited, None);
+        carry_forward(&mut plain, None);
+        assert_eq!(plain.inherited, None);
+    }
+
+    #[test]
+    fn inherited_dropped_after_compaction() {
+        let side = inherited(&parent_snapshot(), "s_side", "t_side", "e_a2", 9_000);
+        let next = after_compaction(&side, SnapshotMessagesV1::default(), 2_500, 3_000, 1, 9_500);
+        assert_eq!(next.inherited, None);
+        assert!(
+            serde_json::to_value(&next)
+                .unwrap()
+                .get("inherited")
+                .is_none()
+        );
+    }
+
     #[test]
     fn the_newer_snapshot_wins() {
         let old = step_snapshot(false);
@@ -920,6 +1175,7 @@ mod tests {
             free: 150,
             categories: SnapshotCategoriesV1 {
                 system_prompt: 40,
+                summary: None,
                 skills: 20,
                 tools: 10,
                 messages: SnapshotMessagesV1 {
@@ -938,6 +1194,7 @@ mod tests {
             prompt_sections_fallback: None,
             prefix_divergences: Vec::new(),
             autocompact: None,
+            inherited: None,
             timestamp: 1,
         };
 
@@ -983,6 +1240,7 @@ mod tests {
             free: 38_000,
             categories: SnapshotCategoriesV1 {
                 system_prompt: 2_400,
+                summary: None,
                 skills: 0,
                 tools: 9_800,
                 messages: SnapshotMessagesV1 {
@@ -1019,6 +1277,7 @@ mod tests {
                 cache_read: Some(7_000),
             }],
             autocompact: None,
+            inherited: None,
             timestamp: 1_722_700_000_000,
         };
         let mut value = serde_json::to_value(&snapshot).unwrap();

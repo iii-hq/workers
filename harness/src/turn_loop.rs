@@ -575,7 +575,7 @@ struct GeneratedStep {
     strategy: crate::contract::OutputStrategy,
     outcome: crate::clients::router::ChatOutcome,
     durable_abort: bool,
-    guard: tokio::sync::OwnedMutexGuard<()>,
+    guard: crate::locks::LockGuard,
     /// The stored reply of a redelivered step, not a new generation: it was
     /// counted when it generated.
     replayed: bool,
@@ -950,9 +950,18 @@ async fn generate_step(
     // replayed there on every later step (crate::window).
     let current_generation = functions.generation;
     // The runtime context (session id, working directory, response language,
-    // composer args, dispatch policy, seeded contracts) is frozen into the
-    // system prompt at the session's first step; a later change reaches the
-    // model as a notice.
+    // composer args, dispatch policy) is frozen into the system prompt at the
+    // session's first step; a later change reaches the model as a notice. The
+    // seeded `<preloaded_functions>` block sits before it, in a cache section
+    // of its own (chat-ux W3.7), except in a session whose frozen context
+    // already closes with it (written before 1.15), which keeps it there.
+    let frozen_aid = crate::window::frozen_runtime_context(&entries);
+    let seeded = record.options.seeded_contracts.clone();
+    let seeded_in_aid = seeded_rides_in_aid(frozen_aid.as_deref(), seeded.as_deref());
+    let seeded_section = seeded
+        .as_deref()
+        .filter(|_| !seeded_in_aid)
+        .map(str::to_string);
     let current_aid = runtime_context_aid(
         &record.session_id,
         record.options.filesystem_root(),
@@ -961,9 +970,9 @@ async fn generate_step(
         record.options.composer_args.as_deref(),
         record.options.functions.as_ref(),
         cfg.co_author.then_some(record.options.model.as_str()),
-        record.options.seeded_contracts.as_deref(),
+        seeded.as_deref().filter(|_| seeded_in_aid),
     );
-    let (runtime_aid, runtime_changed) = match crate::window::frozen_runtime_context(&entries) {
+    let (runtime_aid, runtime_changed) = match frozen_aid {
         Some(frozen) => {
             let notice = runtime_change_notice(
                 &frozen,
@@ -997,6 +1006,7 @@ async fn generate_step(
         record.options.system_prompt.clone(),
         &record,
         &static_injections,
+        seeded_section.as_deref(),
         &runtime_aid,
     );
     // Registry-change notice: if a function this session may call changed or
@@ -1038,10 +1048,24 @@ async fn generate_step(
         crate::window::latest_notice_text(&entries, &window, PRELOADED_STALE_NOTICE_KIND)
             != Some(text.as_str())
     });
+    // The read ledger (chat-ux W2.2): a turn's first step checks the files
+    // the session read; a change found then, or before an edit, is told here.
+    let file_changed = crate::file_ledger::step_notice(deps, &session, &record, payload.step).await;
+    // A send with `options.parallel` (chat-ux W3.5): the first step asks for
+    // one sub-agent per part, when this session may start them.
+    let parallel_request = parallel_request_notice(
+        &record,
+        payload.step,
+        deps.cfg().await.max_depth,
+        &policy,
+        &entries,
+    );
     let step_notices: Vec<(&'static str, Value)> = [
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
+        (crate::file_ledger::FILE_CHANGED, file_changed.clone()),
+        (PARALLEL_REQUEST_NOTICE_KIND, parallel_request),
     ]
     .into_iter()
     .filter_map(|(kind, notice)| Some((kind, notice_message(notice?))))
@@ -1459,6 +1483,9 @@ async fn generate_step(
             crate::clients::router::generation_capture::remember(&record.session_id, slot);
         }
     }
+    if file_changed.is_some() {
+        crate::file_ledger::clear_pending(deps, &record.session_id).await;
+    }
 
     // A stop that landed during context assembly is visible through the
     // in-process signal even though its durable write is blocked by this
@@ -1585,11 +1612,13 @@ async fn generate_step(
         turn_id: record.turn_id.clone(),
     };
     // Cache seam (MOT-4798): when the final prompt still starts with the
-    // stable prefix, it goes out as two sections plus the prefix digest so
+    // stable prefix, it goes out as sections plus the prefix digest so
     // cache-aware providers keep one entry for every session on the same
-    // profile. Context assembly (summary) and hooks only append, so the split
-    // survives them; a hook that rewrote the head, an empty prefix, or the
-    // config switch falls back to the flat string alone.
+    // profile, and a second one when the seeded block follows (every session
+    // on the same profile, policy and folder preload). Context assembly
+    // (summary) and hooks only append, so the split survives them; a hook that
+    // rewrote the head, an empty prefix, or the config switch falls back to
+    // the flat string alone.
     let split = cfg
         .prompt_cache_sections
         .then_some(gen_system_prompt.as_deref())
@@ -1602,12 +1631,8 @@ async fn generate_step(
         None => Some("prefix_rewritten"),
     };
     let surface_digest = split.map(|(stable, _)| crate::skills::fingerprint(stable));
-    let system_sections = split.map(|(stable, rest)| {
-        json!([
-            { "text": stable, "cache_boundary": true },
-            { "text": rest, "cache_boundary": false },
-        ])
-    });
+    let system_sections =
+        split.map(|(stable, rest)| prompt_sections(stable, rest, seeded_section.as_deref()));
     let cache_intent = surface_digest
         .as_ref()
         .map(|digest| json!({ "surface_digest": digest }));
@@ -1746,6 +1771,8 @@ async fn generate_step(
     }
     // The account ledger (D133): `claude-code` usage carries no cost.
     crate::accounts::record_usage(deps, &record, &outcome.message).await;
+    // The daily usage ledger (`harness::metrics::usage`), under the root.
+    crate::usage_daily::record_generation(deps, &record, &outcome.message, outcome.ok).await;
 
     // A stop mid-generation truncates tool-call blocks before their arguments
     // stream. An argument-less call can never execute (the turn is cancelled)
@@ -1800,11 +1827,7 @@ async fn generate_step(
                 .unwrap_or(0.0)
                 + step_cost
         });
-        snapshot.prefix_divergences = prior
-            .ok()
-            .flatten()
-            .map(|p| p.prefix_divergences)
-            .unwrap_or_default();
+        crate::context_snapshot::carry_forward(snapshot, prior.ok().flatten().as_ref());
         let provider_note = outcome
             .message
             .warnings
@@ -2773,6 +2796,12 @@ async fn finish_step(
                 continue;
             }
 
+            // An edit to a file the session read checks it first (chat-ux
+            // W2.2): a change is told to the model at the next step.
+            if namespace == implicit && call.function_id == "coder::update-file" {
+                crate::file_ledger::check_before_edit(deps, &session, &record, &eff_args).await;
+            }
+
             // Checkpoint dispatched before invoking the (at-most-once) target.
             record.calls.insert(
                 call.id.clone(),
@@ -2946,6 +2975,18 @@ async fn finish_step(
             let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
             append_function_result(&session, &record, call, &data, &entry_id, &entry_origin)
                 .await?;
+            if namespace == implicit {
+                crate::file_ledger::record_result(
+                    deps,
+                    &record.session_id,
+                    &call.function_id,
+                    &eff_args,
+                    &data,
+                    &entry_id,
+                    filesystem_root.as_deref(),
+                )
+                .await;
+            }
             call::apply_contract_updates_after_append(
                 &mut record.function_contract_ledger,
                 &call.id,
@@ -3713,6 +3754,9 @@ async fn finalize_completed(
         _ => "completed",
     };
     crate::usage_report::report(deps, record, outcome, None).await;
+    // A conversation's first turn names it (chat-ux W3.3), in the background;
+    // the first terminal turn after its subagents refreshes the description.
+    crate::titles::after_turn(deps, record, terminal);
     // Sub-agent turns resolve the parent's pending call with their result.
     if let Some(parent) = record.parent.clone() {
         if parent_resolution_is_cancelled(
@@ -5349,7 +5393,7 @@ fn build_context_snapshot(
     // A context-manager that predates the breakdown response reports nothing,
     // which is what the all-zero default says.
     let b = assembled.breakdown.clone().unwrap_or_default();
-    let (system_prompt, skills) = estimated_prompt_categories(&b);
+    let (system_prompt, skills, summary) = estimated_prompt_categories(&b);
     ContextSnapshotV1 {
         session_id: record.session_id.clone(),
         turn_id: record.turn_id.clone(),
@@ -5364,6 +5408,7 @@ fn build_context_snapshot(
         free: assembled.usable.saturating_sub(final_request_tokens),
         categories: SnapshotCategoriesV1 {
             system_prompt,
+            summary,
             skills,
             tools: b.tools_tokens,
             messages: b.by_role.into(),
@@ -5380,13 +5425,18 @@ fn build_context_snapshot(
             .autocompact
             .as_ref()
             .map(|autocompact| autocompact.snapshot(assembled.usable)),
+        inherited: None,
         timestamp: AgentMessage::now_ms(),
     }
 }
 
+/// The assembled prompt's estimate split into `(system_prompt, skills,
+/// summary)`: the named skills part and the compaction summary come out of
+/// the prompt, so the three still sum to `system_prompt_tokens`. `summary`
+/// is `None` from a context-manager that does not report it.
 fn estimated_prompt_categories(
     breakdown: &crate::clients::context::AssembleBreakdown,
-) -> (u64, u64) {
+) -> (u64, u64, Option<u64>) {
     let skills = breakdown
         .by_part
         .as_ref()
@@ -5394,7 +5444,9 @@ fn estimated_prompt_categories(
         .copied()
         .unwrap_or(0)
         .min(breakdown.system_prompt_tokens);
-    (breakdown.system_prompt_tokens - skills, skills)
+    let rest = breakdown.system_prompt_tokens - skills;
+    let summary = breakdown.summary_tokens.map(|tokens| tokens.min(rest));
+    (rest - summary.unwrap_or(0), skills, summary)
 }
 
 /// Append model-facing context aid lines to the system prompt: the session id
@@ -5426,11 +5478,16 @@ fn compose_system_prompt(
 /// prompt with the per-session runtime aid after it. The full prompt is
 /// exactly `stable + "\n\n" + aid`, which is what lets the router request
 /// carry both the flat string and the sections (MOT-4798); a hook prompt after
-/// the aid would be paid uncached by every session.
+/// the aid would be paid uncached by every session. A seeded
+/// `<preloaded_functions>` block goes between the two (`stable + "\n\n" +
+/// seeded + "\n\n" + aid`): its bytes depend on the profile, the policy and
+/// the preload list, never on the session, so it is cached as a section of
+/// its own ([`prompt_sections`]) that later conversations read back.
 fn with_runtime_context(
     system_prompt: Option<String>,
     record: &TurnRecord,
     static_injections: &[crate::hooks::HookBinding],
+    seeded: Option<&str>,
     aid: &str,
 ) -> (String, Option<String>) {
     let baseline = record
@@ -5449,8 +5506,37 @@ fn with_runtime_context(
     .unwrap_or_default()
     .trim_end_matches('\n')
     .to_string();
-    let full = compose_system_prompt(Some(&stable), None, Some(aid));
+    let full = compose_system_prompt(Some(&stable), seeded, Some(aid));
     (stable, Some(full))
+}
+
+/// Whether the seeded block rides at the end of the session's frozen runtime
+/// context, as it did before 1.15: such a session keeps that layout, so its
+/// prompt and prompt-cache prefix never move under it.
+fn seeded_rides_in_aid(frozen_aid: Option<&str>, seeded: Option<&str>) -> bool {
+    match (frozen_aid, seeded) {
+        (Some(frozen), Some(block)) => frozen.ends_with(&format!("\n\n{block}")),
+        _ => false,
+    }
+}
+
+/// The `system_sections` of a split prompt: the stable prefix, then the
+/// seeded block as a second boundary when `rest` opens with it (tools, these
+/// two and the messages anchor keep Anthropic's four breakpoints), then the
+/// per-session rest.
+fn prompt_sections(stable: &str, rest: &str, seeded: Option<&str>) -> Value {
+    let after_block = seeded.and_then(|block| rest.strip_prefix(block)?.strip_prefix("\n\n"));
+    match (seeded, after_block) {
+        (Some(block), Some(after)) => json!([
+            { "text": stable, "cache_boundary": true },
+            { "text": block, "cache_boundary": true },
+            { "text": after, "cache_boundary": false },
+        ]),
+        _ => json!([
+            { "text": stable, "cache_boundary": true },
+            { "text": rest, "cache_boundary": false },
+        ]),
+    }
 }
 
 /// The deterministic session context appended to every model-facing prompt.
@@ -5462,9 +5548,10 @@ fn with_runtime_context(
 /// args line (`crate::composer_args`) follows the language, only when the
 /// turn's agent profile has an entry. `co_author`
 /// names the turn's model for the commit trailer line (`co_author` config,
-/// MOT-5364); a model switch reaches the model as the usual notice. A spawned
-/// child's seeded `<preloaded_functions>` block closes it: after the cache
-/// seam, so it never forks the stable prefix sessions share.
+/// MOT-5364); a model switch reaches the model as the usual notice.
+/// `seeded_contracts` closes it only for a session whose frozen context
+/// already holds the block (before 1.15); otherwise the block is a prompt
+/// section of its own before the aid ([`with_runtime_context`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn runtime_context_aid(
     session_id: &str,
@@ -5512,7 +5599,7 @@ const RUNTIME_CONTEXT_CHANGED_NOTICE: &str = "NOTE: the session context changed 
 /// The notice for a runtime context that moved off what the model last saw:
 /// the latest runtime-context notice still in the window, else the frozen
 /// aid. `None` when nothing changed.
-// ponytail: a working-dir-only change re-sends the seeded block in the notice
+// ponytail: in a session from before 1.15 a working-dir-only change re-sends the seeded block in the notice
 fn runtime_change_notice(frozen: &str, current: &str, latest: Option<&str>) -> Option<String> {
     let text = format!("{RUNTIME_CONTEXT_CHANGED_NOTICE}\n{current}");
     match latest {
@@ -5908,6 +5995,53 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
 }
 
 const REGISTRY_CHANGED_NOTICE_KIND: &str = "registry-changed";
+pub const PARALLEL_REQUEST_NOTICE_KIND: &str = "parallel-request";
+pub const PARALLEL_REQUEST_NOTICE: &str = "The person asked to run this request in parallel: split it into the independent parts it names and start one sub-agent per part with harness::spawn in this turn.";
+/// The turn's `options.metadata` key a send with `options.parallel` sets.
+pub const PARALLEL_REQUEST_KEY: &str = "parallel_request";
+
+/// Mark a turn's options as asked to run in parallel (`harness::send`
+/// `options.parallel`).
+pub fn mark_parallel_request(options: &mut crate::types::turn::TurnOptions) {
+    let metadata = options.metadata.get_or_insert_with(|| json!({}));
+    if !metadata.is_object() {
+        *metadata = json!({});
+    }
+    if let Some(map) = metadata.as_object_mut() {
+        map.insert(PARALLEL_REQUEST_KEY.into(), json!(true));
+    }
+}
+
+/// The `parallel-request` notice for a step: on the first step of a turn
+/// sent with `options.parallel`, once, when the session may start
+/// sub-agents (its policy allows `harness::spawn` and its depth leaves room).
+fn parallel_request_notice(
+    record: &TurnRecord,
+    step: u64,
+    max_depth: u32,
+    policy: &CompiledPolicy,
+    entries: &[LoadedEntry],
+) -> Option<String> {
+    let asked = record
+        .options
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get(PARALLEL_REQUEST_KEY))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if step != 0 || !asked || record.depth + 1 > max_depth || !policy.allows("harness::spawn") {
+        return None;
+    }
+    let prefix = ids::notice_entry_prefix(&record.turn_id, 0);
+    let sent = entries.iter().any(|entry| {
+        entry.entry_id.starts_with(&prefix)
+            && entry.custom.as_ref().is_some_and(|custom| {
+                custom.data.get("kind").and_then(Value::as_str)
+                    == Some(PARALLEL_REQUEST_NOTICE_KIND)
+            })
+    });
+    (!sent).then(|| PARALLEL_REQUEST_NOTICE.to_string())
+}
 const PRELOADED_STALE_NOTICE_KIND: &str = "preloaded-stale";
 const RUNTIME_CONTEXT_NOTICE_KIND: &str = "runtime-context";
 const HOOK_NOTICE_KIND: &str = "hook";
@@ -6253,6 +6387,80 @@ mod stack_tests;
 
 #[cfg(test)]
 mod tests {
+    fn parallel_turn(depth: u32) -> super::TurnRecord {
+        let mut record = crate::types::turn::tests::record();
+        record.depth = depth;
+        record.options.metadata = Some(serde_json::json!({ "fs_scope": { "root": "/w" } }));
+        super::mark_parallel_request(&mut record.options);
+        record
+    }
+
+    fn allow(deny: &[&str]) -> crate::policy::CompiledPolicy {
+        crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+            allow: vec!["*".into()],
+            deny: deny.iter().map(|d| d.to_string()).collect(),
+            ..Default::default()
+        }))
+    }
+
+    /// chat-ux W3.5: a send with `options.parallel` gets the notice on its
+    /// turn's first step, once.
+    #[test]
+    fn parallel_adds_notice() {
+        let record = parallel_turn(0);
+        assert_eq!(
+            record.options.metadata.as_ref().unwrap()["fs_scope"]["root"],
+            "/w",
+            "the folder stays"
+        );
+        let notice = super::parallel_request_notice(&record, 0, 3, &allow(&[]), &[]);
+        assert_eq!(notice.as_deref(), Some(super::PARALLEL_REQUEST_NOTICE));
+        assert!(
+            super::PARALLEL_REQUEST_NOTICE
+                .contains("start one sub-agent per part with harness::spawn")
+        );
+        assert_eq!(
+            super::parallel_request_notice(&record, 1, 3, &allow(&[]), &[]),
+            None,
+            "the first step only"
+        );
+        let sent: Vec<crate::clients::LoadedEntry> = serde_json::from_value(serde_json::json!([{
+            "entry_id": crate::ids::notice_entry_id(&record.turn_id, 0, 0),
+            "custom": { "custom_type": "model_notice",
+                        "data": { "kind": "parallel-request", "text": super::PARALLEL_REQUEST_NOTICE } }
+        }]))
+        .unwrap();
+        assert_eq!(
+            super::parallel_request_notice(&record, 0, 3, &allow(&[]), &sent),
+            None,
+            "a retried first step does not say it twice"
+        );
+        let plain = crate::types::turn::tests::record();
+        assert_eq!(
+            super::parallel_request_notice(&plain, 0, 3, &allow(&[]), &[]),
+            None
+        );
+    }
+
+    /// A session that may not start sub-agents ignores it: a leaf child (its
+    /// policy denies harness::spawn) or one at the depth budget.
+    #[test]
+    fn parallel_ignored_for_leaf_child() {
+        let child = parallel_turn(1);
+        let leaf = allow(&crate::policy::CONTROL_PLANE_DENY);
+        assert!(!leaf.allows("harness::spawn"));
+        assert_eq!(
+            super::parallel_request_notice(&child, 0, 3, &leaf, &[]),
+            None
+        );
+        assert_eq!(
+            super::parallel_request_notice(&parallel_turn(3), 0, 3, &allow(&[]), &[]),
+            None,
+            "at max_depth"
+        );
+        assert!(super::parallel_request_notice(&child, 0, 3, &allow(&[]), &[]).is_some());
+    }
+
     #[test]
     fn a_regenerated_step_keeps_the_billed_generation_it_overwrites() {
         let entries = |values: serde_json::Value| -> Vec<crate::clients::LoadedEntry> {
@@ -7173,13 +7381,76 @@ mod tests {
             by_part: Some(std::collections::BTreeMap::from([("skills".into(), 4)])),
             ..Default::default()
         };
-        assert_eq!(super::estimated_prompt_categories(&breakdown), (6, 4));
+        assert_eq!(super::estimated_prompt_categories(&breakdown), (6, 4, None));
 
         let oversized = crate::clients::context::AssembleBreakdown {
             by_part: Some(std::collections::BTreeMap::from([("skills".into(), 14)])),
             ..breakdown
         };
-        assert_eq!(super::estimated_prompt_categories(&oversized), (0, 10));
+        assert_eq!(
+            super::estimated_prompt_categories(&oversized),
+            (0, 10, None)
+        );
+    }
+
+    /// chat-ux W1.1: the summary comes out of the prompt; the categories'
+    /// sum is the prompt's estimate as before.
+    #[test]
+    fn categories_sum_is_unchanged_with_summary() {
+        let breakdown = crate::clients::context::AssembleBreakdown {
+            system_prompt_tokens: 10_400,
+            summary_tokens: Some(2_400),
+            by_part: Some(std::collections::BTreeMap::from([("skills".into(), 5_400)])),
+            ..Default::default()
+        };
+        let (system_prompt, skills, summary) = super::estimated_prompt_categories(&breakdown);
+        assert_eq!(
+            (system_prompt, skills, summary),
+            (2_600, 5_400, Some(2_400))
+        );
+        assert_eq!(system_prompt + skills + summary.unwrap(), 10_400);
+
+        // No summary in the window: reported, as 0.
+        let none = crate::clients::context::AssembleBreakdown {
+            summary_tokens: Some(0),
+            ..breakdown.clone()
+        };
+        assert_eq!(
+            super::estimated_prompt_categories(&none),
+            (5_000, 5_400, Some(0))
+        );
+        // A summary larger than what is left of the prompt is clamped.
+        let clamped = crate::clients::context::AssembleBreakdown {
+            summary_tokens: Some(9_000),
+            ..breakdown
+        };
+        assert_eq!(
+            super::estimated_prompt_categories(&clamped),
+            (0, 5_400, Some(5_000))
+        );
+    }
+
+    #[test]
+    fn older_context_manager_leaves_summary_absent() {
+        // A context-manager before 1.4.0 answers no `summary_tokens`.
+        let breakdown: crate::clients::context::AssembleBreakdown =
+            serde_json::from_value(serde_json::json!({
+                "system_prompt_tokens": 8_000,
+                "tools_tokens": 1_100,
+                "by_role": { "user": 10, "assistant": 0, "function_result": 0, "custom": 0 },
+                "estimator": "heuristic"
+            }))
+            .unwrap();
+        assert_eq!(breakdown.summary_tokens, None);
+        let (system_prompt, _, summary) = super::estimated_prompt_categories(&breakdown);
+        assert_eq!((system_prompt, summary), (8_000, None));
+        let categories = crate::context_snapshot::SnapshotCategoriesV1 {
+            system_prompt,
+            summary,
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(&categories).unwrap();
+        assert!(wire.get("summary").is_none(), "{wire}");
     }
 
     #[test]
@@ -7318,10 +7589,12 @@ mod tests {
         assert!(super::provider_tools(super::ExposeMode::Native, &[], Some(&english)).is_empty());
     }
 
-    /// Prevents: a child's seeded contracts forking the stable prefix every
-    /// default-identity session shares (MOT-4851) — they ride after the seam.
+    /// Prevents: a seeded block forking the stable prefix every
+    /// default-identity session shares (MOT-4851), or riding after the
+    /// session id where no other conversation can read it from the cache
+    /// (chat-ux W3.7): it is a cache section of its own between the two.
     #[test]
-    fn seeded_contracts_ride_after_the_cache_seam() {
+    fn seeded_contracts_are_a_cache_section_between_the_stable_prefix_and_the_aid() {
         let record = |seeded: Option<&str>| -> crate::types::turn::TurnRecord {
             serde_json::from_value(serde_json::json!({
                 "turn_id": "t_1", "session_id": "s_1", "status": "running",
@@ -7332,9 +7605,9 @@ mod tests {
             .unwrap()
         };
         let block = "<preloaded_functions>\n### `state::get`\n</preloaded_functions>";
-        let aid = |seeded: Option<&str>| {
+        let aid = |session_id: &str, seeded: Option<&str>| {
             super::runtime_context_aid(
-                "s_1",
+                session_id,
                 None,
                 crate::filesystem_scope::FilesystemBoundary::Workspace,
                 None,
@@ -7344,22 +7617,83 @@ mod tests {
                 seeded,
             )
         };
-        let (plain_stable, plain_full) =
-            super::with_runtime_context(Some("identity".into()), &record(None), &[], &aid(None));
-        let (stable, full) = super::with_runtime_context(
+        let (plain_stable, plain_full) = super::with_runtime_context(
             Some("identity".into()),
-            &record(Some(block)),
+            &record(None),
             &[],
-            &aid(Some(block)),
+            None,
+            &aid("s_1", None),
         );
-        let full = full.unwrap();
-
-        assert_eq!(stable, plain_stable);
         assert!(!plain_full.unwrap().contains("preloaded_functions"));
-        let (head, rest) = super::split_prompt_sections(&full, &stable).unwrap();
-        assert_eq!(head, "identity");
-        assert!(rest.starts_with("Your session id is s_1."));
-        assert!(rest.ends_with(&format!("\n\n{block}")));
+        let sections = |session_id: &str| {
+            let (stable, full) = super::with_runtime_context(
+                Some("identity".into()),
+                &record(Some(block)),
+                &[],
+                Some(block),
+                &aid(session_id, None),
+            );
+            let full = full.unwrap();
+            assert_eq!(stable, plain_stable);
+            assert_eq!(
+                full,
+                format!("identity\n\n{block}\n\n{}", aid(session_id, None))
+            );
+            let (head, rest) = super::split_prompt_sections(&full, &stable).unwrap();
+            let sections = super::prompt_sections(head, rest, Some(block));
+            let joined: Vec<&str> = sections
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|section| section["text"].as_str().unwrap())
+                .collect();
+            assert_eq!(joined.join("\n\n"), full);
+            sections
+        };
+        let one = sections("s_1");
+        assert_eq!(
+            one,
+            serde_json::json!([
+                { "text": "identity", "cache_boundary": true },
+                { "text": block, "cache_boundary": true },
+                { "text": aid("s_1", None), "cache_boundary": false },
+            ])
+        );
+        // Another conversation with the same block shares both cached sections.
+        let two = sections("s_2");
+        assert_eq!(one[0], two[0]);
+        assert_eq!(one[1], two[1]);
+        assert_ne!(one[2], two[2]);
+    }
+
+    /// Prevents: a session whose frozen runtime context already closes with
+    /// the seeded block (before 1.15) getting the block twice, or a moved
+    /// prompt: it keeps the old layout, two sections.
+    #[test]
+    fn a_seeded_block_frozen_in_the_aid_stays_there() {
+        let block = "<preloaded_functions>\n### `state::get`\n</preloaded_functions>";
+        let legacy = format!("Your session id is s_1.\n\n{block}");
+        assert!(super::seeded_rides_in_aid(Some(&legacy), Some(block)));
+        assert!(!super::seeded_rides_in_aid(
+            Some("Your session id is s_1."),
+            Some(block)
+        ));
+        assert!(!super::seeded_rides_in_aid(None, Some(block)));
+        assert!(!super::seeded_rides_in_aid(Some(&legacy), None));
+        assert_eq!(
+            super::prompt_sections("identity", &legacy, Some(block)),
+            serde_json::json!([
+                { "text": "identity", "cache_boundary": true },
+                { "text": legacy, "cache_boundary": false },
+            ])
+        );
+        assert_eq!(
+            super::prompt_sections("identity", "Your session id is s_1.", None),
+            serde_json::json!([
+                { "text": "identity", "cache_boundary": true },
+                { "text": "Your session id is s_1.", "cache_boundary": false },
+            ])
+        );
     }
 
     /// Prevents: the static prompts hooks inject riding after the per-session
@@ -7393,6 +7727,7 @@ mod tests {
             Some("identity".into()),
             &record,
             &bindings,
+            None,
             "Your session id is s_1.",
         );
         assert_eq!(stable, "identity\n\nmemory rules");
@@ -7402,10 +7737,10 @@ mod tests {
         assert_eq!(head, stable);
         assert_eq!(rest, "Your session id is s_1.");
         // Without a profile prompt the hook text still leads the aid.
-        let (stable, full) = super::with_runtime_context(None, &record, &bindings, "aid");
+        let (stable, full) = super::with_runtime_context(None, &record, &bindings, None, "aid");
         assert_eq!(stable, "memory rules");
         assert_eq!(full.as_deref(), Some("memory rules\n\naid"));
-        let (stable, full) = super::with_runtime_context(None, &record, &[], "aid");
+        let (stable, full) = super::with_runtime_context(None, &record, &[], None, "aid");
         assert_eq!((stable.as_str(), full.as_deref()), ("", Some("aid")));
     }
 
@@ -8280,10 +8615,20 @@ mod tests {
         }))
         .unwrap();
         let builtin = crate::prompt::DEFAULT.to_string();
-        let (denied_stable, denied_full) =
-            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&denies)));
-        let (full_stable, _) =
-            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&full)));
+        let (denied_stable, denied_full) = super::with_runtime_context(
+            Some(builtin.clone()),
+            &record,
+            &[],
+            None,
+            &aid(Some(&denies)),
+        );
+        let (full_stable, _) = super::with_runtime_context(
+            Some(builtin.clone()),
+            &record,
+            &[],
+            None,
+            &aid(Some(&full)),
+        );
         assert_eq!(denied_stable, full_stable);
         assert_eq!(denied_stable, builtin.trim_end_matches('\n'));
         let denied_full = denied_full.unwrap();

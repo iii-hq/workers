@@ -698,6 +698,7 @@ mod tests {
             output: Some(28.0),
             cache_read: Some(0.35),
             cache_write: None,
+            tiers: None,
         };
         let mut state = fast_state(Some(card));
         let events = handle_chunk(&completed("priority"), &mut state, "gpt-5.2");
@@ -713,6 +714,7 @@ mod tests {
             output: Some(28.0),
             cache_read: None,
             cache_write: None,
+            tiers: None,
         };
         let mut state = fast_state(Some(card));
         let message = final_message(&handle_chunk(&completed("default"), &mut state, "gpt-5.2"));
@@ -737,6 +739,7 @@ mod tests {
             output: Some(1.0),
             cache_read: None,
             cache_write: None,
+            tiers: None,
         };
         let mut state = fast_state(Some(card));
         let chunk = serde_json::json!({
