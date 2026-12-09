@@ -127,6 +127,8 @@ impl ToSql for PgBind {
         // `ty`, an `i64.to_sql(INT4, ...)` writes 8 bytes where the server
         // expects 4, producing SQLSTATE 22P03 (invalid_binary_representation).
         // Coerce numeric variants to the column's actual type before binding.
+        // NUMERIC has its own binary format, so numbers and numeric strings
+        // bound to it are encoded as NUMERIC rather than as i64 / f64 / text.
         match self {
             PgBind::Null => Ok(postgres_types::IsNull::Yes),
             PgBind::Bool(b) => b.to_sql(ty, out),
@@ -144,12 +146,17 @@ impl ToSql for PgBind {
                 Type::INT8 => i.to_sql(ty, out),
                 Type::FLOAT4 => (*i as f32).to_sql(ty, out),
                 Type::FLOAT8 => (*i as f64).to_sql(ty, out),
+                Type::NUMERIC => numeric_param(&i.to_string(), out),
                 _ => i.to_sql(ty, out),
             },
             PgBind::Float(f) => match *ty {
                 Type::FLOAT4 => (*f as f32).to_sql(ty, out),
+                // Display is the shortest decimal that round-trips: 0.1, not
+                // 0.1000000000000000055.
+                Type::NUMERIC => numeric_param(&f.to_string(), out),
                 _ => f.to_sql(ty, out),
             },
+            PgBind::Text(s) if *ty == Type::NUMERIC => numeric_param(s, out),
             PgBind::Text(s) => s.to_sql(ty, out),
             // A JSON array for an array parameter (`$1::int[]`) is the array
             // itself, not a json document.
@@ -714,6 +721,119 @@ pub(crate) fn stringify_pg_numeric_binary(raw: &[u8]) -> Result<String, &'static
     Ok(out)
 }
 
+/// Encode a decimal string as binary NUMERIC (the layout above), the inverse
+/// of [`stringify_pg_numeric_binary`]. Accepts what a JSON number or a numeric
+/// literal looks like (optional sign, digits with an optional fraction and
+/// exponent) plus NaN and ±Infinity. Keeps the written scale, so "12.50" binds
+/// as 12.50, and is not limited to rust_decimal's 96 bits.
+pub(crate) fn encode_pg_numeric(text: &str, out: &mut bytes::BytesMut) -> Result<(), String> {
+    use bytes::BufMut;
+    let invalid = || format!("invalid input for NUMERIC parameter: {text:?}");
+    let out_of_range = || format!("NUMERIC parameter {text:?} is out of range");
+
+    let s = text.trim();
+    let (negative, unsigned) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    if s.eq_ignore_ascii_case("nan") {
+        put_pg_numeric_header(out, 0, 0, 0xC000, 0);
+        return Ok(());
+    }
+    if unsigned.eq_ignore_ascii_case("infinity") || unsigned.eq_ignore_ascii_case("inf") {
+        put_pg_numeric_header(out, 0, 0, if negative { 0xF000 } else { 0xD000 }, 0);
+        return Ok(());
+    }
+
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(i) => (
+            &unsigned[..i],
+            unsigned[i + 1..].parse::<i32>().map_err(|_| invalid())?,
+        ),
+        None => (unsigned, 0),
+    };
+    let (int_digits, frac_digits) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if int_digits.is_empty() && frac_digits.is_empty()
+        || !int_digits
+            .bytes()
+            .chain(frac_digits.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+
+    // The value is 0.DIGITS × 10^point.
+    let digits: Vec<u8> = int_digits
+        .bytes()
+        .chain(frac_digits.bytes())
+        .map(|b| b - b'0')
+        .collect();
+    let mut point = int_digits.len() as i64 + i64::from(exponent);
+    let dscale = u16::try_from((frac_digits.len() as i64 - i64::from(exponent)).max(0))
+        .ok()
+        .filter(|d| *d <= 0x3FFF)
+        .ok_or_else(out_of_range)?;
+
+    let Some(first) = digits.iter().position(|&d| d != 0) else {
+        put_pg_numeric_header(out, 0, 0, 0, dscale);
+        return Ok(());
+    };
+    point -= first as i64;
+
+    // Pad on the left so the point falls on a base-10000 group boundary, then
+    // on the right to whole groups; trailing zero groups are implied by weight.
+    let pad_left = (4 - point.rem_euclid(4)) % 4;
+    point += pad_left;
+    let mut padded = vec![0u8; pad_left as usize];
+    padded.extend_from_slice(&digits[first..]);
+    let len = padded.len().max(point.max(0) as usize).next_multiple_of(4);
+    padded.resize(len, 0);
+    let mut groups: Vec<u16> = padded
+        .chunks(4)
+        .map(|g| g.iter().fold(0u16, |acc, &d| acc * 10 + u16::from(d)))
+        .collect();
+    while groups.last() == Some(&0) {
+        groups.pop();
+    }
+
+    let weight = i16::try_from(point / 4 - 1).map_err(|_| out_of_range())?;
+    let ndigits = u16::try_from(groups.len()).map_err(|_| out_of_range())?;
+    put_pg_numeric_header(
+        out,
+        ndigits,
+        weight,
+        if negative { 0x4000 } else { 0 },
+        dscale,
+    );
+    for group in groups {
+        out.put_u16(group);
+    }
+    Ok(())
+}
+
+fn put_pg_numeric_header(
+    out: &mut bytes::BytesMut,
+    ndigits: u16,
+    weight: i16,
+    sign: u16,
+    dscale: u16,
+) {
+    use bytes::BufMut;
+    out.put_u16(ndigits);
+    out.put_i16(weight);
+    out.put_u16(sign);
+    out.put_u16(dscale);
+}
+
+fn numeric_param(
+    text: &str,
+    out: &mut bytes::BytesMut,
+) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+    encode_pg_numeric(text, out)?;
+    Ok(postgres_types::IsNull::No)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1004,6 +1124,134 @@ mod tests {
         // Header claims 3 digits but buffer is too small
         let raw = [0, 3, 0, 0, 0, 0, 0, 0, 0, 1];
         assert!(stringify_pg_numeric_binary(&raw).is_err());
+    }
+
+    /// Bind `bind` as a NUMERIC parameter and read it back with the decoder,
+    /// i.e. what postgres would see.
+    fn numeric_round_trip(bind: PgBind) -> Result<String, String> {
+        let mut buf = bytes::BytesMut::new();
+        bind.to_sql(&Type::NUMERIC, &mut buf)
+            .map_err(|e| e.to_string())?;
+        stringify_pg_numeric_binary(&buf).map_err(str::to_string)
+    }
+
+    /// Regression: a JSON number bound to a NUMERIC parameter was written as
+    /// the raw 8 bytes of an i64, which postgres read as a NUMERIC header: 500
+    /// became zero with a display scale of 500, so `WHERE total > $1` matched
+    /// every row.
+    #[test]
+    fn numeric_param_binds_an_integer() {
+        assert_eq!(numeric_round_trip(PgBind::Int(500)).unwrap(), "500");
+        assert_eq!(numeric_round_trip(PgBind::Int(-42)).unwrap(), "-42");
+        assert_eq!(numeric_round_trip(PgBind::Int(0)).unwrap(), "0");
+        assert_eq!(
+            numeric_round_trip(PgBind::Int(i64::MIN)).unwrap(),
+            "-9223372036854775808"
+        );
+    }
+
+    /// A float bound to NUMERIC failed with 08P01 (insufficient data left in
+    /// message); it binds as its shortest decimal form.
+    #[test]
+    fn numeric_param_binds_a_float() {
+        assert_eq!(numeric_round_trip(PgBind::Float(500.5)).unwrap(), "500.5");
+        assert_eq!(numeric_round_trip(PgBind::Float(0.1)).unwrap(), "0.1");
+        assert_eq!(numeric_round_trip(PgBind::Float(-0.001)).unwrap(), "-0.001");
+        assert_eq!(numeric_round_trip(PgBind::Float(5e8)).unwrap(), "500000000");
+        assert_eq!(numeric_round_trip(PgBind::Float(f64::NAN)).unwrap(), "NaN");
+        assert_eq!(
+            numeric_round_trip(PgBind::Float(f64::NEG_INFINITY)).unwrap(),
+            "-Infinity"
+        );
+    }
+
+    /// A numeric string keeps its exact digits and scale, including values
+    /// beyond rust_decimal's ~28 significant digits.
+    #[test]
+    fn numeric_param_binds_a_numeric_string() {
+        for s in [
+            "12.50",
+            "1234.5",
+            "0.001",
+            "-42",
+            "0.00",
+            "1000000000000000000000000000000",
+            "3.14159265358979323846264338327950288",
+        ] {
+            assert_eq!(numeric_round_trip(PgBind::Text(s.into())).unwrap(), s);
+        }
+        assert_eq!(numeric_round_trip(PgBind::Text("+7".into())).unwrap(), "7");
+        assert_eq!(
+            numeric_round_trip(PgBind::Text(" 1.5e3 ".into())).unwrap(),
+            "1500"
+        );
+        assert_eq!(
+            numeric_round_trip(PgBind::Text("2.5E-3".into())).unwrap(),
+            "0.0025"
+        );
+        assert_eq!(
+            numeric_round_trip(PgBind::Text("Infinity".into())).unwrap(),
+            "Infinity"
+        );
+        assert_eq!(
+            numeric_round_trip(PgBind::Text("nan".into())).unwrap(),
+            "NaN"
+        );
+    }
+
+    /// Regression against a live postgres: `WHERE total > $1` with a JSON
+    /// number matched every row, and a float or numeric string failed with
+    /// 08P01. Each form now compares as the number it is, scale included.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_query_compares_numeric_column_with_bound_numbers() {
+        let Some(p) = fresh_pool().await else { return };
+        let opts = || crate::driver::ReadOptions {
+            timeout_ms: 30_000,
+            ..Default::default()
+        };
+        let sql = "SELECT count(*) AS n FROM (VALUES (3.50::numeric(10,2)), (749.00)) t(total) \
+                   WHERE total > $1";
+        for bound in [
+            JsonParam::Int(500),
+            JsonParam::Float(500.5),
+            JsonParam::Text("500".into()),
+        ] {
+            let r = query(&p, sql, std::slice::from_ref(&bound), opts())
+                .await
+                .unwrap_or_else(|e| panic!("{bound:?}: {e}"));
+            assert!(
+                matches!(r.rows[0].0[0], RowValue::Int(1) | RowValue::BigInt(1)),
+                "{bound:?}: {:?}",
+                r.rows[0].0[0]
+            );
+        }
+        let r = query(
+            &p,
+            "SELECT $1::numeric AS a, $2::numeric AS b, $3::numeric[] AS c",
+            &[
+                JsonParam::Text("12.50".into()),
+                JsonParam::Int(-42),
+                JsonParam::Json(serde_json::json!([1.5, 2])),
+            ],
+            opts(),
+        )
+        .await
+        .unwrap();
+        match &r.rows[0].0[..] {
+            [RowValue::Decimal(a), RowValue::Decimal(b), c] => {
+                assert_eq!((a.as_str(), b.as_str()), ("12.50", "-42"));
+                assert!(format!("{c:?}").contains("1.5"), "{c:?}");
+            }
+            other => panic!("expected decimals, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn numeric_param_rejects_a_non_numeric_string() {
+        for s in ["not a number", "", "-", "1.2.3", "1e", "e5", "12a", "--1"] {
+            let err = numeric_round_trip(PgBind::Text(s.into())).unwrap_err();
+            assert!(err.contains("NUMERIC"), "{s:?}: {err}");
+        }
     }
 
     /// Regression: `DateTime<Utc>: FromSql` declares `accepts!(TIMESTAMPTZ)`
