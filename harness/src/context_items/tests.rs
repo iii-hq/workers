@@ -393,23 +393,62 @@ fn incremental_scanning_equals_a_full_scan() {
 }
 
 #[test]
-fn the_index_keeps_64_sessions() {
+fn the_index_keeps_256_sessions() {
     let cache = ContextIndex::default();
-    for i in 0..70 {
-        cache.put(&format!("s{i}"), SessionIndex::default());
+    for i in 0..260 {
+        cache.put(&format!("s{i}"), Arc::new(SessionIndex::default()));
     }
-    assert_eq!(cache.len(), 64);
-    // A put refreshes recency: s6 survives the next eviction.
-    cache.put(
-        "s6",
-        SessionIndex {
-            scanned: true,
-            ..SessionIndex::default()
-        },
-    );
-    cache.put("s70", SessionIndex::default());
-    assert!(cache.take("s6").scanned);
-    assert_eq!(cache.len(), 64);
+    assert_eq!(cache.len(), INDEX_SESSIONS);
+    // A read refreshes recency: s6 survives the next eviction.
+    assert!(cache.get("s6").is_some());
+    cache.put("s260", Arc::new(SessionIndex::default()));
+    assert!(cache.get("s6").is_some());
+    assert!(cache.get("s4").is_none(), "the least recently used went");
+    assert!(cache.get("s5").is_some());
+    assert_eq!(cache.len(), INDEX_SESSIONS);
+    cache.forget("s6");
+    assert!(cache.get("s6").is_none());
+}
+
+/// A session past the weight bound evicts the least recently used; one
+/// heavier than the bound stays, alone.
+#[test]
+fn the_index_is_bounded_by_weight() {
+    let heavy = |n: usize| {
+        let items: Vec<Value> = (0..n)
+            .map(|i| {
+                say(
+                    &format!("e{i}"),
+                    "user",
+                    &format!("https://example.com/{i}"),
+                )
+            })
+            .collect();
+        Arc::new(scan(&items))
+    };
+    let index = heavy(1_000);
+    assert_eq!(index.weight, 2_000, "each entry and its link");
+    let cache = ContextIndex::default();
+    let per = INDEX_WEIGHT / 2_000;
+    for i in 0..per {
+        cache.put(&format!("s{i}"), index.clone());
+    }
+    assert_eq!(cache.len(), per);
+    assert_eq!(cache.weight(), INDEX_WEIGHT);
+    cache.put("one-more", index.clone());
+    assert_eq!(cache.len(), per);
+    assert!(cache.get("s0").is_none());
+    assert!(cache.weight() <= INDEX_WEIGHT);
+
+    let giant = heavy(INDEX_WEIGHT / 2 + 1);
+    cache.put("giant", giant.clone());
+    assert_eq!(cache.len(), 1, "alone");
+    assert_eq!(cache.weight(), giant.weight);
+    // Rescanning the last entry takes its weight out before adding it again.
+    let mut grown = (*giant).clone();
+    let last = format!("e{}", INDEX_WEIGHT / 2);
+    grown.apply(&[say(&last, "user", "no link now")], true);
+    assert_eq!(grown.weight, giant.weight - 2, "the entry and its link");
 }
 
 #[test]
@@ -656,4 +695,39 @@ fn failed_fetch_ignored() {
         Some("Real one".into())
     );
     assert_eq!(first_heading("no heading"), None);
+}
+
+/// The PR cache is bounded: the expired readings go first, then the oldest.
+#[test]
+fn the_pr_cache_is_bounded() {
+    let mut cache: HashMap<String, PrCacheEntry> = HashMap::new();
+    let old = Instant::now() - PR_TTL - Duration::from_secs(1);
+    cache.insert("expired".into(), (old, None));
+    let now = Instant::now();
+    cache.insert("fresh-0".into(), (now, None));
+    cache.insert("fresh-1".into(), (now + Duration::from_millis(1), None));
+    remember_pr(
+        &mut cache,
+        "new-0".into(),
+        (now + Duration::from_millis(2), None),
+        3,
+    );
+    assert_eq!(cache.len(), 3);
+    assert!(!cache.contains_key("expired"));
+    remember_pr(
+        &mut cache,
+        "new-1".into(),
+        (now + Duration::from_millis(3), None),
+        3,
+    );
+    assert_eq!(cache.len(), 3);
+    assert!(!cache.contains_key("fresh-0"), "the oldest went");
+    // Reading one again replaces it in place.
+    remember_pr(
+        &mut cache,
+        "new-1".into(),
+        (now + Duration::from_millis(4), None),
+        3,
+    );
+    assert_eq!(cache.len(), 3);
 }

@@ -12,7 +12,7 @@
 //!
 //! The same extraction feeds the read ledger ([`crate::file_ledger`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -28,7 +28,7 @@ pub const MAX_FILES: usize = 200;
 const CHANGE_READS: usize = 50;
 /// The most one call waits for change diffs.
 const CHANGE_BUDGET: Duration = Duration::from_secs(3);
-/// Change readings kept in memory before the cache starts over.
+/// Change readings kept in memory (the most recently learnt).
 const CHANGE_CACHE: usize = 10_000;
 /// The most one call waits for the shell's turn log.
 const TURNS_BUDGET: Duration = Duration::from_secs(3);
@@ -517,6 +517,11 @@ impl<'a> Rows<'a> {
     /// The index of `path`'s row, made when new.
     fn row(&mut self, path: &str, entry_id: &str, at_ms: i64) -> usize {
         let path = absolute(path, self.root);
+        self.row_at(path, entry_id, at_ms)
+    }
+
+    /// [`Rows::row`] of a path already absolute.
+    fn row_at(&mut self, path: String, entry_id: &str, at_ms: i64) -> usize {
         if let Some(&index) = self.at.get(&path) {
             return index;
         }
@@ -560,16 +565,66 @@ fn add_by(row: &mut FileItem, by: Option<&FileBy>) {
     }
 }
 
-/// Rows from the hits (any order), the shell's turn log, the known change
-/// counts and the stale paths; newest first, [`MAX_FILES`] at most, with the
-/// number left out.
-pub fn rows(
+/// The rows to send, newest first and [`MAX_FILES`] at most, each with the
+/// change ids its line counts need, and the number of rows left out.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Table {
+    pub rows: Vec<FileItem>,
+    /// Per row of `rows`: its change ids, oldest first.
+    pub changes: Vec<Vec<String>>,
+    pub left: Option<u32>,
+}
+
+/// What is known of a change's counts: `None` not read yet, `Some(None)`
+/// lost from the ide's journal, `Some(Some(counts))`.
+pub type Known = Option<Option<(u32, u32)>>;
+
+impl Table {
+    /// The change ids the rows still need, newest row first and newest
+    /// change first. A row with a change already known lost needs none: its
+    /// counts stay absent whatever the others say.
+    pub fn missing_changes(&self, known: impl Fn(&str) -> Known) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for ids in &self.changes {
+            if ids.iter().any(|id| known(id) == Some(None)) {
+                continue;
+            }
+            for id in ids.iter().rev() {
+                if known(id).is_none() && seen.insert(id.as_str()) {
+                    out.push(id.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// `added` / `removed` of each row whose changes are all counted.
+    pub fn fill_counts(&mut self, known: impl Fn(&str) -> Known) {
+        for (row, ids) in self.rows.iter_mut().zip(&self.changes) {
+            if ids.is_empty() {
+                continue;
+            }
+            let counts: Option<Vec<(u32, u32)>> =
+                ids.iter().map(|id| known(id).flatten()).collect();
+            if let Some(counts) = counts {
+                row.added = Some(counts.iter().map(|c| c.0).fold(0, u32::saturating_add));
+                row.removed = Some(counts.iter().map(|c| c.1).fold(0, u32::saturating_add));
+            }
+        }
+    }
+}
+
+/// The table from the hits (any order), the shell's turn log and the stale
+/// paths: newest first, [`MAX_FILES`] at most, with the number left out.
+/// The line counts come after ([`Table::fill_counts`]), for the rows sent
+/// only.
+pub fn table(
     mut hits: Vec<Hit>,
     turn_files: &[TurnFile],
     root: Option<&str>,
-    counts: &ChangeCounts,
     stale: &StalePaths,
-) -> (Vec<FileItem>, Option<u32>) {
+) -> Table {
     hits.sort_by_key(|hit| hit.at_ms);
     let mut rows = Rows::new(root);
     for hit in &hits {
@@ -579,7 +634,7 @@ pub fn rows(
         add_by(row, hit.by.as_ref());
         row.count = row.count.saturating_add(1);
         row.last_at_ms = hit.at_ms;
-        row.entry_id = hit.entry_id.clone();
+        row.entry_id.clone_from(&hit.entry_id);
         if hit.touch.action == Action::Read {
             row.read_at_ms = Some(hit.at_ms);
         }
@@ -591,6 +646,12 @@ pub fn rows(
         }
         rows.in_transcript[index] = true;
     }
+    finish(rows, turn_files, stale)
+}
+
+/// The shell's turn log into the rows, then the rows newest first,
+/// [`MAX_FILES`] at most, the stale paths marked.
+fn finish(mut rows: Rows<'_>, turn_files: &[TurnFile], stale: &StalePaths) -> Table {
     // The shell's turn log adds actions and authors; a file only it saw (a
     // change `shell::exec` made, say) becomes a row of its own, counting the
     // turns that name it.
@@ -604,50 +665,310 @@ pub fn rows(
             row.count = row.count.saturating_add(1);
             if file.at_ms >= row.last_at_ms {
                 row.last_at_ms = file.at_ms;
-                row.entry_id = file.entry_id.clone();
+                row.entry_id.clone_from(&file.entry_id);
             }
         }
     }
-    let Rows {
-        mut out, changes, ..
-    } = rows;
-    for (row, ids) in out.iter_mut().zip(&changes) {
-        if !ids.is_empty() {
-            let known: Option<Vec<(u32, u32)>> = ids
-                .iter()
-                .map(|id| counts.get(id).copied().flatten())
-                .collect();
-            if let Some(known) = known {
-                row.added = Some(known.iter().map(|c| c.0).fold(0, u32::saturating_add));
-                row.removed = Some(known.iter().map(|c| c.1).fold(0, u32::saturating_add));
-            }
-        }
+    let Rows { out, changes, .. } = rows;
+    let mut paired: Vec<(FileItem, Vec<String>)> = out.into_iter().zip(changes).collect();
+    paired.sort_by_key(|(row, _)| std::cmp::Reverse(row.last_at_ms));
+    let rest = paired.len().saturating_sub(MAX_FILES);
+    paired.truncate(MAX_FILES);
+    let (mut rows, changes): (Vec<FileItem>, Vec<Vec<String>>) = paired.into_iter().unzip();
+    for row in &mut rows {
         if let Some(changed_by) = stale.get(&row.path) {
             row.stale = Some(true);
-            row.changed_by = changed_by.clone();
+            row.changed_by.clone_from(changed_by);
         }
     }
-    out.sort_by_key(|row| std::cmp::Reverse(row.last_at_ms));
-    let rest = out.len().saturating_sub(MAX_FILES);
-    out.truncate(MAX_FILES);
-    (
-        out,
-        (rest > 0).then(|| u32::try_from(rest).unwrap_or(u32::MAX)),
-    )
+    Table {
+        rows,
+        changes,
+        left: (rest > 0).then(|| u32::try_from(rest).unwrap_or(u32::MAX)),
+    }
 }
 
-/// The change ids the rows still need counts for, newest first.
-pub fn missing_changes(hits: &[Hit], counts: &ChangeCounts) -> Vec<String> {
-    let mut hits: Vec<&Hit> = hits
+/// The rows with the counts known by now, and the number left out: the
+/// hits grouped by session into [`SessionFiles`] and merged as calls merge
+/// them ([`table_of`]); in tests, checked against [`table`].
+pub fn rows(
+    hits: Vec<Hit>,
+    turn_files: &[TurnFile],
+    root: Option<&str>,
+    counts: &ChangeCounts,
+    stale: &StalePaths,
+) -> (Vec<FileItem>, Option<u32>) {
+    let mut groups: Vec<(Option<FileBy>, Vec<&Hit>)> = Vec::new();
+    for hit in &hits {
+        let session = hit.by.as_ref().map(|by| by.session_id.as_str());
+        match groups
+            .iter_mut()
+            .find(|(by, _)| by.as_ref().map(|by| by.session_id.as_str()) == session)
+        {
+            Some((_, group)) => group.push(hit),
+            None => groups.push((hit.by.clone(), vec![hit])),
+        }
+    }
+    let summaries: Vec<SessionFiles> = groups
         .iter()
-        .filter(|h| h.touch.change_id.is_some())
+        .map(|(_, group)| {
+            SessionFiles::from_touches(
+                group
+                    .iter()
+                    .map(|hit| (hit.at_ms, &hit.touch, hit.entry_id.as_str())),
+            )
+        })
         .collect();
-    hits.sort_by_key(|hit| std::cmp::Reverse(hit.at_ms));
-    let mut seen = HashSet::new();
-    hits.into_iter()
-        .filter_map(|hit| hit.touch.change_id.clone())
-        .filter(|id| !counts.contains_key(id) && seen.insert(id.clone()))
-        .collect()
+    let sources: Vec<Source<'_>> = groups
+        .iter()
+        .zip(&summaries)
+        .map(|((by, _), files)| Source {
+            files,
+            by: by.as_ref(),
+            link: None,
+        })
+        .collect();
+    let mut merged = table_of(&sources, turn_files, root, stale);
+    #[cfg(test)]
+    assert_eq!(
+        merged,
+        table(hits.clone(), turn_files, root, stale),
+        "the per-session merge and the hit by hit table agree"
+    );
+    merged.fill_counts(|id| counts.get(id).copied());
+    (merged.rows, merged.left)
+}
+
+// ── per-session summaries ──
+
+/// A touch's place in its session: its time, then its order in the
+/// transcript.
+pub type Seq = (i64, u32);
+/// A touch's place among the sessions merged: time, session, order (the
+/// order a stable sort by time of every session's touches, this
+/// conversation's first, gives).
+type Key = (i64, usize, u32);
+
+fn key(seq: Seq, source: usize) -> Key {
+    (seq.0, source, seq.1)
+}
+
+/// What one session did to one path, as its transcript names it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathTouches {
+    pub path: String,
+    pub first: Seq,
+    pub last: Seq,
+    /// The entry of the last touch.
+    pub last_entry_id: String,
+    /// Each action, at its first touch.
+    pub actions: Vec<(Action, Seq)>,
+    pub count: u32,
+    /// The last read.
+    pub read: Option<Seq>,
+    /// The newest move's source.
+    pub from: Option<(Seq, String)>,
+    /// The change ids, in order.
+    pub changes: Vec<(Seq, String)>,
+}
+
+/// What one session's transcript did to files, path by path in the order
+/// first touched. A call merges these ([`table_of`]) instead of every touch
+/// again: an index builds its own once after each change.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionFiles {
+    pub paths: Vec<PathTouches>,
+}
+
+impl SessionFiles {
+    /// From a session's touches in transcript order: `(at_ms, touch,
+    /// entry_id)`.
+    pub fn from_touches<'a>(touches: impl IntoIterator<Item = (i64, &'a Touch, &'a str)>) -> Self {
+        let mut ordered: Vec<(Seq, &Touch, &str)> = touches
+            .into_iter()
+            .enumerate()
+            .map(|(order, (at_ms, touch, entry_id))| {
+                (
+                    (at_ms, u32::try_from(order).unwrap_or(u32::MAX)),
+                    touch,
+                    entry_id,
+                )
+            })
+            .collect();
+        ordered.sort_by_key(|(seq, ..)| *seq);
+        let mut at: HashMap<&str, usize> = HashMap::new();
+        let mut paths: Vec<PathTouches> = Vec::new();
+        for (seq, touch, entry_id) in ordered {
+            let index = *at.entry(touch.path.as_str()).or_insert_with(|| {
+                paths.push(PathTouches {
+                    path: touch.path.clone(),
+                    first: seq,
+                    last: seq,
+                    last_entry_id: String::new(),
+                    actions: Vec::new(),
+                    count: 0,
+                    read: None,
+                    from: None,
+                    changes: Vec::new(),
+                });
+                paths.len() - 1
+            });
+            let path = &mut paths[index];
+            path.last = seq;
+            entry_id.clone_into(&mut path.last_entry_id);
+            if !path
+                .actions
+                .iter()
+                .any(|(action, _)| *action == touch.action)
+            {
+                path.actions.push((touch.action, seq));
+            }
+            path.count = path.count.saturating_add(1);
+            if touch.action == Action::Read {
+                path.read = Some(seq);
+            }
+            if let Some(from) = &touch.from {
+                path.from = Some((seq, from.clone()));
+            }
+            if let Some(change) = &touch.change_id {
+                path.changes.push((seq, change.clone()));
+            }
+        }
+        Self { paths }
+    }
+}
+
+/// One session's files for [`table_of`]: this conversation's (`by` `None`),
+/// or a subagent's, whose rows point at `link` (its spawn's result in this
+/// conversation) when given.
+pub struct Source<'a> {
+    pub files: &'a SessionFiles,
+    pub by: Option<&'a FileBy>,
+    pub link: Option<&'a str>,
+}
+
+/// One path across the sessions.
+struct Merged<'a> {
+    first: Key,
+    last: Key,
+    entry_id: &'a str,
+    actions: Vec<(Action, Key)>,
+    by: Vec<(Key, &'a FileBy)>,
+    own: bool,
+    count: u32,
+    read: Option<Key>,
+    from: Option<(Key, &'a str)>,
+    changes: Vec<(Key, &'a str)>,
+}
+
+/// [`table`] from the sessions' summaries, this conversation's first: the
+/// same rows, in the same order, at the cost of the paths each session
+/// touched rather than every touch.
+pub fn table_of(
+    sources: &[Source<'_>],
+    turn_files: &[TurnFile],
+    root: Option<&str>,
+    stale: &StalePaths,
+) -> Table {
+    let mut merged: Vec<(String, Merged<'_>)> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for (source_index, source) in sources.iter().enumerate() {
+        for path in &source.files.paths {
+            let first = key(path.first, source_index);
+            let last = key(path.last, source_index);
+            let entry_id = source.link.unwrap_or(&path.last_entry_id);
+            let absolute_path = absolute(&path.path, root);
+            let index = match at.get(&absolute_path) {
+                Some(&index) => index,
+                None => {
+                    at.insert(absolute_path.clone(), merged.len());
+                    merged.push((
+                        absolute_path,
+                        Merged {
+                            first,
+                            last,
+                            entry_id,
+                            actions: Vec::new(),
+                            by: Vec::new(),
+                            own: false,
+                            count: 0,
+                            read: None,
+                            from: None,
+                            changes: Vec::new(),
+                        },
+                    ));
+                    merged.len() - 1
+                }
+            };
+            let row = &mut merged[index].1;
+            row.first = row.first.min(first);
+            if last >= row.last {
+                row.last = last;
+                row.entry_id = entry_id;
+            }
+            for (action, seq) in &path.actions {
+                let at_key = key(*seq, source_index);
+                match row.actions.iter_mut().find(|(a, _)| a == action) {
+                    Some((_, seen)) => *seen = (*seen).min(at_key),
+                    None => row.actions.push((*action, at_key)),
+                }
+            }
+            match source.by {
+                None => row.own = true,
+                Some(by) => match row
+                    .by
+                    .iter_mut()
+                    .find(|(_, b)| b.session_id == by.session_id)
+                {
+                    Some((seen, _)) => *seen = (*seen).min(first),
+                    None => row.by.push((first, by)),
+                },
+            }
+            row.count = row.count.saturating_add(path.count);
+            if let Some(read) = path.read {
+                row.read = row.read.max(Some(key(read, source_index)));
+            }
+            if let Some((seq, from)) = &path.from {
+                let moved = key(*seq, source_index);
+                if row.from.is_none_or(|(seen, _)| moved > seen) {
+                    row.from = Some((moved, from));
+                }
+            }
+            row.changes.extend(
+                path.changes
+                    .iter()
+                    .map(|(seq, id)| (key(*seq, source_index), id.as_str())),
+            );
+        }
+    }
+    // Rows are made in the order first touched, as the hit by hit table
+    // makes them.
+    merged.sort_by_key(|(_, row)| row.first);
+    let mut rows = Rows::new(root);
+    for (path, mut row) in merged {
+        let index = rows.row_at(path, row.entry_id, row.last.0);
+        row.actions.sort_by_key(|(_, at)| *at);
+        row.by.sort_by_key(|(at, _)| *at);
+        row.changes.sort_by_key(|(at, _)| *at);
+        let item = &mut rows.out[index];
+        item.actions = row
+            .actions
+            .iter()
+            .map(|(action, _)| action.as_str().to_string())
+            .collect();
+        item.by = row.by.into_iter().map(|(_, by)| by.clone()).collect();
+        item.own = row.own;
+        item.count = row.count;
+        item.read_at_ms = row.read.map(|(at_ms, ..)| at_ms);
+        item.from = row.from.map(|(_, from)| absolute(from, root));
+        rows.changes[index] = row
+            .changes
+            .into_iter()
+            .map(|(_, id)| id.to_string())
+            .collect();
+        rows.in_transcript[index] = true;
+    }
+    finish(rows, turn_files, stale)
 }
 
 /// The files of a `shell::turns::list` answer; a file a subagent changed
@@ -708,24 +1029,64 @@ pub fn turn_files(answer: &Value, session_id: &str) -> Vec<TurnFile> {
 
 // ── reading the ide (best effort) ──
 
-/// Change counts by change id. A change the journal no longer has (the ide
-/// restarted) is remembered as `None`; a failed read is tried again later.
-static CHANGE_COUNT_CACHE: LazyLock<Mutex<ChangeCounts>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Change counts by change id, the [`CHANGE_CACHE`] most recently learnt. A
+/// change the journal no longer has (the ide restarted, or its journal of
+/// 128 changes moved on) is remembered as `None`; a failed read is tried
+/// again later.
+#[derive(Default)]
+struct CountCache {
+    counts: ChangeCounts,
+    /// Ids in the order learnt, for the eviction.
+    order: VecDeque<String>,
+}
 
-pub fn cached_counts() -> ChangeCounts {
+impl CountCache {
+    /// Remember one change; past `max` changes the oldest learnt go.
+    fn remember(&mut self, change_id: String, counts: Option<(u32, u32)>, max: usize) {
+        if self.counts.insert(change_id.clone(), counts).is_none() {
+            self.order.push_back(change_id);
+        }
+        while self.counts.len() > max {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.counts.remove(&oldest);
+        }
+    }
+}
+
+static CHANGE_COUNT_CACHE: LazyLock<Mutex<CountCache>> =
+    LazyLock::new(|| Mutex::new(CountCache::default()));
+
+/// What the cache knows of `ids` (only those it knows).
+pub fn known_counts<'a>(ids: impl IntoIterator<Item = &'a String>) -> ChangeCounts {
+    let cache = CHANGE_COUNT_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    ids.into_iter()
+        .filter_map(|id| cache.counts.get(id).map(|counts| (id.clone(), *counts)))
+        .collect()
+}
+
+pub(crate) fn remember_count(change_id: String, counts: Option<(u32, u32)>) {
     CHANGE_COUNT_CACHE
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .clone()
+        .remember(change_id, counts, CHANGE_CACHE);
 }
 
-fn remember_count(change_id: String, counts: Option<(u32, u32)>) {
+/// Changes the cache holds now.
+pub fn counts_cached() -> usize {
+    CHANGE_COUNT_CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .counts
+        .len()
+}
+
+#[cfg(test)]
+pub(crate) fn clear_counts() {
     let mut cache = CHANGE_COUNT_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    if cache.len() >= CHANGE_CACHE {
-        cache.clear();
-    }
-    cache.insert(change_id, counts);
+    cache.counts.clear();
+    cache.order.clear();
 }
 
 /// The counts of a `coder::change-diff` answer: `None` for a binary change.
@@ -761,10 +1122,12 @@ async fn read_change(iii: Arc<iii_sdk::IIIClient>, change_id: String) {
     }
 }
 
-/// Read the changes not yet counted ([`CHANGE_READS`] newest) within
-/// [`CHANGE_BUDGET`]; a reading that lands later serves the next call.
-pub async fn read_change_counts(deps: &Deps, hits: &[Hit]) -> ChangeCounts {
-    let missing = missing_changes(hits, &cached_counts());
+/// The line counts of the rows sent: the changes they need and the cache
+/// lacks ([`CHANGE_READS`] newest) are read within [`CHANGE_BUDGET`]; a
+/// reading that lands later serves the next call.
+pub async fn read_change_counts(deps: &Deps, table: &mut Table) {
+    let mut known = known_counts(table.changes.iter().flatten());
+    let missing = table.missing_changes(|id| known.get(id).copied());
     if !missing.is_empty() && !deps.function_known_absent(CHANGE_DIFF_ID).await {
         let tasks: Vec<_> = missing
             .into_iter()
@@ -772,8 +1135,9 @@ pub async fn read_change_counts(deps: &Deps, hits: &[Hit]) -> ChangeCounts {
             .map(|id| tokio::spawn(read_change(deps.iii.clone(), id)))
             .collect();
         let _ = tokio::time::timeout(CHANGE_BUDGET, futures_util::future::join_all(tasks)).await;
+        known = known_counts(table.changes.iter().flatten());
     }
-    cached_counts()
+    table.fill_counts(|id| known.get(id).copied());
 }
 
 /// The shell's turn log for `session_id`; empty without the shell worker or
