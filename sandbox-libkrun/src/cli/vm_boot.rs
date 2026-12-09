@@ -1973,7 +1973,9 @@ mod tests {
         use std::ffi::CString;
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        // Canonical, as admission sends it: on macOS the temp folder is under
+        // the `/var` symlink, which the boot-side open refuses.
+        let root = &std::fs::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(root.join("javascript")).unwrap();
         std::fs::write(root.join("javascript/index.js"), b"js").unwrap();
         std::fs::create_dir(root.join(".iii")).unwrap();
