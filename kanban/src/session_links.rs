@@ -145,6 +145,28 @@ pub struct LinksFilter {
     pub ticket_id: Option<String>,
     /// One session's tickets.
     pub session_id: Option<String>,
+    /// Several sessions' tickets, together with `session_id` when both are set. `Some(empty)` matches nothing.
+    pub session_ids: Option<Vec<String>>,
+}
+
+impl LinksFilter {
+    /// The sessions a request names: a blank `session_id` is none; `session_ids`
+    /// keeps its entries trimmed, blank ones dropped (a list of blanks only matches
+    /// nothing, as an empty one does).
+    pub fn with_sessions(
+        mut self,
+        session_id: Option<String>,
+        session_ids: Option<Vec<String>>,
+    ) -> Self {
+        self.session_id = session_id.filter(|id| !id.trim().is_empty());
+        self.session_ids = session_ids.map(|ids| {
+            ids.into_iter()
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .collect()
+        });
+        self
+    }
 }
 
 pub fn links(board: &Board, filter: &LinksFilter) -> Vec<SessionLink> {
@@ -160,10 +182,14 @@ pub fn links(board: &Board, filter: &LinksFilter) -> Vec<SessionLink> {
         })
         .flat_map(ticket_links)
         .filter(|link| {
-            filter
-                .session_id
-                .as_deref()
-                .is_none_or(|id| link.session_id == id)
+            if filter.session_id.is_none() && filter.session_ids.is_none() {
+                return true;
+            }
+            filter.session_id.as_deref() == Some(link.session_id.as_str())
+                || filter
+                    .session_ids
+                    .as_deref()
+                    .is_some_and(|ids| ids.contains(&link.session_id))
         })
         .collect()
 }

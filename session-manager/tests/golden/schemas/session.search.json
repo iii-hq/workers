@@ -82,13 +82,63 @@
           }
         ]
       },
+      "Relation": {
+        "description": "How a hit's session belongs to its parent conversation.",
+        "oneOf": [
+          {
+            "description": "Spawned by an agent (metadata `spawned_by`, what `roots: true` leaves out).",
+            "enum": [
+              "subagent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A side chat of a conversation (metadata `side_chat_of`).",
+            "enum": [
+              "side_chat"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "SearchHit": {
         "properties": {
           "kind": {
             "$ref": "#/definitions/SessionKind"
           },
+          "match_count": {
+            "description": "How many of the session's messages hold every query word as a whole word or a word's start (typo matches are not counted); absent for a title-only hit.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "matched_in": {
             "$ref": "#/definitions/MatchedIn"
+          },
+          "parent_session_id": {
+            "description": "The conversation this session belongs to: metadata `parent_session_id`, else `side_chat_of`; null when it has neither.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "relation": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Relation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`subagent` when the metadata has `spawned_by`, else `side_chat` when it has `side_chat_of`; absent otherwise (a root, or a child with neither mark, whose `parent_session_id` may still be set)."
+          },
+          "root_session_id": {
+            "description": "The conversation at the top of this session's tree, to group hits under: metadata `root_session_id`, else the parents walked up to eight levels, else the session itself.",
+            "type": "string"
           },
           "session_id": {
             "type": "string"
@@ -133,6 +183,7 @@
         "required": [
           "kind",
           "matched_in",
+          "root_session_id",
           "session_id",
           "status",
           "title",
@@ -163,6 +214,14 @@
       "Snippet": {
         "description": "A slice of the best-matching message.",
         "properties": {
+          "created_at": {
+            "description": "When the message was written, milliseconds since epoch.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "entry_id": {
             "description": "The message's entry id.",
             "type": "string"

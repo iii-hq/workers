@@ -327,6 +327,14 @@ jobs:
           sudo apt-get install -y cmake libvulkan-dev glslc spirv-headers
           find . -path '*/target/*' -xtype l -print -delete 2>/dev/null || true
 
+      # Whisper builds its Vulkan shader generator in a separate CMake project.
+      # Give both Ninja invocations the same x64 compiler, linker and SDK paths.
+      - name: Initialize MSVC for Ninja (Voice, Windows x64)
+        if: inputs.worker == 'voice' && inputs.target == 'x86_64-pc-windows-msvc'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+
       - name: Provision Vulkan SDK (Voice, Windows x64)
         if: inputs.worker == 'voice' && inputs.target == 'x86_64-pc-windows-msvc'
         shell: pwsh
@@ -344,6 +352,7 @@ jobs:
           if (!(Test-Path "$llvm/libclang.dll")) { throw 'The Windows build requires libclang' }
           "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
           "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          'CMAKE_GENERATOR=Ninja' >> $env:GITHUB_ENV
           "$sdk/Bin" >> $env:GITHUB_PATH
 
       - name: Provision Whisper build tools (Voice)
@@ -371,6 +380,13 @@ jobs:
           SCCACHE_S3_KEY_PREFIX: sccache/${{ steps.metadata.outputs.toolchain_version }}/${{ inputs.target }}
         run: |
           set -euo pipefail
+          # Git Bash prepends /usr/bin, whose link.exe is the Unix hard-link tool.
+          # Put the initialized compiler's directory first for Cargo and CMake.
+          if [[ "$BUILD_UNIT" == voice-x86_64-pc-windows-msvc ]]; then
+            msvc_bin=$(dirname "$(command -v cl.exe)")
+            test -x "$msvc_bin/link.exe"
+            export PATH="$msvc_bin:$PATH"
+          fi
           python3 .github/scripts/deployment_train.py build \
             --descriptor deployment-input/deployment-descriptor.json \
             --unit "$BUILD_UNIT" \

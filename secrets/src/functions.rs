@@ -113,7 +113,7 @@ pub fn register(ctx: &Arc<Ctx>) {
     register_fn::<EmptyRequest, StatusResponse, _, _>(
         ctx,
         ids::STATUS,
-        "Where the vault lives, where the master key comes from (III_SECRETS_KEY or a key file outside the project), how many secrets are stored, and the .env the env store uses.",
+        "Where the vault lives, where the master key comes from (III_SECRETS_KEY or a key file outside the project), how many secrets are stored, and the .env the env store uses. `key` tells whether the master key can be used now: `{ok, reason?, key_file?, env_var, fix?}`, with `reason` one of inside_project, missing, no_master_key (nothing stored yet, not a fault), malformed or no_location, and `fix` one shell line for the engine's host when one line repairs it safely (it creates a key file outside the project, owner-only). Answers whatever state the key is in, without changing anything (file permissions included).",
         status,
     );
 }

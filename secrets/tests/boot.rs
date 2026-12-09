@@ -368,6 +368,11 @@ async fn check(signal: Option<&str>) {
         key_path.starts_with(xdg.join("iii/secrets")),
         "{key_path:?}"
     );
+    // The key's health: the file in use, no reason, no fix.
+    assert_eq!(
+        status["key"],
+        json!({"ok": true, "key_file": status["key_path"], "env_var": "III_SECRETS_KEY"})
+    );
 
     // The observer filtered on secret://ANTHROPIC_API_KEY: one creation, no
     // value. The handler returns the event it is called with, so the report

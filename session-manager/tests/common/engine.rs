@@ -24,23 +24,36 @@ use super::engine_guard::{
 };
 use super::workers::{LAST_REGISTERED, wait_until_routable};
 
-/// iii's default port: `cargo test` finds a developer's bare `iii`
-/// without configuration. That is also where an everyday engine runs
-/// session-manager, which `engine_guard` refuses.
-const DEFAULT_WS_URL: &str = "ws://127.0.0.1:49134";
-
 static ENGINE: OnceCell<Option<Arc<IIIClient>>> = OnceCell::const_new();
 
 /// Payloads received by engine-side recorder functions, keyed by the
 /// recorder function id.
 static RECEIVED: Mutex<Option<HashMap<String, Vec<Value>>>> = Mutex::new(None);
 
+/// The engine the @engine scenarios run against: `III_ENGINE_WS_URL`, set
+/// explicitly to a throwaway engine. There is no default: iii's own port is
+/// where an everyday engine runs its workers, which the scenarios would
+/// write into whenever `engine_guard` cannot tell.
+fn configured_url() -> Option<String> {
+    std::env::var("III_ENGINE_WS_URL")
+        .ok()
+        .map(|url| url.trim().to_string())
+        .filter(|url| !url.is_empty())
+}
+
+/// [`configured_url`]; only read once a connection exists, which needs it.
 pub fn ws_url() -> String {
-    std::env::var("III_ENGINE_WS_URL").unwrap_or_else(|_| DEFAULT_WS_URL.to_string())
+    configured_url().unwrap_or_default()
 }
 
 async fn try_connect_raw() -> Option<Arc<IIIClient>> {
-    let url = ws_url();
+    let Some(url) = configured_url() else {
+        eprintln!(
+            "[skip] III_ENGINE_WS_URL is not set (there is no default engine); \
+             set it to a throwaway engine to run the @engine scenarios"
+        );
+        return None;
+    };
     let (iii, workers) = connect_as(harness()).await;
     let workers = workers.map_err(|e| e.to_string());
     if let Some(why) = skip_after_probe(&url, iii.get_connection_state(), &workers) {
