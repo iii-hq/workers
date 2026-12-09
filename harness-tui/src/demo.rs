@@ -73,6 +73,29 @@ fn result(id: &str, body: Value) -> Value {
     json!({"entry_id":format!("{id}-result"),"message":{"role":"function_result","function_call_id":id,"content":[{"type":"text","text":body.to_string()}]}})
 }
 
+/// The entries a `session::messages-range` request names: its `entry_ids`,
+/// or the inclusive span from `from_entry_id` to `to_entry_id`, an absent
+/// end left open. A review of one turn reads only that turn, so an edit
+/// seeded earlier never shows under a later reply. An end missing from the
+/// history reads nothing.
+fn range(history: &[Value], request: &Value) -> Vec<Value> {
+    if let Some(ids) = request["entry_ids"].as_array() {
+        return history
+            .iter()
+            .filter(|entry| ids.contains(&entry["entry_id"]))
+            .cloned()
+            .collect();
+    }
+    let at = |key: &str, open: usize| match request[key].as_str() {
+        None => Some(open),
+        Some(id) => history.iter().position(|entry| entry["entry_id"] == id),
+    };
+    at("from_entry_id", 0)
+        .zip(at("to_entry_id", history.len().saturating_sub(1)))
+        .and_then(|(from, to)| history.get(from..=to))
+        .map_or_else(Vec::new, <[Value]>::to_vec)
+}
+
 struct Data {
     sessions: HashMap<String, Value>,
     history: HashMap<String, Vec<Value>>,
@@ -226,8 +249,12 @@ impl Examples {
         Ok(match function {
             "session::list" => json!({"sessions":data.sessions.values().collect::<Vec<_>>()}),
             "session::get" => json!({"meta":data.sessions.get(id)}),
-            "session::messages-tail" | "session::messages-range" => {
+            "session::messages-tail" => {
                 json!({"messages":data.history.get(id).cloned().unwrap_or_default(),"has_more":false})
+            }
+            "session::messages-range" => {
+                let history = data.history.get(id).map(Vec::as_slice).unwrap_or_default();
+                json!({"messages":range(history, &payload)})
             }
             "session::set-draft" => {
                 if let Some(meta) = data.sessions.get_mut(id) {
@@ -437,5 +464,31 @@ impl Demo {
                 box_area,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The entry ids of a `messages` answer, in order.
+    fn ids(answer: &Value) -> Vec<&str> {
+        answer["messages"].as_array().map_or_else(Vec::new, |rows| {
+            rows.iter().filter_map(|e| e["entry_id"].as_str()).collect()
+        })
+    }
+
+    #[test]
+    fn a_range_read_answers_only_the_entries_it_names() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let examples = Examples::new(Scene::Changes, tx);
+        let read = |request: Value| examples.call("session::messages-range", request).unwrap();
+        let turn =
+            read(json!({"session_id":ROOT,"from_entry_id":"edit-result","to_entry_id":"ready"}));
+        let named = read(json!({"session_id":ROOT,"entry_ids":["ready","start"]}));
+        assert_eq!(
+            (ids(&turn), ids(&named)),
+            (vec!["edit-result", "ready"], vec!["start", "ready"])
+        );
     }
 }
