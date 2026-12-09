@@ -534,12 +534,11 @@ pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<Planned
                             _ => Default::default(),
                         };
                         map.remove("function");
-                        // Wrapper presentation belongs to the transcript,
-                        // never to the target function's request. Older
-                        // recovery logic hoists flattened target args, so
-                        // explicitly strip the new display-only field.
-                        map.remove("description");
+                        // A wrapper's `description` and `namespace` are the
+                        // envelope's, never the target's; a call by the
+                        // target's name keeps its own arguments of that name.
                         if wrapper.is_some() {
+                            map.remove("description");
                             map.remove("namespace");
                         }
                         Value::Object(map)
@@ -1157,6 +1156,26 @@ mod tests {
         assert_eq!(
             (native.namespace, native.arguments),
             (None, json!({ "query": "q", "namespace": "laptop" }))
+        );
+    }
+
+    // The envelope's display-only `description` never reaches a target
+    // (pinned above and in `flattened_agent_call_args_are_hoisted_into_payload`);
+    // a call by the target's own name keeps its own `description` argument.
+    #[test]
+    fn a_call_by_the_target_name_keeps_its_own_description() {
+        let msg = assistant_with(vec![ContentBlock::FunctionCall {
+            id: "fc_1".into(),
+            function_id: "kanban::ticket::create".into(),
+            arguments: json!({ "title": "t", "description": "x" }),
+        }]);
+        let call = plan_calls(&msg, ExposeMode::AgentCall).remove(0);
+        assert_eq!(
+            (call.function_id.as_str(), call.arguments),
+            (
+                "kanban::ticket::create",
+                json!({ "title": "t", "description": "x" })
+            )
         );
     }
 
