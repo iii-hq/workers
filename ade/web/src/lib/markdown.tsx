@@ -3,9 +3,11 @@ import type { Element, Root, RootContent, Text } from 'hast'
 import { ArrowUpRight, ImageIcon, ImageOff } from 'lucide-react'
 import {
   type ComponentPropsWithoutRef,
+  createContext,
   memo,
   type ReactElement,
   type ReactNode,
+  useContext,
   useId,
   useMemo,
   useState,
@@ -52,6 +54,12 @@ import {
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { SKILL_PREFIX, SKILL_TOKEN_SOURCE } from '@/lib/slash-commands'
+import {
+  openStorageLink,
+  parseStorageLink,
+  type StorageLink,
+  storageLinkLabel,
+} from '@/lib/storage-link'
 import { cn } from '@/lib/utils'
 
 interface MarkdownProps {
@@ -265,7 +273,69 @@ function FileReferenceButton({
   )
 }
 
-/** Route local file destinations to the originating chat's IDE; preserve ordinary web links. */
+/**
+ * Open an `iii://storage/…` reference (the Storage page at the object, see
+ * lib/storage-link) and say beside it why it could not, like a file
+ * reference. The click opens it directly: a new tab, when one is needed,
+ * must open within the click.
+ */
+function StorageLinkButton({
+  link,
+  className,
+  children,
+}: {
+  link: StorageLink
+  className?: string
+  children: ReactNode
+}) {
+  const [error, setError] = useState<string | null>(null)
+  const id = useId()
+  return (
+    <>
+      <button
+        type="button"
+        className={className}
+        title={`open ${storageLinkLabel(link)} in Storage`}
+        aria-describedby={error ? id : undefined}
+        onClick={(event) => {
+          // A link around it opens nothing more (one tab, one page).
+          event.stopPropagation()
+          setError(null)
+          openStorageLink(link).catch((cause: unknown) => {
+            setError(
+              cause instanceof Error
+                ? cause.message
+                : 'Could not open this storage link. Try again.',
+            )
+          })
+        }}
+      >
+        <InsideStorageLink.Provider value={true}>
+          {children}
+        </InsideStorageLink.Provider>
+      </button>
+      {error ? (
+        <span
+          id={id}
+          role="alert"
+          className="ml-2 break-words text-xs text-alert"
+        >
+          {error}
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+/** Inside a storage link's button: inline code in its label stays code, so
+    `[`iii://storage/…`](iii://storage/…)` is one button, not two nested. */
+const InsideStorageLink = createContext(false)
+
+/** Inline code that is exactly one storage reference (no spaces around or in it). */
+const STORAGE_TOKEN_RE = /^iii:\/\/storage\/\S+$/i
+
+/** Route local file destinations to the originating chat's IDE and storage
+    references to Storage; preserve ordinary web links. */
 function MarkdownLink({
   href,
   className,
@@ -273,6 +343,21 @@ function MarkdownLink({
   title,
 }: ComponentPropsWithoutRef<'a'>) {
   const openFile = useOpenMessageFile()
+  const storage = href ? parseStorageLink(href) : null
+  if (storage) {
+    return (
+      <StorageLinkButton
+        link={storage}
+        className={cn(
+          linkClassName,
+          'cursor-pointer text-left break-words focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+          className,
+        )}
+      >
+        {children}
+      </StorageLinkButton>
+    )
+  }
   const ref = href ? parseMarkdownFileLink(href) : null
   const problem = href ? markdownFileLinkError(href) : null
   if (openFile && (ref || problem)) {
@@ -334,8 +419,9 @@ function InlineFileMark({ icon }: { icon: string }) {
 
 /**
  * Inline code that is more than code: a bare web address becomes a link
- * that opens in a new tab; a file name gets its language mark, and opens in
- * the IDE when the chat has one (like a markdown file link).
+ * that opens in a new tab; an `iii://storage/…` reference opens in Storage;
+ * a file name gets its language mark, and opens in the IDE when the chat has
+ * one (like a markdown file link).
  */
 function InlineCode({
   text,
@@ -349,6 +435,20 @@ function InlineCode({
   rest: ComponentPropsWithoutRef<'code'>
 }) {
   const openFile = useOpenMessageFile()
+  const insideStorageLink = useContext(InsideStorageLink)
+  const storage =
+    text !== null && !insideStorageLink && STORAGE_TOKEN_RE.test(text)
+      ? parseStorageLink(text)
+      : null
+  if (storage) {
+    return (
+      <StorageLinkButton link={storage} className="chat-inline-file-button">
+        <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
+          {children}
+        </code>
+      </StorageLinkButton>
+    )
+  }
   const kind = text === null ? { kind: 'code' as const } : inlineCodeKind(text)
   if (kind.kind === 'url') {
     return (
@@ -757,8 +857,14 @@ const components: Components = {
   ),
 }
 
+/* react-markdown keeps http(s), mailto, irc and xmpp hrefs only. A local
+   file reference and an `iii://storage/…` reference the console can open
+   keep theirs too; any other scheme is still dropped. */
 const urlTransform: UrlTransform = (url, key) =>
-  key === 'href' && (parseMarkdownFileLink(url) || markdownFileLinkError(url))
+  key === 'href' &&
+  (parseStorageLink(url) ||
+    parseMarkdownFileLink(url) ||
+    markdownFileLinkError(url))
     ? url
     : defaultUrlTransform(url)
 /**
