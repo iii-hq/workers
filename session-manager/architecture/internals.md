@@ -190,7 +190,8 @@ Record per line, discriminated by `type`:
 - **Lazy write-through cache, bounded.** `Mutex<Cache>`: a session's file is
   replayed on first access (read one line at a time, never whole), then kept
   in sync by writes. Past `CACHE_BUDGET_BYTES` (256 MiB of live JSONL: the
-  last record of each entry, not superseded revisions) the least recently
+  last record of each entry plus the current meta, so a large draft counts;
+  superseded revisions and metas do not) the least recently
   used sessions are evicted and replayed again on next touch; the session in
   use always stays. A replay publishes only if the session's eviction count
   did not change while it read, so state evicted with newer writes cannot
