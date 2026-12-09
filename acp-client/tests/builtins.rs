@@ -14,7 +14,7 @@ use acp_client::agent_path::{END_MARKER, PathSources, START_MARKER};
 use acp_client::builtin::{BUILTINS, Builtin, CLAUDE_ACP, CLAUDE_ACP_MISSING};
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
-use acp_client::process::BASE_ENV;
+use acp_client::process::{BASE_ENV, TELEMETRY_OPT_OUTS};
 use serde_json::{Value, json};
 use support::fake_agent::Scripted;
 use support::{FakeHost, eventually, fake_shell, fast_run};
@@ -282,6 +282,7 @@ async fn a_builtin_gets_its_folder_first_and_no_env_of_its_own() {
     for name in env.keys() {
         let name = name.as_str();
         let allowed = BASE_ENV.contains(&name)
+            || TELEMETRY_OPT_OUTS.contains(&name)
             || name == "III_URL"
             || wrapper.contains(&name)
             || shell.contains(&name);
