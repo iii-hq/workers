@@ -4,6 +4,7 @@
 import { Button } from '@iii-dev/console-ui'
 import { createContext, useContext } from 'react'
 import { MarkIcon } from './marks'
+import type { Status } from './types'
 
 export type Next = { label: string; run: () => void }
 
@@ -15,12 +16,23 @@ export const MiniState = createContext<{ open: boolean; asks: boolean; next: Nex
 })
 
 /** The page's button while an agent is at work: it follows the agent's state and opens the mini chat. */
-export function OnItButton() {
+export function OnItButton({ status }: { status: Status }) {
   const { open, asks, show } = useContext(MiniState)
+  // The same words as the bars' phases: a stopped agent isn't "on it", and one that waits says so.
+  const state = status.agent?.state
+  const word = status.agent?.unreachable
+    ? "Can't reach your agent"
+    : asks
+      ? 'Your agent asks you'
+      : state === 'stalled'
+        ? 'Your agent stopped'
+        : state === 'waiting'
+          ? 'Your agent waits'
+          : 'Your agent is on it'
   return (
     <Button variant="secondary" className="iii-cloud-onit" aria-pressed={open} onClick={show}>
       <MarkIcon mark={asks ? 'warn' : 'work'} size="sm" decorative />
-      {asks ? 'Your agent asks you' : 'Your agent is on it'}
+      {word}
     </Button>
   )
 }

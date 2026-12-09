@@ -543,7 +543,7 @@ pub async fn push_deployment(
         return Err(CloudError::new(
             "CLOUD_ERROR",
             format!(
-                "iii cloud has no deployment of {} waiting for you after 120 s. Press the deploy button again, or redeploy it on iii cloud's website.",
+                "iii cloud has no deployment of {} waiting for you after 120 s. Deploy it again, or redeploy it on iii cloud's website.",
                 crate::ctx::short(target)
             ),
         ));

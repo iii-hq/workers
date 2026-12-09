@@ -7,7 +7,7 @@ import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-react'
 import { useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { clock } from './asked'
-import { envPageUrl, plainMessage, plural, shortDate } from './model'
+import { envPageUrl, plainMessage, plural } from './model'
 import { Dot, NewTabHint, Notice, SectionCard } from './parts'
 import type { Route } from './route'
 import type { Status } from './types'
@@ -66,7 +66,7 @@ export function ConfigHistory({ host, status, envId, envName, narrow, go }: Ctx 
     ) : null
   // "v7 is in dev · applied 14:40 by you": what the environment runs now.
   const summary = now_
-    ? `v${now_.number} is in ${envName} · applied ${clock(now_.applied_at)} by ${now_.applied_by !== null && now_.applied_by === me ? 'you' : 'a teammate'}`
+    ? `v${now_.number} is in ${envName} · applied ${clock(now_.applied_at)}${now_.applied_by === null ? '' : ` by ${now_.applied_by === me ? 'you' : 'a teammate'}`}`
     : null
   const fold = (
     <Button size="sm" variant="ghost" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>
@@ -93,8 +93,9 @@ export function ConfigHistory({ host, status, envId, envName, narrow, go }: Ctx 
           #{n}
         </button>
       )
-    const by = v.applied_by !== null && v.applied_by === me ? 'You' : 'a teammate'
-    const at = `${shortDate(v.applied_at)} ${clock(v.applied_at)}`
+    // A version nobody applied by name (applied_by null) says no "by".
+    const by = v.applied_by === null ? null : v.applied_by === me ? 'You' : 'a teammate'
+    const at = clock(v.applied_at)
     const groups = v.restarts.map((g) => <Chip key={g}>{g}</Chip>)
     const pill = (
       <Badge variant={s.variant}>
@@ -127,7 +128,8 @@ export function ConfigHistory({ host, status, envId, envName, narrow, go }: Ctx 
             {toggle}
           </span>
           <span className="iii-cloud-desc iii-cloud-hist-meta">
-            {deploy} · {by} · {at}
+            {deploy} · {by ? `${by} · ` : ''}
+            {at}
             {groups.length ? <> · restarted {groups}</> : null}
           </span>
           {diff}

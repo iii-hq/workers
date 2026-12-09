@@ -588,6 +588,38 @@ async fn stop_with_no_chat_yet_ends_the_hand_off_without_the_harness() {
 }
 
 #[tokio::test]
+async fn a_stopped_agent_is_no_longer_unreachable() {
+    let (h, _s, _r, _ws) = setup().await;
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    h.ctx.store.update(|s| {
+        s.handoffs
+            .iter_mut()
+            .find(|x| x.id == created.id)
+            .unwrap()
+            .agent
+            .unreachable = true
+    });
+    stop(
+        &h.ctx,
+        HandoffStopRequest {
+            id: created.id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let agent = h.ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .find(|x| x.id == created.id)
+            .unwrap()
+            .agent
+            .clone()
+    });
+    assert_eq!(agent.state, AgentPhase::Stopped);
+    assert!(!agent.unreachable);
+}
+
+#[tokio::test]
 async fn stop_uses_the_harnesss_own_stop_and_marks_the_hand_off_stopped() {
     let (h, _s, _r, _ws) = setup().await;
     let w = world();
@@ -1389,7 +1421,7 @@ async fn only_problems_for_the_person_left_waits_for_you_and_names_them() {
     assert_eq!(
         a.question.as_deref(),
         Some(
-            "Your agent's part is done for now. It waits for 1 value: set it in Secrets and variables."
+            "Your agent's part is done for now. It waits for 1 value: set it in Secrets & variables."
         )
     );
     assert_eq!(a.question_source, Some(QuestionSource::Check));
@@ -2297,6 +2329,18 @@ async fn a_hand_off_from_a_check_of_another_file_keeps_the_agents_checks_on_it()
     .unwrap();
     assert_eq!(c.manifest.as_deref(), Some("worker-compose-next.yaml"));
     assert_eq!(c.plan.status, PlanStatus::Clean);
+    // AD-02, AD-04: the brief is of the agent's newest check, and names the team and environment.
+    let brief = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap()
+        .handoff_brief
+        .unwrap();
+    assert_eq!(brief.check_id.as_deref(), Some(c.id.as_str()));
+    assert_eq!(brief.checked_at.as_deref(), Some(c.checked_at.as_str()));
+    let stored = h.ctx.store.read(|s| s.handoffs[0].clone());
+    assert_eq!(brief.team_id, stored.team_id);
+    assert_eq!(brief.environment_id, stored.environment_id);
+    assert!(!brief.team_id.is_empty() && !brief.environment_id.is_empty());
     let asked: Vec<String> = server
         .received_requests()
         .await
@@ -3436,7 +3480,7 @@ fn what_waits_for_the_person_is_said_in_their_voice_without_codes_or_repeats() {
         .collect();
     assert_eq!(
         waits_for_person_text(&values, &[]),
-        "Your agent's part is done for now. It waits for 8 values: set them in Secrets and variables."
+        "Your agent's part is done for now. It waits for 8 values: set them in Secrets & variables."
     );
     // Not only values: one line per distinct title, a count when it repeats, four lines at most.
     let mixed = vec![
@@ -3459,7 +3503,7 @@ fn what_waits_for_the_person_is_said_in_their_voice_without_codes_or_repeats() {
     ];
     assert_eq!(
         waits_for_person_text(&two, &["STRIPE_KEY".to_string()]),
-        "Your agent's part is done for now. It waits for 1 value: set it in Secrets and variables."
+        "Your agent's part is done for now. It waits for 1 value: set it in Secrets & variables."
     );
 }
 
@@ -4414,9 +4458,13 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
             .collect::<Vec<_>>(),
         vec![&Some("api/worker-compose-prod.yaml")]
     );
-    assert_eq!(out.asks.len(), 1);
+    // A several-question ask is listed too, read-only: the page says to answer it in the full chat.
+    assert_eq!(out.asks.len(), 2);
     assert_eq!(out.asks[0].question_id, "q1");
     assert!(out.asks[0].answerable);
+    assert_eq!(out.asks[1].question_id, "q2");
+    assert!(!out.asks[1].answerable);
+    assert_eq!(out.asks[1].more.len(), 1);
     assert_eq!(
         out.asks[0]
             .choices
@@ -4425,6 +4473,60 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
             .collect::<Vec<_>>(),
         vec![true, false]
     );
+}
+
+/// UX-10 + N2: the ask's question is not cut, and the questions come back though the chat lines fail to read.
+#[tokio::test]
+async fn the_feed_keeps_its_asks_when_the_lines_fail_and_never_cuts_a_question() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    let long = "Which database should the service use? ".repeat(30);
+    let q = long.clone();
+    h.fake.on("harness::ask::list", move |_| {
+        Ok(json!({"entries": [{"session_id": "s-ours", "question_id": "q1", "questions": [{"header": "D", "question": q, "options": [{"label": "A"}]}]}]}))
+    });
+    h.fake.on("session::messages-tail", |_| {
+        Err(iii_cloud::error::CloudError::new("TIMEOUT", "slow"))
+    });
+    let out = feed(&h.ctx, AgentFeedRequest {}).await.unwrap();
+    assert!(out.lines.is_empty());
+    assert_eq!(out.asks.len(), 1);
+    assert_eq!(out.asks[0].question, long.trim());
+    // A several-question ask is not answered from the page.
+    h.fake.on("harness::ask::list", |_| {
+        Ok(json!({"entries": [{"session_id": "s-ours", "question_id": "q2", "questions": [{"header": "A", "question": "One?"}, {"header": "B", "question": "Two?"}]}]}))
+    });
+    let err = answer(
+        &h.ctx,
+        AgentAnswerRequest {
+            question_id: "q2".into(),
+            choice: Some("x".into()),
+            text: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "NOT_ANSWERABLE");
+}
+
+/// A stale agent state: after reads of the chat fail in a row the state says it is unreachable, and it clears.
+#[tokio::test]
+async fn an_agent_whose_chat_cannot_be_read_is_marked_unreachable_and_recovers() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    h.fake.on("session::messages-tail", |_| {
+        Err(iii_cloud::error::CloudError::new("TIMEOUT", "slow"))
+    });
+    let a = until(&h, "unreachable", |a| a.unreachable).await;
+    assert_eq!(a.state, AgentPhase::Working, "the last heard state stays");
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "reachable again", |a| !a.unreachable).await;
 }
 
 #[tokio::test]

@@ -1,10 +1,9 @@
-// Step 2 when iii cloud cannot see the repository on GitHub (canvas Ov17): give its GitHub app access once, or have the
-// agent do it. The page reads again when the person comes back to the window.
+// Step 2 when iii cloud cannot see the repository on GitHub (canvas Ov17): give its GitHub app access once. The page reads again when the person comes back to the window.
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Select } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { Bot, ExternalLink, Lock, RefreshCw } from 'lucide-react'
+import { ExternalLink, Lock, RefreshCw } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { AddPage } from './AddParts'
 import { cloudWrite } from './api'
@@ -24,10 +23,7 @@ export function GitHubStep({
   teams = [],
   onTeam,
   waiting,
-  canAgent,
-  asking,
   checking,
-  onAgent,
   onCheck,
   onBack,
   failed,
@@ -42,12 +38,8 @@ export function GitHubStep({
   teams?: { id: string; name: string }[]
   onTeam?: (id: string) => void
   waiting: Waiting
-  /** An agent chat can be asked (the console has one open). */
-  canAgent: boolean
-  asking: boolean
   /** The page is reading the repository again. */
   checking: boolean
-  onAgent: () => void
   onCheck: () => void
   onBack: () => void
   /** The page's own refusal (a read again that failed): shown here, the only screen on. */
@@ -111,15 +103,6 @@ export function GitHubStep({
           {opening ? <Spinner /> : <ExternalLink aria-hidden />}
           Give access on GitHub
         </Button>
-        <Button variant="secondary" size="lg" disabled={!canAgent || asking} onClick={onAgent}>
-          {asking ? <Spinner /> : <Bot aria-hidden />}
-          Ask your agent to do it
-        </Button>
-        {canAgent ? null : (
-          <span className="iii-cloud-desc">
-            Open an agent chat in this console first: the import is the agent's step.
-          </span>
-        )}
         {error ? <ErrorPanel error={error} /> : null}
         {failed}
         <span className="iii-cloud-add-gh-note">{`Giving access needs an Owner or Admin of ${owner} on GitHub.`}</span>

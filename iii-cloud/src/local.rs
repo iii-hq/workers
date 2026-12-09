@@ -1043,8 +1043,7 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
             "LOCAL_ENGINE_VERSION",
             format!("iii {local} here, the cloud runs {engine}"),
             Some(
-                "The run here uses the cloud's engine. 0.26 also refuses the `cloud:` block."
-                    .into(),
+                "The run here uses the cloud's engine. 0.26 also refuses the cloud: block.".into(),
             ),
             Owner::Person,
             None,
@@ -1244,7 +1243,10 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
             let of_name = || uses.iter().filter(move |x| x.name == name);
             // A database URL is never the person's to give: iii cloud makes the
             // database. `${NAME:-}` reads one from the environment too.
+            // A database iii cloud has a value for (the person's own, outside iii cloud) is an
+            // ordinary value: the normal rule below applies.
             if database_shaped(name)
+                && !i.cloud_set.iter().any(|n| n == name)
                 && let Some(read) =
                     of_name().find(|x| x.default.as_deref().is_none_or(str::is_empty))
             {
@@ -1281,8 +1283,14 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
                         "LOCAL_VARIABLE_UNSET",
                         format!("{name} has no value here"),
                         Some(if because_cloud_has_it {
-                            "iii cloud has a value for it, so the run here needs one too: add it to an env file of your folder, or skip it to run it empty."
-                                .into()
+                            format!(
+                                "{}, so the run here needs one too: add it to an env file of your folder, or skip it to run it empty.",
+                                if database_shaped(name) {
+                                    "iii cloud has a value for it, or it is your own database kept outside iii cloud"
+                                } else {
+                                    "iii cloud has a value for it"
+                                }
+                            )
                         } else {
                             "The run here needs it: it is not in the run's .env, nor in your folder's .env files."
                                 .into()

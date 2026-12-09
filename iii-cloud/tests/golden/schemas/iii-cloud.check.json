@@ -145,6 +145,8 @@
       "HerePart": {
         "properties": {
           "accepts_cloud_block": {
+            "default": false,
+            "description": "Absent in records of releases before it was recorded.",
             "type": "boolean"
           },
           "iii_version": {
@@ -160,7 +162,6 @@
           }
         },
         "required": [
-          "accepts_cloud_block",
           "problems"
         ],
         "type": "object"

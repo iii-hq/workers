@@ -4,11 +4,12 @@ import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 // The shared cases the worker's Rust parser reads too.
 import envCases from '../../../tests/fixtures/env-parse.json'
+import { cloudMissing, localMissing, needsYou, valuesLine } from '../findings'
 import { rcFixing, TEST_ENV } from '../fixtures/check'
 import { devValues, RC_PROD, RC_URL, rcValues, valueItem } from '../fixtures/values'
 import { Destinations } from '../SecretEntry'
 import type { Status, Values } from '../types'
-import { isVariableName, parseEnv, ValuesDialog, ValuesEditor, type ValuesEditorProps } from '../ValuesEditor'
+import { isVariableName, parseEnv, runFiles, ValuesDialog, ValuesEditor, type ValuesEditorProps } from '../ValuesEditor'
 import { type Call, fakeHost } from './host'
 import { btn, byText, click, el, flush, root, text, type, ui, usePage } from './util'
 
@@ -143,9 +144,9 @@ describe('the groups', () => {
   it('Needed first, then Optional: it opens on what is chosen, and the rest stay empty behind "Show them"', async () => {
     const h = await editor(devValues, {}, { from: 'checkout', manifest: 'api/worker-compose-prod.yaml' })
     expect(of(h.calls, 'iii-cloud::values')).toEqual([{ manifest: 'api/worker-compose-prod.yaml', from: 'checkout' }])
-    expect(text()).toContain('Secrets and variables for dev')
+    expect(text()).toContain('Secrets & variables for dev')
     expect(text()).toContain(
-      'The check needs 1 of the 4 names api/worker-compose-prod.yaml reads. The other 2 are optional.',
+      'The check needs 1 of the 4 names api/worker-compose-prod.yaml reads. The other 3 are set or optional.',
     )
     expect(heads()).toEqual(['Needed1the check waits for these', 'Optional2left empty, dev deploys without themHide'])
     // The tabs and "Skip the rest" are gone.
@@ -331,7 +332,14 @@ describe('Save', () => {
     const answer = {
       environment_id: rcValues.environment_id,
       results: [
-        { name: 'SESSION_SECRET', ok: false, error: { code: 'NOT_TRIED', message: 'not tried' } },
+        {
+          name: 'SESSION_SECRET',
+          ok: false,
+          error: {
+            code: 'NOT_TRIED',
+            message: 'Not sent: iii cloud refused an earlier value for your role, so the rest waited.',
+          },
+        },
         { name: 'SLACK_CHANNEL', ok: false, error: { code: 'ALREADY_SET', message: 'skipped' } },
       ],
     }
@@ -346,7 +354,7 @@ describe('Save', () => {
     await click(btn('Save 2'))
     await flush()
     expect(rowOf('SESSION_SECRET')?.querySelector('[role=alert]')?.textContent).toBe(
-      'Not saved. The save stopped before this one. It stays chosen for the next Save.',
+      'Not saved. Not sent: iii cloud refused an earlier value for your role, so the rest waited. It stays chosen for the next Save.',
     )
     expect(rowOf('SLACK_CHANNEL')?.querySelector('[role=alert]')?.textContent).toBe(
       "Not saved. It's already set in test; a copy never replaces a value. It stays chosen for the next Save.",
@@ -448,7 +456,7 @@ describe('Paste a .env', () => {
       'GH_ORG=iii-hq\nFOO=1\nexport SESSION_SECRET="s3cret"\nBAR=2\nDATABASE_URL=postgres://x\n',
     )
     expect(steps()).toContain('2 names your compose file reads')
-    expect(steps()).toContain("3 it doesn't read: left out")
+    expect(steps()).toContain('3 left out')
     for (const name of ['FOO', 'BAR', 'DATABASE_URL']) expect(steps()).toContain(name)
     expect(steps()).toContain('Nothing is written until you save.')
     // Nothing applies before Use these N.
@@ -643,6 +651,18 @@ describe('the dialog', () => {
   })
 })
 
+describe('the copy a value also goes to (DJ-09)', () => {
+  it("says a saved value also lands in the .env of the agent's copy, with its path", async () => {
+    const s = selecting(rcValues)
+    const withCopy: Status = {
+      ...s,
+      project: { ...s.project!, workspace: { mode: 'worktree', path: '~/workspaces/registry-iii-cloud', branch: 'b' } },
+    }
+    await editor(rcValues, {}, {}, withCopy)
+    expect(text()).toContain("also goes to the .env of your agent's copy, ~/workspaces/registry-iii-cloud")
+  })
+})
+
 describe('Destinations', () => {
   it("an API key points at the environment's config page, not at a variables page", async () => {
     const s = { ...rcFixing, connection: { ...rcFixing.connection, method: 'api_key' as const } }
@@ -781,5 +801,164 @@ describe('what the dialog does with a name', () => {
     await editor(one)
     expect(select('NEW_ONE').value).toBe('typed')
     expect([...select('NEW_ONE').options].map((o) => o.textContent)).toEqual(['Type a value', 'Leave empty'])
+  })
+})
+
+describe('one truth for the counts (UX-01)', () => {
+  const read = (items: Values['items']): Values => ({ ...rcValues, items })
+  const quiet: Status = {
+    ...rcFixing,
+    secrets: [],
+    check: { ...rcFixing.check!, problems: [] },
+  }
+  const names11 = () =>
+    Array.from({ length: 11 }, (_, n) =>
+      valueItem(`LOC_${n}`, { need: 'required', default: null, in_cloud: 'set', here: 'unset' }),
+    )
+
+  it('needsYou keeps what iii cloud lacks apart from what only this machine lacks', () => {
+    const items = [
+      valueItem('NEEDS_CLOUD', { need: 'required', default: null }),
+      valueItem('ONLY_HERE', { need: 'required', default: null, in_cloud: 'set', here: 'unset' }),
+      valueItem('SET_AND_HERE', { need: 'required', default: null, in_cloud: 'set', here: 'set' }),
+    ]
+    const you = needsYou(quiet, read(items))
+    expect(you.cloud).toEqual(['NEEDS_CLOUD'])
+    expect(you.local).toEqual(['ONLY_HERE'])
+    expect([...you.values].sort()).toEqual(['NEEDS_CLOUD', 'ONLY_HERE'])
+    expect(valuesLine(you)).toBe(
+      "1 value iii cloud doesn't have yet and 1 name has no value for the run on this machine",
+    )
+    expect(cloudMissing(3)).toBe("3 values iii cloud doesn't have yet")
+    expect(localMissing(2)).toBe('2 names have no value for the run on this machine')
+  })
+
+  it('names set in iii cloud and missing here are never counted as iii cloud lacking them', () => {
+    const you = needsYou(quiet, read(names11()))
+    expect(you.cloud).toEqual([])
+    expect(you.local).toHaveLength(11)
+    expect(valuesLine(you)).toBe('11 names have no value for the run on this machine')
+  })
+
+  it('the dialog counts the rest as set or optional, never "optional" when names are set', async () => {
+    const items = [
+      valueItem('NEEDS_ONE', { need: 'required', default: null }),
+      valueItem('ALREADY_SET', { need: 'required', default: null, in_cloud: 'set', here: 'set' }),
+      valueItem('SOMETHING_OPTIONAL'),
+    ]
+    await editor(read(items))
+    expect(text()).toContain('The check needs 1 of the 3 names')
+    expect(text()).toContain('The other 2 are set or optional.')
+  })
+
+  it('the env files the run reads list each file once', () => {
+    expect(runFiles('production')).toEqual(['.env.production', '.env.local', '.env'])
+    expect(runFiles('dev')).toEqual(['.env.dev', '.env.production', '.env.local', '.env'])
+  })
+})
+
+describe('a save that is partly refused (GP-01, GP-05)', () => {
+  const some = {
+    ...rcValues,
+    items: [valueItem('FIRST_ONE', { need: 'required', default: null }), valueItem('SECOND_ONE', { suggestions: [] })],
+  }
+  const answer = {
+    environment_id: rcValues.environment_id,
+    results: [
+      { name: 'FIRST_ONE', ok: true },
+      {
+        name: 'SECOND_ONE',
+        ok: false,
+        error: { code: 'NOT_SAVED', message: 'Value is too long for iii cloud.', status: 422 },
+      },
+    ],
+  }
+
+  it("says '1 saved, 1 not saved', shows the cloud's own sentence and opens the folded group of the failed row", async () => {
+    const h = await editor(some, { 'iii-cloud::values::save': answer })
+    await type(input('FIRST_ONE'), 'one')
+    await more()
+    await pick('SECOND_ONE', 'typed')
+    await type(input('SECOND_ONE'), 'two')
+    // Hide Optional: the failed row must come back open.
+    await click(btn('Hide'))
+    expect(rowOf('SECOND_ONE')).toBeNull()
+    await click(btn('Save 2'))
+    await flush()
+    expect(text()).toContain('1 saved, 1 not saved')
+    expect(rowOf('SECOND_ONE')?.textContent).toContain('Not saved. Value is too long for iii cloud.')
+    expect(h.onSaved).not.toHaveBeenCalled()
+  })
+
+  it('the dialog tells its owner something changed when it closes, even after a partial save', async () => {
+    const s = selecting(some)
+    const h = fakeHost(s, { 'iii-cloud::values': some, 'iii-cloud::values::save': answer })
+    const onClose = vi.fn()
+    const onChanged = vi.fn()
+    const onSaved = vi.fn()
+    await act(async () =>
+      root.render(
+        <ValuesDialog
+          host={h.host}
+          status={s}
+          narrow={false}
+          onClose={onClose}
+          onChanged={onChanged}
+          onSaved={onSaved}
+        />,
+      ),
+    )
+    await flush()
+    await type(input('FIRST_ONE'), 'one')
+    await click(btn('Save 1'))
+    await flush()
+    await click(btn('Cancel'))
+    expect(onChanged).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Paste a .env: what it says (GP-06)', () => {
+  const open = async () => {
+    await editor(rcValues)
+    await click(btn('Paste a .env'))
+  }
+  const steps = () =>
+    [...el.querySelectorAll('.iii-cloud-val-paste > :not(textarea)')].map((n) => n.textContent).join(' ')
+
+  it('says so when no line is NAME=value', async () => {
+    await open()
+    await typeArea(el.querySelector('.iii-cloud-val-paste textarea'), 'just some words here')
+    expect(steps()).toContain('No line looks like NAME=value')
+  })
+
+  it('leaves an empty value out, with why, so a set name never becomes an empty Replace', async () => {
+    await open()
+    await typeArea(el.querySelector('.iii-cloud-val-paste textarea'), 'SESSION_SECRET=\nGH_ORG=iii-hq\n')
+    expect(btn('Use these 1')).toBeTruthy()
+    expect(steps()).toContain('SESSION_SECRET')
+    expect(steps()).toContain('empty, so left as it is')
+    await click(btn('Use these 1'))
+    expect(input('SESSION_SECRET').value).toBe('')
+    expect(input('GH_ORG').value).toBe('iii-hq')
+  })
+
+  it('names that are lower case or not read are listed with why, and no line says every name is a secret', async () => {
+    await open()
+    await typeArea(el.querySelector('.iii-cloud-val-paste textarea'), 'lower_case=1\nNOT_READ_AT_ALL=2\n')
+    expect(steps()).toContain('lower_case')
+    expect(steps()).toContain('not a name iii cloud takes')
+    expect(steps()).toContain('NOT_READ_AT_ALL')
+    expect(steps()).toContain('not read by the compose file')
+    expect(steps()).not.toContain('Each goes in as a secret')
+  })
+
+  it('Back keeps the pasted text', async () => {
+    await open()
+    await typeArea(el.querySelector('.iii-cloud-val-paste textarea'), 'GH_ORG=iii-hq\n')
+    await click(btn('Back'))
+    expect(el.querySelector('.iii-cloud-val-paste')).toBeNull()
+    await click(btn('Paste a .env'))
+    expect((el.querySelector('.iii-cloud-val-paste textarea') as HTMLTextAreaElement).value).toBe('GH_ORG=iii-hq\n')
   })
 })

@@ -65,6 +65,18 @@ describe('Home: an agent hand-off', () => {
     expect(btn('Hand off again')).toBeTruthy()
     expect(text()).not.toContain('asks you one thing')
   })
+
+  it("an agent whose chat can't be read is said so, never shown as a question waiting now", async () => {
+    const s = ask('Keep path:// for http?')
+    const stale: Status = {
+      ...s,
+      agent: { ...s.agent!, unreachable: true, last_activity_at: '2026-12-07T14:48:00Z' },
+    }
+    await mount(stale, ctx({ at: 'start' }), cloudAnswers(boards.home.cloud))
+    await settle()
+    expect(text()).toContain("Can't reach your agent's chat · last heard")
+    expect(text()).not.toContain('Keep path:// for http?')
+  })
 })
 
 describe('Home (boards Ov12, Ov13)', () => {
@@ -79,14 +91,14 @@ describe('Home (boards Ov12, Ov13)', () => {
     expect(bar).not.toContain('ana@example.com')
     // What needs the person, beside the cards: where, what waits, and the action.
     expect(needsYou()?.textContent).toBe(
-      'Needs you1release-control · testThe check needs 3 values only you have. Your agent is fixing 4 problems.Open the check',
+      "Needs you1release-control · test2 values iii cloud doesn't have yet. Your agent is fixing 4 problems.Open the check",
     )
     expect(homeNames()).toEqual(['release-control', 'billing', 'registry-2', 'docs-site'])
     // release-control's test waits on 3 values: its row says so in one line.
     expect(homeRow('release-control', 'test')?.getAttribute('data-tone')).toBe('warn')
     expect(homeCell('release-control', 'test', 'now')).toBe('Needs you')
     expect(homeCell('release-control', 'test', 'last')).toBe(
-      'The check needs 3 values only you have. Your agent is fixing 4 problems.',
+      "2 values iii cloud doesn't have yet. Your agent is fixing 4 problems.",
     )
     // In each project, the row that needs you or deploys comes first.
     expect(
@@ -330,7 +342,7 @@ describe('New environment (board Home3)', () => {
     expect(d.textContent).toContain(
       'staging shows under Environments as Not deployed yet, and the page opens it. Its first deploy goes through the check, like every deploy from this machine.',
     )
-    expect(d.querySelector('a')?.textContent).toBe("Set it up in iii cloud's console instead (opens in a new tab)")
+    expect(d.querySelector('a')?.textContent).toBe("Set it up in iii cloud's website instead (opens in a new tab)")
     expect(d.querySelector('a')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry-2/dev/new-environment')
     expect(btn('Cancel')).toBeTruthy()
     expect(btn('Create staging')).toBeTruthy()

@@ -73,9 +73,10 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(rowOf(2)?.querySelector('[data-state=failed]')).not.toBeNull()
     expect(rowOf(6)?.querySelector('.iii-cloud-sbar')?.hasAttribute('data-past')).toBe(false)
     expect(rowOf(5)?.querySelector('.iii-cloud-sbar')?.hasAttribute('data-past')).toBe(true)
-    // "Roll back" on the previous deploy that went live, and only there; every other record has Open.
+    // Every row has Open; "Roll back" sits beside it on the previous deploy that went live, and only there.
     expect([...el.querySelectorAll('li.iii-cloud-dep button')].map((b) => b.getAttribute('aria-label'))).toEqual([
       'Open deployment #6',
+      'Open deployment #5',
       'Roll back to #5',
       'Open deployment #3',
       'Open deployment #2',

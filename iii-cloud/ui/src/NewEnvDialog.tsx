@@ -134,7 +134,7 @@ export function NewEnvDialog({
         <div className="iii-cloud-ned-foot">
           {url ? (
             <a className="iii-cloud-linkbtn iii-cloud-small iii-cloud-grow" href={url} target="_blank" rel="noreferrer">
-              Set it up in iii cloud's console instead
+              Set it up in iii cloud's website instead
               <NewTabHint />
             </a>
           ) : (

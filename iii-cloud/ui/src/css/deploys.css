@@ -10,7 +10,7 @@
 /* Canvas Ov6: "#6", its word, the title and its line, the stages, the time, the action; one grid for the heads too. */
 [data-iii-ui='iii-cloud'] .iii-cloud-dep {
   display: grid;
-  grid-template-columns: 48px 150px minmax(0, 1fr) 160px 110px 64px;
+  grid-template-columns: 48px 150px minmax(0, 1fr) 160px 110px 96px;
   align-items: center;
   column-gap: 12px;
   /* The board's 60 is its content box: 76 with the padding. */
@@ -125,7 +125,8 @@
       'text open';
   }
   [data-iii-ui='iii-cloud'] .iii-cloud-dep-bar,
-  [data-iii-ui='iii-cloud'] .iii-cloud-dep-time {
+  [data-iii-ui='iii-cloud'] .iii-cloud-dep-time,
+  [data-iii-ui='iii-cloud'] .iii-cloud-barscap {
     display: none;
   }
   [data-iii-ui='iii-cloud'] .iii-cloud-dep {
@@ -398,4 +399,12 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-recbar > .iii-cloud-fail-actions > button {
   width: 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dep-acts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  font-size: 13px;
+  font-weight: 500;
 }

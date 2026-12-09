@@ -61,8 +61,8 @@ export function Destinations({
 
 /**
  * One secret, typed in place: the name, why it is needed, a password field and Save.
- * The value goes only to `iii-cloud::secret::provide`; without an open request the
- * page opens one first. It never reaches the chat.
+ * The value goes only to `iii-cloud::secret::provide`; without an open request that
+ * call makes one from the name. It never reaches the chat.
  */
 export function SecretEntry({
   host,
@@ -72,6 +72,9 @@ export function SecretEntry({
   request,
   extra,
   onSaved,
+  value: held,
+  onValue,
+  external,
 }: {
   host: Host
   status: Status
@@ -81,13 +84,23 @@ export function SecretEntry({
   extra?: ReactNode
   /** After the value reached `secret::provide` (the field is empty again), with what it says about where it went. */
   onSaved?: (note: ReactNode) => void
+  /** The typed value, kept by the caller so a name edit or a Secret/Variable switch never loses it. */
+  value?: string
+  onValue?: (value: string) => void
+  /** The name is the person's own database, outside iii cloud (only sent when the page makes the request). */
+  external?: boolean
 }) {
   const { busy, error, call } = useActions(host)
-  const [value, setValue] = useState('')
+  const [own, setOwn] = useState('')
+  const value = held ?? own
+  const setValue = (v: string) => {
+    setOwn(v)
+    onValue?.(v)
+  }
   const [saved, setSaved] = useState(false)
   const [localSkipped, setLocalSkipped] = useState(false)
   // A multi-line secret (a key file) needs a text area; it stays masked until the person shows it.
-  const [multi, setMulti] = useState(false)
+  const [multi, setMulti] = useState(/\n/.test(value))
   const [show, setShow] = useState(false)
   // A paste with line breaks moved the value to the Multi-line field: say so.
   const [lineBreak, setLineBreak] = useState(false)
@@ -100,15 +113,23 @@ export function SecretEntry({
   // One name can be typed in two places at once (the agent's ask and the Settings row).
   const id = useId()
   const save = async () => {
-    let requestId = request?.id
-    if (!requestId) {
-      const made = await call<SecretRequest>('provide', 'iii-cloud::secret', { name, description: why })
-      requestId = made?.id
-      if (!requestId) return
-    }
     setRefused(null)
     setLocalWhy(null)
-    const out = await call<SecretRequest>('provide', 'iii-cloud::secret::provide', { request_id: requestId, value })
+    // Without an open ask the page makes the request itself: any name the person types is theirs to set.
+    const out = await call<SecretRequest>(
+      'provide',
+      'iii-cloud::secret::provide',
+      request
+        ? { request_id: request.id, value }
+        : {
+            name,
+            description: why,
+            value,
+            // The environment the person sees: the worker refuses it if another one is selected by now.
+            ...(status.project?.environment?.id ? { environment_id: status.project.environment.id } : {}),
+            ...(external === undefined ? {} : { external }),
+          },
+    )
     if (out === null) return
     // Only `set` is saved: `waiting` (an API key can't write) and `failed` keep the value and say why.
     // `failed` with `cloud: 'set'` is a .env write that failed: iii cloud has it, so it is saved and cleared.

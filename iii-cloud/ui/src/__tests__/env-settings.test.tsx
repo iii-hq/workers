@@ -1,4 +1,4 @@
-// Secrets and variables (Ov20–Ov22): every name the compose file reads, once, in three groups (needs a value, set,
+// Secrets & variables (Ov20–Ov22): every name the compose file reads, once, in three groups (needs a value, set,
 // optional); a row's one action; what is saved where; the restart notice only when a value reached iii cloud after
 // the serving deployment started.
 import { act } from 'react'
@@ -362,7 +362,7 @@ describe('the restart notice', () => {
 
 describe('saving from a row', () => {
   it('Replace on a secret: the value goes only to secret::provide, never another call', async () => {
-    const h = await board('manage-settings', {}, { 'iii-cloud::secret': { id: 'sr-1' } })
+    const h = await board('manage-settings', {}, { 'iii-cloud::secret::provide': { id: 'sr-1', state: 'set' } })
     await settle()
     await click(action('STRIPE_SECRET_KEY'))
     const input = el.querySelector('input[type="password"]')
@@ -371,8 +371,11 @@ describe('saving from a row', () => {
     await type(input, value)
     await click(btn('Save'))
     await settle()
-    expect(of(h, 'iii-cloud::secret')).toEqual([{ name: 'STRIPE_SECRET_KEY', description: 'Read by billing.' }])
-    expect(of(h, 'iii-cloud::secret::provide')).toEqual([{ request_id: 'sr-1', value }])
+    // The page makes the request itself: the agent's `secret` (which refuses names the file no longer reads) is never called.
+    expect(of(h, 'iii-cloud::secret')).toEqual([])
+    expect(of(h, 'iii-cloud::secret::provide')).toEqual([
+      { name: 'STRIPE_SECRET_KEY', description: 'Read by billing.', value, environment_id: DEV.id },
+    ])
     expect(JSON.stringify(h.calls.filter((c) => !c.id.startsWith('iii-cloud::secret')))).not.toContain(value)
   })
 
@@ -563,7 +566,7 @@ describe('a refused secret', () => {
 
 describe('Add', () => {
   it('a secret first: the name is constrained, the value goes only to secret::provide', async () => {
-    const h = await board('manage-settings', {}, { 'iii-cloud::secret': { id: 'sr-add' } })
+    const h = await board('manage-settings', {}, { 'iii-cloud::secret::provide': { id: 'sr-add', state: 'set' } })
     await settle()
     await click(btn('Add a name'))
     await type(el.querySelector('.iii-cloud-set-add input'), 'new token-1')
@@ -577,10 +580,10 @@ describe('Add', () => {
     await type(el.querySelector('.iii-cloud-set-add input[type="password"]'), value)
     await click(saveInAdd())
     await settle()
-    expect(of(h, 'iii-cloud::secret')).toEqual([
-      { name: 'NEW_TOKEN1', description: 'Added on the Secrets and variables page.' },
+    expect(of(h, 'iii-cloud::secret')).toEqual([])
+    expect(of(h, 'iii-cloud::secret::provide')).toEqual([
+      { name: 'NEW_TOKEN1', description: 'Added on the Secrets & variables page.', value, environment_id: DEV.id },
     ])
-    expect(of(h, 'iii-cloud::secret::provide')).toEqual([{ request_id: 'sr-add', value }])
   })
 
   it('a variable is written with PUT', async () => {
@@ -668,7 +671,8 @@ describe('Paste a .env and Set values from the place', () => {
     expect(d).toContain('SESSION_SECRET')
     expect(d).toContain('POSTHOG_API_KEY')
     // The database is iii cloud's, and NODE_ENV is not read: both left out, never kept.
-    expect(d).toContain("2 it doesn't read: left out")
+    expect(d).toContain('2 left out')
+    expect(d).toContain('not read by the compose file')
     expect(d).toContain('NODE_ENV')
     expect(d).toContain('DATABASE_PRIMARY_URL')
     expect(btn('Use these 2')).not.toBeNull()
@@ -721,7 +725,7 @@ describe('Paste a .env and Set values from the place', () => {
     await settle()
     await click(btn('Set 2 values'))
     const d = el.querySelector('[role=dialog]')?.textContent ?? ''
-    expect(d).toContain('Secrets and variables for dev')
+    expect(d).toContain('Secrets & variables for dev')
     expect(d).toContain('The check needs 2 of the 18 names')
     expect(d).toContain('Needed')
     expect(d).toContain('SESSION_SECRET')
@@ -765,5 +769,67 @@ describe('on a narrow pane', () => {
     await click(row)
     expect(el.querySelector('input[type="password"]')).not.toBeNull()
     expect(btn('Delete')).not.toBeNull()
+  })
+})
+
+describe('Add keeps what was typed (GP-03) and offers an outside database (UX-03)', () => {
+  const inputs = () => el.querySelectorAll('.iii-cloud-set-add input')
+
+  it('the value survives a name edit and a switch to Variable and back', async () => {
+    await board('manage-settings', {}, { 'iii-cloud::secret::provide': { id: 'sr-add', state: 'set' } })
+    await settle()
+    await click(btn('Add a name'))
+    await type(inputs()[0], 'MY_TOKEN')
+    await type(el.querySelector('.iii-cloud-set-add input[type="password"]'), 'typed-value-1')
+    await type(inputs()[0], 'MY_TOKEN_2')
+    expect((el.querySelector('.iii-cloud-set-add input[type="password"]') as HTMLInputElement).value).toBe(
+      'typed-value-1',
+    )
+    await click(btn('Variable'))
+    expect((inputs()[1] as HTMLInputElement).value).toBe('typed-value-1')
+    await click(btn('Secret'))
+    expect((el.querySelector('.iii-cloud-set-add input[type="password"]') as HTMLInputElement).value).toBe(
+      'typed-value-1',
+    )
+  })
+
+  it('closing the form with a typed value asks before it drops it', async () => {
+    await board('manage-settings')
+    await settle()
+    await click(btn('Add a name'))
+    await type(inputs()[0], 'MY_TOKEN')
+    await type(el.querySelector('.iii-cloud-set-add input[type="password"]'), 'typed-value-1')
+    await click(btn('Close'))
+    expect(document.body.textContent).toContain('Discard what you typed?')
+  })
+
+  it('opening another row keeps the draft of the first', async () => {
+    await board('manage-settings')
+    await settle()
+    await click(action('STRIPE_SECRET_KEY'))
+    await type(el.querySelector('input[type="password"]'), 'half-typed')
+    await click(action('SEARCH_WEIGHT_STARS'))
+    await click(action('STRIPE_SECRET_KEY'))
+    expect((el.querySelector('input[type="password"]') as HTMLInputElement).value).toBe('half-typed')
+  })
+
+  it('a database-shaped name offers "my own database" and sends it as external', async () => {
+    const h = await board('manage-settings', {}, { 'iii-cloud::secret::provide': { id: 'sr-db', state: 'set' } })
+    await settle()
+    await click(btn('Add a name'))
+    await type(inputs()[0], 'DATABASE_URL')
+    expect(text()).toContain('This is my own database (outside iii cloud)')
+    await type(el.querySelector('.iii-cloud-set-add input[type="password"]'), 'postgres://mine/app')
+    await click(saveInAdd())
+    await settle()
+    expect(of(h, 'iii-cloud::secret::provide')).toEqual([
+      {
+        name: 'DATABASE_URL',
+        description: 'Added on the Secrets & variables page.',
+        value: 'postgres://mine/app',
+        environment_id: DEV.id,
+        external: true,
+      },
+    ])
   })
 })

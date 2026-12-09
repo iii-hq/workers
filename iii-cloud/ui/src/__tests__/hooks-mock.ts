@@ -6,7 +6,10 @@ import { vi } from 'vitest'
 export const ui = { narrow: false, panes: {} as Record<string, unknown> }
 export const useContainerNarrow = () => ({ ref: () => undefined, narrow: ui.narrow })
 /** A test sets `copyFlash.state = 'failed'` to see the failure. */
-export const copyFlash = { state: 'idle' as 'idle' | 'copied' | 'failed' }
-export const useCopyFlash = () => ({ state: copyFlash.state, copy: vi.fn() })
+export const copyFlash = { state: 'idle' as 'idle' | 'copied' | 'failed', copied: [] as string[] }
+export const useCopyFlash = (text = '') => ({
+  state: copyFlash.state,
+  copy: vi.fn(() => void copyFlash.copied.push(text)),
+})
 export const usePaneState = <T>(key: string, initial: T) =>
   useState<T>(key in ui.panes ? (ui.panes[key] as T) : initial)

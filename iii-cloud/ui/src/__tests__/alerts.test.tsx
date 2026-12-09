@@ -2,7 +2,7 @@
 // desktop stack (3 at most, with "Dismiss all"), the phone's band, Open and Review (open the page and dismiss), the ×.
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AlertOverlay, routeOf } from '../AlertOverlay'
 import { alerts, crashloop } from '../fixtures/alerts'
 import { type Board, boards } from '../fixtures/index'
@@ -153,6 +153,65 @@ describe('the alerts overlay', () => {
     h.open.mockClear()
     await click(el.querySelectorAll('[aria-label="Dismiss"]')[2])
     expect(h.open).not.toHaveBeenCalled()
+  })
+
+  it('Open is off, with a spinner, while it opens, and dismisses only after the page was opened (GP-09)', async () => {
+    let release: (s: unknown) => void = () => undefined
+    const slow = new Promise((r) => {
+      release = r
+    })
+    const h = fakeHost((() => slow) as unknown as typeof status, { 'iii-cloud::alerts': { alerts } })
+    act(() => root.render(<AlertOverlay host={h.host} />))
+    await flush()
+    const open = button('Open') as HTMLButtonElement
+    await click(open)
+    expect(open.disabled).toBe(true)
+    expect(open.querySelector('[role=progressbar], .iii-cloud-spinner, svg')).toBeTruthy()
+    expect(h.open).not.toHaveBeenCalled()
+    expect(h.calls.some((c) => c.id === 'iii-cloud::alerts::dismiss')).toBe(false)
+    await act(async () => release(status))
+    await flush()
+    expect(h.open).toHaveBeenCalledTimes(1)
+    expect(h.calls.some((c) => c.id === 'iii-cloud::alerts::dismiss' && c.payload?.id === 'failed:dep-20')).toBe(true)
+    expect((button('Open') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it("keeps the alert when the other project's switch fails, and says a dismiss that failed", async () => {
+    const recent = {
+      path: '/work/activity-report',
+      repository: 'acme/activity-report',
+      cloud_project_id: 'proj-activity-report',
+      cloud_project_name: 'activity-report',
+      mode: 'worktree',
+      used_at: T,
+    }
+    const h = fakeHost({ ...status, recent_projects: [recent] } as typeof status, {
+      'iii-cloud::alerts': { alerts },
+      'iii-cloud::project::use': new Error('no'),
+      'iii-cloud::alerts::dismiss': new Error('no'),
+    })
+    act(() => root.render(<AlertOverlay host={h.host} />))
+    await flush()
+    await click(el.querySelectorAll('.iii-cloud-alert button:not([aria-label])')[2])
+    expect(h.open).toHaveBeenCalled()
+    expect(h.calls.some((c) => c.id === 'iii-cloud::alerts::dismiss')).toBe(false)
+    await click(el.querySelectorAll('[aria-label="Dismiss"]')[0])
+    expect(el.textContent).toContain("Couldn't dismiss that. Try again.")
+  })
+
+  it('redraws the age of an alert as the minutes pass (GP-15)', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    try {
+      vi.setSystemTime(Date.parse(alerts[0].at) + 60_000)
+      mount()
+      await flush()
+      const before = el.textContent
+      expect(before).toContain('1m ago')
+      await act(async () => void vi.advanceTimersByTime(120_000))
+      expect(el.textContent).toContain('3m ago')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("takes up another project's environment before it opens the page", async () => {

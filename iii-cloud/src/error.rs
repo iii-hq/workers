@@ -37,7 +37,7 @@ impl CloudError {
     pub fn not_connected() -> Self {
         Self::new(
             "NOT_CONNECTED",
-            "Not signed in to iii cloud. Call iii-cloud::connect.",
+            "Not signed in to iii cloud. Call iii-cloud::connect {method: \"browser\"}, give the person device.user_code, and wait for iii-cloud::on-change kind connection.",
         )
     }
 

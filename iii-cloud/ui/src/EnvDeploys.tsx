@@ -15,6 +15,7 @@ import {
   isFailedDeploy,
   LIST_SHOWN,
   needsAction,
+  plainMessage,
   rollbackTarget,
   servingId,
   servingNumberOf,
@@ -22,10 +23,11 @@ import {
   took,
   when,
 } from './model'
+import { openDeploy } from './openDeploy'
 import { Mono, NewTabHint, PlaceTitle } from './parts'
 import type { Route } from './route'
 import { StageBar } from './StageBar'
-import type { CloudDeployment, Deploy, Members, Status } from './types'
+import type { CloudDeployment, Deploy, Members, Status, WorkerError } from './types'
 
 const message = (d: Deploy) => d.commit.message?.split('\n')[0]
 
@@ -118,6 +120,7 @@ export function Deployments({
   envId,
   cloud,
   failed = false,
+  retry,
   go,
   onRollback,
 }: {
@@ -126,7 +129,9 @@ export function Deployments({
   envId: string
   cloud: DeploymentList | null
   /** iii cloud's list could not be read: the rows are this machine's alone, and the place says so. */
-  failed?: boolean
+  failed?: WorkerError | boolean
+  /** Reads iii cloud's list again (the failed list's Try again). */
+  retry?: () => void
   go: (r: Route) => void
   /** Rolling back is the person's action, on this page: the dialog that asks. Without it the list has no way back. */
   onRollback?: (to: CloudDeployment) => void
@@ -161,6 +166,14 @@ export function Deployments({
       <Panel className="iii-cloud-panel iii-cloud-deptable" role="region" aria-label="Deployments">
         {reading ? (
           <Skeleton className="iii-cloud-skeleton-row" />
+        ) : deploys.length === 0 && failed ? (
+          // An unread list is not an empty one: never "No deployments yet" over "didn't answer".
+          <EmptyState
+            compact
+            title={`${env}'s deployments couldn't be read`}
+            description={typeof failed === 'object' ? plainMessage(failed) : "iii cloud didn't answer."}
+            action={retry ? { label: 'Try again', onClick: retry } : undefined}
+          />
         ) : deploys.length === 0 ? (
           <EmptyState
             compact
@@ -186,7 +199,7 @@ export function Deployments({
                 const strong = going || state.label === 'Live'
                 const rollback = target?.id === r.id
                 const back = numberOf(status, cloud, c?.rollback_of)
-                const parts = d ? bars.parts(d) : []
+                const parts = d ? bars.parts(d) : c ? bars.cloudParts(c) : []
                 const length =
                   !d && c?.finished_at ? took(Date.parse(c.finished_at) - Date.parse(c.started_at ?? c.created_at)) : ''
                 return (
@@ -222,44 +235,50 @@ export function Deployments({
                       <span className="iii-cloud-dep-bar" />
                     )}
                     <span className="iii-cloud-mono iii-cloud-dep-time">{d ? dealtIn(d, bars.now) : length}</span>
-                    {going && d ? (
-                      <button
-                        type="button"
-                        className="iii-cloud-linkbtn"
-                        aria-label={`Follow deployment #${r.number}`}
-                        onClick={() => go({ at: 'deploy', env: envId, deploy: r.id })}
-                      >
-                        Follow
-                      </button>
-                    ) : rollback && target ? (
-                      <button
-                        type="button"
-                        className="iii-cloud-linkbtn"
-                        aria-label={`Roll back to #${r.number}`}
-                        disabled={locked}
-                        onClick={() => onRollback?.(target)}
-                      >
-                        Roll back
-                      </button>
-                    ) : d ? (
-                      <button
-                        type="button"
-                        className="iii-cloud-linkbtn"
-                        aria-label={`Open deployment #${r.number}`}
-                        // A deployment iii cloud holds waits for the person's Confirm, which is on the Deploy screen.
-                        onClick={() =>
-                          go(
-                            needsAction(d)
-                              ? { at: 'deploy', env: envId, deploy: r.id }
-                              : { at: 'env', env: envId, deploy: r.id },
-                          )
-                        }
-                      >
-                        Open
-                      </button>
-                    ) : (
-                      <span />
-                    )}
+                    <span className="iii-cloud-dep-acts">
+                      {going && d ? (
+                        <button
+                          type="button"
+                          className="iii-cloud-linkbtn"
+                          aria-label={`Follow deployment #${r.number}`}
+                          onClick={() => go(openDeploy(d))}
+                        >
+                          Follow
+                        </button>
+                      ) : d ? (
+                        <button
+                          type="button"
+                          className="iii-cloud-linkbtn"
+                          aria-label={`Open deployment #${r.number}`}
+                          // A deployment iii cloud holds waits for the person's Confirm, on the Deploy screen.
+                          onClick={() => go(openDeploy(d))}
+                        >
+                          Open
+                        </button>
+                      ) : url ? (
+                        <a
+                          className="iii-cloud-linkbtn"
+                          href={envPageUrl(status, `deployments/${r.number}`, envName) ?? url}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`Open deployment #${r.number} in iii cloud`}
+                        >
+                          In iii cloud
+                          <NewTabHint />
+                        </a>
+                      ) : null}
+                      {rollback && target ? (
+                        <button
+                          type="button"
+                          className="iii-cloud-linkbtn"
+                          aria-label={`Roll back to #${r.number}`}
+                          disabled={locked}
+                          onClick={() => onRollback?.(target)}
+                        >
+                          Roll back
+                        </button>
+                      ) : null}
+                    </span>
                   </li>
                 )
               })}
@@ -268,7 +287,7 @@ export function Deployments({
         )}
         {failed ? (
           <p className="iii-cloud-desc iii-cloud-depfoot" role="status">
-            {"iii cloud didn't answer: only the deployments this machine made are listed. Refresh tries again."}
+            {`${typeof failed === 'object' ? plainMessage(failed) : "iii cloud didn't answer."} Only the deployments this machine made are listed. Refresh tries again.`}
           </p>
         ) : null}
         {locked && onRollback ? (
@@ -278,7 +297,11 @@ export function Deployments({
         ) : null}
         {deploys.length ? (
           <div className="iii-cloud-depfoot">
-            <span className="iii-cloud-grow">Bars: each deploy's stages, to one scale.</span>
+            <span className="iii-cloud-grow iii-cloud-barscap">
+              {deploys.some((r) => (r.local ? bars.parts(r.local).length : r.cloud?.stages?.length))
+                ? "Bars: each deploy's stages, to one scale."
+                : ''}
+            </span>
             {rest > 0 ? (
               <Button variant="secondary" size="sm" onClick={() => setShown(shown + 20)}>
                 {`Show ${Math.min(20, rest)} more`}
@@ -397,6 +420,14 @@ export function DeploymentRecord({
         </div>
       </div>
       {cells}
+      {d.outcome === 'running' ? (
+        // Following it, or approving it when iii cloud holds it, happens on the deploy screen.
+        <div>
+          <Button variant="secondary" onClick={() => go(openDeploy(d))}>
+            Open the deploy screen
+          </Button>
+        </div>
+      ) : null}
       <p className="iii-cloud-desc">
         <button
           type="button"
