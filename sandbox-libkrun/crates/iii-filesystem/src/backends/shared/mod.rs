@@ -7,5 +7,6 @@ pub(crate) mod handle_table;
 pub(crate) mod init_binary;
 pub(crate) mod inode_table;
 pub(crate) mod name_validation;
+pub(crate) mod no_symlinks;
 #[allow(dead_code)]
 pub(crate) mod platform;

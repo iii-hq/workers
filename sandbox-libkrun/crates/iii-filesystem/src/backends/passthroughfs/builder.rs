@@ -22,7 +22,7 @@ use std::{
 use dashmap::DashMap;
 
 use super::{CachePolicy, PassthroughFs};
-use crate::backends::shared::{init_binary, inode_table::MultikeyBTreeMap, platform};
+use crate::backends::shared::{init_binary, inode_table::MultikeyBTreeMap, no_symlinks, platform};
 
 //--------------------------------------------------------------------------------------------------
 // Types
@@ -36,6 +36,8 @@ pub struct PassthroughFsBuilder {
     cache_policy: CachePolicy,
     writeback: bool,
     read_only: bool,
+    refuse_root_symlinks: bool,
+    list_init: bool,
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -52,6 +54,8 @@ impl PassthroughFsBuilder {
             cache_policy: CachePolicy::Auto,
             writeback: false,
             read_only: false,
+            refuse_root_symlinks: false,
+            list_init: true,
         }
     }
 
@@ -95,6 +99,23 @@ impl PassthroughFsBuilder {
         self
     }
 
+    /// Open `root_dir` only if no part of it is a symlink: `openat2` with
+    /// `RESOLVE_NO_SYMLINKS` on Linux, else a walk from `/` with `O_NOFOLLOW`
+    /// at each part. For a root checked as canonical earlier, so a symlink
+    /// swapped in since, in the last part or a parent, cannot lead the share
+    /// elsewhere. `root_dir` must then be absolute, with no `..`.
+    pub fn refuse_root_symlinks(mut self, enabled: bool) -> Self {
+        self.refuse_root_symlinks = enabled;
+        self
+    }
+
+    /// List the virtual init.krun at the root (default). A LOOKUP finds it
+    /// either way. Off for a share that is not the guest's root.
+    pub fn list_init(mut self, enabled: bool) -> Self {
+        self.list_init = enabled;
+        self
+    }
+
     /// Build the PassthroughFs instance.
     pub fn build(self) -> io::Result<PassthroughFs> {
         let root_dir = self
@@ -106,16 +127,20 @@ impl PassthroughFsBuilder {
             std::ffi::CString::new(root_dir.to_str().ok_or_else(platform::einval)?.as_bytes())
                 .map_err(|_| platform::einval())?;
 
-        let root_fd_raw = unsafe {
-            libc::open(
-                root_path.as_ptr(),
-                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_DIRECTORY,
-            )
+        let root_fd = if self.refuse_root_symlinks {
+            no_symlinks::open_dir_no_symlinks(&root_dir)?
+        } else {
+            let root_fd_raw = unsafe {
+                libc::open(
+                    root_path.as_ptr(),
+                    libc::O_RDONLY | libc::O_CLOEXEC | libc::O_DIRECTORY,
+                )
+            };
+            if root_fd_raw < 0 {
+                return Err(platform::linux_error(io::Error::last_os_error()));
+            }
+            unsafe { File::from_raw_fd(root_fd_raw) }
         };
-        if root_fd_raw < 0 {
-            return Err(platform::linux_error(io::Error::last_os_error()));
-        }
-        let root_fd = unsafe { File::from_raw_fd(root_fd_raw) };
 
         // Create the init binary file.
         let init_file = init_binary::create_init_file()?;
@@ -155,6 +180,7 @@ impl PassthroughFsBuilder {
         Ok(PassthroughFs {
             cfg,
             root_fd,
+            list_init: self.list_init,
             inodes: RwLock::new(MultikeyBTreeMap::new()),
             next_inode: AtomicU64::new(start_inode),
             handles: DashMap::new(),

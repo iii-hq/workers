@@ -316,23 +316,62 @@ fn passthrough_share(dir: &str, read_only: bool) -> Result<iii_filesystem::Passt
         .map_err(|e| format!("PassthroughFs failed for '{}': {}", dir, e))
 }
 
-/// The read-only backend for a `--worker-mount-readonly` entry, or a `--mount`
-/// entry (the VM's own) that shares the `--source-sync` or `--source-readonly`
-/// dir; `None` for any other mount, a writable worker mount of the same dir
-/// included. The guest unmounts the source share after its copy-in, but guest
-/// root can mount a tag again, or remount it writable, so only the backend can
-/// keep it from writing the host (the project's `.git/hooks`).
-fn read_only_share(
+/// The backend of a mount when it is not msb_krun's own `fs.path`: every
+/// worker mount ([`worker_share`]), and the VM's own `--mount` of the
+/// `--source-sync` or `--source-readonly` dir, served read-only. The guest
+/// unmounts the source share after its copy-in, but guest root can mount a tag
+/// again, or remount it writable, so only the backend can keep it from writing
+/// the host (the project's `.git/hooks`). A worker mount of the same dir
+/// follows its own `read_only`.
+fn custom_share(
+    entry: &VirtiofsMountEntry,
+    source_sync: Option<&str>,
+    source_readonly: Option<&str>,
+) -> Result<Option<Box<dyn DynFileSystem>>, String> {
+    if entry.worker {
+        return worker_share(entry).map(Some);
+    }
+    let share = source_share(entry, source_sync, source_readonly)?;
+    Ok(share.map(|fs| Box::new(fs) as Box<dyn DynFileSystem>))
+}
+
+/// The VM's own `--mount` of the `--source-sync` or `--source-readonly` dir,
+/// read-only; `None` for any other mount.
+fn source_share(
     entry: &VirtiofsMountEntry,
     source_sync: Option<&str>,
     source_readonly: Option<&str>,
 ) -> Result<Option<ReadOnlyShareFs>, String> {
     let host = Some(entry.host_path.as_str());
-    let source = !entry.worker && (source_sync == host || source_readonly == host);
-    if !entry.read_only && !source {
+    if entry.worker || (source_sync != host && source_readonly != host) {
         return Ok(None);
     }
     passthrough_share(&entry.host_path, true).map(|fs| Some(ReadOnlyShareFs(fs)))
+}
+
+/// A worker's mount (`worker.mounts`). Its host path was canonical when the
+/// adapter admitted it; the root is opened with no symlink in any part, so a
+/// symlink swapped in since, in the last part or a parent, fails the boot
+/// here. A read-only mount gets [`ReadOnlyShareFs`]; a writable one is the
+/// plain backend, the virtual init.krun out of its listing as with `fs.path`.
+pub(crate) fn worker_share(entry: &VirtiofsMountEntry) -> Result<Box<dyn DynFileSystem>, String> {
+    let fs = iii_filesystem::PassthroughFs::builder()
+        .root_dir(&entry.host_path)
+        .refuse_root_symlinks(true)
+        .list_init(false)
+        .read_only(entry.read_only)
+        .build()
+        .map_err(|e| {
+            format!(
+                "cannot share the worker mount {} at {}: {e}",
+                entry.host_path, entry.guest_path
+            )
+        })?;
+    Ok(if entry.read_only {
+        Box::new(ReadOnlyShareFs(fs))
+    } else {
+        Box::new(fs)
+    })
 }
 
 /// A read-only share (the source, or a read-only mount): the read-only
@@ -1002,7 +1041,7 @@ fn boot_vm(
     let shm_bytes_per_mount: usize =
         (args.virtiofs_shm_size_mib as usize).saturating_mul(1024 * 1024);
     for entry in mount_plan.entries {
-        let ro_share = read_only_share(
+        let custom = custom_share(
             &entry,
             args.source_sync.as_deref(),
             args.source_readonly.as_deref(),
@@ -1013,8 +1052,8 @@ fn boot_vm(
             if shm_bytes_per_mount > 0 {
                 fs = fs.shm_size(shm_bytes_per_mount);
             }
-            match ro_share {
-                Some(share) => fs.custom(Box::new(share)),
+            match custom {
+                Some(share) => fs.custom(share),
                 None => fs.path(&host_path),
             }
         });
@@ -1626,22 +1665,22 @@ mod tests {
         .unwrap();
 
         assert!(
-            read_only_share(&plan.entries[1], Some(host), None)
+            custom_share(&plan.entries[1], Some(host), None)
                 .unwrap()
                 .is_none()
         );
         assert!(
-            read_only_share(&plan.entries[0], None, None)
+            custom_share(&plan.entries[0], None, None)
                 .unwrap()
                 .is_none()
         );
         // A build VM's read-only copy of the source gets the same backend.
         assert!(
-            read_only_share(&plan.entries[0], None, Some(host))
+            custom_share(&plan.entries[0], None, Some(host))
                 .unwrap()
                 .is_some()
         );
-        let fs = read_only_share(&plan.entries[0], Some(host), None)
+        let fs = custom_share(&plan.entries[0], Some(host), None)
             .unwrap()
             .expect("the source-sync share gets its own backend");
         fs.init(FsOptions::empty()).unwrap();
@@ -1702,7 +1741,7 @@ mod tests {
         std::fs::write(project.path().join("a"), b"src").unwrap();
         let host = project.path().to_str().unwrap();
         let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")], &[], &[]).unwrap();
-        let fs = read_only_share(&plan.entries[0], Some(host), None)
+        let fs = source_share(&plan.entries[0], Some(host), None)
             .unwrap()
             .unwrap();
         fs.init(FsOptions::empty()).unwrap();
@@ -1738,7 +1777,7 @@ mod tests {
 
         let host = root.to_str().unwrap();
         let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")], &[], &[]).unwrap();
-        let fs = read_only_share(&plan.entries[0], Some(host), None)
+        let fs = source_share(&plan.entries[0], Some(host), None)
             .unwrap()
             .unwrap();
         fs.init(FsOptions::empty()).unwrap();
@@ -1836,19 +1875,74 @@ mod tests {
     /// dirs' rule is for the VM's own `--mount` of them only.
     #[test]
     fn a_writable_worker_mount_of_the_source_dir_stays_writable() {
+        use std::ffi::CString;
+
         let dir = tempfile::tempdir().unwrap();
-        let host = dir.path().to_str().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        let host = path.to_str().unwrap();
         let plan = build_virtiofs_mount_plan(
             &[format!("{host}:/mnt/host-src")],
             &[format!("{host}:/data")],
             &[format!("{host}:/worker-clients")],
         )
         .unwrap();
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 1,
+        };
         for (sync, readonly) in [(Some(host), None), (None, Some(host))] {
-            let share = |i: usize| read_only_share(&plan.entries[i], sync, readonly).unwrap();
-            assert!(share(0).is_some(), "the VM's own source share");
-            assert!(share(1).is_none(), "a writable worker mount");
-            assert!(share(2).is_some(), "a read-only worker mount");
+            for (i, writable) in [(0, false), (1, true), (2, false)] {
+                let fs = custom_share(&plan.entries[i], sync, readonly)
+                    .unwrap()
+                    .expect("a source share or a worker mount");
+                fs.init(FsOptions::empty()).unwrap();
+                let name = CString::new(format!("d{i}")).unwrap();
+                let made = fs.mkdir(ctx, 1, &name, 0o755, 0, Extensions::default());
+                if writable {
+                    made.unwrap_or_else(|e| panic!("entry {i}: {e}"));
+                } else {
+                    let err = made.err().expect("a read-only share");
+                    assert_eq!(err.raw_os_error(), Some(30), "entry {i}");
+                }
+                assert_eq!(path.join(format!("d{i}")).is_dir(), writable, "entry {i}");
+            }
+            std::fs::remove_dir(path.join("d1")).unwrap();
+        }
+    }
+
+    /// A worker mount's root is opened with no symlink in any part: one in
+    /// the last part or a parent fails the boot with an error that names it.
+    /// (The swap after admission: `worker_vm`'s tests.)
+    #[test]
+    fn a_worker_mount_with_a_symlink_in_any_part_fails_the_boot() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        std::fs::create_dir_all(t.join("project/a/b")).unwrap();
+        std::fs::create_dir_all(t.join("outside/b")).unwrap();
+        std::os::unix::fs::symlink(t.join("outside/b"), t.join("project/last")).unwrap();
+        std::os::unix::fs::symlink(t.join("outside"), t.join("project/parent")).unwrap();
+        for read_only in [false, true] {
+            let share = |host: &std::path::Path| {
+                let spec = vec![format!("{}:/data", host.display())];
+                let plan = if read_only {
+                    build_virtiofs_mount_plan(&[], &[], &spec)
+                } else {
+                    build_virtiofs_mount_plan(&[], &spec, &[])
+                };
+                custom_share(&plan.unwrap().entries[0], None, None).map(drop)
+            };
+            share(&t.join("project/a/b")).unwrap();
+            for (host, link) in [
+                (t.join("project/last"), t.join("project/last")),
+                (t.join("project/parent/b"), t.join("project/parent")),
+            ] {
+                let err = share(&host).expect_err("a symlink in the path");
+                assert!(
+                    err.contains(&format!("{} is a symlink", link.display())),
+                    "{err}"
+                );
+            }
         }
     }
 
@@ -1871,13 +1965,7 @@ mod tests {
             &[format!("{host}:/worker-clients")],
         )
         .unwrap();
-        // A writable mount gets msb_krun's own backend.
-        assert!(
-            read_only_share(&plan.entries[0], None, None)
-                .unwrap()
-                .is_none()
-        );
-        let fs = read_only_share(&plan.entries[1], None, None)
+        let fs = custom_share(&plan.entries[1], None, None)
             .unwrap()
             .expect("a read-only mount gets the read-only backend");
         fs.init(FsOptions::empty()).unwrap();
@@ -1933,7 +2021,7 @@ mod tests {
             "open for write",
         );
         for plus in [false, true] {
-            let mut names = share_listing(&fs, 1, plus);
+            let mut names = share_listing(&*fs, 1, plus);
             names.retain(|n| n != b"." && n != b"..");
             assert_eq!(names, [b"javascript".to_vec()], "readdirplus={plus}");
         }

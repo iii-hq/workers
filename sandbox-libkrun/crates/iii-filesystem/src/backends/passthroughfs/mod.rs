@@ -95,6 +95,10 @@ pub struct PassthroughFs {
     /// Open file descriptor for the root directory.
     pub(crate) root_fd: File,
 
+    /// List the virtual init.krun at the root when init is embedded (the
+    /// builder's `list_init`). A LOOKUP finds it either way.
+    pub(crate) list_init: bool,
+
     /// Inode table with dual-key lookup (FUSE inode + host identity).
     pub(crate) inodes: RwLock<MultikeyBTreeMap<u64, InodeAltKey, Arc<InodeData>>>,
 
@@ -191,6 +195,7 @@ impl PassthroughFs {
         Ok(Self {
             cfg,
             root_fd,
+            list_init: true,
             inodes: RwLock::new(MultikeyBTreeMap::new()),
             next_inode: AtomicU64::new(start_inode),
             handles: DashMap::new(),

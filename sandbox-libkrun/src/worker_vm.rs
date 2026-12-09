@@ -3172,6 +3172,63 @@ mod tests {
         assert!(!t.join("workers").exists());
     }
 
+    /// The boot opens an admitted mount's host path with no symlink in any
+    /// part: a symlink swapped in after the admission, in the last part or a
+    /// parent, out of the host roots, fails it, and names the symlink.
+    #[test]
+    fn a_symlink_swapped_in_after_the_admission_fails_the_boot() {
+        use crate::cli::vm_boot::{build_virtiofs_mount_plan, worker_share};
+
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        let project = t.join("project");
+        std::fs::create_dir_all(project.join("a/clients")).unwrap();
+        std::fs::create_dir_all(t.join("outside/clients")).unwrap();
+        let vms = vms(&t, Some("t"), vec![project.clone()]);
+        let swap = |path: &Path, to: &Path| {
+            std::fs::rename(path, path.with_extension("real")).unwrap();
+            std::os::unix::fs::symlink(to, path).unwrap();
+        };
+        let undo = |path: &Path| {
+            std::fs::remove_file(path).unwrap();
+            std::fs::rename(path.with_extension("real"), path).unwrap();
+        };
+        for read_only in [false, true] {
+            let asked = WorkerMount {
+                read_only,
+                ..mount(&project.join("a/clients"), "/worker-clients")
+            };
+            let admitted = vms.admit_mounts_in(&[asked], true).unwrap();
+            // As `__vm-boot` gets it from `build_vm_command`.
+            let boot = || {
+                let spec = vec![format!(
+                    "{}:{}",
+                    admitted[0].host_path, admitted[0].guest_path
+                )];
+                let plan = if read_only {
+                    build_virtiofs_mount_plan(&[], &[], &spec)
+                } else {
+                    build_virtiofs_mount_plan(&[], &spec, &[])
+                };
+                worker_share(&plan.unwrap().entries[0]).map(drop)
+            };
+            boot().unwrap();
+            for (swapped, to) in [
+                (project.join("a/clients"), t.join("outside/clients")),
+                (project.join("a"), t.join("outside")),
+            ] {
+                swap(&swapped, &to);
+                let err = boot().expect_err("a symlink swapped in");
+                undo(&swapped);
+                assert!(
+                    err.contains(&format!("{} is a symlink", swapped.display())),
+                    "read_only={read_only}: {err}"
+                );
+            }
+            boot().unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn a_bundle_naming_another_package_is_s501() {
         let t = tempfile::tempdir().unwrap();

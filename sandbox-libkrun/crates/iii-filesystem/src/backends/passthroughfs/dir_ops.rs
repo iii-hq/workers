@@ -65,7 +65,7 @@ pub(crate) fn do_readdir(
     offset: u64,
     add_entry: &mut AddDirEntry<'_>,
 ) -> io::Result<()> {
-    let with_init = ino == 1 && init_binary::has_init();
+    let with_init = ino == 1 && init_binary::has_init() && fs.list_init;
     // Resuming from init.krun's cookie means the listing is finished.
     if with_init && offset == INIT_DIR_OFFSET {
         return Ok(());
@@ -386,6 +386,31 @@ mod tests {
 
         for i in 0..6 {
             assert!(!pinned(&fs, format!("f{i}").as_bytes()), "f{i}");
+        }
+    }
+    /// `list_init(false)` leaves the virtual init.krun out of the root
+    /// listing; by default it is there whenever init is embedded.
+    #[test]
+    fn list_init_false_leaves_init_out_of_the_root_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f"), b"x").unwrap();
+        for list_init in [true, false] {
+            let fs = PassthroughFs::builder()
+                .root_dir(dir.path())
+                .list_init(list_init)
+                .build()
+                .unwrap();
+            fs.init(FsOptions::empty()).unwrap();
+            let (dh, _) = fs.opendir(CTX, 1, 0).unwrap();
+            let mut names = Vec::new();
+            fs.readdir_for_each(CTX, 1, dh.unwrap(), 64 * 1024, 0, &mut |de| {
+                names.push(de.name.to_vec());
+                Ok(1)
+            })
+            .unwrap();
+            let listed = names.iter().any(|n| n == init_binary::INIT_FILENAME);
+            assert_eq!(listed, list_init && init_binary::has_init(), "{list_init}");
+            assert!(names.iter().any(|n| n == b"f"));
         }
     }
 }
