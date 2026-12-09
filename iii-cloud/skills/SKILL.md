@@ -66,32 +66,32 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 
 ## Functions
 
-- `iii-cloud::connect` — sign in with the browser (the person types a code) or with an API key saved in the vault: `{method: "api_key", secret}`.
+- `iii-cloud::connect` — sign in. Always `{method: "browser"}`: give the person `device.user_code` to type at the cloud's device page (never build a link with the code), then wait for `iii-cloud::on-change` kind `connection` with `terminal` and an expiry. An API key (`{method: "api_key", secret}`) only when the person already uses one, or when browser sign-in is unavailable (`BROWSER_SIGN_IN_UNAVAILABLE`).
 - `iii-cloud::status` — the stored state: connection, project, latest check, run, secrets, pull request and deployments. It is big (tens of thousands of characters): never read it to get a hand-off.
 - `iii-cloud::project::resolve` — read the local folder and find its project and environment in iii cloud.
-- `iii-cloud::project::use` — select the environment and prepare a worktree. `from: "checkout"` starts it at the person's own branch merged with the environment's (never for production); `source` takes another branch of `checkout.branches`. A fix branch `iii-cloud/ready-<env>` from an earlier worktree is resumed with its commits; only a name the person has checked out gets `-2`.
-- `iii-cloud::api` — read any iii cloud route as the person (GET only). Any other method is `PERSON_ONLY`: the person makes the change on the page.
+- `iii-cloud::project::use` — `{path, mode, ...}`: select the environment and prepare a worktree. `mode` is required: `worktree` (recommended) or `checkout`. `from: "checkout"` starts it at the person's own branch merged with the environment's (never for production); `source` takes another branch of `checkout.branches`. A fix branch `iii-cloud/ready-<env>` from an earlier worktree is resumed with its commits; only a name the person has checked out gets `-2`.
+- `iii-cloud::api` — read any iii cloud route as the person (GET only). It answers `{status, body}`: iii cloud's own answer, and a non-2xx (a 404, a 403) is an answer, not an error; read `status` before you read `body`. Any other method is `PERSON_ONLY`: the person makes the change on the page.
 - `iii-cloud::check` — iii cloud's plan for a commit plus the checks on this machine. `run: true` also does the local run and waits for it (up to 240 s). `manifest` checks another `worker-compose*.yaml` instead of the environment's; on a hand-off its file is the default. `push: true` pushes your fix branch first. `force: true` runs again when a passed run of the same commit exists. `from_page` is the page's own flag for a check the person started: never send it (a check you or a subagent start must not wake the hand-off's agent).
 - `iii-cloud::check::get` — `{id}`: one kept check as recorded; nothing runs again.
 - `iii-cloud::secret` `{name, description, mode?, external?}` — only for a literal credential you replaced with `${NAME}` in the compose file (`LITERAL_CREDENTIAL`): ask the person on the page for that ONE name's value (`mode: "ask"`, the default), or mark it as not needed (`mode: "not_needed"`). Every other value is asked for by the page. Never for a decision, a worker, a group or a setting: those go in the `harness::ask` card. When you call it as `{function, description, payload}`, put the arguments inside `payload`: a `description` beside `function` is the call's note and is dropped from the arguments.
-- `iii-cloud::values` — `{manifest?, from?}`: every name the compose file reads, whether iii cloud has it, secret or variable, and where a value can come from. A variable that is set comes back with its value; a secret's value never does. Never repeat a value in chat, a commit or a pull request. The person sets values in Secrets and variables on the page.
+- `iii-cloud::values` — `{handoff_id?, manifest?, from?}`: every name the compose file reads, whether iii cloud has it, secret or variable, and where a value can come from. A set variable's value comes back; a secret's never does. Never repeat a value in chat, a commit or a pull request. The person sets values in Secrets & variables on the page.
 - `iii-cloud::propose` — `{action: "rollback" | "cancel" | "retry", environment_id, deployment_id}`: prepare a rollback, a cancel or a retry for the person to confirm. It only reads and changes nothing; the chat draws a card from its answer and the person confirms there, on the page (Proposing a rollback, a cancel or a retry).
-- `iii-cloud::watch` — follow a deployment to Ready and bring back the evidence when it fails.
+- `iii-cloud::watch` — `{deployment_id?}`: returns the deployment as it is now and keeps following it; it does not wait for the end. To be woken when it ends, observe `iii-cloud::on-change` kind `deploy` with `terminal` and an expiry (a failure carries the evidence). An environment with no deployment answers `NO_DEPLOYMENT`.
 - `iii-cloud::handoff::brief` — `{handoff_id}`: what you need for a hand-off (below).
 - `iii-cloud::handoff::progress` — `{handoff_id, working_on, note?}`: tell the page which problems you are working on.
 - `iii-cloud::handoff::worktree` — `{handoff_id}`: your own worktree `{path, branch, base, created, merged_from, conflict}`. `conflict` says what to merge first.
 - `iii-cloud::auto::deploy` — `{handoff_id}`: only in an automatic hand-off whose brief says `auto.may_deploy` (an environment that is not production), after `check {run: true}` passes: deploys the hand-off's newest ready check. Answers like a deploy; follow it with `iii-cloud::watch`. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE`, `NOW_PRODUCTION` or `NOT_READY`.
 - `iii-cloud::auto::fill` — `{handoff_id, items: [{name, how: "generate" | "placeholder"}]}`: only when the brief says `auto.may_fill` (test mode). The worker makes the value and writes it as a secret; you never supply or receive one, the answer is names only. Refuses the whole call for a name the compose file does not read, a database URL, a name iii cloud binds, or one already set. `NOT_FILLED`: it stopped part way (the environment became production, a name became set, a write failed); the message names what was written and the cause.
-- The page's, denied to you: `iii-cloud::secret::provide`, `iii-cloud::handoff`, `iii-cloud::handoff::stop`, `iii-cloud::agent::send`, `iii-cloud::agent::answer`, `iii-cloud::project::create`, `iii-cloud::project::create_environment`, `iii-cloud::on-change`, `iii-cloud::on-config-change`, `iii-cloud::ui-content`, `iii-cloud::deploy`, `iii-cloud::promote`, `iii-cloud::api::write`, `iii-cloud::values::save`, `iii-cloud::values::skip`, `iii-cloud::problem::skip`, `iii-cloud::config::import`, `iii-cloud::override::choose`, `iii-cloud::logs::follow`, `iii-cloud::logs::unfollow`, `iii-cloud::stream::follow`, `iii-cloud::stream::unfollow`, `iii-cloud::alerts::dismiss`, `iii-cloud::on-log`, `iii-cloud::on-stream`, `iii-cloud::disconnect`, `iii-cloud::check::cancel`, `iii-cloud::project::forget`. A call the policy denies (an id in this list) is not retried or worked around: say which button on the page does it, then go on with what is yours. `harness::observe` on `iii-cloud::on-change` is allowed; calling it is not.
+- The page's, denied to you: `iii-cloud::secret::provide`, `iii-cloud::handoff`, `iii-cloud::handoff::stop`, `iii-cloud::agent::send`, `iii-cloud::agent::answer`, `iii-cloud::project::create`, `iii-cloud::project::create_environment`, `iii-cloud::on-change`, `iii-cloud::on-config-change`, `iii-cloud::ui-content`, `iii-cloud::deploy`, `iii-cloud::promote`, `iii-cloud::api::write`, `iii-cloud::values::save`, `iii-cloud::values::skip`, `iii-cloud::problem::skip`, `iii-cloud::config::import`, `iii-cloud::override::choose`, `iii-cloud::logs::follow`, `iii-cloud::logs::unfollow`, `iii-cloud::stream::follow`, `iii-cloud::stream::unfollow`, `iii-cloud::alerts::dismiss`, `iii-cloud::state::reset::dismiss`, `iii-cloud::on-log`, `iii-cloud::on-stream`, `iii-cloud::disconnect`, `iii-cloud::check::cancel`, `iii-cloud::project::forget`. A call the policy denies (an id in this list) is not retried or worked around: say which button on the page does it, then go on with what is yours. `harness::observe` on `iii-cloud::on-change` is allowed; calling it is not.
 
 ## Reading what runs
 
 Questions about an app that is already in iii cloud ("is production healthy?",
 "show me yesterday's errors", "why did #19 expire?") are answered with
 `iii-cloud::api {method: "GET", path, query?}`. Never put `?` in `path`: the
-filters go in `query`. The ids come from `iii-cloud::status`: `project.team.id`,
-`project.environments` (id, name, branch) and, for the other projects on this
-machine, `recent_projects` (`team_id`, `cloud_project_id`, `environment_id`).
+filters go in `query`. In a hand-off the ids come from the brief (`team_id`, `environment_id`). For
+the other projects on this machine, `iii-cloud::status` has `recent_projects`
+(`team_id`, `cloud_project_id`, `environment_id`).
 Read another project by its own path; never `project::use` it to look: that
 switches the page the person is on.
 
@@ -156,7 +156,7 @@ Every change is the person's. Name the place:
 | Cancel a deployment | You call `iii-cloud::propose {action: "cancel"}`; the card's "Review and cancel" opens the deployment's screen with the dialog. Also "Cancel deployment #N" there ("Watch" in the list) |
 | Roll back | You call `iii-cloud::propose {action: "rollback"}`; the card's "Review and roll back" opens the dialog. Also "Roll back" in the environment's Deployments list, on the deploy that was live before |
 | Retry a failed deployment | You call `iii-cloud::propose {action: "retry"}`; the card's "Review and retry" opens the dialog. Also "Retry #N" on the environment's Next card |
-| Set a variable or a secret | "Secrets and variables", under the environment's deployments |
+| Set a variable or a secret | "Secrets & variables", under the environment's deployments |
 | Open another project or environment | Home (the first crumb of the path) or the project selector at the top of the sidebar |
 | Add a project | "Add a project" on Home; never call `iii-cloud::project::create` |
 | Add an environment | "New environment" in the sidebar (Owners and Admins, signed in with the browser), with its compose file and branch; never call `iii-cloud::project::create_environment`: it is the person's choice and denied to you |
@@ -223,7 +223,7 @@ call is `iii-cloud::handoff::brief {handoff_id}`, never `status`.
 The brief holds `kind` (`ready`, `deploy_fix`, `import`, `pull_request` or `auto`), `auto {mode, may_deploy, may_fill}` (only for `auto`),
 `worktree {path, branch}`, `base {branch, sha}` (the environment's branch when
 the worktree was made; earlier tries are not your work), `manifest`,
-`other_compose_files`, `pushes_directly`, `checkout_path`, `agent_problems`
+`other_compose_files`, `pushes_directly`, `checkout_path`, `team_id` and `environment_id` (the ids `iii-cloud::api` paths take), `check_id` and `checked_at` (the newest check of this hand-off, which the problems are of), `agent_problems`
 (yours) and `person_problems` (the person's; each with `id`, `code`, `owner`,
 `severity`, `title`, `detail`, `file`, `line`, `fix`),
 `run_failure {stage, code, message, log_tail}` (null unless your latest run
@@ -277,9 +277,9 @@ body. Never change a file of another app.
 5. Per group: `iii-cloud::handoff::progress {handoff_id, working_on: [<problem ids>], note}` first. Fix the whole group, commit, push, then `iii-cloud::check {handoff_id}` once for the group (fast, no run). The cloud plans exactly the pushed commit, so its answer is the truth: never guess a field or commit a "try X" change; read the message and fix what it names.
 6. App code (`SDK_TOO_OLD`, a migration to a new SDK API) and compose work together: start ONE subagent with `harness::spawn` for the app code (profile `cloud-ready`, same worktree, a brief listing the files it owns: `src/**`, `package.json`, the lockfile, `Dockerfile`, and "commit only your files, don't touch compose files"). Tell the person it can take a while. You fix the compose files meanwhile; its final reply wakes you when it ends (`[notification] child <name> finished: …`).
 7. Only for production (an assisted environment has no pull request): before the first push, `gh pr list --head <fix branch> --state all`. CLOSED or MERGED: make a NEW pull request at the end. OPEN from an earlier try: say so in one line; your push updates it.
-8. When the plan is clean, `iii-cloud::check {handoff_id, run: true}`. It waits for the local run (up to 240 s). A run of the same environment with the same inputs (commit, compose file, values, settings) already going: it attaches to that run. Any other run of this workspace answers `RUN_BUSY` ("A local run (run <id>) is going since HH:MM. Wait for it, or stop it on the page."): you cannot stop a run, so wait for it (step 9). A passed run of the same inputs is reused (`run.reused`); `force: true` runs again.
+8. When the plan is clean, `iii-cloud::check {handoff_id, run: true}`. It waits for the local run (up to 240 s). A run of the same environment with the same inputs (commit, compose file, values, settings) already going: it attaches to that run. Any other run of this workspace answers `RUN_BUSY` ("A local run of <env> is going since HH:MM: stop it, or wait for it to end."; the message's `Fix:` part names the run to wait on): you cannot stop a run, so wait for it (step 9). A passed run of the same inputs is reused (`run.reused`); `force: true` runs again.
    If the answer has `run.waiting_on`, the local run is still going but no new worker has connected for a minute. `waiting_on.containers` are the ones it waits for, and `run.log_tail` has their last lines. Read the log and fix the cause, but a new `check {run: true}` answers `RUN_BUSY` until this run ends: it keeps waiting up to the compose file's `startup_timeout`, as the cloud does. Wait for it (step 9), then check again.
-9. A run that outlives the call, or a `RUN_BUSY` answer: commit your fix first (the run's teardown reverts an uncommitted edit: `RUN_FILES_RESTORED`). Then wake on the run, never `sleep`, always with an expiry near the run's own timeout (`run_timeout_s`, 900 s by default). Read the run id in the `RUN_BUSY` message and filter on that id and `terminal`. With no id in the message, filter on `input.kind` `run` and `terminal` without an id. When the wake expires, call `check` again:
+9. A run that outlives the call, or a `RUN_BUSY` answer: commit your fix first (the run's teardown reverts an uncommitted edit: `RUN_FILES_RESTORED`). Then wake on the run, never `sleep`, always with an expiry near the run's own timeout (`run_timeout_s`, 900 s by default). Read the run id in the `RUN_BUSY` message's `Fix:` part and filter on that id and `terminal`. With no id there, filter on `input.kind` `run` and `terminal` without an id. When the wake expires, call `check` again:
 
 ```json
 {"function_id": "iii-cloud::on-change",
@@ -314,24 +314,33 @@ Never end with a plain text that says what is left. With agent-owned problems le
 - There is no `ide::exec`. Asking the person is `harness::ask`, with `::`.
 - Stay inside the worktree. `WRONG_WORKTREE`: you left it; go back.
 - Pass `handoff_id` exactly as `handoff::brief` returns it.
-- `SIGN_IN_REQUIRED`: tell the person to sign in on the page. `NO_COMMITS`: commit first.
+- `SIGN_IN_REQUIRED`: sign in as in `NOT_CONNECTED` below. `NO_COMMITS`: commit first.
 
 ## Errors
 
 A call fails with a coded error. The next step for each:
 
-- `CLOUD_ERROR`: call again once; if it fails again, tell the person the message.
-- `NOT_CONNECTED`, `NO_PROJECT`: the state is missing; fix it (connect, resolve, use) and call again. `NO_ENVIRONMENT`: the project has no environment; tell the person to add one ("New environment" in the sidebar).
+- `CLOUD_UNREACHABLE`, and a `CLOUD_ERROR` with `(HTTP 5xx)` in its message, or with no HTTP status in it: call again once; if it fails again, tell the person the message. A `CLOUD_ERROR` with `(HTTP 4xx)` in its message is final: iii cloud refused it; tell the person its message and do not retry.
+- `VAULT_UNAVAILABLE`: the secrets vault did not answer; call again once, then tell the person.
+- `ENGINE_CALL_FAILED`: a function of the engine you asked this worker to call (the agent's chat, the harness) failed or did not answer; call again once, then tell the person.
+- `NO_DEPLOYMENT`: the environment has no deployment yet; there is nothing to watch.
+- `NO_ACCESS`: the person is no longer in the team that owns that project; tell them (they remove it from Home or switch account).
+- `GIT_IDENTITY_MISSING`: git here has no name and email, and the worktree needs a merge commit; tell the person to set them with `git config --global user.name` and `user.email`, then use again.
+- `PUSH_UNKNOWN`: a push failed and origin did not answer after it, so it is not known whether the commit reached the branch; look at the deployments (`iii-cloud::api` on the environment's deployments) before you deploy again.
+- `NOT_CONNECTED`: sign in: `iii-cloud::connect {method: "browser"}`, give the person `device.user_code`, wait for `iii-cloud::on-change` kind `connection` with `terminal` and an expiry, then call again. `NO_PROJECT`: the state is missing; fix it (resolve, use) and call again. `NO_ENVIRONMENT`: the project has no environment; tell the person to add one ("New environment" in the sidebar).
 - `NOT_A_GIT_REPO`, `NO_GITHUB_REMOTE`, `AGENT_COPY`: the folder is wrong; tell the person what the message says. `GIT_FAILED`, `GH_FAILED`: read the message and fix the cause.
 - `KEY_REJECTED`, `KEY_WRONG_ENVIRONMENT`, `ROLE_REQUIRED`: the key or the person's role cannot do it; tell the person.
 - `NEEDS_BROWSER_SIGN_IN`: the API key cannot do it. The person signs in with the browser on the page, or sets the value on iii cloud's website.
 - `PERSON_ONLY`: the person changes it on the page.
-- `BROWSER_SESSION_ONLY`: only iii cloud's console does it; give the person the console link (Not possible from here).
-- `NOT_A_SECRET`: the name is not a valid variable name (capitals, digits and `_`, not starting with a digit or `III_`). Use a valid `NAME`, or ask the person. `NOT_READ_BY_FILE`: `iii-cloud::secret` is for a name the compose file reads. Add `${NAME}` where it is used, or leave the value to the page.
+- `BROWSER_SESSION_ONLY`: only a browser session does it; give the person the link to iii cloud's website (Not possible from here).
+- `NOT_A_SECRET`: the name is not a valid variable name (capitals, digits and `_`, not starting with a digit, `III_` or `IIICLOUD_`, at most 128 characters). Use a valid `NAME`, or ask the person. `NOT_READ_BY_FILE`: `iii-cloud::secret` is for a name the compose file reads. Add `${NAME}` where it is used, or leave the value to the page.
 - `INVALID_REQUEST`: the message names the field; fix the input and call again.
-- `NO_COMMITS`: commit first. `SIGN_IN_REQUIRED`: tell the person to sign in on the page.
+- `NO_COMMITS`: commit first. `SIGN_IN_REQUIRED`: sign in as in `NOT_CONNECTED` above.
 - `RUN_BUSY`: a local run is going. You cannot stop it: wait for it (Fix loop, step 9) or read it with `check::get`.
 - `RUN_CANCELLED`: the person stopped the run; do not start another until they ask.
+- `RUN_TIMEOUT` has two meanings, and the message says which: the whole run passed `run_timeout_s`, or one build, release or start command did not end in time. Read the end of `log_tail` for the command still working and fix it; raise `run_timeout_s` only when the work is real and slow. In `install` or `compose_up` it is `RUN_TIMEOUT_SETUP`: run again.
+- `NOT_AVAILABLE`: the kept files of a run (`check::get {left}`) are gone or were never kept readable; only the latest runs are kept. Run the check again if you need them.
+- `DEPLOY_BUSY`: a deploy of that environment is being sent. The page's deploy answers it; wait, then look at the environment's deployments before anyone deploys again.
 - `DOCKER_MISSING`, `DOCKER_NOT_RUNNING`, `DOCKER_PERMISSION`, `DOCKER_FAILED`: Docker on this machine; tell the person what the message says (install, start, or fix the socket permission), then run again. `POSTGRES_NOT_READY`: run again once.
 - `GH_NOT_LOGGED_IN`: tell the person to run `gh auth login` in a terminal.
 - `PUSH_REFUSED`: `check {push: true}` pushes only your fix branch, or GitHub refused. `MERGE_CONFLICT`: the person's commits conflict with the environment's branch, so `use {from: "checkout"}` left the worktree at the environment's head: in the worktree, `git merge <their branch>`, resolve the files the message lists, commit, check again. `MERGE_IN_PROGRESS`: finish the merge (commit). `WORKTREE_PATH_TAKEN`: the fix branch is checked out elsewhere; tell the person.

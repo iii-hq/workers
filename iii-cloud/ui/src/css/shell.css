@@ -356,9 +356,14 @@
   min-height: 48px;
   padding-inline: 16px;
 }
-/* The whole sentence on a desktop (the agent is fixing N problems); a phone keeps one ellipsis. */
+/* More of the sentence on a desktop (the agent is fixing N problems), never a whole question (up to 1000
+   characters); a phone keeps one ellipsis. */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell:not([data-narrow]) .iii-cloud-start-aside .iii-cloud-listrow-sub {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  white-space: normal;
 }
 /* A list row (ListRow): the Home's side lists, Add a project's lists, the folder browser. A `.iii-cloud-listrows`
    parent divides its rows by a hairline. */

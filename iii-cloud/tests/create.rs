@@ -1753,6 +1753,108 @@ async fn outcome_of_a(ctx: &iii_cloud::ctx::Ctx, want: Outcome) {
     }
 }
 
+/// The vigil's alert names a deployment of a project that is not selected: it is recorded with where it was made
+/// from (the alert's place and this machine's memory of the folder), and its console URL is never the selection's.
+#[tokio::test]
+async fn a_deployment_an_alert_names_in_another_project_keeps_its_own_origin_and_never_the_selections_url()
+ {
+    let server = MockServer::start().await;
+    let h = cloud(&server, false).await;
+    let r = repo();
+    deployment_a(&server, Arc::new(AtomicBool::new(false))).await;
+    use_project(&h.ctx, use_req(&r.checkout, Some(P1), Some(E1)))
+        .await
+        .unwrap();
+    use_project(&h.ctx, use_req(&r.checkout, Some(P2), Some(E2)))
+        .await
+        .unwrap();
+    let at = iii_cloud::alerts::Place {
+        environment_id: E1.into(),
+        cloud_project_id: Some(P1.into()),
+        project: "registry".into(),
+        environment: "production".into(),
+    };
+    iii_cloud::watch::learn(&h.ctx, TEAM, &at, DA.into());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !h.ctx.store.read(|s| s.deploys.iter().any(|d| d.id == DA)) {
+        assert!(std::time::Instant::now() < deadline, "never recorded");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let status = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    let row = status
+        .running_deploys
+        .iter()
+        .find(|r| r.deploy.id == DA)
+        .expect("listed");
+    assert_eq!(row.cloud_project_id.as_deref(), Some(P1));
+    assert_eq!(row.project_name.as_deref(), Some("registry"));
+    assert!(row.path.is_some(), "its folder, from the recent projects");
+    assert!(
+        !row.deploy.console_url.contains("/deployments/"),
+        "no slugs known for it: the cloud root, not the selection's page: {}",
+        row.deploy.console_url
+    );
+}
+
+/// A deployment first learned from an alert while another project was selected has no console slugs; once its own
+/// project is the selected one, the next read gives it the real console URL (Home's Needs-you panel matches by it).
+#[tokio::test]
+async fn a_deployment_first_learned_from_an_alert_gets_its_console_url_once_selected() {
+    let server = MockServer::start().await;
+    let h = cloud(&server, false).await;
+    let r = repo();
+    deployment_a(&server, Arc::new(AtomicBool::new(false))).await;
+    use_project(&h.ctx, use_req(&r.checkout, Some(P1), Some(E1)))
+        .await
+        .unwrap();
+    use_project(&h.ctx, use_req(&r.checkout, Some(P2), Some(E2)))
+        .await
+        .unwrap();
+    let at = iii_cloud::alerts::Place {
+        environment_id: E1.into(),
+        cloud_project_id: Some(P1.into()),
+        project: "registry".into(),
+        environment: "production".into(),
+    };
+    iii_cloud::watch::learn(&h.ctx, TEAM, &at, DA.into());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !h.ctx.store.read(|s| s.deploys.iter().any(|d| d.id == DA)) {
+        assert!(std::time::Instant::now() < deadline, "never recorded");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let url = || {
+        h.ctx.store.read(|s| {
+            s.deploys
+                .iter()
+                .find(|d| d.id == DA)
+                .unwrap()
+                .console_url
+                .clone()
+        })
+    };
+    assert!(!url().contains("/deployments/"), "{}", url());
+    use_project(&h.ctx, use_req(&r.checkout, Some(P1), Some(E1)))
+        .await
+        .unwrap();
+    iii_cloud::watch::watch(
+        &h.ctx,
+        WatchRequest {
+            handoff_id: None,
+            deployment_id: Some(DA.into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(url().ends_with("/deployments/3"), "{}", url());
+    assert!(
+        h.ctx
+            .store
+            .read(|s| s.deploy_origins[DA].project_slug.is_some())
+    );
+}
+
 /// A deploy keeps moving when the person switches to another project: it is
 /// listed with its names, followed to ready, and then leaves the list.
 #[tokio::test]
@@ -1986,4 +2088,103 @@ async fn using_a_project_with_no_environment_says_to_create_one() {
         .await
         .unwrap_err();
     assert_eq!(err.code, "NO_ENVIRONMENT");
+}
+
+async fn ended_deployment(server: &MockServer, status: &'static str) {
+    let finished = if status == "needs_action" {
+        serde_json::Value::Null
+    } else {
+        json!("2026-11-26T10:05:00Z")
+    };
+    let body = json!({"id": DA, "number": 3, "environment_id": E1, "type": "manual", "status": status, "status_detail": null,
+        "commit": {"sha": "abc1234", "branch": "main", "message": "m"}, "stages": [], "error": null, "created_at": "2026-11-26T10:00:00Z", "finished_at": finished});
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{E1}/deployments/{DA}"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body.clone()))
+        .mount(server)
+        .await;
+}
+
+fn ended_body(status: &str) -> Value {
+    let finished = if status == "needs_action" {
+        serde_json::Value::Null
+    } else {
+        json!("2026-11-26T10:05:00Z")
+    };
+    json!({"id": DA, "number": 3, "environment_id": E1, "type": "manual", "status": status, "status_detail": null,
+        "commit": {"sha": "abc1234", "branch": "main", "message": "m"}, "stages": [], "error": null, "created_at": "2026-11-26T10:00:00Z", "finished_at": finished})
+}
+
+async fn learned_then_selected(status: &'static str) -> (String, bool) {
+    let server = MockServer::start().await;
+    let h = cloud(&server, false).await;
+    let r = repo();
+    ended_deployment(&server, status).await;
+    use_project(&h.ctx, use_req(&r.checkout, Some(P1), Some(E1)))
+        .await
+        .unwrap();
+    use_project(&h.ctx, use_req(&r.checkout, Some(P2), Some(E2)))
+        .await
+        .unwrap();
+    let at = iii_cloud::alerts::Place {
+        environment_id: E1.into(),
+        cloud_project_id: Some(P1.into()),
+        project: "registry".into(),
+        environment: "production".into(),
+    };
+    iii_cloud::watch::learn(&h.ctx, TEAM, &at, DA.into());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !h.ctx.store.read(|s| s.deploys.iter().any(|d| d.id == DA)) {
+        assert!(std::time::Instant::now() < deadline, "never recorded");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let url = || {
+        h.ctx.store.read(|s| {
+            s.deploys
+                .iter()
+                .find(|d| d.id == DA)
+                .unwrap()
+                .console_url
+                .clone()
+        })
+    };
+    // iii cloud's list of that environment names it too.
+    get_first(
+        &server,
+        &format!("/teams/{TEAM}/environments/{E1}/deployments"),
+        json!({"deployments": [ended_body(status)], "next_cursor": null}),
+    )
+    .await;
+    // The person opens its project, and the page reads the status again (twice, with time between).
+    use_project(&h.ctx, use_req(&r.checkout, Some(P1), Some(E1)))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        iii_cloud::status::status(
+            &h.ctx,
+            StatusRequest {
+                refresh: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
+    let slug = h.ctx.store.read(|s| {
+        s.deploy_origins
+            .get(DA)
+            .map(|o| o.project_slug.is_some())
+            .unwrap_or(false)
+    });
+    (url(), slug)
+}
+
+/// One that had already ended when it was learned from an alert gets its console URL too, once its project is selected.
+#[tokio::test]
+async fn an_ended_deployment_learned_from_an_alert_gets_its_console_url_once_selected() {
+    let (url, slug) = learned_then_selected("ready").await;
+    assert!(slug, "the origin has the project's slug");
+    assert!(url.ends_with("/deployments/3"), "{url}");
 }

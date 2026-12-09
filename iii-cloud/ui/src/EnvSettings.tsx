@@ -1,6 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import {
   Button,
+  Checkbox,
   Chip,
   ConfirmDialog,
   EmptyState,
@@ -25,8 +26,8 @@ import { cloudWrite, useCloud } from './api'
 import { clock } from './asked'
 import { ConfigHistory } from './ConfigHistory'
 import { inWorkspace, OpenInIde } from './ide'
-import { plainMessage, plural, servingDeploy, when } from './model'
-import { ErrorPanel, Mono, Notice, PlaceTitle, SectionCard } from './parts'
+import { isDatabaseVar, plainMessage, plural, servingDeploy, when } from './model'
+import { ErrorPanel, Mono, Notice, PlaceTitle, SectionCard, useDraft } from './parts'
 import type { EnvTabProps } from './route'
 import { SecretEntry } from './SecretEntry'
 import type { SecretRequest, Status, Values, WorkerError } from './types'
@@ -211,7 +212,7 @@ const setLine = (r: Row) =>
 /* ── the page ───────────────────────────────────────────────────────── */
 
 /**
- * An environment's Secrets and variables: the one place that lists every name the compose file reads, in three
+ * An environment's Secrets & variables: the one place that lists every name the compose file reads, in three
  * groups (needs a value, set, optional). A secret's value goes only through `iii-cloud::secret::provide`
  * (`SecretEntry`), a variable's through `api::write`, and "Set values" and "Paste a .env" through
  * `iii-cloud::values::save` (`ValuesDialog`).
@@ -223,6 +224,11 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   const dismiss = (...keys: string[]) => setDismissed((d) => [...d, ...keys])
   const [confirm, setConfirm] = useState<Ask | null>(null)
   const [open, setOpen] = useState<{ name: string; kind: Kind } | null>(null)
+  // What was typed in each row, kept when another row opens: a draft is never dropped without a word.
+  const [typed, setTyped] = useState<Record<string, string>>({})
+  // A typed value nobody saved yet keeps the route: leaving asks first (`useLeave` counts the drafts).
+  useDraft(Object.values(typed).some(Boolean))
+  const forget = (name: string) => setTyped((t) => Object.fromEntries(Object.entries(t).filter(([k]) => k !== name)))
   const [adding, setAdding] = useState(false)
   // The Set values dialog; `paste`: it opens on the Paste a .env step.
   const [dialog, setDialog] = useState<{ paste: boolean } | null>(null)
@@ -260,6 +266,17 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
     vars.refetch()
     values.refetch()
   }
+  /** Run `run` now, or after the person agrees to drop what they typed. */
+  const discard = (has: boolean, run: () => void) =>
+    has
+      ? setConfirm({
+          title: 'Discard what you typed?',
+          description: "It isn't saved, and it's gone once you discard it.",
+          label: 'Discard',
+          tone: 'danger',
+          run: async () => run(),
+        })
+      : run()
   const toggle = (r: Row) => setOpen(open?.name === r.name ? null : { name: r.name, kind: r.kind as Kind })
   const label = (r: Row) => (!r.set ? 'Set' : r.kind === 'secret' ? 'Replace' : 'Edit')
   const action = (r: Row, variant: 'secondary' | 'ghost' = 'secondary') => (
@@ -305,7 +322,15 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
     const kind = open?.kind ?? 'secret'
     const extra = (
       <>
-        <Button variant="secondary" onClick={() => setOpen(null)}>
+        <Button
+          variant="secondary"
+          onClick={() =>
+            discard(!!typed[r.name], () => {
+              forget(r.name)
+              setOpen(null)
+            })
+          }
+        >
           Cancel
         </Button>
         {remove(r)}
@@ -331,10 +356,15 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
             name={r.name}
             why={
               r.request?.description ||
-              (r.required_by.length ? `Read by ${and(r.required_by)}.` : 'Set on the Secrets and variables page.')
+              (r.required_by.length ? `Read by ${and(r.required_by)}.` : 'Set on the Secrets & variables page.')
             }
             request={r.request?.state === 'waiting' ? r.request : undefined}
-            onSaved={(note) => finish(note)}
+            value={typed[r.name]}
+            onValue={(v) => setTyped((t) => ({ ...t, [r.name]: v }))}
+            onSaved={(note) => {
+              forget(r.name)
+              finish(note)
+            }}
             extra={extra}
           />
         ) : (
@@ -343,8 +373,18 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
             c={c}
             name={r.name}
             initial={r.kind === 'variable' ? (r.value ?? '') : ''}
-            onCancel={() => setOpen(null)}
-            onSaved={() => finish(`${r.name} saved.`)}
+            value={typed[r.name]}
+            onValue={(v) => setTyped((t) => ({ ...t, [r.name]: v }))}
+            onCancel={() =>
+              discard(!!typed[r.name], () => {
+                forget(r.name)
+                setOpen(null)
+              })
+            }
+            onSaved={() => {
+              forget(r.name)
+              finish(`${r.name} saved.`)
+            }}
             extra={remove(r)}
           />
         )}
@@ -591,6 +631,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         <Panel className="iii-cloud-panel iii-cloud-set-add">
           <AddForm
             c={c}
+            discard={discard}
             onClose={() => setAdding(false)}
             onSaved={(say) => {
               setAdding(false)
@@ -612,7 +653,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           )
         : null}
       {loading && none ? (
-        <SectionCard title="Secrets and variables" flush>
+        <SectionCard title="Secrets & variables" flush>
           <div className="iii-cloud-set-skels" aria-busy>
             {[0, 1, 2, 3].map((n) => (
               <div key={n} className="iii-cloud-set-srow">
@@ -640,7 +681,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         // The read failed: the notice above says so; "none yet" would be a guess.
         <p className="iii-cloud-desc">The list can't be shown until iii cloud has been read.</p>
       ) : none ? (
-        <Panel className="iii-cloud-panel" role="region" aria-label="Secrets and variables">
+        <Panel className="iii-cloud-panel" role="region" aria-label="Secrets & variables">
           <EmptyState
             icon={KeyRound}
             title={`No secrets or variables in ${c.envName}`}
@@ -691,6 +732,11 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           read={values}
           paste={dialog.paste}
           onClose={() => setDialog(null)}
+          // A save that was partly refused still wrote some names: read them again when the dialog closes.
+          onChanged={() => {
+            vars.refetch()
+            values.refetch()
+          }}
           onSaved={() => finish('Values saved.')}
         />
       ) : null}
@@ -810,6 +856,8 @@ function VariableForm({
   c,
   name,
   initial,
+  value: held,
+  onValue,
   onCancel,
   onSaved,
   extra,
@@ -817,11 +865,19 @@ function VariableForm({
   c: Ctx
   name: string
   initial: string
+  /** The typed value, kept by the caller so it outlives this form. */
+  value?: string
+  onValue?: (value: string) => void
   onCancel: () => void
   onSaved: () => void
   extra?: ReactNode
 }) {
-  const [value, setValue] = useState(initial)
+  const [own, setOwn] = useState(initial)
+  const value = held ?? own
+  const setValue = (v: string) => {
+    setOwn(v)
+    onValue?.(v)
+  }
   const w = useWrite()
   const id = useId()
   const save = () =>
@@ -855,19 +911,27 @@ function VariableForm({
 /** Add: a name and its kind (a secret unless said otherwise), then the value. */
 function AddForm({
   c,
-  onClose,
+  discard,
+  onClose: close,
   onSaved,
   onSecretSaved,
 }: {
   c: Ctx
+  discard: (has: boolean, run: () => void) => void
   onClose: () => void
   onSaved: (say: string) => void
   onSecretSaved: (say: ReactNode) => void
 }) {
   const [name, setName] = useState('')
   const [kind, setKind] = useState<Kind>('secret')
+  // The value outlives a name edit and a Secret/Variable switch.
+  const [value, setValue] = useState('')
+  useDraft(!!value)
+  // A database-shaped name is offered as the person's own database; saved as a secret that iii cloud leaves alone.
+  const [own, setOwn] = useState(true)
+  const onClose = () => discard(!!value, close)
   const id = useId()
-  const reserved = name.startsWith('III_')
+  const reserved = name.startsWith('III_') || name.startsWith('IIICLOUD_')
   const ruleId = useId()
   // Why the name is not accepted, said once under the field; nothing is removed from what the person typed.
   const bad = [...new Set(name.replace(/[A-Z0-9_]/g, ''))]
@@ -877,7 +941,9 @@ function AddForm({
       ? `Not allowed in a name: ${bad.map((ch) => `“${ch}”`).join(' ')}. iii cloud takes only capital letters, digits and underscores.`
       : /^[0-9]/.test(name)
         ? "A name can't start with a digit: iii cloud takes it as a shell variable."
-        : null
+        : name.length > 128
+          ? 'A name can have at most 128 characters.'
+          : null
   return (
     <div className="iii-cloud-set-body">
       <label className="iii-cloud-lbl" htmlFor={id}>
@@ -908,7 +974,7 @@ function AddForm({
       <span id={ruleId} className="iii-cloud-psmall" role={why ? 'alert' : undefined}>
         {why ??
           (reserved
-            ? "Names that start with III_ are iii cloud's own."
+            ? "Names that start with III_ or IIICLOUD_ are iii cloud's own."
             : 'Capital letters, digits and underscores; it can’t start with a digit.')}
       </span>
       {!isVariableName(name) || reserved ? (
@@ -918,25 +984,42 @@ function AddForm({
           </Button>
         </div>
       ) : kind === 'secret' ? (
-        <SecretEntry
-          key={name}
-          host={c.host}
-          status={c.status}
-          name={name}
-          why="Added on the Secrets and variables page."
-          onSaved={(note) => onSecretSaved(note)}
-          extra={
-            <Button variant="secondary" onClick={onClose}>
-              Close
-            </Button>
-          }
-        />
+        <>
+          {isDatabaseVar(name) ? (
+            <Checkbox
+              label="This is my own database (outside iii cloud)"
+              checked={own}
+              onChange={(e) => setOwn(e.target.checked)}
+            />
+          ) : null}
+          <SecretEntry
+            key={name}
+            host={c.host}
+            status={c.status}
+            name={name}
+            why="Added on the Secrets & variables page."
+            value={value}
+            onValue={setValue}
+            external={isDatabaseVar(name) ? own : undefined}
+            onSaved={(note) => {
+              setValue('')
+              onSecretSaved(note)
+            }}
+            extra={
+              <Button variant="secondary" onClick={onClose}>
+                Close
+              </Button>
+            }
+          />
+        </>
       ) : (
         <VariableForm
           key={name}
           c={c}
           name={name}
           initial=""
+          value={value}
+          onValue={setValue}
           onCancel={onClose}
           onSaved={() => onSaved(`${name} saved.`)}
         />

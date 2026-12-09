@@ -4,7 +4,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, IconButton, Input, SegmentedControl, Skeleton } from '@iii-dev/console-ui'
 import { ArrowLeft, ArrowUp, Check, Cloud, Folder, FolderGit2 } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useFolders } from './AddProject'
 import { plainMessage, tilde } from './model'
 import { BackLink, ListRow, Notice, Tile } from './parts'
@@ -114,7 +114,18 @@ export function AddTabs({ value, onChange }: { value: AddTab; onChange: (t: AddT
 }
 
 /** The folders under a path, to walk with Up and the names; "Choose this folder" takes the one on screen. */
-function FolderBrowser({ host, from, onChoose }: { host: Host; from: string; onChoose: (path: string) => void }) {
+function FolderBrowser({
+  host,
+  from,
+  onChoose,
+  onUse,
+}: {
+  host: Host
+  from: string
+  onChoose: (path: string) => void
+  /** A git repository is the project itself: its row picks it directly instead of listing inside it. */
+  onUse?: (path: string) => void
+}) {
   const [at, setAt] = useState(from.trim() || null)
   const { data, error, loading } = useFolders(host, at)
   return (
@@ -128,7 +139,9 @@ function FolderBrowser({ host, from, onChoose }: { host: Host; from: string; onC
         >
           <ArrowUp />
         </IconButton>
-        <span className="iii-cloud-mono iii-cloud-add-browserpath">{data ? tilde(data.path) : (at ?? '')}</span>
+        <span className="iii-cloud-mono iii-cloud-pathcut iii-cloud-add-browserpath">
+          {data ? tilde(data.path) : (at ?? '')}
+        </span>
         <Button size="sm" variant="secondary" disabled={!data} onClick={() => data && onChoose(data.path)}>
           Choose this folder
         </Button>
@@ -154,7 +167,7 @@ function FolderBrowser({ host, from, onChoose }: { host: Host; from: string; onC
                 lead={f.git ? <FolderGit2 aria-hidden /> : <Folder aria-hidden />}
                 name={f.name}
                 chevron
-                onClick={() => setAt(f.path)}
+                onClick={() => (onUse && f.git && !f.worktree ? onUse(f.path) : setAt(f.path))}
               />
             </li>
           ))}
@@ -176,6 +189,7 @@ export function PathField({
   value,
   onChange,
   onEnter,
+  onUse,
   children,
 }: {
   host: Host
@@ -183,13 +197,29 @@ export function PathField({
   value: string
   onChange: (path: string) => void
   onEnter?: (path: string) => void
+  /** A git repository picked in Browse is used as it is (no listing inside it). */
+  onUse?: (path: string) => void
   children?: ReactNode
 }) {
   const [browsing, setBrowsing] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  // Unfocused, a long path shows its end: the folder's own name.
+  useEffect(() => {
+    const el = box.current
+    const input = el?.querySelector('input')
+    if (!el || !input) return
+    const end = () => {
+      input.scrollLeft = input.scrollWidth
+    }
+    if (document.activeElement !== input) end()
+    el.addEventListener('focusout', end)
+    return () => el.removeEventListener('focusout', end)
+  }, [value])
   return (
     <div className="iii-cloud-add-field">
       <div className="iii-cloud-add-pathrow">
-        <div className="iii-cloud-add-pathbox">
+        {/* An input shows the start of its text; unfocused, a long path shows its end (the folder's own name). */}
+        <div className="iii-cloud-add-pathbox" ref={box}>
           <Input
             className="iii-cloud-add-path"
             aria-label={label}
@@ -222,6 +252,15 @@ export function PathField({
             onEnter?.(p)
             setBrowsing(false)
           }}
+          onUse={
+            onUse
+              ? (p) => {
+                  onChange(tilde(p))
+                  onUse(p)
+                  setBrowsing(false)
+                }
+              : undefined
+          }
         />
       ) : null}
     </div>

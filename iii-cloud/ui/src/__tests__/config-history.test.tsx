@@ -70,7 +70,9 @@ describe('the list', () => {
     await board('config-history-states')
     expect(rowOf('v2').textContent).toContain('You')
     expect(rowOf('v3').textContent).toContain('a teammate')
-    expect(rowOf('v4').textContent).toContain('a teammate')
+    // A version with no one who applied it (applied_by null) is not "by a teammate".
+    expect(rowOf('v4').textContent).not.toContain('a teammate')
+    expect(rowOf('v4').textContent).not.toContain(' by ')
     expect(section().textContent).not.toMatch(/@|example\.com/)
   })
 

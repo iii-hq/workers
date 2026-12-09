@@ -1,4 +1,4 @@
-// Secrets and variables boards (Env4): manage-settings. dev reads six names; STRIPE_SECRET_KEY changed 2 minutes
+// Secrets & variables boards (Env4): manage-settings. dev reads six names; STRIPE_SECRET_KEY changed 2 minutes
 // after the serving deployment started, so the restart notice shows.
 
 import type { Status, Values } from '../types'

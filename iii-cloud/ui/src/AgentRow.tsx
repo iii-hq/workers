@@ -37,7 +37,7 @@ export function AgentBar({
       <StateMark mark={mark} />
       <span className="iii-cloud-cs-agenttext">
         <span className="iii-cloud-cs-agenttitle">{title}</span>
-        {sub ? <span className="iii-cloud-cs-detail">{sub}</span> : null}
+        {sub ? <span className="iii-cloud-cs-detail iii-cloud-clamp4">{sub}</span> : null}
       </span>
       <span className="iii-cloud-cs-agentacts">{acts}</span>
     </section>

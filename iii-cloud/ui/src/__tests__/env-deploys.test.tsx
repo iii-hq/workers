@@ -47,14 +47,21 @@ describe("Deployments: iii cloud's list", () => {
     expect(text()).not.toContain('No deployments of dev yet')
     // Without a record there is no record to open.
     expect(rowOf(6)?.querySelector('button')).toBeNull()
+    // Its link goes to that deployment's own page in iii cloud, not to the list.
+    expect(rowOf(6)?.querySelector('a')?.getAttribute('href')).toBe(
+      'https://cloud.iii.dev/iii/registry/dev/deployments/6',
+    )
   })
 
   it("a read that fails leaves this machine's records, and says so", async () => {
-    const down = { 'iii-cloud::api': () => ({ status: 503, body: { code: 'UNAVAILABLE', message: 'down' } }) }
+    const down = { 'iii-cloud::api': () => ({ status: 503, body: { code: 'CLOUD_ERROR', message: 'down' } }) }
     await mount(envPageStatus, ctx({ at: 'deployments', env: DEV.id }), down)
     await settle()
     expect(rows().length).toBeGreaterThan(0)
-    expect(text()).toContain("iii cloud didn't answer: only the deployments this machine made are listed.")
+    // The cause in person words (no "didn't answer" for any refusal), then what the list holds instead.
+    expect(text()).toContain(
+      'iii cloud had a problem. Try again in a moment. Only the deployments this machine made are listed.',
+    )
   })
 
   it('nothing anywhere: the empty state', async () => {
@@ -211,9 +218,28 @@ describe('Deployments', () => {
     expect(byText('a', 'All, with their logs, in iii cloud')?.getAttribute('href')).toBe(
       'https://cloud.iii.dev/iii/registry/dev/deployments',
     )
-    await mount({ ...envPageStatus, deploys: [] }, ctx({ at: 'deployments', env: DEV.id }, 2), cloudAnswers({}))
+    await mount(
+      { ...envPageStatus, deploys: [] },
+      ctx({ at: 'deployments', env: DEV.id }, 2),
+      cloudAnswers({ [apiPath('/deployments', DEV.id)]: { deployments: [] } }),
+    )
     await settle()
     expect(text()).toContain('No deployments of dev yet')
+  })
+
+  it('a list that could not be read never says there are none', async () => {
+    await mount({ ...envPageStatus, deploys: [] }, ctx({ at: 'deployments', env: DEV.id }, 3), cloudAnswers({}))
+    await settle()
+    expect(text()).not.toContain('No deployments of dev yet')
+    expect(text()).toContain("dev's deployments couldn't be read")
+    expect(btn('Try again')).toBeTruthy()
+  })
+
+  it('the record of a running deployment opens the deploy screen', async () => {
+    const running = { ...devDeploys[0], outcome: 'running' as const, status: 'in_progress' as const }
+    await mount({ ...envPageStatus, deploys: [running] }, ctx({ at: 'env', env: DEV.id, deploy: running.id }, 4), cloud)
+    await settle()
+    expect(btn('Open the deploy screen')).toBeTruthy()
   })
 })
 

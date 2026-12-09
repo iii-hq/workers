@@ -25,10 +25,20 @@ import {
   RefreshCw,
   TriangleAlert,
 } from 'lucide-react'
-import { createContext, Fragment, type ReactNode, useContext, useEffect, useState } from 'react'
+import { createContext, Fragment, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { clock } from './asked'
 import { hubOf, useActions, useLocked, useStale } from './hub'
-import { drafts, envName, needsAction, plainDetail, plainMessage, type RowTone, type Tone, whatWaits } from './model'
+import {
+  agentOn,
+  drafts,
+  envName,
+  needsAction,
+  plainDetail,
+  plainMessage,
+  type RowTone,
+  type Tone,
+  whatWaits,
+} from './model'
 import type { PathItem, Route } from './route'
 import type { Deploy, Project, Status, WorkerError } from './types'
 
@@ -112,6 +122,13 @@ export function Dot({ tone }: { tone: RowTone | 'ghost' }) {
 export const Spinner = () => <Loader2 className="iii-ui-spin" aria-hidden />
 
 export const Mono = ({ children }: { children: ReactNode }) => <span className="iii-cloud-mono">{children}</span>
+
+/** A folder path. On a phone it is cut at its start, so the folder's own name stays visible (css `pathcut`). */
+export const PathMono = ({ path }: { path: string }) => (
+  <span className="iii-cloud-mono iii-cloud-pathcut" title={path}>
+    {path}
+  </span>
+)
 
 /**
  * A file that holds secrets and stays on this machine: an env file with values (`.env`, `.env.local`,
@@ -405,19 +422,99 @@ export function Notice({ variant = 'info', className, headline, ...rest }: Statu
 }
 
 /** One panel of the page: when it throws, it says so in plain words and the rest of the page keeps working. */
-export function Guard({ what, children }: { what: string; children: ReactNode }) {
+export function Guard({
+  what,
+  resetOn,
+  host,
+  children,
+}: {
+  what: string
+  resetOn?: string
+  /** With the host, "Try again" also reads the shared feeds again: a crash from a bad answer can recover. */
+  host?: Host
+  children: ReactNode
+}) {
+  // "Try again" mounts the panel anew: a new key resets the boundary.
+  const [attempt, setAttempt] = useState(0)
+  // A panel that broke is tried again when `resetOn` (the route) changes: moving places is a new start. A panel that
+  // works is left alone, so its state survives the move.
+  const broke = useRef(false)
+  const first = useRef(true)
+  useEffect(() => {
+    if (first.current) first.current = false
+    else if (broke.current) {
+      broke.current = false
+      setAttempt((n) => n + 1)
+    }
+  }, [resetOn])
   return (
     <ErrorBoundary
-      fallback={() => (
-        <Notice
-          variant="alert"
-          headline={`${what} can't be shown`}
-          detail="The rest of the page still works. Reload the page to try again."
-        />
-      )}
+      key={attempt}
+      fallback={() => {
+        broke.current = true
+        return (
+          <Notice
+            variant="alert"
+            headline={`${what} can't be shown`}
+            detail="The rest of the page still works."
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  broke.current = false
+                  if (host) void hubOf(host).refresh(true)
+                  setAttempt(attempt + 1)
+                }}
+              >
+                Try again
+              </Button>
+            }
+          />
+        )
+      }}
     >
       {children}
     </ErrorBoundary>
+  )
+}
+
+/** Where a cloud read stands: an answer is `ok` (an empty one too), no answer yet is `reading`, a refusal `failed`. */
+export type ReadState = 'ok' | 'reading' | 'failed'
+export const readOf = (c: { data: unknown; error: unknown }): ReadState =>
+  c.data ? 'ok' : c.error ? 'failed' : 'reading'
+/**
+ * The words for a read that has not answered, in place of the fact it would have given ("Nothing new to deploy",
+ * "Not deployed yet", a hidden panel): never an empty answer. `what` is a lower-case noun phrase.
+ */
+export function Unread({
+  what,
+  state,
+  retry,
+  note,
+}: {
+  what: string
+  state: Exclude<ReadState, 'ok'>
+  retry?: () => void
+  note?: string
+}) {
+  return (
+    <p className="iii-cloud-desc iii-cloud-unread" role="status">
+      {state === 'reading' ? (
+        `Reading ${what}…`
+      ) : (
+        <>
+          {`${what.charAt(0).toUpperCase()}${what.slice(1)} couldn't be read${note ? `. ${note}` : ''} · `}
+          {retry ? (
+            <button type="button" className="iii-cloud-linkbtn" onClick={retry}>
+              Try again
+            </button>
+          ) : (
+            'Try again in a moment'
+          )}
+        </>
+      )}
+    </p>
   )
 }
 
@@ -731,7 +828,7 @@ export function StaleNotice({ host, status }: { host: Host; status: Status }) {
   return (
     <Notice
       variant="warn"
-      headline={`iii cloud isn't answering · showing what it said${status.refreshed_at ? ` at ${clock(status.refreshed_at)}` : ''}`}
+      headline={`The iii cloud worker on this machine isn't answering · showing what it said${status.refreshed_at ? ` at ${clock(status.refreshed_at)}` : ''}`}
       detail="Statuses are greyed out until it answers. Deploying and saves stay locked."
       action={
         <Button variant="secondary" size="sm" onClick={() => void hubOf(host).refresh(true)}>
@@ -762,27 +859,73 @@ export function useDraft(has: boolean) {
  * agent's question, a secret, a held deploy. `leave(to, run)` runs at once when nothing waits; render `dialog`.
  * A confirm while the page went out of date or wants a fresh sign-in (`useLocked`) only closes the dialog.
  */
+/** What is going on in the worker: a check running, a deploy under way, an agent at work. Signing out ends the page's view of it. */
+export function whatGoes(s: Status): string[] {
+  return [
+    s.check?.run?.status === 'running' ? 'a check is running' : null,
+    s.deploys.some((d) => d.outcome === 'running' && !needsAction(d)) ? 'a deploy is going' : null,
+    agentOn(s) ? 'your agent is at work' : null,
+  ].filter((w): w is string => !!w)
+}
+
 export function useLeave(host: Host, status: Status) {
   const locked = useLocked(host, status)
-  const [ask, setAsk] = useState<{ to: string; run: () => void } | null>(null)
+  const [ask, setAsk] = useState<{ to: string; run: () => void; ending: boolean } | null>(null)
   const here = envName(status) || status.project?.repository || 'this project'
-  const leave = (to: string, run: () => void) => (whatWaits(status).length ? setAsk({ to, run }) : run())
+  const listOf = (ending: boolean) => (ending ? [...whatGoes(status), ...whatWaits(status)] : whatWaits(status))
+  /** `ending`: signing out or switching account, which also asks while something is going on, not only while it waits. */
+  const leave = (to: string, run: () => void, ending = false) =>
+    listOf(ending).length ? setAsk({ to, run, ending }) : run()
   const dialog = (
     <ConfirmDialog
       open={!!ask}
       onOpenChange={(open) => {
         if (!open) setAsk(null)
       }}
-      title={`Leave ${here} while it waits for you?`}
-      description={`${sentence(whatWaits(status))}. It keeps waiting; open it again to answer.${drafts.size ? ' What you typed is lost.' : ''}`}
-      confirmLabel={`Open ${ask?.to ?? ''}`}
+      title={ask?.ending ? 'Sign out while something is going on?' : `Leave ${here} while it waits for you?`}
+      description={
+        ask?.ending
+          ? `${sentence(listOf(true))}. It goes on without this page; sign in again to see it.${drafts.size ? ' What you typed is lost.' : ''}`
+          : `${sentence(whatWaits(status))}. It keeps waiting; open it again to answer.${drafts.size ? ' What you typed is lost.' : ''}`
+      }
+      confirmLabel={ask?.ending ? ask.to : `Open ${ask?.to ?? ''}`}
       cancelLabel="Stay"
       onConfirm={() => {
         const run = ask?.run
         setAsk(null)
-        if (!locked) run?.()
+        if (!locked || ask?.ending) run?.()
       }}
     />
   )
   return { leave, dialog }
+}
+
+/**
+ * Some local records were set aside when the worker started. Shown on every place (first sign-in, setup and
+ * the project's); Home's own list renders none, so it is left out there (`start`).
+ */
+export function ResetNotice({ host, status }: { host: Host; status: Status }) {
+  const dismiss = useActions(host)
+  if (!status.reset) return null
+  return (
+    <Notice
+      variant="warn"
+      headline="Some local records were set aside"
+      detail={
+        status.reset.file
+          ? `Some of this worker's local records couldn't be read and were set aside in ${status.reset.file}. Nothing changed in iii cloud.`
+          : "Some of this worker's local records couldn't be read, and this worker couldn't set them aside. They are left as they were, and what you do here isn't saved until that is fixed. Nothing changed in iii cloud."
+      }
+      action={
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={dismiss.busy !== null}
+          onClick={() => void dismiss.call('reset', 'iii-cloud::state::reset::dismiss')}
+        >
+          Dismiss
+        </Button>
+      }
+    />
+  )
 }

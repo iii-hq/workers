@@ -4,7 +4,7 @@
 
 import { Button, Input, Skeleton } from '@iii-dev/console-ui'
 import { useState } from 'react'
-import { valuesPlan } from './findings'
+import { cloudMissing, localMissing, valuesPlan } from './findings'
 import { plainMessage, plural } from './model'
 import { Dot, Mono, SectionCard } from './parts'
 import type { ValueItem } from './types'
@@ -99,7 +99,10 @@ export function ValuesCard({
   onAll,
   failedAt,
   linesShown,
+  count,
 }: {
+  /** The number the header says iii cloud lacks (`needsYou`): the card says the same. */
+  count?: number
   /** The environment a deploy goes to: a required secret says it needs its value before this one deploys. */
   env: string
   read: ValuesRead
@@ -115,7 +118,7 @@ export function ValuesCard({
   onSkip: (names: string[], skip: boolean) => Promise<void>
   /** "Run without them here": skip these names, then check (the check makes the title and the lock true again). */
   onRunWithout: (names: string[]) => Promise<void>
-  /** "All names": the Secrets and variables screen. */
+  /** "All names": the Secrets & variables screen. */
   onAll: () => void
 }) {
   const [busy, setBusy] = useState(false)
@@ -123,6 +126,8 @@ export function ValuesCard({
   const plan = valuesPlan(v)
   const file = v?.manifest ?? 'the compose file'
   const toSet = [...plan.required, ...plan.asked, ...plan.local, ...plan.optional]
+  // "Set values" writes to iii cloud: a name only this machine lacks has no field there, so its way on is the local one.
+  const settable = [...plan.required, ...plan.asked, ...plan.optional]
   // What "Skip for now" may skip: never a required name; a name the run here lacks runs with an empty value.
   const skippable = plan.optional
   const noWrite = v && v.save !== 'ok' ? NO_WRITE[v.save] : null
@@ -136,8 +141,8 @@ export function ValuesCard({
   const noAnswer = !read.loading && !read.error && !v
   return (
     <SectionCard
-      title="Secrets and variables"
-      count={v && !unreadable ? plan.required.length + plan.asked.length + plan.local.length : undefined}
+      title="Secrets & variables"
+      count={v && !unreadable ? (count ?? plan.required.length + plan.asked.length) : undefined}
       note="Optional, except a secret iii cloud needs"
       end={
         <button type="button" className="iii-cloud-linkbtn iii-cloud-small iii-cloud-cs-allnames" onClick={onAll}>
@@ -172,7 +177,7 @@ export function ValuesCard({
                 : null}
               {plan.required.length > INLINE ? (
                 <div className="iii-cloud-cs-vfact">
-                  <p className="iii-cloud-cs-vline">{`${plan.required.length} required by ${file} and not set`}</p>
+                  <p className="iii-cloud-cs-vline">{cloudMissing(plan.required.length)}</p>
                   <p className="iii-cloud-cs-vnames">
                     {plan.required.map((i) => (
                       <Mono key={i.name}>{i.name}</Mono>
@@ -199,7 +204,7 @@ export function ValuesCard({
               {plan.local.length ? (
                 <div className="iii-cloud-cs-vfact">
                   <p className="iii-cloud-cs-vline" data-tone="alert">
-                    {`${plan.local.length} set in iii cloud but missing on this machine`}
+                    {localMissing(plan.local.length)}
                   </p>
                   <p className="iii-cloud-cs-vnames">
                     {plan.local.map((i) => (
@@ -281,13 +286,15 @@ export function ValuesCard({
             </div>
             {toSet.length ? (
               <div className="iii-cloud-cs-acts">
-                <Button
-                  variant="secondary"
-                  disabled={!!noWrite || busy}
-                  onClick={() => onSet(toSet.map((i) => i.name))}
-                >
-                  Set values
-                </Button>
+                {settable.length ? (
+                  <Button
+                    variant="secondary"
+                    disabled={!!noWrite || busy}
+                    onClick={() => onSet(toSet.map((i) => i.name))}
+                  >
+                    Set values
+                  </Button>
+                ) : null}
                 {skippable.length ? (
                   <Button
                     variant="secondary"

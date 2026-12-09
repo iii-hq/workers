@@ -21,9 +21,20 @@ import {
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { ChevronDown, ChevronUp, CircleAlert, ClipboardPaste, X } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { ConnectView } from './ConnectView'
 import { preselected } from './findings'
 import { useActions } from './hub'
-import { envPageUrl, plainMessage, plural, valueMessage, when, workerError } from './model'
+import {
+  envPageUrl,
+  needsConnect,
+  plainMessage,
+  plural,
+  signInRequired,
+  tilde,
+  valueMessage,
+  when,
+  workerError,
+} from './model'
 import { Dot, ErrorPanel, Mono, NewTabHint, Notice, Spinner, useDraft } from './parts'
 import { keepLineBreaks } from './SecretEntry'
 import type { SaveItem, Status, ValueItem, Values, ValuesSaved, WorkerError } from './types'
@@ -36,7 +47,7 @@ import type { SaveItem, Status, ValueItem, Values, ValuesSaved, WorkerError } fr
  * truncated one. The last line of a name wins.
  */
 // iii cloud's variable names (the same rule as the Add form): anything else is not a name, so never listed.
-export const isVariableName = (name: string) => /^[A-Z_][A-Z0-9_]*$/.test(name)
+export const isVariableName = (name: string) => /^[A-Z_][A-Z0-9_]*$/.test(name) && name.length <= 128
 // A later `NAME=value` line is a new entry, never the closing line of an earlier value (`==` is base64 padding).
 const ASSIGNMENT = /^\s*(?:export\s+)?[A-Z_][A-Z0-9_]*\s*=(?!=)/
 export function parseEnv(text: string): { name: string; value: string; unread?: boolean }[] {
@@ -93,10 +104,12 @@ export const unsetHere = (i: ValueItem) => i.here === 'unset' && !i.database
 export const missingHere = (i: ValueItem) => i.in_cloud === 'set' && unsetHere(i)
 /** The env files the run reads next to the compose file or in the folder, for an environment: `.env.<name>` first. */
 export const runFiles = (env: string) => [
-  ...(/^[a-z0-9-]+$/.test(env) && env !== 'example' ? [`.env.${env}`] : []),
-  '.env.production',
-  '.env.local',
-  '.env',
+  ...new Set([
+    ...(/^[a-z0-9-]+$/.test(env) && env !== 'example' ? [`.env.${env}`] : []),
+    '.env.production',
+    '.env.local',
+    '.env',
+  ]),
 ]
 
 export type ValuesRead = { data: Values | null; error: WorkerError | null; loading: boolean; refetch: () => void }
@@ -190,6 +203,8 @@ export type ValuesEditorProps = {
   onDraft?: (has: boolean) => void
   /** Open on the Paste a .env step. */
   paste?: boolean
+  /** After any save that reached the worker, even a partly refused one: something may have changed in iii cloud. */
+  onAttempt?: () => void
 }
 
 /** A name that wraps only after its underscores (`HARNESS_E2E_` / `OIDC_AUDIENCE`), never inside a word. */
@@ -243,7 +258,11 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
   const [picks, setPicks] = useState<Record<string, Pick>>({})
   const [kinds, setKinds] = useState<Record<string, Kind>>({})
   const [rows, setRows] = useState<Record<string, RowState>>({})
-  const [paste, setPaste] = useState<string | null>(props.paste ? '' : null)
+  // The Paste a .env step: the text stays when the person goes Back.
+  const [pasting, setPasting] = useState(!!props.paste)
+  const [text, setText] = useState('')
+  // What the last save did, in one line ("1 saved, 2 not saved").
+  const [tally, setTally] = useState<{ ok: number; failed: number } | null>(null)
   // Optional: folded until it holds a chosen value (or the person opens it); every optional name behind "Show them".
   const [fold, setFold] = useState<boolean | null>(null)
   const [every, setEvery] = useState(false)
@@ -255,6 +274,8 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
   // With `only` given, names that left the read leave nothing to set: never the full list. The database is iii cloud's.
   const items = (props.only ? some : all).filter((i) => !i.database || i.asked)
   const readOnly = !!v && v.save !== 'ok'
+  // The copy the local run reads its .env from: where a saved value also lands (DJ-09).
+  const copy = status.project?.workspace?.mode === 'worktree' ? status.project.workspace.path : null
   const saved = (i: ValueItem) => rows[i.name]?.s === 'saved'
   const pickOf = (i: ValueItem): Pick => picks[i.name] ?? (saved(i) ? { source: 'keep' } : initial(i))
   const kindOf = (i: ValueItem): Kind => kinds[i.name] ?? i.type
@@ -291,6 +312,7 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
 
   const save = async () => {
     if (!v || !n) return
+    setTally(null)
     const names = chosen.map((x) => x.name)
     const files = new Map(chosen.flatMap((x) => (x.from === 'env_file' ? [[x.name, x.file] as const] : [])))
     setRows((r) => ({ ...r, ...Object.fromEntries(names.map((name) => [name, { s: 'saving' as const }])) }))
@@ -313,23 +335,42 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
       return next
     })
     setPicks((p) => Object.fromEntries(Object.entries(p).filter(([name]) => !ok.has(name))))
+    const failed = results.filter((x) => !x.ok)
+    setTally({ ok: results.length - failed.length, failed: failed.length })
+    // A refused row in the folded group is opened, so it is seen.
+    if (failed.some((x) => !needed.some((i) => i.name === x.name))) setFold(true)
+    props.onAttempt?.()
     read.refetch()
     if (results.length > 0 && results.every((x) => x.ok)) props.onSaved?.(results)
   }
 
   // What the pasted text gives: the names the file reads (kept), the ones it does not (left out), unclosed quotes.
-  const found = paste === null ? [] : parseEnv(paste)
+  const found = pasting ? parseEnv(text) : []
   const listedNames = new Map(items.map((i) => [i.name, i]))
   // A name that cannot be saved from here (the run lacks it, or iii cloud can't store it) is left out, with why.
   const cannot = (i: ValueItem | undefined) =>
     i?.invalid_name ?? (i && missingHere(i) ? 'set in iii cloud, missing on this machine' : undefined)
-  const kept = found.filter((e) => !e.unread && listedNames.has(e.name) && !cannot(listedNames.get(e.name)))
+  // An empty value is left out: it would turn a set name into an empty Replace.
+  const kept = found.filter(
+    (e) => !e.unread && e.value !== '' && listedNames.has(e.name) && !cannot(listedNames.get(e.name)),
+  )
   const unread = found.filter((e) => e.unread && isVariableName(e.name)).map((e) => e.name)
+  // Everything else is listed with why: not read by the file, not a name iii cloud takes, empty, or not savable here.
+  const why = (e: { name: string; value: string }) =>
+    !isVariableName(e.name)
+      ? 'not a name iii cloud takes (capital letters, digits, _)'
+      : !listedNames.has(e.name)
+        ? 'not read by the compose file'
+        : cannot(listedNames.get(e.name))
+          ? cannot(listedNames.get(e.name))
+          : e.value === ''
+            ? 'empty, so left as it is'
+            : undefined
+  // While a quote stays open, the lines after it are the rest of a value (a key body): never listed as names.
+  const open_quote = found.some((e) => e.unread)
   const left = found
-    .filter(
-      (e) => (!listedNames.has(e.name) && isVariableName(e.name)) || (!e.unread && !!cannot(listedNames.get(e.name))),
-    )
-    .map((e) => ({ name: e.name, note: cannot(listedNames.get(e.name)) }))
+    .filter((e) => !e.unread && !kept.includes(e) && (isVariableName(e.name) || !open_quote))
+    .map((e) => ({ name: e.name, note: why(e) }))
   const replaces = (name: string) => (listedNames.get(name)?.in_cloud === 'set' ? listedNames.get(name) : undefined)
   const apply = () => {
     // Open the group that holds a pasted name, so every replacement is seen before Save.
@@ -338,10 +379,11 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
       ...p,
       ...Object.fromEntries(kept.map((e) => [e.name, { source: 'typed', value: e.value, multi: /\n/.test(e.value) }])),
     }))
-    setPaste(null)
+    setText('')
+    setPasting(false)
   }
 
-  const drafted = paste !== null ? !!paste.trim() : Object.values(picks).some((p) => p.source === 'typed' && !!p.value)
+  const drafted = !!text.trim() || Object.values(picks).some((p) => p.source === 'typed' && !!p.value)
   useDraft(drafted)
   const onDraft = props.onDraft
   useEffect(() => {
@@ -396,11 +438,11 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
       <div className="iii-cloud-val-dhead">
         <div className="iii-cloud-val-dtext">
           <DialogTitle>
-            {paste !== null ? 'Paste a .env' : narrow ? `Values for ${env}` : `Secrets and variables for ${env}`}
+            {pasting ? 'Paste a .env' : narrow ? `Values for ${env}` : `Secrets & variables for ${env}`}
           </DialogTitle>
           {v ? (
             <DialogDescription>
-              {paste !== null ? (
+              {pasting ? (
                 'Paste the lines; the page keeps the names your compose file reads.'
               ) : needed.length ? (
                 narrow ? (
@@ -408,7 +450,7 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
                 ) : (
                   <>
                     The check needs {needed.length} of the {all.length} names <Mono>{v.manifest}</Mono> reads. The other{' '}
-                    {others.length} are optional.
+                    {all.length - needed.length} are set or optional.
                   </>
                 )
               ) : props.only && !some.length ? (
@@ -420,13 +462,18 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
               )}
             </DialogDescription>
           ) : null}
+          {v && !readOnly && !pasting && copy ? (
+            <p className="iii-cloud-psmall">
+              {`A value you save also goes to the .env of your agent's copy, ${tilde(copy)}, for the local run.`}
+            </p>
+          ) : null}
         </div>
-        {v && !readOnly && paste === null ? (
+        {v && !readOnly && !pasting ? (
           <Button
             size="sm"
             variant={narrow ? 'ghost' : 'secondary'}
             className="iii-cloud-val-paste-btn"
-            onClick={() => setPaste('')}
+            onClick={() => setPasting(true)}
           >
             {narrow ? null : <ClipboardPaste aria-hidden />}
             {narrow ? 'Paste .env' : 'Paste a .env'}
@@ -452,18 +499,23 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
           read.loading ? (
             <Skeleton className="iii-cloud-val-skel" />
           ) : null
-        ) : paste !== null ? (
+        ) : pasting ? (
           <div className="iii-cloud-val-paste">
             <ShadcnTextarea
               id={pasteId}
               aria-label="The lines of a .env file"
               className="iii-cloud-val-area"
-              value={paste}
+              value={text}
               rows={8}
               spellCheck={false}
               autoComplete="off"
-              onChange={(e) => setPaste(e.target.value)}
+              onChange={(e) => setText(e.target.value)}
             />
+            {text.trim() && !found.length ? (
+              <p className="iii-cloud-val-note" role="status">
+                No line looks like NAME=value. Paste lines such as API_KEY=abc123.
+              </p>
+            ) : null}
             {kept.length ? (
               <div className="iii-cloud-val-kept">
                 <b>{plural(kept.length, 'name')} your compose file reads</b>
@@ -479,11 +531,11 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
                 )}
               </div>
             ) : found.length ? (
-              <p className="iii-cloud-val-note">None of these names is read by the compose file.</p>
+              <p className="iii-cloud-val-note">None of these lines can be used here; each is listed below with why.</p>
             ) : null}
             {left.length ? (
               <div className="iii-cloud-val-kept">
-                <b>{left.length} it doesn't read: left out</b>
+                <b>{left.length} left out</b>
                 {chips(left)}
               </div>
             ) : null}
@@ -495,7 +547,8 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
               />
             ) : null}
             <span className="iii-cloud-val-note">
-              Each goes in as a secret; change any to a variable in the list. Nothing is written until you save.
+              Each name keeps the kind it has; a new one is a secret, and you can change it in the list. Nothing is
+              written until you save.
             </span>
           </div>
         ) : readOnly ? (
@@ -544,12 +597,17 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
           </>
         )}
       </div>
+      {tally?.failed ? (
+        <p className="iii-cloud-val-note" role="status">
+          {`${tally.ok} saved, ${tally.failed} not saved`}
+        </p>
+      ) : null}
       {error ? <ErrorPanel error={error} /> : null}
       <div className="iii-cloud-val-foot">
-        {paste !== null ? (
+        {pasting ? (
           <>
             <span className="iii-cloud-val-sum" />
-            <Button variant="secondary" onClick={() => setPaste(null)}>
+            <Button variant="secondary" onClick={() => setPasting(false)}>
               Back
             </Button>
             <Button variant="primary" disabled={!kept.length} onClick={apply}>
@@ -829,19 +887,59 @@ function ValueRow({
   )
 }
 
-/** The editor in a dialog (the check's, the secrets place's): "Secrets and variables for test", the names, Save or Cancel. On a phone it fills the screen. */
-export function ValuesDialog({ onClose, onSaved, ...p }: Omit<ValuesEditorProps, 'onClose'> & { onClose: () => void }) {
+/** The editor in a dialog (the check's, the secrets place's): "Secrets & variables for test", the names, Save or Cancel. On a phone it fills the screen. */
+export function ValuesDialog({
+  onClose: closed,
+  onSaved,
+  onChanged,
+  ...p
+}: Omit<ValuesEditorProps, 'onClose' | 'onAttempt'> & {
+  onClose: () => void
+  /** The dialog closed after a save that reached the worker (even a partly refused one). */
+  onChanged?: () => void
+}) {
   // Esc, a click outside and Cancel ask first while a row holds a typed value.
   const [draft, setDraft] = useState(false)
   const [ask, setAsk] = useState(false)
+  const attempted = useRef(false)
+  const act = useActions(p.host)
+  // The page's own sign-in notice is behind the modal: it is said here, where the person is.
+  const signedOut = signInRequired(p.status) || needsConnect(p.status)
+  const onClose = () => {
+    if (attempted.current) onChanged?.()
+    closed()
+  }
   const close = () => (draft ? setAsk(true) : onClose())
   return (
     <>
       <Dialog open onOpenChange={(open) => (open ? undefined : close())}>
         <DialogContent showCloseButton={false} className="iii-cloud-vdialog" data-narrow={p.narrow ? '' : undefined}>
+          {p.status.connection.status === 'waiting' ? (
+            // The browser sign-in started here waits for its code: shown here, not behind the dialog.
+            <ConnectView host={p.host} connection={p.status.connection} />
+          ) : signedOut ? (
+            <Notice
+              variant="alert"
+              headline="Sign in to iii cloud again"
+              detail="What you typed stays here. Sign in, then save it."
+              action={
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={!!act.busy}
+                  onClick={() => void act.call('connect', 'iii-cloud::connect', { method: 'browser' })}
+                >
+                  Sign in again
+                </Button>
+              }
+            />
+          ) : null}
           <ValuesEditor
             {...p}
             onDraft={setDraft}
+            onAttempt={() => {
+              attempted.current = true
+            }}
             onClose={close}
             onSaved={(results) => {
               onClose()

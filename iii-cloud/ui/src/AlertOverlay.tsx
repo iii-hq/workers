@@ -8,7 +8,7 @@ import { Button, IconButton } from '@iii-dev/console-ui'
 import { X } from 'lucide-react'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { ago, PAGE_ID } from './model'
-import { Dot } from './parts'
+import { Dot, Spinner, useNow } from './parts'
 import type { Route } from './route'
 import type { Alerts, CloudAlert, Status } from './types'
 
@@ -72,17 +72,31 @@ export function AlertOverlay({ host }: { host: Host }) {
   const alerts = useAlerts(host)
   const phone = useSyncExternalStore(subscribePhone, onPhone, () => false)
   const [expanded, setExpanded] = useState(false)
+  // The ages tick: "3 min ago" is not read once and left.
+  useNow(60_000)
+  // The alerts being opened (their button is off, with a spinner), and one line when a dismiss did not go through.
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
+  const [failed, setFailed] = useState(false)
   const dismiss = useCallback(
-    (body: { id: string } | { all: true }) => {
-      void host.iii.call('iii-cloud::alerts::dismiss', body).catch(() => undefined)
+    async (body: { id: string } | { all: true }) => {
+      try {
+        await host.iii.call('iii-cloud::alerts::dismiss', body)
+        setFailed(false)
+        return true
+      } catch {
+        setFailed(true)
+        return false
+      }
     },
     [host],
   )
-  // Open the page where the alert is, and dismiss it: the person has seen it (an approval stays until it is decided). An environment of another project is
-  // taken up first (`project::use`), as the page does for its own switch.
+  // Open the page where the alert is, and dismiss it once that worked: the person has seen it (an approval stays
+  // until it is decided). An environment of another project is taken up first (`project::use`), as the page does
+  // for its own switch; when that fails the page opens anyway and the alert stays.
   const open = useCallback(
     async (a: CloudAlert) => {
-      if (!waits(a)) dismiss({ id: a.id })
+      setBusy((b) => new Set(b).add(a.id))
+      let switched = true
       try {
         const s = await host.iii.call<Status>('iii-cloud::status', {})
         const here =
@@ -98,8 +112,15 @@ export function AlertOverlay({ host }: { host: Host }) {
           })
       } catch {
         // The page opens anyway: it says what it cannot show.
+        switched = false
       }
       host.panels?.open({ pageId: PAGE_ID, context: routeOf(a) as never })
+      if (switched && !waits(a)) await dismiss({ id: a.id })
+      setBusy((b) => {
+        const next = new Set(b)
+        next.delete(a.id)
+        return next
+      })
     },
     [host, dismiss],
   )
@@ -107,6 +128,17 @@ export function AlertOverlay({ host }: { host: Host }) {
   const ranked = [...alerts].sort((x, y) => rank(x) - rank(y))
   const shown = expanded ? ranked : ranked.slice(0, STACK)
   const dropable = alerts.filter((a) => !waits(a))
+  const open1 = (a: CloudAlert, size: 'sm' | 'lg') => (
+    <Button size={size} variant="secondary" disabled={busy.has(a.id)} onClick={() => void open(a)}>
+      {busy.has(a.id) ? <Spinner /> : null}
+      {action(a)}
+    </Button>
+  )
+  const lost = failed ? (
+    <p className="iii-cloud-alert-meta" role="alert">
+      Couldn't dismiss that. Try again.
+    </p>
+  ) : null
   const note = (a: CloudAlert) => `${a.project} · ${a.environment} · ${ago(a.at).replace('just now', 'now')}`
 
   if (phone) {
@@ -122,9 +154,7 @@ export function AlertOverlay({ host }: { host: Host }) {
               <span className="iii-cloud-alert-meta">{note(a)}</span>
               <span className="iii-cloud-alert-detail">{a.detail}</span>
               <div className="iii-cloud-alert-actions">
-                <Button size="lg" variant="secondary" onClick={() => void open(a)}>
-                  {action(a)}
-                </Button>
+                {open1(a, 'lg')}
                 {i === 0 && alerts.length > 1 ? (
                   <Button size="lg" variant="ghost" onClick={() => setExpanded(!expanded)}>
                     {expanded ? 'Show less' : `${alerts.length - 1} more`}
@@ -132,11 +162,12 @@ export function AlertOverlay({ host }: { host: Host }) {
                 ) : null}
               </div>
             </div>
-            <IconButton label="Dismiss" variant="ghost" onClick={() => dismiss({ id: a.id })}>
+            <IconButton label="Dismiss" variant="ghost" onClick={() => void dismiss({ id: a.id })}>
               <X />
             </IconButton>
           </div>
         ))}
+        {lost}
       </section>
     )
   }
@@ -153,7 +184,7 @@ export function AlertOverlay({ host }: { host: Host }) {
               size="sm"
               variant="secondary"
               onClick={() => {
-                for (const a of dropable) dismiss({ id: a.id })
+                for (const a of dropable) void dismiss({ id: a.id })
               }}
             >
               {dropable.length < alerts.length ? 'Dismiss the others' : 'Dismiss all'}
@@ -168,13 +199,9 @@ export function AlertOverlay({ host }: { host: Host }) {
             <span className="iii-cloud-alert-meta">{note(a)}</span>
             <strong className="iii-cloud-alert-title">{a.title}</strong>
             <span className="iii-cloud-alert-detail">{a.detail}</span>
-            <div className="iii-cloud-alert-actions">
-              <Button size="sm" variant="secondary" onClick={() => void open(a)}>
-                {action(a)}
-              </Button>
-            </div>
+            <div className="iii-cloud-alert-actions">{open1(a, 'sm')}</div>
           </div>
-          <IconButton label="Dismiss" variant="ghost" onClick={() => dismiss({ id: a.id })}>
+          <IconButton label="Dismiss" variant="ghost" onClick={() => void dismiss({ id: a.id })}>
             <X />
           </IconButton>
         </div>
@@ -184,6 +211,7 @@ export function AlertOverlay({ host }: { host: Host }) {
           {expanded ? 'Show less' : `${alerts.length - STACK} more`}
         </Button>
       ) : null}
+      {lost}
     </section>
   )
 }

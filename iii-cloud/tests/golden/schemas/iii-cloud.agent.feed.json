@@ -24,6 +24,14 @@
             },
             "type": "array"
           },
+          "more": {
+            "default": [],
+            "description": "The ask's other questions, for the page to show read-only: an ask with more than one is answered in the chat.",
+            "items": {
+              "$ref": "#/definitions/FeedQuestion"
+            },
+            "type": "array"
+          },
           "question": {
             "type": "string"
           },
@@ -86,6 +94,25 @@
           "id",
           "role",
           "text"
+        ],
+        "type": "object"
+      },
+      "FeedQuestion": {
+        "description": "A further question of a several-question ask.",
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/definitions/FeedChoice"
+            },
+            "type": "array"
+          },
+          "question": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "choices",
+          "question"
         ],
         "type": "object"
       },

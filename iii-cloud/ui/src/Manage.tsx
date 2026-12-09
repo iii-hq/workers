@@ -28,6 +28,7 @@ import {
   deployState,
   envPageUrl,
   isFailedDeploy,
+  plainMessage,
   plural,
   rollbackTarget,
   servingId,
@@ -38,7 +39,20 @@ import {
 import { FailedActions, PromoteAction, useMissing, usePromote } from './NextActions'
 import { DeploymentCard, NotDeployedCard, NoWorkersCard, OtherEnvironments, OverviewHead } from './Overview'
 import { ProposedDialog } from './ProposedDialog'
-import { ErrorPanel, Fresh, Guard, InShell, NewTabHint, Notice, PathBar, StaleNotice, useSwitch } from './parts'
+import {
+  ErrorPanel,
+  Fresh,
+  Guard,
+  InShell,
+  NewTabHint,
+  Notice,
+  PathBar,
+  readOf,
+  Spinner,
+  StaleNotice,
+  Unread,
+  useSwitch,
+} from './parts'
 import { RetryDialog } from './RetryDialog'
 import { RollbackDialog } from './RollbackDialog'
 import { type AreaProps, envState, type Proposed, pathOf, type Route, type RouteAt } from './route'
@@ -136,7 +150,7 @@ export function Deleted({ host, status, problem }: { host: Host; status: Status;
   )
   const until =
     rec?.restorable && rec.restorable_until
-      ? `It can be restored until ${shortDate(rec.restorable_until)} in the iii cloud console. `
+      ? `It can be restored until ${shortDate(rec.restorable_until)} in iii cloud's website. `
       : ''
   const url = deletionsUrl(status, p?.team?.slug)
   return (
@@ -250,8 +264,10 @@ function EnvHome({
   // The Deploy screen's count groups what a .env can fill on a first deploy: the card reads the same values.
   const c = status.check?.environment_id === envId ? status.check : null
   const first = !status.deploys.some((d) => d.environment_id === envId)
-  const values = useValues(host, status, first && c ? { manifest: c.manifest || null } : null)
-  const promote = usePromote(host, status, envId, live)
+  // Also read while a value request waits, so a name iii cloud already has is not counted as missing.
+  const waiting = status.secrets.some((r) => r.state === 'waiting')
+  const values = useValues(host, status, (first || waiting) && c ? { manifest: c.manifest || null } : null)
+  const { promote, read: promoteRead, retry: retryPromote } = usePromote(host, status, envId, live)
   const next = nextAction(status, envId, {
     promote,
     live,
@@ -265,7 +281,9 @@ function EnvHome({
   // restarting takes the Next card's place with the two ways out.
   const watch = useWatch(host, status, envId, live)
   // Nothing live (canvas Ov18): the cards say what comes, none shows an empty reading.
-  const fresh = !live && !!env && !!(cloud || feed.error)
+  // A deployment list that failed is not "nothing deployed": only an answer says Not deployed yet.
+  const fresh = !live && !!env && !!cloud
+  const feedRead = readOf(feed)
   // While the watch is open it reads the health and the machines itself, every 15 s: the side uses those.
   const reads = useEnvReads(host, status, envId, !!live && !watch.open, !!live)
   const health = watch.open ? watch.health : reads.health.data
@@ -284,7 +302,7 @@ function EnvHome({
   useEffect(() => setRestarting(envId, names), [envId, names.join()])
   useEffect(() => () => setRestarting(envId, []), [envId])
   const activity = (
-    <Guard what="Activity">
+    <Guard host={host} what="Activity">
       <ActivityPanel
         host={host}
         status={status}
@@ -310,7 +328,7 @@ function EnvHome({
         first={fresh}
         serving={!!live}
       />
-      <Guard what="The environment's status">
+      <Guard host={host} what="The environment's status">
         {restarting ? (
           <WatchWarn
             host={host}
@@ -320,6 +338,17 @@ function EnvHome({
             target={target}
             onRollback={setRollingBack}
             go={go}
+          />
+        ) : (next.state === 'current' || next.state === 'empty') && (promoteRead !== 'ok' || feedRead !== 'ok') ? (
+          // "Nothing new to deploy" and "Nothing is live" are answers: a read that failed or is going says that instead.
+          <Unread
+            what={feedRead !== 'ok' ? 'what is deployed' : 'what the other environment has'}
+            state={feedRead === 'failed' || promoteRead === 'failed' ? 'failed' : 'reading'}
+            note={feed.error ? plainMessage(feed.error) : undefined}
+            retry={() => {
+              feed.refetch()
+              retryPromote()
+            }}
           />
         ) : (
           <NextCard
@@ -374,31 +403,48 @@ function EnvHome({
           <PlanIssues issues={plan.issues} />
         </NextCard>
       ) : null}
-      <Guard what="Live now">
+      <Guard host={host} what="Live now">
         {fresh && env ? (
           <NotDeployedCard env={env} />
         ) : live && env ? (
-          <DeploymentCard
-            host={host}
-            status={status}
-            envId={envId}
-            envName={env.name}
-            feed={cloud ?? null}
-            members={members}
-            go={go}
-            rollback={target}
-            onRollback={setRollingBack}
-            histogram={reads.histogram}
-            watch={watch.open ? <WatchStrip watch={watch} /> : null}
-          />
+          <>
+            {feedRead === 'failed' ? (
+              <Unread
+                what="the deployment list"
+                state="failed"
+                note={feed.error ? `${plainMessage(feed.error)} Roll back and the history wait for it` : undefined}
+                retry={feed.refetch}
+              />
+            ) : null}
+            <DeploymentCard
+              host={host}
+              status={status}
+              envId={envId}
+              envName={env.name}
+              feed={cloud ?? null}
+              members={members}
+              go={go}
+              rollback={target}
+              onRollback={setRollingBack}
+              histogram={reads.histogram}
+              watch={watch.open ? <WatchStrip watch={watch} /> : null}
+            />
+          </>
         ) : !live && env ? (
-          <Skeleton className="iii-cloud-skeleton" />
+          feedRead === 'failed' ? (
+            <Unread what="what is deployed" state="failed" retry={feed.refetch} />
+          ) : (
+            <Skeleton className="iii-cloud-skeleton" />
+          )
         ) : null}
       </Guard>
       {live ? (
-        <Guard what="The workers">
+        <Guard host={host} what="The workers">
           <WorkersPanel
             health={health}
+            read={health ? 'ok' : watch.open ? (watch.healthError ? 'failed' : 'reading') : readOf(reads.health)}
+            error={watch.open ? null : reads.health.error}
+            retry={watch.open ? watch.readHealth : reads.health.refetch}
             machines={machines}
             narrow={narrow}
             restartUrl={env ? envPageUrl(status, '', env.name) : null}
@@ -417,7 +463,7 @@ function EnvHome({
         <>
           <div className="iii-cloud-ovcols">
             <div className="iii-cloud-envside">
-              <Guard what="Data">
+              <Guard host={host} what="Data">
                 <DataPanel host={host} status={status} envId={envId} />
               </Guard>
             </div>
@@ -463,6 +509,7 @@ function EnvHome({
             setRollingBack(null)
             feed.refetch()
           }}
+          onSeeDeployments={() => go({ at: 'deployments', env: envId })}
         />
       ) : null}
     </>
@@ -492,7 +539,8 @@ function DeploymentsPlace({
         status={status}
         envId={envId}
         cloud={cloud}
-        failed={!!feed.error}
+        failed={feed.error ?? false}
+        retry={feed.refetch}
         go={go}
         onRollback={setRollingBack}
       />
@@ -509,6 +557,7 @@ function DeploymentsPlace({
             setRollingBack(null)
             feed.refetch()
           }}
+          onSeeDeployments={() => go({ at: 'deployments', env: envId })}
         />
       ) : null}
     </>
@@ -532,7 +581,13 @@ function EnvPage(props: ManageProps) {
   const gone = selected ? status.problems?.find((p) => p.code === 'ENVIRONMENT_DELETED') : undefined
   // Until the environment is the selected one (or when it is deleted) a page shows this instead of itself.
   const blocked = !selected ? (
-    <Skeleton className="iii-cloud-skeleton" />
+    <>
+      <p className="iii-cloud-desc" role="status">
+        <Spinner />
+        {`Opening ${env.name}…`}
+      </p>
+      <Skeleton className="iii-cloud-skeleton" />
+    </>
   ) : gone ? (
     <Deleted host={host} status={status} problem={gone} />
   ) : null

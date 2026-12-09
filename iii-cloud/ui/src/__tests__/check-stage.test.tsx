@@ -214,15 +214,15 @@ describe('the title counts the problems, and the list holds them', () => {
 describe('You', () => {
   it('a decision: the two ways side by side, each with its effect, the recommended one marked; the choice is the call', async () => {
     const h = await stage(B('deploy-decision'))
-    const row = youItems().find((r) => r.textContent?.includes("web was changed in iii cloud's console"))
+    const row = youItems().find((r) => r.textContent?.includes("web was changed in iii cloud's website"))
     expect(row).toBeTruthy()
     await click(row)
     const opts = [...(pane()?.querySelectorAll('.iii-cloud-cs-opt') ?? [])]
     expect(opts).toHaveLength(2)
     expect(opts[0].textContent).toContain('Use my compose file')
-    expect(opts[0].textContent).toContain("The console's value is removed")
-    expect(opts[1].textContent).toContain("Keep the console's value")
-    expect(opts[1].textContent).toContain('Your agent changes api/worker-compose-prod.yaml to match the console')
+    expect(opts[0].textContent).toContain("iii cloud's value is removed")
+    expect(opts[1].textContent).toContain("Keep iii cloud's value")
+    expect(opts[1].textContent).toContain('Your agent changes api/worker-compose-prod.yaml to match iii cloud')
     // The file opens web to the public: the console's value is the recommended one.
     expect(opts[1].hasAttribute('data-best')).toBe(true)
     expect(opts[0].hasAttribute('data-best')).toBe(false)
@@ -256,8 +256,9 @@ describe('You', () => {
     expect(row?.textContent).toContain('anyone who reads the repository can read it')
     expect(row?.textContent).not.toContain('Move the key to a secret and have the file read that secret.')
     expect(row?.textContent).toContain('api/worker-compose-prod.yaml:41')
-    // Only the agent can be asked to fix it; the person's own row has no "How to fix it".
-    expect(row?.textContent).not.toContain('How to fix it')
+    // The person's own row says what to do in the person's words (UX-05), never the agent's fix text.
+    expect(row?.textContent).toContain('How to fix it')
+    expect(row?.textContent).toContain('Rotate it if it was real, and set its value on this page instead.')
     for (const r of youItems())
       expect(r.querySelector('.iii-cloud-cs-fname > span')?.textContent?.length).toBeGreaterThan(10)
   })
@@ -481,9 +482,9 @@ describe('the confirmation says what the deploy does', () => {
     const h = await stage(dev, { 'iii-cloud::deploy': { id: 'dep-9', number: 9 } })
     expect(title()).toMatch(PASSED)
     expect(stageCard("iii cloud's plan")?.textContent).toContain('No problems')
-    // The fixture's agent is done: on the Check its next action is this head (Deploy), so neither "Open the Check" nor
+    // The fixture's agent is done: on the Check its next action is this head (Deploy), so neither "Open the check" nor
     // "Do it for me" (a passed check with no agent offers it). Deploy has no ellipsis.
-    expect(btn('Open the Check')).toBeNull()
+    expect(btn('Open the check')).toBeNull()
     expect(btn('Do it for me')).toBeNull()
     expect(btn('Deploy to dev')).toBeTruthy()
     expect(el.querySelector('.iii-cloud-cs-verdict .iii-cloud-mono')?.textContent).toBe('9c04e7f')
@@ -564,9 +565,9 @@ describe('the confirmation says what the deploy does', () => {
     }
   })
 
-  it('the confirmation warns about merges only when something serves the environment', async () => {
+  it('the confirmation says a merge into the branch no longer deploys it, whether or not something serves it yet (DJ-10)', async () => {
     await stage(onDefault(), cloudAnswers({}))
-    expect((await confirmation())?.textContent).not.toContain('no longer deploys')
+    expect((await confirmation())?.textContent).toContain('no longer deploys')
     const s = onDefault()
     const env = s.project!.environment!.id
     const serving = {
@@ -599,7 +600,7 @@ describe('the confirmation says what the deploy does', () => {
     expect(title()).toMatch(PASSED)
     expect(btn('Deploy to dev')?.hasAttribute('disabled')).toBe(false)
     // Its line says when it really ran, and its foot has the quiet action.
-    expect(lineOf('Local run').textContent).toMatch(/Passed at \d\d:\d\d, not run again: nothing changed/)
+    expect(lineOf('Local run').textContent).toMatch(/Passed at (?:\d+ \w+ )?\d\d:\d\d, not run again: nothing changed/)
     await openStage('Local run')
     await click(btn('Run it again'))
     await flush()
@@ -1229,7 +1230,7 @@ describe('the check follows the canvas', () => {
         items,
         ...over,
       })
-    const card = () => region('Secrets and variables')
+    const card = () => region('Secrets & variables')
     const names = (prefix: string, n: number, over = {}) =>
       Array.from({ length: n }, (_, i) => valueItem(`${prefix}_${i}`, { need: 'optional', suggestions: [], ...over }))
     const quiet = { ...base, check: { ...base.check!, problems: [] } }
@@ -1273,13 +1274,13 @@ describe('the check follows the canvas', () => {
     it('three required names: line 1 with the names, one thing for the person, Set values opens the editor on them', async () => {
       const items = names('REQ', 3, { need: 'required', default: null })
       await stage(quiet, { 'iii-cloud::values': answer(items) })
-      expect(card()?.textContent).toContain('3 required by api/worker-compose-prod.yaml and not set')
+      expect(card()?.textContent).toContain("3 values iii cloud doesn't have yet")
       for (const i of items) expect(card()?.textContent).toContain(i.name)
       // Marked as what iii cloud needs, with no Skip for them.
       expect(card()?.textContent).toContain('iii cloud needs a value before it deploys test')
       expect(card()?.textContent).toContain('Set them, or leave them empty on purpose.')
       expect(btn('Skip for now')).toBeNull()
-      expect(title()).toBe('3 values iii cloud needs before test')
+      expect(title()).toBe("3 values iii cloud doesn't have yet")
       expect(youItems()).toHaveLength(0)
       expect(btn('Set values')?.getAttribute('data-variant')).toBe('secondary')
       await click(btn('Set values'))
@@ -1311,7 +1312,7 @@ describe('the check follows the canvas', () => {
         'iii-cloud::values': answer(items),
         'iii-cloud::values::skip': { environment_id: 'e', names: [] },
       })
-      expect(card()?.textContent).toContain('1 set in iii cloud but missing on this machine')
+      expect(card()?.textContent).toContain('1 name has no value for the run on this machine')
       expect(card()?.textContent).toContain('STRIPE_KEY')
       expect(card()?.textContent).toContain('skip them to run with an empty value')
       expect(card()?.textContent).not.toContain('Every name')
@@ -1325,8 +1326,8 @@ describe('the check follows the canvas', () => {
       })
       // then a check, which makes the title and the lock true again
       expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({ from_page: true })
-      await click(btn('Set values'))
-      expect(el.querySelector('[role=dialog]')?.textContent).toContain('STRIPE_KEY')
+      // Only this machine lacks it: "Set values" has nothing to write, so the local way on stands in its place.
+      expect(btn('Set values')).toBeNull()
     })
 
     it("the agent's own value problem (the database's) is the agent's, not a value to set, and the hand-off still sees it", async () => {
@@ -1427,9 +1428,9 @@ describe('the check follows the canvas', () => {
       }
       const s = { ...base, check: { ...base.check!, problems: [problem] } }
       await stage(s)
-      expect(title()).toMatch(/value iii cloud needs/)
+      expect(title()).toMatch(/no value for the run on this machine/)
       await stage({ ...s, skipped_values: ['LOC_0'] })
-      expect(title() ?? '').not.toMatch(/value iii cloud needs/)
+      expect(title() ?? '').not.toMatch(/no value for the run on this machine/)
     })
 
     it('when the local run failed the card never says "you can deploy without them", and a missing value explains the stop', async () => {
@@ -1523,13 +1524,13 @@ describe('the check follows the canvas', () => {
       expect(card()?.textContent).not.toContain('required by')
       expect(card()?.textContent).toContain('The database is outside iii cloud.')
       expect(youItems()).toHaveLength(0)
-      expect(title()).toBe('1 value iii cloud needs before test')
-      expect(countOf('Secrets and variables')).toBe('1')
+      expect(title()).toBe("1 value iii cloud doesn't have yet")
+      expect(countOf('Secrets & variables')).toBe('1')
       // b. iii cloud's variables could not be read: nothing is known to be missing
       const unknown = names('REQ', 3, { need: 'required', default: null, in_cloud: 'unknown' as const })
       await stage(quiet, { 'iii-cloud::values': answer(unknown, { cloud: 'unreadable' }) })
       expect(card()?.textContent).toContain('could not be read')
-      expect(title() ?? '').not.toMatch(/value iii cloud needs/)
+      expect(title() ?? '').not.toMatch(/value iii cloud doesn't have yet/)
       // c. the agent asks for a name that is already set
       const p = B('deploy-problems')
       const asked = findings(p)
@@ -1546,7 +1547,7 @@ describe('the check follows the canvas', () => {
       await stage(quiet, {
         'iii-cloud::values': answer([...names('REQ', 2, { need: 'required', default: null }), ...names('OPT', 5)]),
       })
-      expect(countOf('Secrets and variables')).toBe('2')
+      expect(countOf('Secrets & variables')).toBe('2')
       expect(card()?.textContent).toContain('5 optional, not set')
     })
 
@@ -1572,8 +1573,8 @@ describe('the check follows the canvas', () => {
       expect(h.calls.filter((c) => c.id === 'iii-cloud::check').at(-1)?.payload).toMatchObject({ from_page: true })
     })
 
-    it('the worker\'s own text about the check is a note, not a question: 8 values stay "8 values iii cloud needs"', async () => {
-      const text8 = "Your agent's part is done for now. It waits for 8 values: set them in Secrets and variables."
+    it("the worker's own text about the check is a note, not a question: 8 values stay the 8 values iii cloud lacks", async () => {
+      const text8 = "Your agent's part is done for now. It waits for 8 values: set them in Secrets & variables."
       const agentNote = {
         ...rcFixing.agent!,
         state: 'waiting_for_you' as const,
@@ -1582,7 +1583,7 @@ describe('the check follows the canvas', () => {
       }
       const items = names('REQ', 8, { need: 'required', default: null })
       await stage({ ...quiet, agent: agentNote }, { 'iii-cloud::values': answer(items) })
-      expect(title()).toBe('8 values iii cloud needs before test')
+      expect(title()).toBe("8 values iii cloud doesn't have yet")
       const t = region('Your agent')?.textContent ?? ''
       expect(t.split(text8).length - 1).toBe(1)
       expect(t).toContain('done for now')
@@ -1647,10 +1648,10 @@ describe('the check follows the canvas', () => {
       // Not a problem of the list: its own panel says what it is and that it cannot be skipped.
       expect(youItems()).toHaveLength(0)
       expect(problemsText()).not.toContain('STRIPE_SECRET_KEY')
-      expect(title()).toBe('1 value iii cloud needs before test')
+      expect(title()).toBe("1 value iii cloud doesn't have yet")
       // The plan line is not green: iii cloud's own plan is blocked by that value.
       const planLine = lineOf("iii cloud's plan")
-      expect(planLine?.textContent).toContain('Blocked: 1 value iii cloud needs · in Secrets and variables')
+      expect(planLine?.textContent).toContain("Blocked: 1 value iii cloud doesn't have yet · in Secrets & variables")
       expect(planLine?.textContent).not.toContain('No problems')
       expect(planLine?.querySelector('[data-mark=bad]')).toBeTruthy()
       expect(card()?.textContent).toContain('STRIPE_SECRET_KEY has no value in test')
@@ -1940,10 +1941,10 @@ describe('small things the review found', () => {
     }
     const h = await stage(partial)
     // Said in the plan's line, open: what happened in its sub, the way on in its foot.
-    expect(lineOf("iii cloud's plan").textContent).toContain('Could not be read: iii cloud answered 503')
+    expect(lineOf("iii cloud's plan").textContent).toContain('Could not be read: iii cloud had a problem')
     await openStage("iii cloud's plan")
     const foot = el.querySelector('.iii-cloud-cs-lfoot')
-    expect(foot?.textContent).toContain('iii cloud answered 503. Check again in a moment.')
+    expect(foot?.textContent).toContain('iii cloud had a problem. Try again in a moment.')
     expect([...(foot?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toEqual(['Check again'])
     // the first-time flow: a check that ends with agent problems but no plan does not start the agent
     await act(async () => hubOf(h.host).checking(1))
@@ -1965,7 +1966,7 @@ describe('small things the review found', () => {
     const planStop = () => el.querySelector('.iii-cloud-cs-lfoot')
     await stage(plan({ code: 'NOT_FOUND', message: 'No such environment in iii cloud.', status: 404 }))
     await openStage("iii cloud's plan")
-    expect(planStop()?.textContent).toContain('No such environment in iii cloud.')
+    expect(planStop()?.textContent).toContain("iii cloud can't find that")
     expect(planStop()?.textContent).not.toContain('in a moment')
     // signed out: the sign-in is the only word, in the plan's line
     const out = plan({ code: 'SIGN_IN_REQUIRED', message: 'You need to sign in to iii cloud again.', status: 401 })
@@ -1990,7 +1991,7 @@ describe('small things the review found', () => {
     // the worker's real strings: no period, and "{message} ({code})"
     await stage(plan({ code: 'CLOUD_ERROR', message: 'Environment name is invalid (VALIDATION)', status: 422 }))
     await openStage("iii cloud's plan")
-    expect(planStop()?.textContent).toContain('Environment name is invalid (VALIDATION).')
+    expect(planStop()?.textContent).toContain('Environment name is invalid.')
     expect(planStop()?.textContent).not.toContain('in a moment')
     await stage(plan({ code: 'CLOUD_ERROR', message: 'Too many requests', status: 429 }))
     await openStage("iii cloud's plan")
@@ -2124,7 +2125,7 @@ describe('an agent that ended its turn waiting on a wake', () => {
     const none = waiting(true)
     await stage({ ...none, check: { ...none.check!, problems: [value] } }, {}, { openScreen })
     expect(region('Your agent')?.textContent).toContain(
-      'The local run failed, and values are still missing: set them in Secrets and variables below, then check again.',
+      'The local run failed, and values are still missing: set them in Secrets & variables below, then check again.',
     )
     // c. no chat session: "Check again" alone
     await stage({ ...w, agent: { ...w.agent!, session_id: null } }, {}, { openScreen })
@@ -2172,7 +2173,7 @@ describe('an agent that ended its turn waiting on a wake', () => {
     }
     // the local run's line opens by itself when it failed: its last lines are on screen
     await stage(s, answers)
-    expect(region('Secrets and variables')?.textContent).toContain("the run's last lines say which.")
+    expect(region('Secrets & variables')?.textContent).toContain("the run's last lines say which.")
   })
 
   it('a stalled agent is not told it goes on by itself, says no minutes it cannot know, and names the chat only when one opens', async () => {
@@ -2643,7 +2644,7 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     await stageRun(both)
     await openStage("iii cloud's plan")
     const t = text()
-    expect(t.split('iii cloud answered 503.').length - 1).toBe(1)
+    expect(t.split('Try again in a moment.').length - 1).toBe(1)
     expect(t).not.toContain("iii cloud couldn't check this commit just now")
     const buttons = [...el.querySelectorAll('.iii-cloud-cs-lfoot button')]
       .map((b) => b.textContent)
@@ -2665,8 +2666,8 @@ describe("a local run that failed at the release stage is the agent's to fix", (
       }),
     }
     await stageRun(atRoutes, answers)
-    expect(region('Secrets and variables')?.textContent ?? '').toContain('If that command reads one of the names above')
-    expect(region('Secrets and variables')?.textContent ?? '').not.toContain('values are not the cause')
+    expect(region('Secrets & variables')?.textContent ?? '').toContain('If that command reads one of the names above')
+    expect(region('Secrets & variables')?.textContent ?? '').not.toContain('values are not the cause')
   })
 
   it("a new hand-off answered with asks (the previous chat has a real question): the sentence, the chat, and none of the page's text", async () => {
@@ -2683,7 +2684,7 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     expect(compose.compose).not.toHaveBeenCalled()
   })
 
-  it("withheld names the person's blocking problem even when the page hides it (a database variable)", async () => {
+  it("withheld names the person's blocking value, a database variable included: it is the person's once iii cloud has it", async () => {
     const hidden = {
       ...rcVariables[0],
       id: 'p-db-person',
@@ -2697,7 +2698,7 @@ describe("a local run that failed at the release stage is the agent's to fix", (
       detail: null,
     }
     await stageRun(owned('agent', {}, true, [hidden]))
-    expect(stop()?.textContent).toContain('Your part comes first: DATABASE_URL has no value here.')
+    expect(stop()?.textContent).toContain('Your part comes first: 1 name has no value for the run on this machine.')
   })
 
   it("a route outside the http group is the person's: the worker's message, and the compose file to open (or the chat)", async () => {
@@ -2775,10 +2776,10 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     expect([...(stop()?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toEqual(['Run again'])
   })
 
-  it('an agent that is done: the stop offers no agent button (not "Fix with your agent", not "Open the Check": this is the Check)', async () => {
+  it('an agent that is done: the stop offers no agent button (not "Fix with your agent", not "Open the check": this is the Check)', async () => {
     await stageRun(release({ ...rcFixing.agent!, state: 'done' as const }))
     const labels = [...(stop()?.querySelectorAll('button') ?? [])].map((b) => b.textContent)
-    expect(labels).not.toContain('Open the Check')
+    expect(labels).not.toContain('Open the check')
     expect(labels).not.toContain('Fix with your agent')
   })
 
@@ -3220,10 +3221,10 @@ describe('the review fixes', () => {
     }
     const st = B('state-override')
     await opened(st)
-    expect(text()).toContain('A console setting differs from your compose file')
-    expect(text()).not.toContain('Console settings match your compose file')
+    expect(text()).toContain('A setting in iii cloud differs from your compose file')
+    expect(text()).not.toContain("iii cloud's settings match your compose file")
     await opened(B('deploy-passed'))
-    expect(text()).toContain('Console settings match your compose file')
+    expect(text()).toContain("iii cloud's settings match your compose file")
   })
 
   it('Docker: each code has its own headline; its own words show for a failure', async () => {
@@ -3257,6 +3258,7 @@ describe('the review fixes', () => {
     await flush()
     expect(el.querySelector('ol.iii-cloud-pipe')?.getAttribute('aria-busy')).toBe('true')
     expect(liveText() ?? '').toBe('')
+    // (a different hand-off than the one checking: the stage under the mini chat must not remount and lose what it saw)
     current = B('deploy-passed')
     await act(async () => void (await hubOf(h.host).refresh(false)))
     await flush()
@@ -3472,7 +3474,9 @@ describe('the row in evidence: its explanation, how to fix it, and what the mach
     expect(el.querySelector('.iii-cloud-cs-dtag')?.textContent).toBe("Locks Deploy · iii cloud's plan")
     expect(pane()?.querySelector('h3')?.textContent).toBe('Lock missing')
     expect(pane()?.textContent).toContain('The compose file has no lock beside it')
-    expect(pane()?.textContent).toContain('How to fix it')
+    // An agent's row says what the agent will do, in words the person can read.
+    expect(pane()?.textContent).toContain('What your agent will do')
+    expect(pane()?.textContent).not.toContain('In the worktree')
     // One way: the words, then one secondary button with its faint note. No tabs.
     expect(el.querySelector('[role=tablist]')).toBeNull()
     const ask = btn('Ask your agent to fix it')

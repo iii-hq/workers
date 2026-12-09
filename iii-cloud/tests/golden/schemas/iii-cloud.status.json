@@ -132,6 +132,10 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "unreachable": {
+            "description": "The worker could not read the agent's chat for a while: `state` is the last one it heard and `last_activity_at` is when it last heard from it. The page must not show it as current.",
+            "type": "boolean"
+          },
           "waiting_for": {
             "default": null,
             "description": "What the agent waits for when `state` is `waiting` (\"the run here to end\").",
@@ -1313,6 +1317,14 @@
               "null"
             ]
           },
+          "checked_at": {
+            "default": null,
+            "description": "When the check the problems below are of was made.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "checkout_path": {
             "description": "The person's own checkout: do not touch it.",
             "type": [
@@ -1335,6 +1347,10 @@
                 "type": "null"
               }
             ]
+          },
+          "environment_id": {
+            "default": "",
+            "type": "string"
           },
           "handoff_id": {
             "type": "string"
@@ -1396,6 +1412,11 @@
               "string",
               "null"
             ]
+          },
+          "team_id": {
+            "default": "",
+            "description": "The team and the environment this hand-off is of: the ids the `iii-cloud::api` paths take.",
+            "type": "string"
           },
           "worktree": {
             "anyOf": [
@@ -1468,6 +1489,8 @@
       "HerePart": {
         "properties": {
           "accepts_cloud_block": {
+            "default": false,
+            "description": "Absent in records of releases before it was recorded.",
             "type": "boolean"
           },
           "iii_version": {
@@ -1483,7 +1506,6 @@
           }
         },
         "required": [
-          "accepts_cloud_block",
           "problems"
         ],
         "type": "object"
@@ -2625,6 +2647,31 @@
         ],
         "type": "string"
       },
+      "StateReset": {
+        "description": "Records this worker could not read when it started and set aside (`state.json` is kept whole in `file`). Nothing changed in iii cloud. Shown on Home until the person dismisses it.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "file": {
+            "description": "Where the unreadable `state.json` was kept; empty when it could not be set aside (it is then left as it was, and nothing is saved).",
+            "type": "string"
+          },
+          "sections": {
+            "description": "The sections that were dropped (`connection`, `checks`, …); `everything` when the file was not readable at all.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "at",
+          "file",
+          "sections"
+        ],
+        "type": "object"
+      },
       "TeamName": {
         "properties": {
           "id": {
@@ -3020,6 +3067,18 @@
           "string",
           "null"
         ]
+      },
+      "reset": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StateReset"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "This worker set some of its local records aside when it started (see `StateReset`)."
       },
       "running_deploys": {
         "default": [],

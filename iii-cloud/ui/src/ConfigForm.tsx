@@ -7,6 +7,7 @@ import type { Status } from './types'
 const DEFAULTS = {
   cloud_url: 'https://cloud.iii.dev',
   iii_bin: 'iii',
+  gh_bin: 'gh',
   merge_method: 'squash',
   run_timeout_s: 900,
   data_dir: 'data/iii-cloud',
@@ -68,12 +69,22 @@ export function createConfigForm(host: Host) {
               description="The iii the local run uses. It must report the cloud's engine version."
               meta={
                 status
-                  ? `detected ${status.worker.iii_version ?? 'none'} · cloud engine ${status.worker.cloud_engine ?? 'unknown'}`
+                  ? `this worker ${status.worker.version} · detected ${status.worker.iii_version ?? 'none'} · cloud engine ${status.worker.cloud_engine ?? 'unknown'}`
                   : undefined
               }
               error={errors?.get('/iii_bin')}
               renderControl={(p) => (
                 <Input {...p} className="iii-cloud-mono" value={text('iii_bin')} onChange={(v) => set('iii_bin', v)} />
+              )}
+            />
+            <SettingsField
+              id="iii-cloud-gh"
+              field="gh_bin"
+              label="GitHub CLI"
+              description="The gh the check asks whether you are logged in to GitHub."
+              error={errors?.get('/gh_bin')}
+              renderControl={(p) => (
+                <Input {...p} className="iii-cloud-mono" value={text('gh_bin')} onChange={(v) => set('gh_bin', v)} />
               )}
             />
             <SettingsRow label="Account" description={signedIn} />
@@ -127,7 +138,7 @@ export function createConfigForm(host: Host) {
               id="iii-cloud-data"
               field="data_dir"
               label="Data directory"
-              description="Records and run logs, relative to the compose directory."
+              description="Records and run logs, relative to the compose directory. A change takes effect after a restart, with empty records: move the folder first."
               error={errors?.get('/data_dir')}
               renderControl={(p) => (
                 <Input

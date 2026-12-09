@@ -105,9 +105,10 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
     expect((el.querySelector('input[type=checkbox]') as HTMLInputElement).checked).toBe(true)
     expect(text()).toContain('Deploys when a pull request into main is merged.')
     expect(text()).toContain('Deploy prod')
-    // Capitals and spaces are typed the way iii cloud takes them.
+    // Capitals and spaces are typed the way iii cloud takes them; a name that stops being production turns it off.
     await type(el.querySelector('#iii-cloud-np-env'), 'My Staging')
     expect((el.querySelector('#iii-cloud-np-env') as HTMLInputElement).value).toBe('my-staging')
+    expect((el.querySelector('input[type=checkbox]') as HTMLInputElement).checked).toBe(false)
     expect(go()?.disabled).toBe(false)
     await type(el.querySelector('#iii-cloud-np-env'), 'qa.1')
     expect(text()).toContain('Lowercase letters, digits and hyphens, at most 30.')
@@ -128,13 +129,17 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
     expect(go()?.disabled).toBe(true)
     expect(note()).toContain("iii cloud could not read iii-hq/registry's files on GitHub yet. Press Read again.")
     expect(btn('Read again')).toBeTruthy()
+    // Both links of the row sit in one wrapper that takes the grid placement (a phone stacks them, never overlaps).
+    expect(btn('Read again')?.closest('.iii-cloud-add-acts')).toBeTruthy()
   })
 
   it("a new project's files are iii cloud's list of the default branch: the bar says to push there", async () => {
     const none = { ...notImported, importable: { ...notImported.importable!, manifests: [] } }
     await mount({ ...base, project: none, compose_files: [], check: null }, ctx({ at: 'setup', step: 'confirm' }))
     expect(detail('Compose file')?.note).toBe('None on main on GitHub yet')
-    expect(note()).toContain('No compose file iii cloud can run is on main on GitHub yet. Push one to main')
+    expect(note()).toContain(
+      "iii cloud runs your app from a worker-compose.yaml on main, and there isn't one yet. Push one to main",
+    )
     expect(btn('Read again')).toBeTruthy()
     // A default branch the folder does not know is not guessed.
     await mount(
@@ -143,6 +148,31 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
     )
     expect(detail('Compose file')?.note).toBe("None on the repository's default branch on GitHub yet")
     expect(note()).toContain("Push one to the repository's default branch, then press Read again.")
+  })
+
+  it('no compose file on the default branch: the agent can write one and open the pull request (DJ-02)', async () => {
+    const none = { ...notImported, importable: { ...notImported.importable!, manifests: [] } }
+    const h = fakeHost(
+      { ...base, project: none, compose_files: [], check: null },
+      { 'iii-cloud::handoff': { id: 'h', marker: '[m]' } },
+    )
+    await act(async () =>
+      root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...ctx({ at: 'setup', step: 'confirm' })} />),
+    )
+    await flush()
+    await click(btn('Ask your agent to write it'))
+    expect(of(h, 'iii-cloud::handoff')[0]).toMatchObject({ kind: 'import' })
+    expect(h.compose.mock.calls[0][0].text).toContain('worker-compose.yaml')
+    expect(h.compose.mock.calls[0][0].text).toContain('pull request to main')
+    // Without an agent chat the button is not there.
+    ;(h.host as { chat?: unknown }).chat = undefined
+    await act(async () =>
+      root.render(
+        <CloudPage host={h.host} panelSide="right" tabId="t" {...ctx({ at: 'setup', step: 'confirm' }, 3)} />,
+      ),
+    )
+    await flush()
+    expect(btn('Ask your agent to write it')).toBeNull()
   })
 
   it('Read again on a project iii cloud has keeps that project: read by its id, not by a team', async () => {
@@ -241,6 +271,14 @@ describe('step 2: a project iii cloud has (Ov16 for its project)', () => {
     expect(go()?.textContent).toBe('Open dev')
     expect(note()).toBe('Uses registry · dev in iii cloudNothing changes in iii cloud.')
     expect(text()).toContain('Nothing is created in iii cloud')
+    expect(text()).toContain('What this folder links to')
+  })
+
+  it('on a phone a live environment still says nothing changes, not "Nothing deploys yet" (UX-17)', async () => {
+    ui.narrow = true
+    await board('setup-existing')
+    expect(text()).toContain('Nothing changes in iii cloud.')
+    expect(text()).not.toContain('Nothing deploys yet')
   })
 
   it('a project whose only environment is production, live: the review opens production (no new environment)', async () => {
@@ -615,7 +653,7 @@ describe('step 2: iii cloud cannot see the repository on GitHub (Ov17)', () => {
     return h
   }
 
-  it('says so in place of the review, with what waits for the access; the agent imports it', async () => {
+  it('says so in place of the review, with what waits for the access; no agent button (DJ-05)', async () => {
     const h = await open()
     expect(el.querySelector('.iii-cloud-add h1')?.textContent).toBe("iii cloud can't see iii-hq/registry yet")
     expect(stepOf()).toBe('Add a project, step 2 of 3')
@@ -623,9 +661,9 @@ describe('step 2: iii cloud cannot see the repository on GitHub (Ov17)', () => {
     expect(text()).toContain('Giving access needs an Owner or Admin of iii-hq on GitHub.')
     expect(text()).toContain('What waits for it')
     expect(text()).toContain('New · registry')
-    await click(btn('Ask your agent to do it'))
-    expect(of(h, 'iii-cloud::handoff')[0]).toMatchObject({ kind: 'import' })
-    expect(h.compose.mock.calls[0][0].text).toContain('Import iii-hq/registry')
+    // The agent cannot import: the person's one click is the access. Nothing offers it.
+    expect(btn('Ask your agent to do it')).toBeNull()
+    expect(of(h, 'iii-cloud::handoff')).toHaveLength(0)
   })
 
   it("Give access on GitHub asks iii cloud for the team's installation page and opens it in a new tab", async () => {
@@ -680,15 +718,13 @@ describe('step 2: iii cloud cannot see the repository on GitHub (Ov17)', () => {
     expect(text()).toContain('iii cloud had a problem. Try again in a moment.')
   })
 
-  it('without an agent chat the agent button waits and says why; Back goes to step 1', async () => {
+  it('Back goes to step 1', async () => {
     const h = fakeHost({ ...base, project: unseen, check: null })
     ;(h.host as { chat?: unknown }).chat = undefined
     await act(async () =>
       root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...ctx({ at: 'setup', step: 'confirm' })} />),
     )
     await flush()
-    expect((btn('Ask your agent to do it') as HTMLButtonElement).disabled).toBe(true)
-    expect(text()).toContain('Open an agent chat in this console first')
     await click(el.querySelector('.iii-cloud-backlink'))
     expect(stepOf()).toBe('Add a project, step 1 of 3')
   })
@@ -801,6 +837,45 @@ describe('step 1: a folder on this machine (Ov14)', () => {
     await click(btn('Choose this folder'))
     expect(of(h, 'iii-cloud::folders').at(-1)).toEqual({ path: dir })
     expect(el.querySelector('.iii-cloud-add-browser')).toBeNull()
+  })
+
+  it('Browse: a git repository is picked directly, not listed inside (UX-08)', async () => {
+    const h = await mount(
+      status,
+      add,
+      answers({
+        'iii-cloud::folders': folders,
+        'iii-cloud::project::resolve': () => ({ ...notImported, path: `${dir}/registry` }),
+      }),
+    )
+    await click(btn('Browse'))
+    await click(
+      [...el.querySelectorAll('.iii-cloud-add-browserlist .iii-cloud-listrow')].find(
+        (b) => b.textContent === 'registry',
+      ),
+    )
+    expect(of(h, 'iii-cloud::project::resolve')).toEqual([{ path: `${dir}/registry` }])
+    expect(el.querySelector('.iii-cloud-add-browser')).toBeNull()
+  })
+
+  it('a folder that is itself a repository is listed as the pick, not "0 found" (UX-08)', async () => {
+    const reg = `${dir}/registry`
+    await mount(
+      status,
+      add,
+      answers({
+        'iii-cloud::folders': (p: { path?: string }) =>
+          p.path === reg ? { path: reg, parent: dir, folders: [] } : folders,
+      }),
+    )
+    const field = el.querySelector('input[aria-label=Folder]') as HTMLInputElement
+    await type(field, reg)
+    await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+    await flush()
+    await flush()
+    expect(text()).toContain('1 found')
+    expect(text()).not.toContain('0 found')
+    expect(el.querySelector('.iii-cloud-listrow-name')?.textContent).toBe('registry')
   })
 
   it('a folder with nothing to list offers the path as the project itself', async () => {
@@ -1141,6 +1216,14 @@ describe('the ways out: every refusal or odd state says what to do, and the page
     expect(labels()).toContain('Your agent')
   })
 
+  it('a phone shows the folder path cut at its start: the path box carries the full path (UX-16)', async () => {
+    ui.narrow = true
+    await board('setup-new')
+    const cut = el.querySelector('.iii-cloud-pathcut')
+    expect(cut?.getAttribute('title')).toBe(cut?.textContent)
+    expect(cut?.textContent).toMatch(/^~\//)
+  })
+
   it('a new environment is never named production or prod: it would never be production', async () => {
     await board('setup-existing')
     await click(changeOf('Environment') ?? null)
@@ -1283,6 +1366,21 @@ describe('the ways out: every refusal or odd state says what to do, and the page
     })
     await click(btn('Give access on GitHub'))
     expect(of(h, 'iii-cloud::api::write')).toMatchObject([{ method: 'POST', path: '/teams/t2/github/install' }])
+  })
+
+  it('a new project defaults to a team where the role can create, not the first one listed (GP-19)', async () => {
+    const teams = [
+      { id: 't0', name: 'guests', slug: 'guests', role: 'Developer' },
+      { id: 't2', name: 'acme', slug: 'acme', role: 'Admin' },
+    ]
+    const two = {
+      ...base,
+      connection: { ...base.connection, teams },
+      project: { ...notImported, team: null, teams: [], github_access: false },
+      check: null,
+    } as Status
+    await mount(two, confirm)
+    expect((el.querySelector('select[aria-label=Team]') as HTMLSelectElement).value).toBe('t2')
   })
 
   it('a chat folder the person has to fix keeps its reason on step 1', async () => {

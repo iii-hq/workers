@@ -169,7 +169,7 @@ describe('one source per fact (the review, defects 1, 2 and 7)', () => {
     const con = dep({ id: 'c', type: 'manual', from_console: true, checked_ready: false })
     const bruno = cloud(con, { triggered_by: { user_id: 'u-bruno', api_key_id: null } })
     const members = { members: [{ user: { id: 'u-bruno', email: 'b@x.y', name: 'bruno' } }] }
-    expect(deployOrigin(at(con), con, bruno, members).line).toBe('bruno, from the console, not checked')
+    expect(deployOrigin(at(con), con, bruno, members).line).toBe("bruno, from iii cloud's website, not checked")
   })
 
   it('an older live deployment is Replaced, the one serving is Live, in the local record and in iii cloud', () => {
@@ -190,7 +190,9 @@ describe('one source per fact (the review, defects 1, 2 and 7)', () => {
     expect(spy.mock.calls.every((c) => c[0] === 'en-GB')).toBe(true)
     spy.mockRestore()
     const time = vi.spyOn(Date.prototype, 'toLocaleTimeString')
-    expect(clock('2026-11-25T12:00:00Z')).toMatch(/^\d{2}:\d{2}$/)
+    // Another day than today carries its date; today's is the time alone.
+    expect(clock('2026-11-25T12:00:00Z')).toBe('25 Nov 09:00')
+    expect(clock(new Date().toISOString())).toMatch(/^\d{2}:\d{2}$/)
     expect(time.mock.calls.every((c) => c[0] === 'en-GB')).toBe(true)
     time.mockRestore()
   })
@@ -234,7 +236,7 @@ describe('check events', () => {
 
 describe('final core fields', () => {
   it('the new codes read as plain sentences', () => {
-    for (const code of ['NO_COMMITS', 'WRONG_WORKTREE', 'NEEDS_BROWSER_SIGN_IN']) {
+    for (const code of ['NO_COMMITS', 'NEEDS_BROWSER_SIGN_IN']) {
       const m = plainMessage({ code, message: `${code}: raw` })
       expect(m).not.toContain(code)
       expect(m.length).toBeGreaterThan(30)
@@ -307,8 +309,7 @@ describe("codes that keep the worker's own words", () => {
   it("its plain sentence when it sends one; the page's own when it is empty or raw", () => {
     const own = {
       PROJECT_DELETED: 'billing no longer exists in iii cloud.',
-      MERGE_IN_PROGRESS: 'A merge is still open in the worktree ~/w.',
-      WORKTREE_PATH_TAKEN: '~/w-iii-cloud is already a folder of another repository.',
+      MERGE_IN_PROGRESS: 'A merge is still open in ~/w.',
       NO_ACCESS: 'You are not a member of team acme.',
       OWN_BRANCH_TAKEN:
         "GitHub already has a branch iii-cloud/test with other commits. Delete it, or set test's branch in iii cloud. Nothing changed.",
@@ -440,12 +441,12 @@ describe('board 11: chat cards', () => {
     expect(text()).not.toContain('Not ready')
   })
 
-  it('secret card never shows a value and opens Secrets and variables', async () => {
+  it('secret card never shows a value and opens Secrets & variables', async () => {
     const { h, renderer } = await registered()
     await show(renderer.tryRender(env(wrap(cardRecords.secret), 'iii-cloud::secret')))
     expect(text()).toContain('SESSION_SECRET')
     expect(text()).toContain('type it on the iii cloud page; the value never comes back to this chat')
-    await click(btn('Secrets and variables'))
+    await click(btn('Secrets & variables'))
     expect(h.open).toHaveBeenCalledWith({
       pageId: 'iii-cloud',
       context: { at: 'secrets', env: cardRecords.secret.environment_id },

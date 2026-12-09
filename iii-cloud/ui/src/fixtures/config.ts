@@ -12,7 +12,7 @@ const version = (
   number: number,
   status: 'good' | 'failed' | 'pending',
   deploy: number,
-  by: string,
+  by: string | null,
   at: string,
   restarts: string[],
 ) => ({ number, status, deployment_id: D(deploy), applied_by: by, applied_at: at, restarts })
@@ -21,7 +21,8 @@ const version = (
 const v1 = version(1, 'good', 46, 'u1', '2026-11-17T14:27:00Z', ['ui'])
 const v2 = version(2, 'good', 53, 'u1', '2026-11-19T17:23:00Z', ['app'])
 const v3 = version(3, 'failed', 55, 'u2', '2026-11-24T13:05:00Z', ['app', 'jobs'])
-const v4 = version(4, 'pending', 58, 'u2', '2026-11-26T18:40:00Z', ['app'])
+// Nobody applied it by name (applied_by null): the row says no "by".
+const v4 = version(4, 'pending', 58, null, '2026-11-26T18:40:00Z', ['app'])
 
 const change = (worker: string, key: string, before: unknown, after: unknown) => ({ worker, key, before, after })
 const http = change('ade', 'http_host', null, '0.0.0.0')

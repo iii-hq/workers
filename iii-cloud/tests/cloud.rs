@@ -878,3 +878,43 @@ fn decide_is_read_from_stored_state_and_refused_as_input() {
     .unwrap();
     assert_eq!(stored.mode, SecretMode::Ask);
 }
+
+#[tokio::test]
+async fn an_unreachable_cloud_has_its_own_code() {
+    let h = harness("http://127.0.0.1:1", Arc::new(Fake::default()));
+    *h.ctx.cred.lock().unwrap() = Some(iii_cloud::ctx::Credential {
+        method: Method::ApiKey,
+        token: "iii_test".into(),
+    });
+    let err = h.ctx.call(&Req::get("/boom")).await.unwrap_err();
+    assert_eq!(err.code, "CLOUD_UNREACHABLE", "{}", err.message);
+    assert!(err.message.starts_with("iii cloud is unreachable"));
+}
+
+#[tokio::test]
+async fn a_2xx_that_is_not_json_is_an_error_like_a_bad_gateway() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/boom"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>Welcome</html>"))
+        .mount(&server)
+        .await;
+    let err = h.ctx.call(&Req::get("/boom")).await.unwrap_err();
+    assert_eq!(err.code, "CLOUD_ERROR");
+    assert_eq!(err.status, Some(200));
+    assert!(!err.message.contains("Welcome"), "{}", err.message);
+}
+
+#[test]
+fn a_wrong_type_names_the_field_and_never_the_value() {
+    use iii_cloud::functions::parse_request;
+    let err = parse_request::<UseRequest>(json!({"path": 5})).unwrap_err();
+    assert_eq!(err.code, "INVALID_REQUEST");
+    assert!(err.message.contains("`path`"), "{}", err.message);
+    assert!(err.message.contains("expected a string"), "{}", err.message);
+    let err = parse_request::<UseRequest>(json!({"path": "/x", "mode": ["SECRET-VALUE-123"]}))
+        .unwrap_err();
+    assert!(!err.message.contains("SECRET-VALUE"), "{}", err.message);
+    assert!(err.message.contains("`mode`"), "{}", err.message);
+}

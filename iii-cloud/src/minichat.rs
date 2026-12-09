@@ -97,43 +97,62 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
     out
 }
 
+fn choices_of(q: &Value) -> Vec<FeedChoice> {
+    q["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|o| FeedChoice {
+            label: o["label"].as_str().unwrap_or_default().to_string(),
+            description: o["description"].as_str().map(str::to_string),
+            recommended: o["recommended"].as_bool().unwrap_or(false),
+        })
+        .collect()
+}
+
 /// `iii-cloud::agent::feed`.
 pub async fn feed(ctx: &Arc<Ctx>, _request: AgentFeedRequest) -> Res<AgentFeed> {
     let Some((session, _)) = agent_session(ctx) else {
         return Ok(AgentFeed::default());
     };
-    let tail = ctx
+    let secrets = env_values(ctx);
+    // The lines failing to read must not hide the questions: the person can still answer them.
+    let items = match ctx
         .plat
         .call(
             "session::messages-tail",
             json!({ "session_id": session, "limit": LINES * 2 }),
         )
-        .await?;
-    let items = tail
-        .get("messages")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut lines = lines_of(&items, &env_values(ctx));
+        .await
+    {
+        Ok(tail) => tail
+            .get("messages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    let mut lines = lines_of(&items, &secrets);
     lines.drain(..lines.len().saturating_sub(LINES));
+    // The ask card shows the whole question (the page clamps it); only a secret value is redacted.
+    let text = |q: &Value| redact(q["question"].as_str().unwrap_or_default().trim(), &secrets);
     Ok(AgentFeed {
         asks: open_asks(ctx, &session)
             .await?
             .iter()
-            .map(|(id, q)| FeedAsk {
+            .filter(|(_, qs)| !qs.is_empty())
+            .map(|(id, qs)| FeedAsk {
                 question_id: id.clone(),
-                question: cut(q["question"].as_str().unwrap_or_default().trim(), LINE_MAX),
-                choices: q["options"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|o| FeedChoice {
-                        label: o["label"].as_str().unwrap_or_default().to_string(),
-                        description: o["description"].as_str().map(str::to_string),
-                        recommended: o["recommended"].as_bool().unwrap_or(false),
+                question: text(&qs[0]),
+                choices: choices_of(&qs[0]),
+                answerable: qs.len() == 1 && qs[0]["multi_select"] != json!(true),
+                more: qs[1..]
+                    .iter()
+                    .map(|q| FeedQuestion {
+                        question: text(q),
+                        choices: choices_of(q),
                     })
                     .collect(),
-                answerable: q["multi_select"] != json!(true),
             })
             .collect(),
         session_id: Some(session),
@@ -141,8 +160,8 @@ pub async fn feed(ctx: &Arc<Ctx>, _request: AgentFeedRequest) -> Res<AgentFeed> 
     })
 }
 
-/// The session's open questions as (question id, its question). Only a one-question ask is listed: the rest is the chat's.
-async fn open_asks(ctx: &Ctx, session: &str) -> Res<Vec<(String, Value)>> {
+/// The session's open questions as (question id, its questions). Only a one-question ask can be answered from the page.
+async fn open_asks(ctx: &Ctx, session: &str) -> Res<Vec<(String, Vec<Value>)>> {
     let list = ctx
         .plat
         .call(
@@ -157,10 +176,7 @@ async fn open_asks(ctx: &Ctx, session: &str) -> Res<Vec<(String, Value)>> {
         .flatten()
         .filter_map(|e| {
             let qs = e.get("questions")?.as_array()?;
-            if qs.len() != 1 {
-                return None;
-            }
-            Some((e.get("question_id")?.as_str()?.to_string(), qs[0].clone()))
+            Some((e.get("question_id")?.as_str()?.to_string(), qs.clone()))
         })
         .collect())
 }
@@ -206,7 +222,7 @@ pub async fn answer(ctx: &Arc<Ctx>, request: AgentAnswerRequest) -> Res<AgentSen
         }
     };
     let asks = open_asks(ctx, &session).await?;
-    let (_, ask) = asks
+    let (_, questions) = asks
         .iter()
         .find(|(id, _)| *id == request.question_id)
         .ok_or_else(|| {
@@ -215,6 +231,12 @@ pub async fn answer(ctx: &Arc<Ctx>, request: AgentAnswerRequest) -> Res<AgentSen
                 "The agent is not waiting for that answer any more.",
             )
         })?;
+    let [ask] = questions.as_slice() else {
+        return Err(CloudError::new(
+            "NOT_ANSWERABLE",
+            "That question has several parts. Answer it in your agent's full chat.",
+        ));
+    };
     let mut answer = json!({ "header": ask["header"] });
     answer
         .as_object_mut()
