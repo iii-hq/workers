@@ -23,7 +23,11 @@ Sandbox contract 1.6: host folders in worker VMs. `adapter::info` advertises
   that are not UTF-8, it is S501. A canonical `host_path` at or under
   Compose's state, which holds the project token, is S001 for every token: a
   part named `.iii` in any case, or a folder with the device and inode of a
-  host root's `.iii`; a file there is S001 too. A writable folder needs the
+  host root's `.iii`; a file there is S001 too. A source (`worker::prepare`,
+  `worker::start`, `worker::build`, every kind) at or under Compose's state is
+  S501 by the same rule, for every token, except a package directory Compose
+  writes, `<host root>/.iii/workers/<container>`: before, a binary source at
+  `.iii` put `compose/<ns>/state.json` in the image. A writable folder needs the
   project token: with a scoped token it is S505 (`ScopeRefused`), so no VM
   writes into a build directory another VM records, before or after its start.
 - **No symlink at boot.** The VM opens each folder with no symlink in any

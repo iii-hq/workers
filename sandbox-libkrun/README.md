@@ -108,7 +108,15 @@ environment, two guards apply:
   in `auth`; a mismatch gets S505.
 - **Host roots.** `host_path` is accepted only under the project's Compose
   directory and the Compose package cache. Anything else gets S501 naming the
-  two roots.
+  two roots. A source whose canonical `host_path` is at or under Compose's
+  state is S501 too, for every token and every source kind: a part named
+  `.iii` in any case, or a folder that is a host root's `.iii` by device and
+  inode. The one exception is a package directory Compose writes,
+  `<host root>/.iii/workers/<container>` with a container name that is not
+  hidden, also through a `.iii` that is a symlink. Nothing above it passes
+  (`.iii/workers`, `.iii`, `.iii/compose`), and nothing below it. Nor does a
+  folder of the default package cache, `~/.iii/compose/packages`: Compose
+  copies a package into `.iii/workers/<container>` and sends that.
 
 Compose also sets `III_DISABLE_TRACE_PAYLOADS=1` on the adapter, and every
 `worker::*` function is registered `observable: false`, so at the engine's default
@@ -121,6 +129,7 @@ The project token stays out of the guest, except in the cases under Known limits
 It lives in Compose's state (`.iii`), which the copy into `/workspace` and source
 sync skip in any case, and the source share answers ENOENT for that name at any depth
 and in any case, including to guest root mounting the share again after the copy.
+No source and no mount has its root there (see Host roots and `mounts`).
 
 `iii sandbox run` presents a token scoped to its VM instead of the project token
 (HMAC-SHA256 keyed by the project token over `iii-sandbox/worker-scope/v1\0`

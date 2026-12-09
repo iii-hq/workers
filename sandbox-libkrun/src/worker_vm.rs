@@ -224,7 +224,7 @@ impl WorkerVms {
                 BINARY_NEEDS_A_BUILD.to_string(),
             ));
         }
-        let dir = self.admit(source.host_path)?;
+        let dir = self.admit_source(source.host_path)?;
         let (project, kind) = validate_source(&dir, source.package, source.run_override)
             .map_err(SandboxError::SourceRejected)?;
         let rootfs = oci::prepare_rootfs(&kind, project.base_image.as_deref())
@@ -262,7 +262,7 @@ impl WorkerVms {
                 BINARY_NEEDS_A_BUILD.to_string(),
             ));
         }
-        let dir = self.admit(source.host_path)?;
+        let dir = self.admit_source(source.host_path)?;
         let mounts = self.admit_mounts(&req.auth, &req.mounts)?;
         if req.build.is_some() && !crate::cli::overlay::overlay_active() {
             return Err(SandboxError::BootFailed(LEGACY_NO_BUILD.to_string()));
@@ -401,7 +401,7 @@ impl WorkerVms {
         }
         let source = Source::of(&req.source);
         let base_image = build_base_image(req.base_image.as_deref(), source.executable.is_some())?;
-        let dir = self.admit(source.host_path)?;
+        let dir = self.admit_source(source.host_path)?;
         let mounts = self.admit_mounts(&req.auth, &req.mounts)?;
         let planned = self.plan_output(&req.output_dir)?;
         let id = vm_id(&req.state_key);
@@ -1096,6 +1096,63 @@ impl WorkerVms {
             "host_path {} is outside the host roots [{roots}] (III_SANDBOX_HOST_ROOTS)",
             host_path.display()
         )))
+    }
+
+    /// A source's `host_path`, as [`admit`](Self::admit). S501 when it is at or
+    /// under Compose's state ([`in_compose_state`]), which holds the project
+    /// token, unless it is a package directory Compose writes
+    /// ([`is_package_dir`](Self::is_package_dir)): the source share hides `.iii`
+    /// by name below its root only, and a build copies that root into the image.
+    fn admit_source(&self, host_path: &str) -> Result<PathBuf, SandboxError> {
+        let dir = self.admit(host_path)?;
+        let states = self.compose_states();
+        if in_compose_state(&dir, &states) && !self.is_package_dir(&dir, &states) {
+            return Err(SandboxError::SourceRejected(format!(
+                "host_path {host_path} resolves to {}, at or under Compose's state (`.iii`), \
+                 which holds the project token: a source there must be a package directory \
+                 Compose writes, <host root>/.iii/workers/<container>",
+                dir.display()
+            )));
+        }
+        Ok(dir)
+    }
+
+    /// Whether the canonical `dir` is a package directory Compose writes,
+    /// `<root>/.iii/workers/<c>`: `<root>` a host root not itself in Compose's
+    /// state, `.iii` that root's own (by identity, so a symlinked one counts),
+    /// `<c>` one name that is not hidden, and neither `workers` nor `<c>` a root's
+    /// `.iii` under another name. Nothing above it: not `workers`, not `.iii`.
+    fn is_package_dir(&self, dir: &Path, states: &[(u64, u64)]) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let (Some(name), Some(workers)) = (dir.file_name(), dir.parent()) else {
+            return false;
+        };
+        let Some(iii) = workers.parent() else {
+            return false;
+        };
+        let Some(root) = iii.parent() else {
+            return false;
+        };
+        let own = std::fs::metadata(root.join(".iii"))
+            .ok()
+            .filter(|m| m.is_dir())
+            .map(|m| (m.dev(), m.ino()));
+        let name = name.as_encoded_bytes();
+        !name.starts_with(b".")
+            && !name.contains(&b'\\')
+            && workers
+                .file_name()
+                .is_some_and(|n| n.as_encoded_bytes() == b"workers")
+            && dir_identity(iii) == own
+            && self
+                .roots
+                .iter()
+                .filter_map(|r| r.canonicalize().ok())
+                .any(|r| r == root)
+            && !in_compose_state(root, states)
+            && [workers, dir]
+                .iter()
+                .all(|d| !dir_identity(d).is_some_and(|id| states.contains(&id)))
     }
 
     /// The `mounts` of a build or a start, each `host_path` made canonical
@@ -4350,6 +4407,169 @@ mod tests {
             for auth in ["t", scoped.as_str()] {
                 let admitted = vms.admit_mounts_in(auth, &[mount(&host, "/data")], true);
                 assert!(admitted.is_ok(), "{host:?}: {admitted:?}");
+            }
+        }
+    }
+
+    /// The tree of the source tests: a project with Compose's state and a
+    /// package in `.iii/workers/pkg`, and a root whose `.iii` is a symlink.
+    fn compose_project(t: &Path) -> (PathBuf, PathBuf) {
+        let project = t.join("project");
+        let state = project.join(".iii/compose/default");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("state.json"), "{}").unwrap();
+        binary_package(&project.join(".iii/workers/pkg"));
+        std::os::unix::fs::symlink(project.join(".iii"), project.join("link")).unwrap();
+        let other = t.join("other");
+        std::fs::create_dir_all(other.join("real/compose/default")).unwrap();
+        binary_package(&other.join("real/workers/pkg"));
+        std::os::unix::fs::symlink(other.join("real"), other.join(".iii")).unwrap();
+        (project, other)
+    }
+
+    /// No source at or under Compose's state, which holds the project token:
+    /// S501, but for a package directory Compose writes, `<root>/.iii/workers/<c>`,
+    /// also through a root's symlinked `.iii`. Nothing above, below or beside
+    /// that place passes, nor the package cache under `~/.iii`.
+    #[test]
+    fn a_source_in_compose_state_is_s501() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        let (project, other) = compose_project(&t);
+        let iii = project.join(".iii");
+        std::fs::create_dir_all(project.join(".III/workers/pkg")).unwrap();
+        std::fs::create_dir_all(project.join(".III/compose/default")).unwrap();
+        std::fs::create_dir_all(iii.join("workers/.hidden")).unwrap();
+        std::fs::create_dir_all(iii.join("workers/a\\b")).unwrap();
+        binary_package(&project.join("sub/.iii/workers/pkg"));
+        // The default package cache, a host root under `~/.iii`.
+        let cache = t.join("home/.iii/compose/packages");
+        binary_package(&cache.join("pkg"));
+        binary_package(&cache.join(".iii/workers/pkg"));
+        let roots = vec![project.clone(), other.clone(), cache.clone()];
+        let vms = vms(&t, Some("t"), roots);
+        let admit = |host: &Path| vms.admit_source(&host.display().to_string());
+
+        for host in [
+            iii.clone(),
+            iii.join("compose"),
+            iii.join("compose/default"),
+            iii.join("workers"),
+            iii.join("workers/.hidden"),
+            iii.join("workers/a\\b"),
+            iii.join("workers/pkg/bin"),
+            project.join(".III"),
+            project.join(".III/compose/default"),
+            project.join("link"),
+            project.join("link/compose/default"),
+            project.join("sub/.iii/workers/pkg"),
+            other.join("real"),
+            other.join("real/compose/default"),
+            other.join("real/workers"),
+            cache.join("pkg"),
+            cache.join(".iii/workers/pkg"),
+        ] {
+            let err = admit(&host).unwrap_err();
+            assert_eq!(err.code().as_str(), "S501", "{host:?}: {err}");
+            assert!(err.to_string().contains("Compose's state"), "{err}");
+        }
+        for host in [
+            iii.join("workers/pkg"),
+            project.join("link/workers/pkg"),
+            other.join(".iii/workers/pkg"),
+            project.join("sub"),
+        ] {
+            let admitted = admit(&host).unwrap();
+            assert_eq!(admitted, host.canonicalize().unwrap(), "{host:?}");
+        }
+        // `.III` is `.iii` itself where the filesystem folds case (macOS).
+        let folds = dir_identity(&project.join(".III")) == dir_identity(&iii);
+        let cased = admit(&project.join(".III/workers/pkg"));
+        assert_eq!(cased.is_ok(), folds, "{cased:?}");
+        // A package directory, or its `workers`, that is a root's `.iii` by
+        // identity (a bind mount, which a test cannot make) is not one.
+        let package = iii.join("workers/pkg");
+        let states = vms.compose_states();
+        assert!(vms.is_package_dir(&package, &states));
+        for alias in [&package, &iii.join("workers")] {
+            let states = [states.clone(), vec![dir_identity(alias).unwrap()]].concat();
+            assert!(!vms.is_package_dir(&package, &states), "{alias:?}");
+        }
+    }
+
+    /// The source check holds in `worker::prepare`, `worker::start` and
+    /// `worker::build`, for every source kind and for the project token as for
+    /// a scoped one; the package directory passes it.
+    #[tokio::test]
+    async fn prepare_start_and_build_refuse_a_source_in_compose_state() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        let (project, _) = compose_project(&t);
+        let vms = vms(&t, Some("t"), vec![project.clone()]);
+        let iii = IIIClient::new("ws://127.0.0.1:9");
+        let in_state = |err: &SandboxError| {
+            err.code().as_str() == "S501" && err.to_string().contains("Compose's state")
+        };
+        let binary = |dir: &Path| WorkerSource::Binary {
+            package: "pkg".to_string(),
+            host_path: dir.display().to_string(),
+            executable: "bin/worker".to_string(),
+        };
+        let bundle = |dir: &Path| WorkerSource::Bundle {
+            package: "pkg".to_string(),
+            host_path: dir.display().to_string(),
+        };
+        let scoped = scoped_auth_token("t", "k");
+        for (dir, refused) in [
+            (project.join(".iii"), true),
+            (project.join(".iii/compose/default"), true),
+            (project.join(".iii/workers/pkg"), false),
+        ] {
+            for auth in ["t", scoped.as_str()] {
+                for source in [local(&dir), bundle(&dir)] {
+                    let err = vms
+                        .prepare(WorkerPrepareRequest {
+                            auth: auth.to_string(),
+                            source,
+                            state_key: Some("k".to_string()),
+                        })
+                        .await
+                        .unwrap_err();
+                    assert_eq!(in_state(&err), refused, "prepare {dir:?}: {err}");
+                }
+                for source in [local(&dir), bundle(&dir), binary(&dir)] {
+                    let req = WorkerStartRequest {
+                        build: Some(build_ref(&t.join("out"), "b")),
+                        ..start_req(auth, "k", source)
+                    };
+                    let err = vms.start(req).await.unwrap_err();
+                    assert_eq!(in_state(&err), refused, "start {dir:?}: {err}");
+                }
+                if !crate::cli::overlay::overlay_active() {
+                    continue;
+                }
+                let err = vms
+                    .build(
+                        &iii,
+                        WorkerBuildRequest {
+                            auth: auth.to_string(),
+                            state_key: "k".to_string(),
+                            worker_name: "w".to_string(),
+                            source: binary(&dir),
+                            output_dir: t.join("missing/out").display().to_string(),
+                            env: Default::default(),
+                            logs: StreamChannelRef {
+                                channel_id: "c".to_string(),
+                                access_key: "k".to_string(),
+                                direction: ChannelDirection::Write,
+                            },
+                            base_image: Some("docker.io/iiidev/python:latest".to_string()),
+                            mounts: Vec::new(),
+                        },
+                    )
+                    .await
+                    .unwrap_err();
+                assert_eq!(in_state(&err), refused, "build {dir:?}: {err}");
             }
         }
     }

@@ -677,7 +677,9 @@ fn static_worker(path: &Path) {
 
 /// Contract 1.4: a binary package is built on the base image the request names
 /// (S001 without one), its manifest's install runs in the build, and the VM
-/// runs its executable from `/workspace`.
+/// runs its executable from `/workspace`. The package sits where Compose puts
+/// it, `.iii/workers/<container>`, beside Compose's state: a source rooted at
+/// `.iii` itself is S501 before any build.
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn a_binary_package_builds_and_boots() {
@@ -686,20 +688,35 @@ async fn a_binary_package_builds_and_boots() {
     }
     let t = tempfile::tempdir().unwrap();
     let t = t.path();
-    let pkg = t.join("project/pkg");
+    let project = t.join("project");
+    let pkg = project.join(".iii/workers/pkg");
     static_worker(&pkg.join("bin/worker"));
     write(
         &pkg.join("iii.worker.yaml"),
         "name: bin-worker\nscripts:\n  install: \"echo from-install > /var/installed\"\n",
     );
-    let out = t.join("project/out");
-    let vms = WorkerVms::new(t.join("workers"), Some("t".into()), vec![t.into()]);
+    write(&project.join(".iii/compose/default/state.json"), "{}");
+    let out = project.join("out");
+    let vms = WorkerVms::new(t.join("workers"), Some("t".into()), vec![project.clone()]);
     let (iii, _frames, _) = channel_engine().await;
     let source = WorkerSource::Binary {
         package: "bin-worker".into(),
         host_path: pkg.display().to_string(),
         executable: "bin/worker".into(),
     };
+
+    let state = WorkerSource::Binary {
+        package: "bin-worker".into(),
+        host_path: project.join(".iii").display().to_string(),
+        executable: "workers/pkg/bin/worker".into(),
+    };
+    let mut req = build_req("bin", state, &out);
+    req.base_image = Some(PYTHON.into());
+    let refused = vms.build(&iii, req).await.unwrap_err();
+    eprintln!("[S501 a source at .iii] {refused}");
+    assert_eq!(refused.code().as_str(), "S501");
+    assert!(refused.to_string().contains("Compose's state"), "{refused}");
+    assert!(!out.exists());
 
     let mut req = build_req("bin", source.clone(), &out);
     let refused = vms.build(&iii, req.clone()).await.unwrap_err();
