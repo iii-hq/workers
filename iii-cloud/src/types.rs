@@ -771,6 +771,23 @@ pub struct AgentState {
     /// `last_activity_at` is when it last heard from it. The page must not show it as current.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unreachable: bool,
+    /// This machine's harness has no chat functions (`function_not_found` on `harness::ask::list` or
+    /// `session::messages-tail`): `state` is what the hand-off itself last recorded, and `unreachable` is never set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat_unsupported: bool,
+    /// In `Status.agents`, for a done hand-off: `true` when its pull request is known to be open; absent when
+    /// the worker can't tell (another project's: it is listed for 24 h after the agent finished).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_open: Option<bool>,
+    /// The environment the hand-off is for (set on `Status.agent`, `Status.agents` and every `agent` change event).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
+    /// The project folder the hand-off is for (in `Status.agents`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The iii cloud project the hand-off is for (in `Status.agents`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1331,6 +1348,9 @@ pub struct RecentProject {
     pub environment_name: Option<String>,
     pub mode: WorkspaceMode,
     pub used_at: String,
+    /// The folder is no longer at `path` (moved or deleted): kept so the page can say so; the person removes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1904,8 +1924,7 @@ pub struct Status {
     /// latest 20, and the ones a merge, hand-off, pull request or deploy points at).
     #[serde(default)]
     pub checks: Vec<CheckSummary>,
-    /// Projects used before, newest first: not the current one, nor a folder
-    /// that is gone.
+    /// Projects used before, newest first, not the current one. A folder that is gone stays, with `missing`.
     #[serde(default)]
     pub recent_projects: Vec<RecentProject>,
     /// A folder `project::resolve` read while another project is selected:
@@ -1924,9 +1943,20 @@ pub struct Status {
     pub deploys: Vec<Deploy>,
     /// The agent's work on the selected environment's open hand-off.
     pub agent: Option<AgentState>,
+    /// Every open hand-off on this machine (not stopped; a done one while its pull request is open), of every
+    /// project and environment, newest first, each with `environment_id`, `path` and `cloud_project_id`.
+    #[serde(default)]
+    pub agents: Vec<AgentState>,
     /// What the agent needs for the open hand-off, in one place.
     pub handoff_brief: Option<HandoffBrief>,
+    /// When iii cloud last answered a refresh (not when one was tried).
     pub refreshed_at: Option<String>,
+    /// The last refresh could not reach iii cloud: `refreshed_at` stays the time it last answered.
+    #[serde(default)]
+    pub refresh_error: Option<WorkerError>,
+    /// The selected project's folder is gone from disk (the project in use is not in `recent_projects`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_missing: bool,
     /// This worker set some of its local records aside when it started (see `StateReset`).
     #[serde(default)]
     pub reset: Option<StateReset>,

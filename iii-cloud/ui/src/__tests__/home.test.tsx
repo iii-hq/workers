@@ -1,9 +1,9 @@
 // Home, the project selector and the New environment dialog: the three Home boards of the canvas ("Next").
 import { act } from 'react'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { blockingCount } from '../findings'
 import { agent, TEAM } from '../fixtures/base'
-import { boards } from '../fixtures/start'
+import { AS_OF, boards } from '../fixtures/start'
 import type { Status } from '../types'
 import {
   board,
@@ -16,7 +16,6 @@ import {
   homeCell,
   homeGroup,
   homeNames,
-  homeOpen,
   homeRow,
   mount,
   text,
@@ -26,6 +25,8 @@ import {
 } from './util'
 
 usePage()
+// The boards read as of 14:40 today: a deployment started at 14:37 has been going 3 minutes at that time, not at the clock's.
+afterEach(() => vi.useRealTimers())
 
 const settle = async () => {
   for (let i = 0; i < 5; i++) await flush()
@@ -41,6 +42,9 @@ const newEnvRow = () =>
 const trigger = () => el.querySelector('button[aria-label^="Project:"]') as HTMLButtonElement
 const teamTrigger = () => el.querySelector('button[aria-label^="Team:"]') as HTMLButtonElement
 const items = () => [...el.querySelectorAll('[role=menu][aria-label="Projects on this machine"] [role=menuitemradio]')]
+/** A row's button: its label names where it goes ("Open release-control · test (the check)"). */
+const openRow = (name: string, env: string) =>
+  el.querySelector<HTMLButtonElement>(`button[aria-label^="Open ${name} · ${env}"]`)
 const uses = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }) =>
   h.calls.filter((c) => c.id === 'iii-cloud::project::use').map((c) => c.payload)
 
@@ -82,32 +86,37 @@ describe('Home: an agent hand-off', () => {
 describe('Home (boards Ov12, Ov13)', () => {
   const needsYou = () => el.querySelector('[role=region][aria-label="Needs you"]')
   it('the bar, what needs you beside the cards, a row per environment: what needs you first, then what deploys', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(AS_OF)
     await board('home')
     await settle()
     expect(path()).toBe('Projects')
     const bar = el.querySelector('[role=toolbar]')?.textContent
-    expect(bar).toContain('4 projects · 7 environments on this machine')
+    // One count of projects (the pill), and the environments said once.
+    expect(bar).toContain('3 of 7 live · 1 deploying · 3 not deployed')
+    expect(bar).not.toContain('4 projects')
     expect(bar).toContain('as of 14:40')
     expect(bar).not.toContain('ana@example.com')
     // What needs the person, beside the cards: where, what waits, and the action.
-    expect(needsYou()?.textContent).toBe(
-      "Needs you1release-control · test2 values iii cloud doesn't have yet. Your agent is fixing 4 problems.Open the check",
+    expect(needsYou()?.textContent).toMatch(
+      /^Needs you1release-control · test · since [\d:]+2 values iii cloud doesn't have yet\. Your agent is fixing 4 problems\.Open the check$/,
     )
     expect(homeNames()).toEqual(['release-control', 'billing', 'registry-2', 'docs-site'])
-    // release-control's test waits on 3 values: its row says so in one line.
+    // release-control's test waits on values: its row says its state first, then what waits, in one line.
     expect(homeRow('release-control', 'test')?.getAttribute('data-tone')).toBe('warn')
-    expect(homeCell('release-control', 'test', 'now')).toBe('Needs you')
-    expect(homeCell('release-control', 'test', 'last')).toBe(
-      "2 values iii cloud doesn't have yet. Your agent is fixing 4 problems.",
+    expect(homeCell('release-control', 'test', 'now')).toBe('Not deployed yet')
+    expect(homeCell('release-control', 'test', 'last')).toMatch(
+      /^2 values iii cloud doesn't have yet\. Your agent is fixing 4 problems\. · since [\d:]+$/,
     )
     // In each project, the row that needs you or deploys comes first.
     expect(
       [...(homeGroup('release-control')?.querySelectorAll('.iii-cloud-home-env') ?? [])].map((x) => x.textContent),
     ).toEqual(['test', 'production'])
     expect(homeCell('billing', 'dev', 'now')).toBe('Deploying #13')
+    expect(homeCell('release-control', 'production', 'now')).toBe('Live #21')
     expect(homeCell('billing', 'dev', 'last')).toBe('starting the workers · 3 min so far')
-    expect(homeCell('registry-2', 'dev', 'now')).toBe('Live')
-    expect(homeCell('registry-2', 'dev', 'last')).toBe('#6 · 9c04e7f · 14:34')
+    expect(homeCell('registry-2', 'dev', 'now')).toBe('Live #6')
+    expect(homeCell('registry-2', 'dev', 'last')).toBe('9c04e7f · 14:34')
     expect(homeCell('registry-2', 'production', 'now')).toBe('Not deployed yet')
     expect(homeCell('registry-2', 'production', 'last')).toBe('deploys when a pull request into main is merged')
     // No bars and no footnote: a row says its state in words.
@@ -120,6 +129,7 @@ describe('Home (boards Ov12, Ov13)', () => {
     await settle()
     const recent = el.querySelector('[role=region][aria-label="Recent deployments"]')
     const items = [...(recent?.querySelectorAll('.iii-cloud-listrow') ?? [])].map((x) => x.textContent)
+    // One row per environment, its newest.
     expect(items.length).toBe(4)
     expect(items[0]).toMatch(/^#13 · billing · dev/)
     expect(recent?.querySelector('a[href="https://cloud.iii.dev"]')?.textContent).toBe('iii cloud (opens in a new tab)')
@@ -134,7 +144,7 @@ describe('Home (boards Ov12, Ov13)', () => {
     expect(n).toBeGreaterThan(0)
     const said = `The check found ${n} ${n === 1 ? 'problem' : 'problems'}.`
     expect(needsYou()?.textContent).toContain(said)
-    expect(homeCell('release-control', 'test', 'last')).toBe(said)
+    expect(homeCell('release-control', 'test', 'last')).toContain(said)
   })
 
   it('a project not deployed yet has a hollow dot; a project letter is its own name, not the owner', async () => {
@@ -147,10 +157,20 @@ describe('Home (boards Ov12, Ov13)', () => {
   it('nothing needs the person: no Needs you, and no row is tinted', async () => {
     const b = boards.home
     const s: Status = { ...b.status, secrets: [], agent: null, running_deploys: [], check: null }
-    await mount(s, ctx({ at: 'start' }), cloudAnswers(b.cloud))
+    // release-control's test has been deployed once: nothing is its first check.
+    const prod = b.cloud[`/teams/${TEAM.id}/environments/e-rc-prod/deployments`] as { deployments: object[] }
+    const cloud = {
+      ...b.cloud,
+      [`/teams/${TEAM.id}/environments/e-rc-test/deployments`]: {
+        deployments: [{ ...prod.deployments[0], id: 'dep-test-1', environment_id: 'e-rc-test' }],
+      },
+    }
+    await mount(s, ctx({ at: 'start' }), cloudAnswers(cloud))
     await settle()
     expect(needsYou()).toBeNull()
     expect(el.querySelector('.iii-cloud-home-row[data-tone]')).toBeNull()
+    // A calm Home says it, and how many environments are live.
+    expect(text()).toContain('Nothing needs you · 4 environments live')
   })
 
   it("a deployment that failed is its row's own: Failed, what still serves, and the row takes the project up", async () => {
@@ -167,9 +187,9 @@ describe('Home (boards Ov12, Ov13)', () => {
     await settle()
     expect(homeRow('registry-2', 'dev')?.getAttribute('data-tone')).toBe('alert')
     expect(homeCell('registry-2', 'dev', 'now')).toBe('Failed #7')
-    expect(homeCell('registry-2', 'dev', 'last')).toBe('It still serves #6.')
-    expect(needsYou()?.textContent).toContain('registry-2 · devFailed #7. It still serves #6.Open')
-    await click(homeOpen('registry-2', 'dev'))
+    expect(homeCell('registry-2', 'dev', 'last')).toMatch(/^It still serves #6\. · since /)
+    expect(needsYou()?.textContent).toMatch(/registry-2 · dev · since [\d:]+Failed #7\. It still serves #6\.Open/)
+    await click(openRow('registry-2', 'dev'))
     expect(uses(h)).toEqual([
       { path: '/home/you/workspaces/registry', cloud_project_id: 'p-reg2', environment_id: 'e-dev', mode: 'worktree' },
     ])
@@ -178,7 +198,7 @@ describe('Home (boards Ov12, Ov13)', () => {
   it('the check that waits opens from its row and from Needs you', async () => {
     await board('home')
     await settle()
-    await click(homeOpen('release-control', 'test'))
+    await click(openRow('release-control', 'test'))
     expect(path()).toBe('Home / release-control · test / Check')
   })
 
@@ -203,7 +223,7 @@ describe('The project selector (board Home2)', () => {
     await board('home-selector')
     await settle()
     expect(trigger().textContent).toBe('rregistry-2')
-    expect(teamTrigger().textContent).toBe('iteam iiiDeveloper')
+    expect(teamTrigger().textContent).toBe('iteam iiiMember')
     expect(items()).toHaveLength(0)
     await click(trigger())
     await settle()
@@ -264,14 +284,14 @@ describe('The project selector (board Home2)', () => {
     expect(el.querySelector('.iii-cloud-switching')).toBeNull()
   })
 
-  it('a Developer: New environment is off, and says why', async () => {
+  it('a Member: New environment is off, and says why', async () => {
     await board('home-selector')
     await settle()
     expect(newEnvRow().disabled).toBe(true)
     expect(envMenu()?.textContent).toContain('Only Owners and Admins of team iii add one')
     expect(el.querySelector('[role=dialog]')).toBeNull()
     // Who is signed in, and as what, is the top bar's team menu.
-    expect(teamTrigger().textContent).toContain('Developer')
+    expect(teamTrigger().textContent).toContain('Member')
     expect(el.querySelector('[role=menu][aria-label="Account"]')).toBeNull()
     await click(teamTrigger())
     expect(el.querySelector('[role=menu][aria-label="Account"]')?.textContent).toContain('Signed in as')
@@ -283,7 +303,7 @@ describe('The project selector (board Home2)', () => {
       ...b.status,
       connection: {
         ...b.status.connection,
-        teams: [{ ...TEAM, role: 'Admin' }],
+        teams: [{ ...TEAM, role: 'admin' }],
         method: 'api_key' as const,
         api_key: { secret: 'IIICLOUD_API_KEY', team_id: TEAM.id, environment_id: 'e-dev' },
       },
@@ -421,7 +441,7 @@ describe('New environment (board Home3)', () => {
     expect(dialog()?.textContent).toContain('The project already has an environment named dev. Pick another name.')
   })
 
-  it('a Developer never gets the dialog, even from a route that asks for it', async () => {
+  it('a Member never gets the dialog, even from a route that asks for it', async () => {
     const b = boards['home-new-env']
     await mount(boards['home-selector'].status, ctx(b.context), cloudAnswers(b.cloud!))
     await settle()

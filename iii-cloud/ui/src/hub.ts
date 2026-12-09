@@ -1,7 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { EVENTS_FN, signInRequired, workerError } from './model'
+import { EVENTS_FN, handoffPr, signInRequired, workerError } from './model'
 import type {
   AgentRun,
   ChangeEvent,
@@ -20,6 +20,8 @@ export type HubState = {
   error: string | null
   loaded: boolean
   checking: Record<string, number>
+  /** A fresh read (pressed, or started by the page itself) is going. */
+  refreshing: boolean
 }
 
 export type Hub = {
@@ -131,8 +133,32 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
       )
       return { ...s, secrets: next }
     }
-    case 'agent':
-      return { ...s, agent: ev.record as AgentRun }
+    case 'agent': {
+      const a = ev.record as AgentRun
+      // Another environment's hand-off is not the selected environment's agent.
+      const env = s.project?.environment?.id
+      // Home's board reads `agents`: upsert by hand-off, keeping the path and project the event lacks.
+      const old = s.agents?.find((x) => x.handoff_id === a.handoff_id)
+      // The worker keeps one hand-off per environment: an older one of the same environment is replaced.
+      const rest = (s.agents ?? []).filter(
+        (x) => x.handoff_id !== a.handoff_id && !(a.environment_id && x.environment_id === a.environment_id),
+      )
+      // As the status lists them: a done hand-off of the selected environment only while its PR is open.
+      const unlisted =
+        a.state === 'done' &&
+        !!a.environment_id &&
+        a.environment_id === env &&
+        !(a.pr_open || handoffPr(s)?.state === 'OPEN')
+      const agents =
+        a.state === 'stopped' || unlisted
+          ? rest
+          : [
+              { ...a, path: a.path ?? old?.path, cloud_project_id: a.cloud_project_id ?? old?.cloud_project_id },
+              ...rest,
+            ]
+      const next = { ...s, agents }
+      return a.environment_id && env && a.environment_id !== env ? next : { ...next, agent: a }
+    }
     case 'deploy': {
       const d = ev.record as Deploy
       return { ...s, deploys: [d, ...s.deploys.filter((x) => x.id !== d.id)].sort(bySort).slice(0, 20) }
@@ -146,7 +172,7 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
 export function hubOf(host: Host): Hub {
   const known = hubs.get(host)
   if (known) return known
-  let state: HubState = { status: null, error: null, loaded: false, checking: {} }
+  let state: HubState = { status: null, error: null, loaded: false, checking: {}, refreshing: false }
   let version = 0
   let seq = 0
   const records = new Map<string, unknown>()
@@ -212,6 +238,7 @@ export function hubOf(host: Host): Hub {
   }
   // One fresh read answers every coalescing `refresh(true, true)` that comes while it goes.
   let inflight: Promise<void> | null = null
+  let reading = 0
   // While the worker does not answer, the page asks again by itself: 2 s, 4 s, ... up to a minute.
   let retry: ReturnType<typeof setTimeout> | null = null
   let failures = 0
@@ -222,7 +249,10 @@ export function hubOf(host: Host): Hub {
   const readStatus = async (fresh: boolean) => {
     const mine = ++seq
     try {
-      const next = await host.iii.call<Status>('iii-cloud::status', fresh ? { refresh: true } : {})
+      // A worker that never answers must not leave the page wordless: 15 s for a plain read, 60 s for a refresh.
+      const next = await host.iii.call<Status>('iii-cloud::status', fresh ? { refresh: true } : {}, {
+        timeoutMs: fresh ? 60_000 : 15_000,
+      })
       if (mine !== seq) return
       if (next.check) remember('check', next.check.id, next.check)
       if (next.check?.run) remember('run', next.check.run.id, next.check.run)
@@ -230,9 +260,21 @@ export function hubOf(host: Host): Hub {
       for (const r of next.secrets) remember('secret', r.id, r)
       // The next status read after a `use` says what is selected, whatever it reports.
       if (mine > pendingSeq) pendingEnv = ''
-      failures = 0
+      // A held refresh_error keeps the backoff growing; any other answer starts it over.
+      if (!next.refresh_error) failures = 0
       stopRetry()
       set({ status: next, error: null, loaded: true })
+      // iii cloud did not answer the worker: ask again on the same backoff, so the page recovers by itself.
+      if (next.refresh_error && listeners.size && document.visibilityState === 'visible') {
+        failures += 1
+        retry = setTimeout(
+          () => {
+            retry = null
+            if (listeners.size) void hub.refresh(true, true)
+          },
+          Math.min(60_000, 2000 * 2 ** (failures - 1)),
+        )
+      }
     } catch (err) {
       if (mine !== seq) return
       set({ error: errorMessage(err), loaded: true })
@@ -283,8 +325,12 @@ export function hubOf(host: Host): Hub {
       if (fresh && coalesce && inflight) return inflight
       const run = readStatus(fresh)
       if (!fresh) return run
+      reading += 1
+      set({ refreshing: true })
       const shared: Promise<void> = run.finally(() => {
         if (inflight === shared) inflight = null
+        reading -= 1
+        if (!reading) set({ refreshing: false })
       })
       inflight = shared
       return shared
@@ -379,6 +425,12 @@ export function useStatusSnapshot(host: Host): Status | null {
   return useSyncExternalStore(hub.subscribe, () => hub.get()).status
 }
 
+/** A fresh read is going, whoever started it. */
+export function useRefreshing(host: Host): boolean {
+  const hub = hubOf(host)
+  return useSyncExternalStore(hub.subscribe, () => hub.get().refreshing)
+}
+
 /** The worker stopped answering: the page shows the last status it had. */
 export function useStale(host: Host): boolean {
   const hub = hubOf(host)
@@ -389,7 +441,8 @@ export function useStale(host: Host): boolean {
 export const LOCKED_WHY = 'The page is out of date or signed out. Sign in or refresh first.'
 
 /** Out of date, or iii cloud wants a fresh sign-in: deploy, rollback and every save stay locked. */
-export const useLocked = (host: Host, status: Status) => useStale(host) || signInRequired(status)
+export const useLocked = (host: Host, status: Status) =>
+  useStale(host) || (status.connection.status !== 'connected' && signInRequired(status))
 
 const LONG = 20 * 60_000
 /** Calls that read GitHub and fetch, or make the agent's copy: a large repository takes over a minute. */
@@ -418,6 +471,8 @@ export const settleWriteKey = (action: string, deploymentId: string, err?: unkno
 export function useActions(host: Host) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<WorkerError | null>(null)
+  // The refusal of the call that ended last, set the moment it ends: a caller that outlives a newer call reads its own.
+  const lastFailure = useRef<WorkerError | null>(null)
   const alive = useRef(true)
   useEffect(() => {
     alive.current = true
@@ -429,6 +484,7 @@ export function useActions(host: Host) {
     async <T>(key: string, id: string, payload: Record<string, unknown> = {}): Promise<T | null> => {
       setBusy(key)
       setError(null)
+      lastFailure.current = null
       const isCheck = id === 'iii-cloud::check'
       // The environment the call is for, taken now: the person may open another one before it ends.
       const checkEnv = isCheck ? hubOf(host).selectedEnv() : ''
@@ -470,6 +526,7 @@ export function useActions(host: Host) {
           void hubOf(host).refresh(false)
           return null
         }
+        lastFailure.current = refused
         if (alive.current) setError(refused)
         // The card that asked may be gone (the page went to the Deploy screen): the hub keeps the refusal.
         if (isCheck) hubOf(host).setCheckError(checkEnv, refused)
@@ -481,5 +538,5 @@ export function useActions(host: Host) {
     },
     [host],
   )
-  return { busy, error, setError, call }
+  return { busy, error, setError, lastFailure, call }
 }

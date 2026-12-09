@@ -267,6 +267,10 @@ impl Ctx {
     pub async fn call(&self, req: &Req) -> Res<Value> {
         let (status, body) = self.raw(req).await?;
         if (200..300).contains(&status) {
+            // iii cloud answered: a held refresh error is stale.
+            if self.store.read(|s| s.refresh_error.is_some()) {
+                self.store.update(|s| s.refresh_error = None);
+            }
             Ok(body)
         } else {
             Err(cloud_error(status, &body))

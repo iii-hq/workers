@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::ctx::{Ctx, new_id};
 use crate::error::{CloudError, Res, cut};
-use crate::handoff::{blocks, call_label, deliver, env_values, first_text, is_call};
+use crate::handoff::{
+    blocks, call_label, deliver, env_values, first_text, function_missing, is_call,
+};
 use crate::redact::redact;
 use crate::types::*;
 
@@ -168,7 +170,14 @@ async fn open_asks(ctx: &Ctx, session: &str) -> Res<Vec<(String, Vec<Value>)>> {
             "harness::ask::list",
             json!({ "session_id": session, "state": "open", "limit": 3 }),
         )
-        .await?;
+        .await
+        .map_err(|e| {
+            if function_missing(&e) {
+                chat_unsupported()
+            } else {
+                e
+            }
+        })?;
     Ok(list
         .get("entries")
         .and_then(Value::as_array)
@@ -179,6 +188,13 @@ async fn open_asks(ctx: &Ctx, session: &str) -> Res<Vec<(String, Vec<Value>)>> {
             Some((e.get("question_id")?.as_str()?.to_string(), qs.clone()))
         })
         .collect())
+}
+
+fn chat_unsupported() -> CloudError {
+    CloudError::new(
+        "CHAT_UNSUPPORTED",
+        "This machine's harness can't read the agent's chat. Update the harness worker.",
+    )
 }
 
 fn no_agent() -> CloudError {

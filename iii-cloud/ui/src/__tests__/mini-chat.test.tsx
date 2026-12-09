@@ -445,6 +445,23 @@ describe('the full chat', () => {
   })
 })
 
+describe('the full chat on a phone', () => {
+  it('leaves the sheet where it is: nothing may have opened', async () => {
+    ui.narrow = true
+    const openScreen = vi.fn()
+    const h = fakeHost(withAgent('working'), answers(feedOf()))
+    ;(h.host.panels as unknown as Record<string, unknown>).openScreen = openScreen
+    ui.panes[keyOf] = { 'ho-1': true }
+    await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
+    await settle()
+    await click(btn('Open full chat'))
+    delete ui.panes[keyOf]
+    expect(openScreen).toHaveBeenCalled()
+    expect(region()).toBeTruthy()
+    ui.narrow = false
+  })
+})
+
 describe('the full chat placed beside the page by a start', () => {
   it('hides the mini chat the same way once Start the agent put its chat there', async () => {
     await mount(idle, place, answers(feedOf()))
@@ -753,5 +770,57 @@ describe("an agent whose chat can't be reached (stale state)", () => {
     expect(text).toContain("Can't reach your agent's chat · last heard")
     expect(text).not.toContain('Asks you')
     expect(el.querySelector('.iii-cloud-mini-ask')).toBeNull()
+  })
+
+  it('says it once, in relative time, with one way on: no second note, no second Open full chat', async () => {
+    const s = withAgent('working', {
+      agent: {
+        ...agent('working'),
+        unreachable: true,
+        last_activity_at: new Date(Date.now() - 12 * 60_000).toISOString(),
+      },
+    })
+    const h = fakeHost(s, answers(feedOf()))
+    ;(h.host.panels as unknown as Record<string, unknown>).openScreen = vi.fn()
+    await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
+    await settle()
+    const text = region()?.textContent ?? ''
+    expect(text).toContain("Can't reach your agent's chat · last heard 12 min ago.")
+    expect(text).toContain('Open its chat to see if it still runs, or stop it.')
+    expect(text).not.toContain("Can't read your agent's chat right now")
+    expect(text.split('Open full chat').length - 1).toBe(1)
+  })
+})
+
+describe("an agent in a harness that can't show chats", () => {
+  it('gives one note and reads the feed no more', async () => {
+    const s = withAgent('waiting_for_you', {
+      agent: { ...agent('waiting_for_you'), question_source: 'agent', chat_unsupported: true },
+    })
+    const h = await mount(s, place, answers(feedOf()))
+    await settle()
+    const text = region()?.textContent ?? ''
+    expect(text).toContain("This machine's harness can't show your agent's chat here. Update the harness worker.")
+    expect(text).not.toContain("Can't reach")
+    expect(feedCalls(h)).toEqual([])
+  })
+})
+
+describe('a tapped choice', () => {
+  it('says Sending… while the answer goes', async () => {
+    let release!: () => void
+    const ask = oneAsk()
+    await mount(
+      asking(),
+      place,
+      answers(feedOf({ asks: [ask] }), {
+        'iii-cloud::agent::answer': () => new Promise((r) => (release = () => r({ session_id: 'sess-1' }))),
+      }),
+    )
+    await settle()
+    const choice = el.querySelector('.iii-cloud-mini-choice') as HTMLButtonElement
+    await click(choice)
+    expect(choice.textContent).toContain('Sending…')
+    await act(async () => release())
   })
 })

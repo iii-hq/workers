@@ -64,7 +64,7 @@ describe('the header who-line (P5)', () => {
     expect(whoLine(named)).toBe('Ana · team iii')
     const key = { secret: 'K', team_id: base.connection.teams[0].id, environment_id: 'e' }
     expect(whoLine({ ...base, connection: { ...base.connection, api_key: key } })).toBe('API key · iii')
-    expect(whoLine({ ...base, connection: { ...base.connection, status: 'signed_out' } })).toBe('Not connected')
+    expect(whoLine({ ...base, connection: { ...base.connection, status: 'signed_out' } })).toBe('Not signed in')
     expect(whoLine({ ...base, connection: { ...base.connection, status: 'expired' } })).toBe('Sign-in expired')
   })
 })

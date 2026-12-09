@@ -55,6 +55,14 @@ export type Status = {
   work_file?: string | null
   /** Every deploy still moving (`outcome: 'running'`, which includes `needs_action`), of every project and environment, newest first. `deploys` has only the selected environment's. */
   running_deploys?: RunningDeploy[]
+  /** Every open hand-off on this machine (not stopped; a done one while its pull request is open), of every project
+      and environment, newest first, each with `environment_id`, `path` and `cloud_project_id`. `agent` stays the
+      selected environment's. */
+  agents?: AgentRun[]
+  /** The last refresh could not reach iii cloud: `refreshed_at` is when it last answered, not now. */
+  refresh_error?: WorkerError | null
+  /** The selected project's folder is gone from disk. The project in use is never in `recent_projects`, so this is where "Folder not found" comes from. Absent: it exists. */
+  project_missing?: boolean
   /** The person's choice per console override of the selected environment (`override::choose`), by setting. Only
       choices made for the newest check's console and file values: a changed pair drops out. */
   override_choices?: Record<string, OverrideChoice>
@@ -76,6 +84,8 @@ export type RunningDeploy = {
 /** One `recent_projects` entry: `iii-cloud::project::use {path, cloud_project_id, environment_id, mode}` takes it up again, no `resolve` first. */
 export type RecentProject = {
   path: string
+  /** The folder is no longer at `path` (moved or deleted): kept so the page can say so; Remove forgets it. */
+  missing?: boolean
   repository: string
   cloud_project_id: string
   cloud_project_name: string
@@ -479,6 +489,19 @@ export type AgentRun = {
   draft?: boolean
   /** The worker could not read the agent's chat for a while: `state` is the last one it heard (at `last_activity_at`), not a current one. */
   unreachable?: boolean
+  /** This machine's harness has no way to read an agent's chat (its chat functions are missing: an older harness).
+      Never counted as `unreachable`: the state is what the hand-off itself last recorded. */
+  chat_unsupported?: boolean
+  /** In `Status.agents`, on a done hand-off: `true` when its pull request is known to be open ("PR #N waits for you").
+      Absent when the worker can't tell (another project's pull request): it is listed for 24 h after the agent
+      finished, and the page may say only that the agent finished. */
+  pr_open?: boolean
+  /** The environment the hand-off is for (also on every `agent` change event, so a page drops another environment's). */
+  environment_id?: string
+  /** The project folder the hand-off is for (in `Status.agents`). */
+  path?: string
+  /** The iii cloud project the hand-off is for (in `Status.agents`). */
+  cloud_project_id?: string | null
 }
 
 export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto'

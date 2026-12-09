@@ -985,6 +985,7 @@ async fn forget_names_its_row_by_folder_and_cloud_project() {
         environment_name: None,
         mode: WorkspaceMode::Worktree,
         used_at: "t".into(),
+        missing: false,
         team_id: None,
     };
     h.ctx.store.update(|s| {
@@ -1042,6 +1043,7 @@ async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_ch
         environment_name: None,
         mode: WorkspaceMode::Worktree,
         used_at: "t".into(),
+        missing: false,
     };
     h.ctx.store.update(|s| {
         s.recent_projects = vec![row.clone()];
@@ -1136,7 +1138,7 @@ async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_ch
 }
 
 #[test]
-fn recent_projects_keep_one_entry_per_folder_and_project_and_at_most_eight() {
+fn recent_projects_keep_one_entry_per_folder_and_project_and_at_most_thirty() {
     let entry = |path: &str, cloud: &str| RecentProject {
         path: path.into(),
         repository: "ada/hello-iii".into(),
@@ -1147,17 +1149,16 @@ fn recent_projects_keep_one_entry_per_folder_and_project_and_at_most_eight() {
         environment_name: None,
         mode: WorkspaceMode::Worktree,
         used_at: "t".into(),
+        missing: false,
         team_id: None,
     };
     let mut s = iii_cloud::store::State::default();
-    for i in 0..10 {
+    for i in 0..32 {
         s.remember_project(entry(&format!("/r{i}"), "p"));
     }
-    let paths: Vec<&str> = s.recent_projects.iter().map(|r| r.path.as_str()).collect();
-    assert_eq!(
-        paths,
-        vec!["/r9", "/r8", "/r7", "/r6", "/r5", "/r4", "/r3", "/r2"]
-    );
+    let paths: Vec<String> = s.recent_projects.iter().map(|r| r.path.clone()).collect();
+    let newest: Vec<String> = (2..32).rev().map(|i| format!("/r{i}")).collect();
+    assert_eq!(paths, newest, "the newest thirty, newest first");
     // Used again: moved to the front, not listed twice. Another cloud project
     // of the same folder is its own entry.
     s.remember_project(entry("/r5", "p"));
@@ -1167,8 +1168,8 @@ fn recent_projects_keep_one_entry_per_folder_and_project_and_at_most_eight() {
         .iter()
         .map(|r| (r.path.as_str(), r.cloud_project_id.as_str()))
         .collect();
-    assert_eq!(&keys[..3], &[("/r9", "other"), ("/r5", "p"), ("/r9", "p")]);
-    assert_eq!(keys.len(), 8);
+    assert_eq!(&keys[..3], &[("/r9", "other"), ("/r5", "p"), ("/r31", "p")]);
+    assert_eq!(keys.len(), 30);
     assert_eq!(keys.iter().filter(|k| k.0 == "/r5").count(), 1);
 }
 
@@ -1639,4 +1640,307 @@ async fn folders_lists_a_home_folder_with_each_repository_read() {
             err.message
         );
     }
+}
+
+#[tokio::test]
+async fn a_refresh_iii_cloud_did_not_answer_keeps_refreshed_at_and_says_why() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let refresh = || async {
+        iii_cloud::status::status(
+            &h.ctx,
+            StatusRequest {
+                refresh: Some(true),
+            },
+        )
+        .await
+        .unwrap()
+    };
+    let ok = refresh().await;
+    assert!(ok.refresh_error.is_none());
+    assert_ne!(ok.refreshed_at.as_deref(), Some("2020-01-01T00:00:00Z"));
+    h.ctx
+        .store
+        .update(|s| s.refreshed_at = Some("2020-01-01T00:00:00Z".into()));
+    // A 404 is an answer: the stamp moves and nothing is held.
+    server.reset().await;
+    let answered = refresh().await;
+    assert!(answered.refresh_error.is_none());
+    assert_ne!(
+        answered.refreshed_at.as_deref(),
+        Some("2020-01-01T00:00:00Z")
+    );
+    // A 5xx is no answer: the stamp is held and the error says why.
+    h.ctx
+        .store
+        .update(|s| s.refreshed_at = Some("2020-01-01T00:00:00Z".into()));
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}")))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let failed = refresh().await;
+    assert_eq!(failed.refreshed_at.as_deref(), Some("2020-01-01T00:00:00Z"));
+    assert!(failed.refresh_error.is_some());
+    // The error is stored: a plain read (the page polls) still carries it.
+    let read = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert!(read.refresh_error.is_some());
+    // A connection change clears it.
+    let conn = h.ctx.store.read(|s| s.connection.clone()).unwrap();
+    h.ctx.set_connection(conn);
+    let read = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert!(read.refresh_error.is_none());
+}
+
+/// A silent iii cloud costs one wait, not one per read: the refresh stamps the error at the first failed call.
+/// (The client's own timeouts are fixed constants: this tests the skip with a server that drops every connection.)
+#[tokio::test]
+async fn a_refresh_stops_at_the_first_call_iii_cloud_never_answers() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = accepted.clone();
+    tokio::spawn(async move {
+        while let Ok((conn, _)) = listener.accept().await {
+            // A background poll may connect and hang up unsent: only a connection that asked something counts.
+            use tokio::io::AsyncReadExt;
+            let mut conn = conn;
+            if conn.read(&mut [0u8; 16]).await.unwrap_or(0) > 0 {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    });
+    let mut cfg = (*h.ctx.config().await).clone();
+    cfg.cloud_url = url;
+    *h.ctx.cfg.write().await = std::sync::Arc::new(cfg);
+    let status = iii_cloud::status::status(
+        &h.ctx,
+        StatusRequest {
+            refresh: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(status.refresh_error.unwrap().code, "CLOUD_UNREACHABLE");
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// A refresh with iii cloud unreachable still reads the local checkout.
+#[tokio::test]
+async fn an_unreachable_refresh_still_picks_up_local_changes() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((conn, _)) = listener.accept().await {
+            drop(conn);
+        }
+    });
+    let mut cfg = (*h.ctx.config().await).clone();
+    cfg.cloud_url = url;
+    *h.ctx.cfg.write().await = std::sync::Arc::new(cfg);
+    std::fs::write(r.checkout.join("later.txt"), "x").unwrap();
+    let status = iii_cloud::status::status(
+        &h.ctx,
+        StatusRequest {
+            refresh: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(status.refresh_error.unwrap().code, "CLOUD_UNREACHABLE");
+    let files = status.project.unwrap().checkout.changed_files;
+    assert!(files.contains(&"later.txt".to_string()), "{files:?}");
+}
+
+/// A held refresh error does not outlive a call iii cloud answered with a 2xx.
+#[tokio::test]
+async fn a_successful_cloud_call_clears_a_held_refresh_error() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    h.ctx.store.update(|s| {
+        s.refresh_error =
+            Some(iii_cloud::error::CloudError::new("CLOUD_UNREACHABLE", "held").to_worker_error())
+    });
+    h.ctx
+        .call(&iii_cloud::cloud::Req::get("/keys/self"))
+        .await
+        .unwrap();
+    assert!(h.ctx.store.read(|s| s.refresh_error.is_none()));
+}
+
+#[tokio::test]
+async fn a_recent_project_whose_folder_is_gone_stays_missing_and_opening_it_says_so() {
+    let server = MockServer::start().await;
+    let h = connected(&server, "worker-compose.yaml").await;
+    let gone = "/nonexistent/home-eval/hello-iii";
+    h.ctx.store.update(|s| {
+        s.recent_projects = vec![RecentProject {
+            path: gone.into(),
+            repository: "ada/hello-iii".into(),
+            cloud_project_id: "p".into(),
+            cloud_project_name: "registry".into(),
+            team_id: None,
+            team_name: None,
+            environment_id: Some(ENV.into()),
+            environment_name: None,
+            mode: WorkspaceMode::Worktree,
+            used_at: "t".into(),
+            missing: false,
+        }];
+    });
+    let status = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(status.recent_projects.len(), 1);
+    assert!(status.recent_projects[0].missing);
+    let err = use_project(&h.ctx, use_req(std::path::Path::new(gone)))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "FOLDER_MISSING");
+    assert!(err.message.contains(gone));
+}
+
+#[tokio::test]
+async fn the_project_in_use_says_when_its_folder_is_gone() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let read = || async {
+        iii_cloud::status::status(&h.ctx, StatusRequest::default())
+            .await
+            .unwrap()
+    };
+    assert!(!read().await.project_missing);
+    h.ctx
+        .store
+        .update(|s| s.project.as_mut().unwrap().path = "/nonexistent/home-eval/hello-iii".into());
+    assert!(read().await.project_missing);
+}
+
+#[tokio::test]
+async fn a_held_deployment_with_no_origin_takes_its_folder_from_the_project_that_owns_the_environment()
+ {
+    let server = MockServer::start().await;
+    let h = connected(&server, "worker-compose.yaml").await;
+    h.ctx.store.update(|s| {
+        s.recent_projects = vec![RecentProject {
+            path: "/work/hello-iii".into(),
+            repository: "ada/hello-iii".into(),
+            cloud_project_id: "p".into(),
+            cloud_project_name: "registry".into(),
+            team_id: None,
+            team_name: None,
+            environment_id: Some(ENV.into()),
+            environment_name: None,
+            mode: WorkspaceMode::Worktree,
+            used_at: "t".into(),
+            missing: false,
+        }];
+        let d = iii_cloud::watch::to_deploy(
+            "http://x",
+            (None, None, "production"),
+            &serde_json::json!({"id": "d9", "number": 9, "environment_id": ENV, "type": "push",
+                "status": "needs_action", "commit": {"sha": "abc"}, "stages": [], "error": null,
+                "created_at": "2026-11-25T10:00:00Z"}),
+            None,
+            false,
+        )
+        .unwrap();
+        s.put_deploy(d);
+    });
+    let status = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    let held = &status.running_deploys[0];
+    assert_eq!(held.path.as_deref(), Some("/work/hello-iii"));
+    assert_eq!(held.cloud_project_id.as_deref(), Some("p"));
+    assert_eq!(held.project_name.as_deref(), Some("registry"));
+}
+
+#[tokio::test]
+async fn signing_in_again_drops_the_signed_out_problem_from_the_kept_checks() {
+    let server = MockServer::start().await;
+    let h = connected(&server, "worker-compose.yaml").await;
+    let signed_out = |n: &str| {
+        let mut c = a_check(n, "abc");
+        c.here.problems = 2;
+        c.problems = vec![
+            iii_cloud::local::here(
+                "SIGN_IN_REQUIRED",
+                "Not signed in".into(),
+                None,
+                Owner::Person,
+                None,
+            ),
+            iii_cloud::local::here("OTHER", "Other".into(), None, Owner::Agent, None),
+        ];
+        c
+    };
+    h.ctx.store.update(|s| {
+        s.check = Some(signed_out("e1"));
+        s.checks = vec![signed_out("e2")];
+    });
+    let mut conn = h.ctx.store.read(|s| s.connection.clone()).unwrap();
+    conn.status = ConnStatus::Connected;
+    h.ctx.set_connection(conn);
+    h.ctx.store.read(|s| {
+        for c in s.check.iter().chain(s.checks.iter()) {
+            assert_eq!(c.problems.len(), 1);
+            assert_eq!(c.problems[0].code, "OTHER");
+            assert_eq!(c.here.problems, 1);
+        }
+    });
+}
+
+#[tokio::test]
+async fn dropping_the_signed_out_problem_tells_an_open_page_with_a_check_event() {
+    let server = MockServer::start().await;
+    let h = connected(&server, "worker-compose.yaml").await;
+    let mut c = a_check("e1", "abc");
+    c.here.problems = 1;
+    c.problems = vec![iii_cloud::local::here(
+        "SIGN_IN_REQUIRED",
+        "Not signed in".into(),
+        None,
+        Owner::Person,
+        None,
+    )];
+    h.ctx.store.update(|s| s.check = Some(c));
+    let before = h.fake.events.lock().unwrap().len();
+    let conn = h.ctx.store.read(|s| s.connection.clone()).unwrap();
+    h.ctx.set_connection(conn.clone());
+    let events = h.fake.events.lock().unwrap().clone();
+    let seen: Vec<_> = events[before..]
+        .iter()
+        .filter(|e| e.kind == EventKind::Check)
+        .collect();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].record["problems"].as_array().unwrap().len(), 0);
+    // Nothing dropped the second time: no event.
+    let before = h.fake.events.lock().unwrap().len();
+    h.ctx.set_connection(conn);
+    assert!(
+        h.fake.events.lock().unwrap()[before..]
+            .iter()
+            .all(|e| e.kind != EventKind::Check)
+    );
 }

@@ -602,10 +602,14 @@ pub async fn refresh_cloud_projects(ctx: &Ctx) {
     ctx.store.update(|s| {
         if let Some(p) = s.project.as_mut() {
             // The selected project is gone from the list: the cloud removed it.
-            let gone = p
-                .cloud_project
-                .as_ref()
-                .is_some_and(|c| !infos.iter().any(|i| i.id == c.id));
+            // Only when the account is in the project's team: after a switch to an account outside it,
+            // the list can't have the project, and that is "not in the team", not "removed".
+            let gone = p.cloud_project.as_ref().is_some_and(|c| {
+                p.team
+                    .as_ref()
+                    .is_some_and(|pt| teams.iter().any(|t| t.id == pt.id))
+                    && !infos.iter().any(|i| i.id == c.id)
+            });
             p.cloud_projects = infos;
             p.other_cloud_projects = others;
             s.project_deleted = gone;
@@ -882,6 +886,20 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
         uuid::Uuid::parse_str(e)
             .map_err(|_| CloudError::invalid("environment_id must be a UUID"))?;
     }
+    // A recent project whose folder moved or was deleted: say so, not "not a git repository".
+    let folder = match std::env::var_os("HOME") {
+        Some(home) => under_home(Path::new(&home), request.path.trim()),
+        None => PathBuf::from(&request.path),
+    };
+    if !folder.exists() {
+        return Err(CloudError::new(
+            "FOLDER_MISSING",
+            format!(
+                "The folder is no longer at {}: put it back, or remove the project from this list.",
+                request.path
+            ),
+        ));
+    }
     // Nothing is stored before the end: a `use` that fails leaves the selection as it was.
     let mut project = read_project(
         ctx,
@@ -1064,6 +1082,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
                 environment_name: Some(env.name.clone()),
                 mode: request.mode,
                 used_at: now(),
+                missing: false,
             });
         }
         s.project = Some(project.clone());

@@ -91,7 +91,17 @@ Questions about an app that is already in iii cloud ("is production healthy?",
 `iii-cloud::api {method: "GET", path, query?}`. Never put `?` in `path`: the
 filters go in `query`. In a hand-off the ids come from the brief (`team_id`, `environment_id`). For
 the other projects on this machine, `iii-cloud::status` has `recent_projects`
-(`team_id`, `cloud_project_id`, `environment_id`).
+(`team_id`, `cloud_project_id`, `environment_id`). A folder that is gone stays in it with
+`missing: true`; `project::use` on it answers `FOLDER_MISSING`.
+`status.agents` lists every open hand-off of every project (newest first), each with
+`environment_id`, `path` and `cloud_project_id`; `status.agent` is still the selected environment's.
+An agent with `chat_unsupported: true` runs on a harness that can't show its chat: its state is what the
+hand-off last recorded. `status.refresh_error` is set only when the last refresh got no answer from iii cloud (it was unreachable,
+timed out or answered 5xx): `refreshed_at` is then when it last answered, not now. Any other error (signed out,
+404, a rejected key) is an answer: `refreshed_at` moves and the problems say what is wrong. A connection change
+clears `refresh_error`. A done hand-off of another environment stays in `status.agents` for 24 h; `pr_open: true`
+only when its pull request is known to be open. `status.project_missing` and a recent project's `missing` say its
+folder is gone from this machine: put it back or remove the project from the list.
 Read another project by its own path; never `project::use` it to look: that
 switches the page the person is on.
 
@@ -323,6 +333,8 @@ A call fails with a coded error. The next step for each:
 - `CLOUD_UNREACHABLE`, and a `CLOUD_ERROR` with `(HTTP 5xx)` in its message, or with no HTTP status in it: call again once; if it fails again, tell the person the message. A `CLOUD_ERROR` with `(HTTP 4xx)` in its message is final: iii cloud refused it; tell the person its message and do not retry.
 - `VAULT_UNAVAILABLE`: the secrets vault did not answer; call again once, then tell the person.
 - `ENGINE_CALL_FAILED`: a function of the engine you asked this worker to call (the agent's chat, the harness) failed or did not answer; call again once, then tell the person.
+- `CHAT_UNSUPPORTED`: this machine's harness has no chat functions (`agent::feed`, `agent::answer`); do not retry. Tell the person to update the harness worker.
+- `FOLDER_MISSING`: the project's folder moved or was deleted; tell the person to put it back, or remove the project from the list.
 - `NO_DEPLOYMENT`: the environment has no deployment yet; there is nothing to watch.
 - `NO_ACCESS`: the person is no longer in the team that owns that project; tell them (they remove it from Home or switch account).
 - `GIT_IDENTITY_MISSING`: git here has no name and email, and the worktree needs a merge commit; tell the person to set them with `git config --global user.name` and `user.email`, then use again.

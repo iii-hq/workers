@@ -43,6 +43,7 @@ import {
   agentAsks,
   agentOn,
   agentScope,
+  agoWords,
   deployWord,
   handoffDeploy,
   handoffPr,
@@ -669,6 +670,8 @@ function AskCard({
   onChat?: () => void
 }) {
   const here = !!ask?.answerable && !answered
+  // The tapped choice says it is on its way.
+  const [picked, setPicked] = useState<string | null>(null)
   return (
     <div className="iii-cloud-mini-ask" role="status">
       <span className="iii-cloud-mini-asklead">
@@ -697,9 +700,12 @@ function AskCard({
               className="iii-cloud-mini-choice"
               variant={c.recommended ? 'primary' : 'secondary'}
               disabled={busy}
-              onClick={() => onPick(c.label)}
+              onClick={() => {
+                setPicked(c.label)
+                onPick(c.label)
+              }}
             >
-              <span>{c.label}</span>
+              <span>{busy && picked === c.label ? 'Sending…' : c.label}</span>
               {c.description ? <small>{c.description}</small> : null}
             </Button>
           ))
@@ -714,6 +720,20 @@ function AskCard({
         )
       ) : null}
     </div>
+  )
+}
+
+/** The one button that brings the agent's chat forward; the window hides only if a chat really opened beside it. */
+function OpenChat({ host, session, onAway }: { host: Host; session: string; onAway: () => void }) {
+  return (
+    <Button
+      variant="secondary"
+      onClick={() => {
+        if (openChatFor(host, session)) onAway()
+      }}
+    >
+      Open full chat
+    </Button>
   )
 }
 
@@ -734,6 +754,10 @@ function Active({
   agent: a,
 }: Shared & { agent: AgentRun }) {
   const now = useNow(1000)
+  // On a phone the console may place the chat out of sight: the sheet stays, so the person is never left with nothing.
+  const away = () => {
+    if (!narrow) onAway()
+  }
   const c = s.check
   const envId = c?.environment_id ?? s.project?.environment?.id ?? ''
   const running = useChecking(host, envId) || c?.run?.status === 'running'
@@ -787,9 +811,10 @@ function Active({
           ? 'working'
           : null
   const session = chatOf(a)
+  const unsupported = !!a.chat_unsupported
   const { feed, failed, reload } = useFeed(
     host,
-    mode ? (a.session_id ?? null) : null,
+    mode && !unsupported ? (a.session_id ?? null) : null,
     mode === 'working' || mode === 'asks',
     open,
   )
@@ -871,7 +896,7 @@ function Active({
   // The feed's asks could not be read, or none can be answered here: the composer cannot answer, and says where to.
   const toChat = mode === 'asks' && !ask && !answered
   const stale = !!a.unreachable
-  const heardAt = when(a.last_activity_at ?? a.started_at)
+  const heardAt = agoWords(a.last_activity_at ?? a.started_at) || when(a.last_activity_at ?? a.started_at)
   const word = stale
     ? "Can't reach it"
     : mode === 'asks'
@@ -944,8 +969,9 @@ function Active({
       {stale ? (
         <div className="iii-cloud-mini-body">
           <p className="iii-cloud-mini-note" role="status">
-            Can't reach your agent's chat · last heard {heardAt}
+            Can't reach your agent's chat · last heard {heardAt}. Open its chat to see if it still runs, or stop it.
           </p>
+          {onChat ? <OpenChat host={host} session={session} onAway={away} /> : null}
         </div>
       ) : mode === 'working' ? (
         <div className="iii-cloud-mini-body">
@@ -1007,21 +1033,18 @@ function Active({
           <p className="iii-cloud-mini-note">{noted}</p>
         </div>
       ) : null}
-      {failed ? (
+      {unsupported ? (
+        <div className="iii-cloud-mini-body">
+          <p className="iii-cloud-mini-note" role="status">
+            This machine's harness can't show your agent's chat here. Update the harness worker.
+          </p>
+        </div>
+      ) : stale ? null : failed ? (
         <div className="iii-cloud-mini-body">
           <p className="iii-cloud-mini-note" role="status">
             Can't read your agent's chat right now.
           </p>
-          {onChat ? (
-            <Button
-              variant="secondary"
-              onClick={() => {
-                if (openChatFor(host, session)) onAway()
-              }}
-            >
-              Open full chat
-            </Button>
-          ) : null}
+          {onChat ? <OpenChat host={host} session={session} onAway={away} /> : null}
         </div>
       ) : (
         <Lines
@@ -1045,7 +1068,7 @@ function Active({
             onChat={
               onChat
                 ? () => {
-                    if (openChatFor(host, session)) onAway()
+                    if (openChatFor(host, session)) away()
                   }
                 : undefined
             }
@@ -1096,11 +1119,11 @@ function Active({
         ) : (
           <AgentControls host={host} agent={a} chat={false} branch={s.project?.workspace?.branch} />
         )}
-        {onChat ? (
+        {onChat && !stale ? (
           <Button
             variant="ghost"
             onClick={() => {
-              if (openChatFor(host, session)) onAway()
+              if (openChatFor(host, session)) away()
             }}
           >
             Open full chat

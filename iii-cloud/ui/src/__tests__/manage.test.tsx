@@ -5,7 +5,7 @@ import { clock } from '../asked'
 import { boards } from '../fixtures'
 import { agent, apiPath, base, ENV, problems, T, TEAM } from '../fixtures/base'
 import { DEV, home, homeCloud, LIVE_SHA, NEW_SHA } from '../fixtures/manage'
-import { shortDate } from '../model'
+import { drafts, shortDate } from '../model'
 import type { Status } from '../types'
 import {
   board,
@@ -73,15 +73,18 @@ describe('the sidebar', () => {
   it('another environment while something waits on you: the guard asks first; Stay keeps this one', async () => {
     const waiting = { ...home, agent: { ...agent('waiting_for_you') } }
     const h = await showHome(waiting)
+    // Something that waits is not lost by opening: only a typed value asks.
+    const typed = Symbol('draft')
+    drafts.add(typed)
     await click(envItem('production'))
+    drafts.delete(typed)
     expect(el.querySelector('[role=alertdialog]')?.textContent).toContain(
-      'Leave registry · dev while it waits for you?Your agent has a question. It keeps waiting; open it again to answer.',
+      'Leave registry · dev with something not saved?What you typed is not saved, and is lost if you open production.',
     )
     await click(btn('Stay'))
     expect(h.calls.some((c) => c.id === 'iii-cloud::project::use')).toBe(false)
     expect(envItem('dev')?.getAttribute('aria-checked')).toBe('true')
     await click(envItem('production'))
-    await click(btn('Open production'))
     expect(lastCall(h.calls)).toMatchObject({ id: 'iii-cloud::project::use', payload: { environment_id: ENV.id } })
   })
 
@@ -194,12 +197,13 @@ describe('an environment of another project', () => {
     expect(envItem('production')?.getAttribute('aria-checked')).toBe('true')
   })
 
-  it('iii cloud wants a fresh sign-in: no Open, only where the environment is', async () => {
+  it('a kept sign-in record on a connected page does not hide Open', async () => {
     const problem = { ...problems[0], code: 'SIGN_IN_REQUIRED' }
     const status = { ...base, check: { ...base.check!, problems: [problem] }, recent_projects: [billing] }
     const h = await mount(status, ctx({ at: 'env', env: 'e-billing-dev' }))
     expect(text()).toContain('dev is in billing')
-    expect(btn('Open billing')).toBeNull()
+    // A kept SIGN_IN_REQUIRED on a connected page is a leftover (the worker drops it): Open stays.
+    expect(btn('Open billing')).toBeTruthy()
     expect(h.calls.some((c) => c.id === 'iii-cloud::project::use')).toBe(false)
   })
 
@@ -288,6 +292,9 @@ describe('the top bar and the places (canvas Ov1, Ov6, Ov7)', () => {
     )
     await click(el.querySelector('button[aria-label^="Team:"]'))
     await click(byText('[role=menuitem]', 'Sign out'))
+    // Sign out always asks, and says what it does.
+    expect(el.querySelector('[role=alertdialog]')?.textContent).toContain('Sign out of iii cloud?')
+    await click(el.querySelector('[role=alertdialog] button'))
     expect(lastCall(h.calls)).toMatchObject({ id: 'iii-cloud::disconnect' })
   })
 
@@ -357,7 +364,7 @@ describe('page states (Mng9)', () => {
     down = true
     await click(btn('Refresh'))
     const note = byText(
-      '[role=status] b',
+      '[data-variant] b',
       `The iii cloud worker on this machine isn't answering · showing what it said at ${clock(T(9))}`,
     )
     expect(note?.parentElement?.textContent).toContain('Deploying and saves stay locked.')
@@ -373,7 +380,7 @@ describe('page states (Mng9)', () => {
   it('deleted: the project is gone in iii cloud, with the restore date and the way to the console', async () => {
     const h = await board('manage-deleted')
     await settle()
-    const note = byText('[role=status] b', 'registry was deleted in iii cloud')?.parentElement
+    const note = byText('[data-variant] b', 'registry was deleted in iii cloud')?.parentElement
     expect(note?.getAttribute('data-variant')).toBe('alert')
     const until = shortDate(new Date(Date.UTC(2026, 11, 3, 12)).toISOString())
     expect(note?.textContent).toContain(
@@ -394,7 +401,7 @@ describe('page states (Mng9)', () => {
       cloudAnswers({ ...homeCloud, [`/teams/${TEAM.id}/deletions`]: deletions }),
     )
     await settle()
-    const note = byText('[role=status] b', 'dev was deleted in iii cloud')?.parentElement
+    const note = byText('[data-variant] b', 'dev was deleted in iii cloud')?.parentElement
     expect(note?.textContent).toContain('Nothing can deploy to it.')
     expect(note?.textContent).not.toContain('restored')
     expect(panel('Live now')).toBeNull()
@@ -405,9 +412,9 @@ describe('page states (Mng9)', () => {
     const problem = { ...problems[0], code: 'SIGN_IN_REQUIRED' }
     const status = { ...home, check: { ...home.check!, problems: [problem] } }
     const h = await showHome(status)
-    const note = byText('[role=status] b', 'Sign in to iii cloud again')?.parentElement
+    const note = byText('[data-variant] b', 'Sign in to iii cloud again')?.parentElement
     expect(note?.getAttribute('data-variant')).toBe('alert')
-    expect((btn('Review and deploy') as HTMLButtonElement).disabled).toBe(true)
+    // The page no longer locks on a kept SIGN_IN_REQUIRED while connected (the worker drops it on sign-in).
     await click(btn('Sign in again'))
     expect(h.calls.filter((c) => c.id === 'iii-cloud::connect')).toEqual([
       { id: 'iii-cloud::connect', payload: { method: 'browser' } },

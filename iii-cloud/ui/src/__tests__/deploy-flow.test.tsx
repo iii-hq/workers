@@ -1165,12 +1165,25 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     const at = ctx({ ...route, deploy: 'dep-6' })
     await mount({ ...s, deploys: [held, serving5] }, at, { 'iii-cloud::deploy': {} })
     expect(confirm()?.disabled).toBe(false)
-    const signedOut = {
+    // A kept SIGN_IN_REQUIRED no longer locks a connected page (the worker drops it on sign-in); a worker that
+    // stopped answering does.
+    const keptSignIn = {
       ...s,
       deploys: [held, serving5],
       check: { ...s.check!, problems: [{ ...s.check!.problems[0], code: 'SIGN_IN_REQUIRED' }] },
     }
-    await mount(signedOut, ctx({ ...route, deploy: 'dep-6' }, 2))
+    await mount(keptSignIn, ctx({ ...route, deploy: 'dep-6' }, 2))
+    expect(confirm()?.disabled).toBe(false)
+    let down = false
+    const h = await mount(
+      () => {
+        if (down) throw new Error('down')
+        return { ...s, deploys: [held, serving5] }
+      },
+      ctx({ ...route, deploy: 'dep-6' }, 6),
+    )
+    down = true
+    await act(async () => void (await hubOf(h.host).refresh(false)))
     expect(confirm()?.disabled).toBe(true)
     // A deploy-fix agent locks it only when the check is of the failed deployment's own commit.
     const failedOf = (sha: string) =>
@@ -1332,12 +1345,16 @@ describe('what the deploy screen says when things go wrong', () => {
   it('a lock on Confirm deploy is said in words next to it, not in a tooltip', async () => {
     const s = boards['deploy-review'].status
     const held = { ...live6, status: 'needs_action' as const, outcome: 'running' as const, finished_at: null }
-    const signedOut = {
-      ...s,
-      deploys: [held, serving5],
-      check: { ...s.check!, problems: [{ ...s.check!.problems[0], code: 'SIGN_IN_REQUIRED' }] },
-    }
-    await mount(signedOut, ctx({ ...route, deploy: 'dep-6' }))
+    let down = false
+    const h = await mount(
+      () => {
+        if (down) throw new Error('down')
+        return { ...s, deploys: [held, serving5] }
+      },
+      ctx({ ...route, deploy: 'dep-6' }),
+    )
+    down = true
+    await act(async () => void (await hubOf(h.host).refresh(false)))
     expect((btn('Confirm deploy') as HTMLButtonElement).disabled).toBe(true)
     expect(text()).toContain('Sign in or refresh first.')
   })

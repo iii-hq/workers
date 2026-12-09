@@ -53,8 +53,8 @@ export const startStatus: Status = {
     ...connected,
     user: { id: 'u1', email: 'ana@example.com', name: null },
     teams: [
-      { ...TEAM, role: 'Developer' },
-      { ...ACME, role: 'Owner' },
+      { ...TEAM, role: 'member' },
+      { ...ACME, role: 'owner' },
     ],
   },
   project: {
@@ -85,6 +85,7 @@ export const startCloud: Record<string, unknown> = {
       { ...cloudDeploy(7, 'a1b2c3d4e5f6a7b8c9d0', 'Taxes', 'ready', 120, null), current: true },
     ],
   },
+  [`/teams/${ACME.id}/environments/e-billing-prod/deployments`]: { deployments: [] },
   [`/teams/${TEAM.id}/projects/p-r3/environments`]: { environments: [env('e-r3-prod', 'production', true)] },
   [`/teams/${TEAM.id}/environments/e-r3-prod/deployments`]: { deployments: [] },
   // p-old answers 404: deleted, restorable until 3 Dec.
@@ -258,7 +259,7 @@ const roles = (email: string, role: string) => ({
   user: { id: email.startsWith('ana') ? 'u1' : 'u-bruno', email, name: null },
   teams: [
     { ...TEAM, role },
-    { ...ACME, role: 'Developer' },
+    { ...ACME, role: 'member' },
   ],
 })
 
@@ -383,7 +384,7 @@ const problem = (n: number) => ({
 })
 const homeStatus: Status = {
   ...homeBase,
-  connection: roles('ana@example.com', 'Developer'),
+  connection: roles('ana@example.com', 'member'),
   project: inUse(RC),
   recent_projects: [R2_RECENT, BILLING_RECENT, DOCS_RECENT],
   secrets: ['DATABASE_URL', 'SESSION_SECRET', 'STRIPE_KEY'].map((n) => ({
@@ -394,11 +395,11 @@ const homeStatus: Status = {
   check: { ...check(false, false), environment_id: RC_TEST.id, problems: [1, 2, 3, 4].map(problem) },
 }
 
-// Home2: registry-2 is in use, dev selected, and the person is a Developer: New environment is off. release-control's
+// Home2: registry-2 is in use, dev selected, and the person is a Member: New environment is off. release-control's
 // test waits on a held deployment (the cloud's own word for needing the person).
 const selectorStatus: Status = {
   ...manageHome,
-  connection: roles('ana@example.com', 'Developer'),
+  connection: roles('ana@example.com', 'member'),
   project: inUse(R2),
   recent_projects: [BILLING_RECENT, RC_RECENT, DOCS_RECENT],
   refreshed_at: AS_OF.toISOString(),
@@ -408,7 +409,7 @@ const selectorStatus: Status = {
 // Home3: the same page for an Admin, with the dialog open and "staging" typed.
 const newEnvStatus: Status = {
   ...selectorStatus,
-  connection: roles('bruno@example.com', 'Admin'),
+  connection: roles('bruno@example.com', 'admin'),
 }
 
 const selectorCloud: Record<string, unknown> = {

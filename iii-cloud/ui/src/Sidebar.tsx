@@ -45,6 +45,7 @@ import {
   needsAction,
   plainMessage,
   projectName,
+  roleLabel,
   roleOf,
   sha7,
   sourceLabel,
@@ -289,7 +290,7 @@ export function ProjectShell({
   const c = status.connection
   // Sign out ends the session in the worker; Switch account signs out, then starts the browser sign-in again.
   const disconnect = () => call('signout', 'iii-cloud::disconnect', {})
-  // Both ask first only while something is going on or waits (`useLeave`): a check, a deploy, the agent, a draft.
+  // Both always ask (`useLeave`), and the question says what is going on: a check, a deploy, the agent, a draft.
   const signOut = () => leave('Sign out', () => void disconnect(), true)
   const switchAccount = () =>
     leave(
@@ -331,7 +332,7 @@ export function ProjectShell({
           {(team ?? '?').slice(0, 1).toLowerCase()}
         </span>
         <span className="iii-cloud-topname">{team ? `team ${team}` : 'Account'}</span>
-        {role ? <span className="iii-cloud-toprole">{`${role.charAt(0).toUpperCase()}${role.slice(1)}`}</span> : null}
+        {role ? <span className="iii-cloud-toprole">{roleLabel(role)}</span> : null}
         <ChevronsUpDown aria-hidden />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className={menuClass} aria-label="Account">
@@ -359,7 +360,7 @@ export function ProjectShell({
               <span className="iii-cloud-selitem-text iii-cloud-grow">
                 <span className="iii-cloud-selitem-name">{`team ${t.name}`}</span>
               </span>
-              <span className="iii-cloud-selrole">{`${t.role.charAt(0).toUpperCase()}${t.role.slice(1)}`}</span>
+              <span className="iii-cloud-selrole">{roleLabel(t.role)}</span>
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>

@@ -46,6 +46,17 @@
       "AgentState": {
         "description": "What the agent is doing for a hand-off, as the worker sees it. Descriptions only: no message body, tool input or result is ever copied here.",
         "properties": {
+          "chat_unsupported": {
+            "description": "This machine's harness has no chat functions (`function_not_found` on `harness::ask::list` or `session::messages-tail`): `state` is what the hand-off itself last recorded, and `unreachable` is never set.",
+            "type": "boolean"
+          },
+          "cloud_project_id": {
+            "description": "The iii cloud project the hand-off is for (in `Status.agents`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "current": {
             "description": "The last call's description, plain text, at most 120 characters.",
             "type": [
@@ -57,6 +68,13 @@
             "default": false,
             "description": "The message waits in a chat for the person to send it: until a chat carries the marker, the agent has not started.",
             "type": "boolean"
+          },
+          "environment_id": {
+            "description": "The environment the hand-off is for (set on `Status.agent`, `Status.agents` and every `agent` change event).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "handoff_id": {
             "type": "string"
@@ -84,6 +102,20 @@
             "description": "One plain line from the agent about what it is doing, at most 120 characters.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "The project folder the hand-off is for (in `Status.agents`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pr_open": {
+            "description": "In `Status.agents`, for a done hand-off: `true` when its pull request is known to be open; absent when the worker can't tell (another project's: it is listed for 24 h after the agent finished).",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -2093,6 +2125,10 @@
               "null"
             ]
           },
+          "missing": {
+            "description": "The folder is no longer at `path` (moved or deleted): kept so the page can say so; the person removes it.",
+            "type": "boolean"
+          },
           "mode": {
             "$ref": "#/definitions/WorkspaceMode"
           },
@@ -2931,6 +2967,14 @@
         ],
         "description": "The agent's work on the selected environment's open hand-off."
       },
+      "agents": {
+        "default": [],
+        "description": "Every open hand-off on this machine (not stopped; a done one while its pull request is open), of every project and environment, newest first, each with `environment_id`, `path` and `cloud_project_id`.",
+        "items": {
+          "$ref": "#/definitions/AgentState"
+        },
+        "type": "array"
+      },
       "auto_fix": {
         "description": "The worker's `auto_fix` setting: a person's check hands the agent its problems.",
         "type": "boolean"
@@ -3054,15 +3098,32 @@
           }
         ]
       },
+      "project_missing": {
+        "description": "The selected project's folder is gone from disk (the project in use is not in `recent_projects`).",
+        "type": "boolean"
+      },
       "recent_projects": {
         "default": [],
-        "description": "Projects used before, newest first: not the current one, nor a folder that is gone.",
+        "description": "Projects used before, newest first, not the current one. A folder that is gone stays, with `missing`.",
         "items": {
           "$ref": "#/definitions/RecentProject"
         },
         "type": "array"
       },
+      "refresh_error": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/WorkerError"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The last refresh could not reach iii cloud: `refreshed_at` stays the time it last answered."
+      },
       "refreshed_at": {
+        "description": "When iii cloud last answered a refresh (not when one was tried).",
         "type": [
           "string",
           "null"

@@ -28,7 +28,18 @@ import { handOff } from './handoff'
 import { hubOf, isTransportError, useActions, useChecking } from './hub'
 import { OpenInIde } from './ide'
 import { MarkIcon } from './marks'
-import { ASSISTED, assistedHow, composeFile, liveOf, looksLikeTest, plural, pullRequestWay, sha7, tilde } from './model'
+import {
+  ASSISTED,
+  assistedHow,
+  composeFile,
+  liveOf,
+  looksLikeTest,
+  plural,
+  pullRequestWay,
+  roleLabel,
+  sha7,
+  tilde,
+} from './model'
 import {
   DetailRow,
   ErrorPanel,
@@ -88,6 +99,8 @@ export function AddFlow({
   const [picking, setPicking] = useState(false)
   // The folder being read, and whether the page is reading the one it arrived with (a skeleton, not step 1).
   const [reading, setReading] = useState<string | null>(null)
+  // The folder the page arrived with when it could not be read: it stays in step 1's Folder field.
+  const [kept, setKept] = useState('')
   const [arriving, setArriving] = useState(!!(route.path && route.cp) || (!!path && !selected))
   const [open, setOpen] = useState<Row | null>(route.open ?? null)
   const [mode, setMode] = useState<'worktree' | 'checkout'>((adding ? null : selected?.workspace?.mode) ?? 'worktree')
@@ -129,13 +142,14 @@ export function AddFlow({
       .then(async (out) => {
         setArriving(false)
         // The folder the page arrived with is the chat's, not the person's pick: one that is gone or not a repository
-        // leaves step 1 empty instead of an error about a folder nobody chose. Any other reason (no commits, no GitHub
+        // leaves step 1 with that folder in its field, instead of an error about a folder nobody chose. Any other reason (no commits, no GitHub
         // remote, the agent's copy) is the person's to fix, and stays.
         if (out === null && arrival) {
-          setPath('')
+          setKept(dir)
           actions.setError((e) => (e?.code === 'NOT_A_GIT_REPO' ? null : e))
         }
         if (out === null) return
+        setKept('')
         // The worker reads the repository's top folder; the candidate arrives with the status (no event).
         if (out?.path && !pinned) setPath(out.path)
         await hubOf(host).refresh(false)
@@ -220,6 +234,12 @@ export function AddFlow({
     teams[0]?.id ||
     ''
   const teamName = teams.find((t) => t.id === team)?.name
+  const teamRole = teams.find((t) => t.id === team)?.role
+  // Said above Create, before the refusal: the picked team's role cannot create a project.
+  const cannotCreate =
+    creatingProject && teamRole && !creates({ role: teamRole })
+      ? `Creating a project in team ${teamName} takes Owner or Admin. You are ${roleLabel(teamRole)}.`
+      : null
   // GitHub access is authorized on iii cloud's website, outside this page: read it again when the person comes back,
   // and on Check now, without resetting what they picked here.
   const noAccess = creatingProject && project?.github_access === false && !project.cloud_project
@@ -446,7 +466,7 @@ export function AddFlow({
               disabled={helper.busy === 'connect'}
               onClick={() => void helper.call('connect', 'iii-cloud::connect', { method: 'browser' })}
             >
-              Sign in with the browser
+              Sign in with your browser
             </Button>
           ) : err.code === 'RUN_BUSY' ? (
             <Button
@@ -489,7 +509,7 @@ export function AddFlow({
         title="Add a project"
         lead={
           tab === 'folder'
-            ? 'Pick the folder of a project on this machine. The page reads its repository, then you review what goes to iii cloud before anything is created.'
+            ? 'Pick the folder of a project on this machine. iii cloud builds your app from its GitHub repository, so the folder needs a GitHub remote. The page reads its repository, then you review what goes to iii cloud before anything is created.'
             : 'A project your teams have in iii cloud, worked on from this machine: pick it, then its folder here.'
         }
       >
@@ -508,6 +528,7 @@ export function AddFlow({
             places={places}
             account={account}
             reading={reading}
+            initial={kept}
             onPick={(dir) => pickFolder(dir)}
             narrow={narrow}
           />
@@ -617,7 +638,7 @@ export function AddFlow({
           ? `None on ${ghBranch} on GitHub yet`
           : 'None found in this folder yet'
   const onBranch = `${project.checkout.branch ?? 'a detached HEAD'}${project.checkout.ahead ? ` · ${plural(project.checkout.ahead, 'commit')} ahead of ${base}` : ''}`
-  const copyNote = `Your folder stays as it is${changed ? `: the ${plural(changed, 'uncommitted change')} ${changed === 1 ? 'is' : 'are'} not in the copy` : ''}.${secrets ? ` ${secrets}` : ''}`
+  const copyNote = `Your folder stays as it is${changed ? `: the ${plural(changed, 'uncommitted change')} ${changed === 1 ? 'is' : 'are'} not in the separate copy` : ''}.${secrets ? ` ${secrets}` : ''}`
   const needsTeam = !project.team && project.teams.length > 0
   const changeProject = cloudProjects.length > 0 || (creatingProject && lacking.length > 1)
   const choosing = (id: string) => {
@@ -803,6 +824,7 @@ export function AddFlow({
             actions.busy === 'use'
               ? `Preparing the copy of ${repoName} your agent works in.`
               : (why ??
+                cannotCreate ??
                 (checking
                   ? 'A check is running on this page: this waits until it ends.'
                   : isLive
@@ -939,7 +961,7 @@ export function AddFlow({
             </DetailRow>
           )}
           <DetailRow
-            label="Your agent"
+            label="If you ask an agent"
             action={
               mode === 'worktree' ? (
                 <StepLink onClick={() => setAskCheckout(true)}>Edit this folder instead</StepLink>
@@ -950,14 +972,14 @@ export function AddFlow({
             note={
               mode === 'checkout'
                 ? narrow
-                  ? 'It changes this folder directly.'
-                  : 'Your agent will change the files in this folder directly, with no separate copy.'
+                  ? 'It would change this folder directly.'
+                  : 'An agent would change the files in this folder directly, with no separate copy.'
                 : narrow && !changed
                   ? undefined
                   : copyNote
             }
           >
-            {mode === 'checkout' ? 'Works in your own files' : 'Works in a clean copy of what is committed'}
+            {mode === 'checkout' ? 'It works in your own files' : 'It works in a separate copy of what is committed'}
           </DetailRow>
           {project.github_access === null ? null : (
             <DetailRow label="GitHub">
@@ -978,7 +1000,7 @@ export function AddFlow({
         open={askCheckout}
         onOpenChange={setAskCheckout}
         title="Let your agent edit your own files?"
-        description="Your agent will change the files in your folder directly, with no separate copy. Anything you have not saved or committed could get mixed with its changes. A separate copy is safer."
+        description="An agent would change the files in your folder directly, with no separate copy. Anything you have not saved or committed could get mixed with its changes. A separate copy is safer."
         confirmLabel="Edit my own files"
         onConfirm={() => {
           setMode('checkout')

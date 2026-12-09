@@ -214,6 +214,7 @@ impl Ctx {
             cfg,
             plat,
             http: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
                 .user_agent(concat!("iii-cloud-worker/", env!("CARGO_PKG_VERSION")))
                 .build()
@@ -285,12 +286,37 @@ impl Ctx {
             ConnStatus::SignedOut => "signed out of iii cloud".to_string(),
             ConnStatus::Error => "iii cloud sign-in failed".to_string(),
         };
-        self.store.update(|s| {
+        let changed_check = self.store.update(|s| {
             s.connection = Some(connection.clone());
+            // The last refresh's error was about the connection it ran under.
+            s.refresh_error = None;
             if terminal {
                 s.pending_device = None;
             }
+            let mut changed_check = false;
+            let shown = s.check.is_some();
+            // A check made while signed out says so; signed in again, it no longer does.
+            if connection.status == ConnStatus::Connected {
+                for (i, c) in s.check.iter_mut().chain(s.checks.iter_mut()).enumerate() {
+                    let before = c.problems.len();
+                    c.problems.retain(|p| p.code != "SIGN_IN_REQUIRED");
+                    let dropped = (before - c.problems.len()) as u32;
+                    c.here.problems = c.here.problems.saturating_sub(dropped);
+                    // Index 0 is `check`, the one the page shows.
+                    changed_check |= shown && i == 0 && dropped > 0;
+                }
+            }
+            changed_check.then(|| s.check.clone()).flatten()
         });
+        if let Some(check) = changed_check {
+            self.emit(
+                EventKind::Check,
+                &check.id,
+                true,
+                "the signed-out problem is gone".to_string(),
+                &check,
+            );
+        }
         self.emit(
             EventKind::Connection,
             "current",

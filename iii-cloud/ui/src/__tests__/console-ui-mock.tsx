@@ -151,8 +151,8 @@ export const LiveRegion = ({ announcement }: P) => (
     {(announcement as { text: string } | null)?.text}
   </div>
 )
-export const StatusPanel = ({ variant, headline, detail, action, className }: P) => (
-  <div role="status" data-variant={variant as string} className={className as string}>
+export const StatusPanel = ({ variant, headline, detail, action, className, role }: P) => (
+  <div role={role as string | undefined} data-variant={variant as string} className={className as string}>
     <b>{headline as ReactNode}</b>
     <span>{detail as ReactNode}</span>
     {action as ReactNode}

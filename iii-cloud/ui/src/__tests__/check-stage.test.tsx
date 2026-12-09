@@ -1955,6 +1955,21 @@ describe('small things the review found', () => {
     expect(handoffs(h)).toHaveLength(0)
   })
 
+  it('a plan refused as "not signed in" on a connected page is a read that failed: check again, not sign in', async () => {
+    const r = B('deploy-problems')
+    const error = { code: 'NOT_CONNECTED', message: 'You are not signed in to iii cloud. Sign in again.', status: 401 }
+    await stage({
+      ...r,
+      agent: null,
+      handoff_brief: null,
+      check: { ...r.check!, plan: { ...r.check!.plan, status: 'unavailable' as const, error } },
+    } as Status)
+    await openStage("iii cloud's plan")
+    const foot = el.querySelector('.iii-cloud-cs-lfoot')?.textContent
+    expect(foot).toContain("iii cloud didn't take this session just now. Check again in a moment.")
+    expect(foot).not.toContain('sign in again')
+  })
+
   it('a plan that fails for a lasting reason says the worker\'s sentence and what helps, never "in a moment"; signed out, only the sign-in stop', async () => {
     const r = B('deploy-problems')
     const plan = (error: WorkerError) => ({
