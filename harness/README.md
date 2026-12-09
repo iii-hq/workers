@@ -255,13 +255,13 @@ Other keys (RPC timeouts, stream coalescing, idempotency TTL, validation
 retries) and their defaults live in [`src/config.rs`](src/config.rs).
 
 The `harness-chat` entry (`default-harness-chat` on an engine; `<name>-chat`
-under `III_CONFIG_NAME`) holds the settings a harness older than 1.18 would
+under `III_CONFIG_NAME`) holds the settings a harness older than 1.15 would
 refuse in the `harness` entry, whose keys it checks strictly: rolling back
 keeps booting, since an older harness never reads `harness-chat`. Keys left
 out keep their default; a key this harness cannot read is logged and left at
 its default, and unknown keys are ignored. It hot-reloads like the `harness`
-entry. Harness 1.18.0 kept both keys in the `harness` entry: from 1.18.1 the
-harness copies them into `harness-chat` and drops them from `harness` at boot.
+entry. A pre-release build kept both keys in the `harness` entry: the harness
+copies them into `harness-chat` and drops them from `harness` at boot.
 
 ```yaml
 default_model:                   # the model new conversations start with on this engine (harness::chat-settings::set changes it); absent: none
@@ -451,7 +451,7 @@ never on the session), then the per-session tail (session id, working
 directory, policy aid, and whatever context assembly and hooks append). With
 the tools marker and the messages anchor that is Anthropic's four cache
 breakpoints. A session whose frozen runtime context already ends with the
-block (started before 1.18) keeps it there. Two sessions on the same profile send
+block (started before 1.15) keeps it there. Two sessions on the same profile send
 the same stable bytes, and `cache_intent.surface_digest` (`sha256:` of that
 section) names them, so cache-aware providers can keep one prefix entry for
 all of them — when the provider supports it and the prefix meets its minimum

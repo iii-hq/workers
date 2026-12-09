@@ -224,7 +224,7 @@ pub struct TurnOptions {
     /// rendered at its first send (`folder_preload`). It rides AFTER the cache
     /// seam, so default-identity sessions keep sharing the stable prefix, and
     /// before the per-session runtime aid, as a cache section of its own that
-    /// sessions with the same block share (a session from before 1.18 keeps
+    /// sessions with the same block share (a session from before 1.15 keeps
     /// it at the end of its aid); its digests are merged into
     /// `preloaded_contracts`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

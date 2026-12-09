@@ -2,7 +2,7 @@
 //! Chat settings devices show, kept in the harness's configuration entries:
 //! `descriptions` and `autocompact` in its own (`configuration::get|set {id:
 //! "harness"}`), `default_model` in its chat entry (`{id: "harness-chat"}`,
-//! [`crate::config::ChatEntry`]), where a harness older than 1.18 never reads
+//! [`crate::config::ChatEntry`]), where a harness older than 1.15 never reads
 //! it. `set` reads the stored entries, merges the patch and writes what
 //! changed on the server, so a device never sends the whole harness
 //! configuration. The configuration change then reaches every harness

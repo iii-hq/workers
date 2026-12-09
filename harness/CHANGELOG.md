@@ -1,96 +1,5 @@
 # Changelog
 
-## 1.18.1
-
-### Fixed
-
-- `default_model` and `folder_preload` live in a configuration entry of their own,
-  `harness-chat` (`default-harness-chat`), so rolling back to a harness older than 1.18
-  keeps booting: its entry refuses unknown keys. At boot the harness moves any value
-  1.18.0 left in the `harness` entry there.
-- A title answer without a title is logged with its stop reason and length only, never
-  its text.
-- A title call counts in the daily usage only when it reports usage, and a failed one
-  counts as failed.
-- Conversations with an `external_source` (imported, or from a channel) and automation
-  sessions are not titled.
-- The model's file paths are normalized (`.`, `..`, double slashes) before the read
-  ledger and `context-items.files` key them; a path outside the folder has no
-  `rel_path`.
-- The file writers map keeps its 5,000 newest entries.
-- `harness::metrics::usage` refuses a window over 366 days (`invalid_request`); rows
-  older than 400 days are dropped; a row lists at most 50 sub-agent sessions and counts
-  the rest; titles come from one `session::list` page (null for the others).
-- The sub-agent root cache is bounded, and lock entries are dropped once unused.
-- `/compact` writes its command row only when a compaction starts: one sent while
-  another runs answers `busy` under the command's id. A retry whose row is already
-  there is answered as a duplicate.
-
-## 1.18.0
-
-### Added
-
-- Once, when a later turn of a root conversation ends with every sub-agent finished, the
-  harness writes the description it wrote after the first turn again, from the first
-  message and that turn's reply, unless the person or the agent changed it since
-  (`harness_description_at_ms` marks the harness's own).
-
-### Changed
-
-- A seeded `<preloaded_functions>` block (the folder preload, a child's contracts) is a
-  prompt-cache section of its own between the stable prefix and the session context, so
-  later conversations on the same profile and policy read it from the cache. Sessions
-  that started with the block in their session context keep it there.
-
-### Fixed
-
-- A title answer without a title is logged (its stop reason, its length and its first
-  200 characters; 1.18.1 logs the first two only) and asked once more.
-
-## 1.17.0
-
-### Added
-
-- A conversation in a folder starts with the coder, shell and web::fetch contracts
-  preloaded (`folder_preload`).
-- After a conversation's first turn the harness writes its title once
-  (`title_by: "harness"`), unless the person or the agent named it; a client's
-  provisional title (`title_by: "client"`) may be replaced. Chat settings say
-  `titles: "harness"`.
-- `harness::context-items` links include the pages the agent fetched
-  (`source: "fetched"`, `title`, `session_id`).
-- An explicit request for sub-agents is treated as an instruction; `harness::send`
-  `options.parallel` asks the agent to split the request into sub-agents.
-- Retrying a sub-agent's failed turn wakes its parent again when it ends
-  (`harness::retry` `report_to_parent`, default true).
-- A child report's wake carries `origin.child_report`: `child_session_id`, `name`,
-  `status` (`done` or `failed`), `duration_ms`, and `error`, `reply_first_line` and
-  `stop_reason` when known.
-
-### Changed
-
-- `harness::set-description` may replace a client's provisional title
-  (`title_by: "client"`).
-
-## 1.16.0
-
-### Added
-
-- `harness::context-items` lists `files`: what the conversation and its subagents read,
-  created, edited, deleted or moved, with line counts when known. Rows carry `path`,
-  `rel_path`, `actions`, `by`, `own`, `entry_id`, `last_at_ms`, `read_at_ms`, `count`,
-  `added`, `removed`, `from`, `stale` and `changed_by`; 200 at most, and
-  `truncated.files` counts the rest.
-- The harness notices when a file the agent read changed since: a `file-changed` notice
-  in the conversation, a line for the model, and `files[].stale`. It keeps a read ledger
-  per session (state scope `harness_read_ledger`) and the last writer of each path
-  (`harness_file_writers`), and checks at each turn's first step and before a
-  `coder::update-file` to a file it read.
-
-### Changed
-
-- The default prompt asks for folder-relative `path:line` file references.
-
 ## 1.15.0
 
 ### Added
@@ -108,24 +17,78 @@
   start with on this engine, for every device. `harness::chat-settings::get` and
   `on-changed` always carry the key (`null` when unset); `set` replaces it whole, `null`
   clears it, and a `model` that is not `"<provider>::<id>"` (up to 200 characters) or an
-  empty or over-32-character `thinking_level` is refused with `bad_setting`. A harness
-  older than 1.15 refuses a configuration that holds `default_model`.
+  empty or over-32-character `thinking_level` is refused with `bad_setting`.
+- A configuration entry of its own, `harness-chat` (`default-harness-chat`), holds
+  `default_model` and `folder_preload`, so rolling back to an older harness keeps
+  booting: the `harness` entry of 1.14 and earlier refuses unknown keys. At boot the
+  harness moves either key a pre-release build left in the `harness` entry there.
 - `harness::metrics::usage {from_ms, to_ms}` answers tokens and cost per provider and
   model, per conversation (subagents included), for side chats, and per project. It reads
   a daily ledger the harness keeps from this version on, in the state scope
   `harness_usage_daily` (`<yyyy-mm-dd>/<root session id>`); a window that starts before
-  its first day is not `complete`.
+  its first day is not `complete`. A window over 366 days is refused
+  (`invalid_request`); rows older than 400 days are dropped; a row lists at most 50
+  sub-agent sessions and counts the rest; titles come from one `session::list` page
+  (null for the others).
+- `harness::context-items` lists `files`: what the conversation and its subagents read,
+  created, edited, deleted or moved, with line counts when known. Rows carry `path`,
+  `rel_path`, `actions`, `by`, `own`, `entry_id`, `last_at_ms`, `read_at_ms`, `count`,
+  `added`, `removed`, `from`, `stale` and `changed_by`; 200 at most, and
+  `truncated.files` counts the rest. The model's file paths are normalized (`.`, `..`,
+  double slashes) before they are keyed; a path outside the folder has no `rel_path`.
+- The harness notices when a file the agent read changed since: a `file-changed` notice
+  in the conversation, a line for the model, and `files[].stale`. It keeps a read ledger
+  per session (state scope `harness_read_ledger`) and the last writer of each path
+  (`harness_file_writers`, its 5,000 newest entries), and checks at each turn's first
+  step and before a `coder::update-file` to a file it read.
+- `harness::context-items` links include the pages the agent fetched
+  (`source: "fetched"`, `title`, `session_id`).
+- A conversation in a folder starts with the coder, shell and web::fetch contracts
+  preloaded (`folder_preload`).
+- After a conversation's first turn the harness writes its title once
+  (`title_by: "harness"`), unless the person or the agent named it; a client's
+  provisional title (`title_by: "client"`) may be replaced. Chat settings say
+  `titles: "harness"`. An answer without a title is asked once more, and logged with
+  its stop reason and length only, never its text. A title call counts in the daily
+  usage only when it reports usage, and a failed one counts as failed. Conversations
+  with an `external_source` (imported, or from a channel) and automation sessions are
+  not titled.
+- Once, when a later turn of a root conversation ends with every sub-agent finished, the
+  harness writes the description it wrote after the first turn again, from the first
+  message and that turn's reply, unless the person or the agent changed it since
+  (`harness_description_at_ms` marks the harness's own).
+- An explicit request for sub-agents is treated as an instruction; `harness::send`
+  `options.parallel` asks the agent to split the request into sub-agents.
+- Retrying a sub-agent's failed turn wakes its parent again when it ends
+  (`harness::retry` `report_to_parent`, default true).
+- A child report's wake carries `origin.child_report`: `child_session_id`, `name`,
+  `status` (`done` or `failed`), `duration_ms`, and `error`, `reply_first_line` and
+  `stop_reason` when known.
 
 ### Changed
 
-- `/compact` keeps the person's command as a `command` entry; the start notice has its
-  own id. Compaction notices carry `context_before` (and `context_after`), and the start
-  notice the `instructions`. A `/compact` that worked reads "Compacted · 33k → 15k
-  tokens".
+- `/compact` keeps the person's command as a `command` entry, written only when a
+  compaction starts; the start notice has its own id. One sent while another compaction
+  runs answers `busy` under the command's id, and a retry whose row is already there is
+  answered as a duplicate. Compaction notices carry `context_before` (and
+  `context_after`), and the start notice the `instructions`. A `/compact` that worked
+  reads "Compacted · 33k → 15k tokens".
 - `harness::metrics` no longer counts the history a side chat copied: a forked session
   reports it apart as `forked`. The anonymous usage report stops taking that history as a
   fork's baseline; a row an older version wrote drops it once.
 - `harness::harnesses::models` passes llm-router 1.7.0's pricing `tiers` through.
+- The default prompt asks for folder-relative `path:line` file references.
+- `harness::set-description` may replace a client's provisional title
+  (`title_by: "client"`).
+- A seeded `<preloaded_functions>` block (the folder preload, a child's contracts) is a
+  prompt-cache section of its own between the stable prefix and the session context, so
+  later conversations on the same profile and policy read it from the cache. Sessions
+  that started with the block in their session context keep it there.
+
+### Fixed
+
+- Per-session lock entries are dropped once unused, so they no longer pile up for the
+  life of the process.
 
 ## 1.14.0
 

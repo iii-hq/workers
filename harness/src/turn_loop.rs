@@ -954,7 +954,7 @@ async fn generate_step(
     // session's first step; a later change reaches the model as a notice. The
     // seeded `<preloaded_functions>` block sits before it, in a cache section
     // of its own (chat-ux W3.7), except in a session whose frozen context
-    // already closes with it (written before 1.18), which keeps it there.
+    // already closes with it (written before 1.15), which keeps it there.
     let frozen_aid = crate::window::frozen_runtime_context(&entries);
     let seeded = record.options.seeded_contracts.clone();
     let seeded_in_aid = seeded_rides_in_aid(frozen_aid.as_deref(), seeded.as_deref());
@@ -5511,7 +5511,7 @@ fn with_runtime_context(
 }
 
 /// Whether the seeded block rides at the end of the session's frozen runtime
-/// context, as it did before 1.18: such a session keeps that layout, so its
+/// context, as it did before 1.15: such a session keeps that layout, so its
 /// prompt and prompt-cache prefix never move under it.
 fn seeded_rides_in_aid(frozen_aid: Option<&str>, seeded: Option<&str>) -> bool {
     match (frozen_aid, seeded) {
@@ -5550,7 +5550,7 @@ fn prompt_sections(stable: &str, rest: &str, seeded: Option<&str>) -> Value {
 /// names the turn's model for the commit trailer line (`co_author` config,
 /// MOT-5364); a model switch reaches the model as the usual notice.
 /// `seeded_contracts` closes it only for a session whose frozen context
-/// already holds the block (before 1.18); otherwise the block is a prompt
+/// already holds the block (before 1.15); otherwise the block is a prompt
 /// section of its own before the aid ([`with_runtime_context`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn runtime_context_aid(
@@ -5599,7 +5599,7 @@ const RUNTIME_CONTEXT_CHANGED_NOTICE: &str = "NOTE: the session context changed 
 /// The notice for a runtime context that moved off what the model last saw:
 /// the latest runtime-context notice still in the window, else the frozen
 /// aid. `None` when nothing changed.
-// ponytail: in a session from before 1.18 a working-dir-only change re-sends the seeded block in the notice
+// ponytail: in a session from before 1.15 a working-dir-only change re-sends the seeded block in the notice
 fn runtime_change_notice(frozen: &str, current: &str, latest: Option<&str>) -> Option<String> {
     let text = format!("{RUNTIME_CONTEXT_CHANGED_NOTICE}\n{current}");
     match latest {
@@ -7667,7 +7667,7 @@ mod tests {
     }
 
     /// Prevents: a session whose frozen runtime context already closes with
-    /// the seeded block (before 1.18) getting the block twice, or a moved
+    /// the seeded block (before 1.15) getting the block twice, or a moved
     /// prompt: it keeps the old layout, two sections.
     #[test]
     fn a_seeded_block_frozen_in_the_aid_stays_there() {

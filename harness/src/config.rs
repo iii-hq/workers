@@ -203,7 +203,7 @@ pub struct WorkerConfig {
     pub autocompact: AutocompactConfig,
 
     /// [`ChatEntry::default_model`], filled from the chat entry when the
-    /// configuration is read. Never in this entry: a harness older than 1.18
+    /// configuration is read. Never in this entry: a harness older than 1.15
     /// (`deny_unknown_fields`) would not boot on it.
     #[serde(skip)]
     pub default_model: Option<DefaultModel>,
@@ -215,8 +215,8 @@ pub struct WorkerConfig {
 }
 
 /// The harness's second configuration entry, `<id>-chat`
-/// (`default-harness-chat`; harness 1.18.1): the settings a harness older
-/// than 1.18 would refuse in its own entry, whose `WorkerConfig` denies
+/// (`default-harness-chat`; harness 1.15.0): the settings a harness older
+/// than 1.15 would refuse in its own entry, whose `WorkerConfig` denies
 /// unknown fields. An older harness never reads this one, so rolling back
 /// keeps booting. Read leniently: a key this harness cannot read is left at
 /// its default with a warning, so a later harness's entry never stops this
@@ -242,7 +242,8 @@ pub struct ChatEntry {
     pub folder_preload: Vec<String>,
 }
 
-/// The keys that moved from the harness entry to the chat entry in 1.18.1.
+/// The keys a pre-release build kept in the harness entry, which live in the
+/// chat entry.
 pub const CHAT_ENTRY_KEYS: [&str; 2] = ["default_model", "folder_preload"];
 
 impl Default for ChatEntry {
@@ -796,10 +797,11 @@ mod tests {
         assert_eq!(old.default_max_turns, cfg.default_max_turns);
         assert!(!old.descriptions.agent_writes);
         assert!(v1_14::WorkerConfig::from_json(&WorkerConfig::default().to_json()).is_ok());
-        // What 1.18.0 wrote is what 1.14 refuses, and what 1.18.1 moves out.
-        let mut written_by_1_18_0 = stored.clone();
-        written_by_1_18_0["default_model"] = serde_json::json!({ "model": "a::b" });
-        assert!(v1_14::WorkerConfig::from_json(&written_by_1_18_0).is_err());
+        // What a pre-release build wrote is what 1.14 refuses, and what this
+        // harness moves out.
+        let mut written_by_a_pre_release = stored.clone();
+        written_by_a_pre_release["default_model"] = serde_json::json!({ "model": "a::b" });
+        assert!(v1_14::WorkerConfig::from_json(&written_by_a_pre_release).is_err());
 
         let chat = ChatEntry::of(&cfg).to_json();
         assert_eq!(

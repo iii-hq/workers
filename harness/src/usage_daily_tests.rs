@@ -365,7 +365,7 @@ fn subagent_ids_are_bounded() {
     );
     let answer = run(vec![(0, "s_main", day), (1, "s_main", next)]);
     assert_eq!(answer.conversations[0].subagents.count, 51);
-    // A row from 1.18.0 (every id, no count) reads as before.
+    // A row from a pre-release build (every id, no count) reads as before.
     let old: DailyRow = serde_json::from_value(json!({
         "models": {}, "subagents": { "sessions": ["a", "b", "c"], "cost_usd": 0.0 } }))
     .unwrap();

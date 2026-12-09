@@ -109,8 +109,8 @@ async fn legacy_exposure_recovers_after_the_current_schema_was_registered() {
     upgrade_stored_policy(true).await;
 }
 
-/// Harness 1.18.0 kept `default_model` and `folder_preload` in its own
-/// entry, where a harness older than 1.18 refuses them (rollback). Booting
+/// A pre-release build kept `default_model` and `folder_preload` in its own
+/// entry, where a harness older than 1.15 refuses them (rollback). Booting
 /// this one moves them to the chat entry, and both entries load back.
 #[tokio::test]
 async fn the_chat_settings_move_out_of_the_harness_entry() {
@@ -131,7 +131,7 @@ async fn the_chat_settings_move_out_of_the_harness_entry() {
         json!({
             "id": id,
             "name": "Harness",
-            "description": "Harness configuration written by 1.18.0.",
+            "description": "Harness configuration written by a pre-release build.",
             "schema": { "type": "object", "additionalProperties": true },
             "initial_value": {
                 "default_max_turns": "${HARNESS_CHAT_ENTRY_TEST_MAX_TURNS:41}",

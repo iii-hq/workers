@@ -53,7 +53,7 @@ pub fn config_id() -> &'static str {
     .as_str()
 }
 /// The harness's chat entry, `<id>-chat` ([`ChatEntry`]): the settings a
-/// harness older than 1.18 would refuse in [`config_id`]'s entry.
+/// harness older than 1.15 would refuse in [`config_id`]'s entry.
 pub fn chat_config_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| format!("{}-chat", config_id())).as_str()
@@ -111,8 +111,8 @@ async fn register_chat_entry(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     .await
 }
 
-/// Harness 1.18.0 kept `default_model` and `folder_preload` in its own
-/// entry, where a harness older than 1.18 refuses them: copy them into the
+/// A pre-release build kept `default_model` and `folder_preload` in its own
+/// entry, where a harness older than 1.15 refuses them: copy them into the
 /// chat entry (the harness entry's value wins: it is the one written last),
 /// before [`migrate_stored_config`] drops them from the harness entry.
 async fn move_chat_keys_out_of_the_harness_entry(iii: &IIIClient) -> Result<(), String> {
@@ -404,8 +404,8 @@ fn migrate_stored_config(value: &mut Value) -> bool {
         return false;
     };
     let mut changed = settings.remove("provider_identity_prompt").is_some();
-    // Moved to the chat entry in 1.18.1 (copied there first): a harness
-    // older than 1.18 does not boot on an entry that holds them.
+    // They live in the chat entry (copied there first): a harness older
+    // than 1.15 does not boot on an entry that holds them.
     for key in CHAT_ENTRY_KEYS {
         changed |= settings.remove(key).is_some();
     }
@@ -843,7 +843,7 @@ mod tests {
         }
     }
 
-    /// 1.18.0 kept the chat settings in the harness entry: they are taken
+    /// A pre-release build kept the chat settings in the harness entry: they are taken
     /// for the chat entry and dropped from the harness entry, which then
     /// parses with harness 1.14's `WorkerConfig`.
     #[test]

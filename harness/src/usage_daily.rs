@@ -131,7 +131,7 @@ pub struct SubagentLedger {
     #[serde(default)]
     pub sessions: Vec<String>,
     /// Sub-agents counted: the listed ones, and past them one per turn of a
-    /// sub-agent not listed. Absent (0) in a row written before 1.18.1,
+    /// sub-agent not listed. Absent (0) in a row a pre-release build wrote,
     /// which lists every one: [`SubagentLedger::count`] reads either.
     #[serde(default, rename = "count", skip_serializing_if = "is_zero")]
     pub counted: u64,
