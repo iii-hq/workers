@@ -128,6 +128,18 @@ describe('normalizeRowSummary', () => {
     }
   })
 
+  it('keeps failed only when it is true', () => {
+    expect(normalizeRowSummary({ title: 't', failed: true })).toEqual({
+      title: 't',
+      failed: true,
+    })
+    for (const failed of [false, 'true', 1, {}]) {
+      expect(normalizeRowSummary({ title: 't', failed })).toEqual({
+        title: 't',
+      })
+    }
+  })
+
   it('drops a subtitle that is not text', () => {
     expect(normalizeRowSummary({ title: 't', subtitle: 3 })).toEqual({
       title: 't',

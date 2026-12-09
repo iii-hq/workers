@@ -160,14 +160,18 @@ pub fn plan_detail(issue: &Value) -> Option<String> {
     let mut detail = parts.join(" ");
     if detail.is_empty() {
         // No message at all (a missing lock says only where): say what that means.
+        // No message, but a context: its plain fields say what differs ("queue q: max_retries differ").
+        detail = context_detail(issue);
         let file = text(issue, "/location/file");
         let line = issue.pointer("/location/line").and_then(Value::as_u64);
-        detail = match (issue.get("code").and_then(Value::as_str), file, line) {
-            (Some("LOCK_MISSING"), Some(f), _) => lock_detail(f),
-            (_, Some(f), Some(l)) => format!("See {f}:{l}."),
-            (_, Some(f), None) => format!("See {f}."),
-            _ => String::new(),
-        };
+        if detail.is_empty() {
+            detail = match (issue.get("code").and_then(Value::as_str), file, line) {
+                (Some("LOCK_MISSING"), Some(f), _) => lock_detail(f),
+                (_, Some(f), Some(l)) => format!("See {f}:{l}."),
+                (_, Some(f), None) => format!("See {f}."),
+                _ => String::new(),
+            };
+        }
     }
     if let Some(path) = text(issue, "/location/path")
         && !detail.contains(path)
@@ -175,6 +179,33 @@ pub fn plan_detail(issue: &Value) -> Option<String> {
         detail = format!("{detail} (at {path})").trim().to_string();
     }
     (!detail.is_empty()).then_some(detail)
+}
+
+/// An issue's scalar `context` fields as `name: value` (a list of words joins with commas), when it
+/// has no message of its own. Nested objects are left out: they are not a sentence.
+fn context_detail(issue: &Value) -> String {
+    let Some(map) = issue.get("context").and_then(Value::as_object) else {
+        return String::new();
+    };
+    let scalar = |v: &Value| match v {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    map.iter()
+        .filter_map(|(k, v)| {
+            let value = match v {
+                Value::Array(items) => {
+                    let words: Vec<String> = items.iter().filter_map(scalar).collect();
+                    (!words.is_empty()).then(|| words.join(", "))
+                }
+                other => scalar(other),
+            }?;
+            Some(format!("{}: {value}", k.replace('_', " ")))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// What a missing lock file is, in plain words.

@@ -4,12 +4,13 @@
 // and the deploy are Deploy's.
 
 import { Button, ConfirmDialog, Select, Skeleton } from '@iii-dev/console-ui'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { CloudStep, FolderStep } from './AddFolder'
 import { GitHubStep } from './AddGitHub'
 import { AddPage, type AddTab, AddTabs, Where } from './AddParts'
 import { type Listed, Refusal, useAccountProjects } from './AddProject'
 import { AddFoot, appFiles, Choices, EnvLive, fileNote, NextSteps, Open, pickFile } from './AddReview'
+import type { Cloud } from './api'
 import { useLaunch } from './asked'
 import {
   type Created,
@@ -20,20 +21,34 @@ import {
   NewEnvironmentFields,
   type NewProject,
   NewProjectFields,
-  newEnvReady,
+  newEnvProblem,
   validName,
 } from './CreateForms'
 import { handOff } from './handoff'
-import { hubOf, useActions, useChecking } from './hub'
+import { hubOf, isTransportError, useActions, useChecking } from './hub'
 import { OpenInIde } from './ide'
-import { ASSISTED, assistedHow, composeFile, looksLikeTest, plural, pullRequestWay, tilde } from './model'
-import { DetailRow, ErrorPanel, Mono, SectionCard, StepLink, secretsNote, uncommittedCount } from './parts'
+import { MarkIcon } from './marks'
+import { ASSISTED, assistedHow, composeFile, liveOf, looksLikeTest, plural, pullRequestWay, sha7, tilde } from './model'
+import {
+  DetailRow,
+  ErrorPanel,
+  Mono,
+  Notice,
+  PathMono,
+  SectionCard,
+  StepLink,
+  secretsNote,
+  uncommittedCount,
+} from './parts'
 import type { AreaProps, Route, RouteAt } from './route'
+import { FeedReader } from './Sidebar'
 import { placesOf } from './Start'
-import type { CloudProjectChoice, Project, Status } from './types'
+import type { CloudProjectChoice, DeploymentList, Project, Status } from './types'
 
 const NEW = '__new__'
 const DELETED = ['PROJECT_DELETED', 'ENVIRONMENT_DELETED']
+/** Refusals a browser sign-in clears. */
+const SIGN_IN = ['NOT_CONNECTED', 'SIGN_IN_REQUIRED', 'NEEDS_BROWSER_SIGN_IN']
 type Row = 'project' | 'env' | 'file'
 
 export function AddFlow({
@@ -46,6 +61,8 @@ export function AddFlow({
   cancel,
 }: AreaProps<RouteAt<'setup'>> & { cancel: Route | null }) {
   const actions = useActions(host)
+  // The ways out of a refusal (a sign-in, stopping a local run): their own calls, so the refusal stays on screen.
+  const helper = useActions(host)
   const checking = useChecking(host)
   const launching = useLaunch()?.kind === 'launching'
   const adding = !!route.adding
@@ -84,6 +101,8 @@ export function AddFlow({
   const account = useAccountProjects(status)
   const [np, setNp] = useState<NewProject>({ team: '', env: 'test', production: false })
   const [ne, setNe] = useState<NewEnv>({ name: '', branch: '', copy: '' })
+  const [feeds, setFeeds] = useState<Record<string, Cloud<DeploymentList>>>({})
+  const onRead = useCallback((id: string, c: Cloud<DeploymentList>) => setFeeds((f) => ({ ...f, [id]: c })), [])
   const places = placesOf(status)
 
   const resolving = actions.busy === 'resolve'
@@ -109,11 +128,12 @@ export function AddFlow({
       })
       .then(async (out) => {
         setArriving(false)
-        // The folder the page arrived with is the chat's, not the person's pick: one that cannot be read (gone, not a
-        // repository) leaves step 1 empty instead of an error about a folder nobody chose.
+        // The folder the page arrived with is the chat's, not the person's pick: one that is gone or not a repository
+        // leaves step 1 empty instead of an error about a folder nobody chose. Any other reason (no commits, no GitHub
+        // remote, the agent's copy) is the person's to fix, and stays.
         if (out === null && arrival) {
           setPath('')
-          actions.setError(null)
+          actions.setError((e) => (e?.code === 'NOT_A_GIT_REPO' ? null : e))
         }
         if (out === null) return
         // The worker reads the repository's top folder; the candidate arrives with the status (no event).
@@ -165,22 +185,37 @@ export function AddFlow({
       cloudProjects[0])
   const envList = cp?.environments ?? project?.environments ?? []
   const creatingEnv = !creatingProject && (envPick === NEW || (!!cp && envList.length === 0))
+  // Each environment's deployments, read when this sign-in's team can read them (the readers render below).
+  const readable = !!cp && (!cp.team || cp.team.id === project?.team?.id)
+  const liveOfEnv = (id?: string) => (id ? liveOf(feeds[id]?.data?.deployments, feeds[id]?.data?.next_cursor) : null)
+  const isLiveEnv = (e: { id: string }) => liveOfEnv(e.id)?.label === 'Live'
   const env =
     creatingProject || creatingEnv
       ? undefined
       : (envList.find((e) => e.id === envPick) ??
-        // The environment in use counts only once the project is in use; before, the one that isn't production.
+        // The environment in use counts only once the project is in use; before, a live one (one that isn't
+        // production first), else the one that isn't production.
         (project?.workspace ? envList.find((e) => e.id === project.environment?.id) : undefined) ??
+        envList.find((e) => !e.production && isLiveEnv(e)) ??
+        envList.find(isLiveEnv) ??
         envList.find((e) => !e.production) ??
         envList.find((e) => e.production) ??
         envList[0])
   const repoName = project?.repository.split('/').pop() ?? ''
+  // An environment iii cloud already has, live: the screen opens it instead of setting it up (nothing to check
+  // before it).
+  const live = env && readable ? liveOfEnv(env.id) : null
+  const isLive = live?.label === 'Live'
   // A team that has a project built from this repository already is refused another one: only the others can take it.
   const lacking = teams.filter((t) => !cloudProjects.some((c) => (c.team?.id ?? project?.team?.id) === t.id))
   const canNew = !project || teams.length === 0 || lacking.length > 0
+  // A new project's team: the one the folder names, then one where the role can create (Owner or Admin), never a
+  // team the role cannot create in while another is open to it.
+  const creates = (t: { role: string }) => /^(owner|admin)$/i.test(t.role)
+  const own = lacking.find((t) => t.id === project?.team?.id)
   const team =
     np.team ||
-    (lacking.find((t) => t.id === project?.team?.id) ?? lacking[0])?.id ||
+    (own && creates(own) ? own : (lacking.find(creates) ?? own ?? lacking[0]))?.id ||
     project?.team?.id ||
     teams[0]?.id ||
     ''
@@ -190,19 +225,24 @@ export function AddFlow({
   const noAccess = creatingProject && project?.github_access === false && !project.cloud_project
   // One return to the window fires `visibilitychange` and `focus`: one read at a time.
   const rechecking = useRef(false)
-  const recheck = () => {
-    if (!project || !noAccess || actions.busy || rechecking.current) return
+  // The folder read again, the screen and the picks kept. The project on screen by its id (every team's list, so
+  // it stays listed); with none, the team only when the person picked one (the project has it then): another team
+  // may hold the authorization.
+  const reread = () => {
+    if (!project || actions.busy || rechecking.current) return
     rechecking.current = true
-    // The team only when the person picked one (the project has it then): another team may hold the authorization.
     void actions
       .call<Project>('resolve', 'iii-cloud::project::resolve', {
         path: project.path,
-        ...(project.team ? { team_id: project.team.id } : {}),
+        ...(cp ? { cloud_project_id: cp.id } : project.team ? { team_id: project.team.id } : {}),
       })
       .then((out) => (out === null ? undefined : hubOf(host).refresh(false)))
       .finally(() => {
         rechecking.current = false
       })
+  }
+  const recheck = () => {
+    if (noAccess) reread()
   }
   const again = useRef(recheck)
   again.current = recheck
@@ -220,6 +260,13 @@ export function AddFlow({
   }, [noAccess, picking])
   const base = project?.default_branch ?? 'main'
   const newEnv: NewEnv = { ...ne, branch: ne.branch || base }
+  // Shown on the row even when it is closed, and in the bar: a name the cloud refuses never hides behind Change.
+  const envProblem = creatingEnv
+    ? newEnvProblem(
+        newEnv,
+        envList.map((e) => e.name),
+      )
+    : null
   const changed = uncommittedCount(project?.checkout.changed_files ?? [])
   const secrets = secretsNote(project?.checkout.changed_files ?? [])
   const manifestOf = (e: typeof env) =>
@@ -230,8 +277,15 @@ export function AddFlow({
         : null
   // The environment on screen decides the file, never the selection's (a folder read selects production first).
   const ownFile = env ? manifestOf(env) : project?.environment?.manifest
-  const file = pickFile(view, manifest, ownFile)
+  const file = pickFile(view, manifest, ownFile, !!env)
   const files = appFiles(view)
+  // No file iii cloud can run: a new project's are iii cloud's list of the default branch on GitHub, else this folder's.
+  const noFile = (creatingProject && !file) || (creatingEnv && !file && !manifestOf(envList[0]))
+  const fromGitHub = !!project?.importable
+  // A new project is imported from GitHub: with no list from iii cloud, the folder's own files would be refused.
+  const unlisted = creatingProject && !fromGitHub
+  // iii cloud reads GitHub's default branch: named only when the folder knows it (`base` falls back to main).
+  const ghBranch = project?.default_branch ?? "the repository's default branch"
   const importChoice =
     (project?.importable?.manifests.length ?? 0) > 1 && file
       ? { path: file.path, environment: file.suggested_environment }
@@ -240,9 +294,9 @@ export function AddFlow({
   const refused = err && ['AGENT_COPY', 'REPOSITORY_MISMATCH'].includes(err.code) ? err : null
 
   const pickProject = (id: string) => {
-    const list = cloudProjects.find((c) => c.id === id)?.environments ?? []
     setCpPick(id)
-    setEnvPick((list.find((e) => !e.production) ?? list.find((e) => e.production) ?? list[0])?.id ?? null)
+    // The default of that project's list: a live one first, as on arrival.
+    setEnvPick(null)
   }
 
   // Why the button waits, in words; null when it can go.
@@ -256,14 +310,27 @@ export function AddFlow({
           ? 'Name the first environment first.'
           : creatingProject && !validName(np.env.trim())
             ? 'Name the first environment with lowercase letters, digits and hyphens, at most 30.'
-            : creatingEnv && !newEnvReady(newEnv)
-              ? 'Name the new environment first.'
+            : envProblem
+              ? envProblem
               : !creatingProject && !creatingEnv && !env
                 ? 'Pick an environment first.'
-                : (creatingProject && !file) || (creatingEnv && !file && !manifestOf(envList[0]))
-                  ? 'No compose file was found in this folder yet. Add one, then change the folder again.'
-                  : null
+                : unlisted
+                  ? `iii cloud could not read ${project.repository}'s files on GitHub yet. Press Read again.`
+                  : noFile
+                    ? `iii cloud runs your app from a worker-compose.yaml ${fromGitHub ? `on ${ghBranch}` : 'in this folder'}, and there isn't one yet. ${fromGitHub ? `Push one to ${ghBranch}` : 'Add one'}, then press Read again.`
+                    : null
   const busy = !!actions.busy || checking
+  // No compose file on the default branch: the agent writes one and opens the pull request (DJ-02).
+  const writeIt = () =>
+    void handOff(
+      host,
+      status,
+      'import',
+      undefined,
+      importChoice,
+      `Add a worker-compose.yaml to ${project?.repository ?? 'this repository'} so iii cloud can run the app from it, and open a pull request to ${ghBranch}.`,
+      { candidate: adding },
+    )
 
   const create = async () => {
     if (!project || why) return
@@ -297,7 +364,10 @@ export function AddFlow({
         file?.path ?? manifestOf(envList[0]),
         newEnv,
       )
-      if (out === null) return
+      if (out === null) {
+        setOpen('env')
+        return
+      }
       const list = out.cloud_projects ?? cloudProjects
       const pid = out.project_id ?? cp.id
       envId =
@@ -336,6 +406,18 @@ export function AddFlow({
       )
     ) : err.code === 'TEAM_FORBIDDEN' ? (
       <CreateError error={err} />
+    ) : isTransportError(err) && project ? (
+      // The worker may have done it before the answer was lost: reading the folder again shows what iii cloud has.
+      <Notice
+        variant="warn"
+        headline="This is taking longer than expected."
+        detail="It may be done in iii cloud already: read the folder again before you try once more."
+        action={
+          <Button size="sm" variant="secondary" disabled={!!actions.busy} onClick={reread}>
+            Read again
+          </Button>
+        }
+      />
     ) : (
       <ErrorPanel
         error={err}
@@ -345,14 +427,43 @@ export function AddFlow({
               size="sm"
               variant="secondary"
               onClick={() => {
+                // The one deleted is gone from the next read; with no other left, a new one is the way on.
                 actions.setError(null)
+                reread()
                 if (err.code === 'ENVIRONMENT_DELETED')
-                  return setEnvPick(envList.find((e) => e.id !== env?.id)?.id ?? null)
-                const next = cloudProjects.find((c) => c.id !== cp?.id) ?? cloudProjects[0]
+                  return setEnvPick(envList.find((e) => e.id !== env?.id)?.id ?? NEW)
+                const next = cloudProjects.find((c) => c.id !== cp?.id)
                 if (next) pickProject(next.id)
+                else if (canNew) setCpPick(NEW)
               }}
             >
               Choose another
+            </Button>
+          ) : SIGN_IN.includes(err.code) ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={helper.busy === 'connect'}
+              onClick={() => void helper.call('connect', 'iii-cloud::connect', { method: 'browser' })}
+            >
+              Sign in with the browser
+            </Button>
+          ) : err.code === 'RUN_BUSY' ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={helper.busy === 'cancel'}
+              onClick={() =>
+                void helper
+                  .call('cancel', 'iii-cloud::check::cancel', {})
+                  .then((out) => out !== null && actions.setError(null))
+              }
+            >
+              Stop the local run
+            </Button>
+          ) : err.code === 'PROJECT_EXISTS' ? (
+            <Button size="sm" variant="secondary" disabled={!!actions.busy} onClick={reread}>
+              Read again
             </Button>
           ) : undefined
         }
@@ -383,8 +494,14 @@ export function AddFlow({
         }
       >
         {account.readers(host)}
-        <AddTabs value={tab} onChange={setTab} />
-        {errors}
+        <AddTabs
+          value={tab}
+          onChange={(t) => {
+            setTab(t)
+            actions.setError(null)
+          }}
+        />
+        {pin && tab === 'cloud' ? null : errors}
         {tab === 'folder' ? (
           <FolderStep
             host={host}
@@ -392,6 +509,7 @@ export function AddFlow({
             account={account}
             reading={reading}
             onPick={(dir) => pickFolder(dir)}
+            narrow={narrow}
           />
         ) : (
           <CloudStep
@@ -405,8 +523,11 @@ export function AddFlow({
               pickFolder(dir, p)
             }}
             refusal={
-              pin && refused
-                ? { id: pin.id, node: <Refusal error={refused} onPath={(dir) => pickFolder(dir, pin)} /> }
+              pin && err
+                ? {
+                    id: pin.id,
+                    node: refused ? <Refusal error={refused} onPath={(dir) => pickFolder(dir, pin)} /> : errors,
+                  }
                 : null
             }
           />
@@ -425,13 +546,13 @@ export function AddFlow({
         narrow={narrow}
         repository={project.repository}
         team={team}
+        teams={teams}
+        onTeam={(id) => setNp({ ...np, team: id })}
         waiting={{ folder: tilde(project.path), project: `New · ${repoName}`, environment: envShown || '…' }}
-        canAgent={!!host.chat?.compose}
-        asking={launching}
         checking={resolving}
-        onAgent={() => void handOff(host, status, 'import', undefined, importChoice, undefined, { candidate: adding })}
         onCheck={recheck}
         onBack={toStepOne}
+        failed={errors}
       />
     )
 
@@ -459,8 +580,14 @@ export function AddFlow({
     `Built from this repository · ${plural(envList.length, 'environment')}${cp?.team?.name && teams.length > 1 ? ` · team ${cp.team.name}` : ''}`
   )
   const envValue = creatingEnv ? `New environment · ${envShown || '…'}` : (env?.name ?? 'None yet')
+  // What a new environment copies (the editor's default: a non-production one first), named on the closed row.
+  const source = envList.find((e) => e.id === newEnv.copy) ?? envList.find((e) => !e.production) ?? envList[0]
   const envNote = creatingEnv
-    ? `${assistedHow()} ${newEnv.copy === 'start-empty' ? 'You set everything.' : 'Its secrets and variables start as a copy.'}`
+    ? `${assistedHow()} ${
+        newEnv.copy === 'start-empty' || !source
+          ? 'You set everything.'
+          : `Its secrets and variables start as a copy of ${source.name}${source.production ? ', production secrets included' : ''}.`
+      }`
     : env
       ? wayNote(env)
       : undefined
@@ -475,14 +602,20 @@ export function AddFlow({
   const fileNoteText = file
     ? [
         'The file the cloud runs',
-        files.length > 1 ? `1 of ${files.length} in this folder${otherFile(files, file.path)}` : null,
+        files.length > 1
+          ? `1 of ${files.length} ${fromGitHub ? `on GitHub's ${ghBranch}` : 'in this folder'}${otherFile(files, file.path)}`
+          : null,
         fileNote(file, false, false),
       ]
         .filter(Boolean)
         .join(' · ')
     : fileValue
-      ? `The file ${env?.name ?? 'the environment'} deploys from`
-      : 'None found in this folder yet'
+      ? `The file ${env?.name ?? 'the environment'} deploys from${files.length && env ? ' · not in this folder' : ''}`
+      : files.length
+        ? files.map((f) => `${f.path}: ${fileNote(f, false, false)}`).join(' · ')
+        : fromGitHub
+          ? `None on ${ghBranch} on GitHub yet`
+          : 'None found in this folder yet'
   const onBranch = `${project.checkout.branch ?? 'a detached HEAD'}${project.checkout.ahead ? ` · ${plural(project.checkout.ahead, 'commit')} ahead of ${base}` : ''}`
   const copyNote = `Your folder stays as it is${changed ? `: the ${plural(changed, 'uncommitted change')} ${changed === 1 ? 'is' : 'are'} not in the copy` : ''}.${secrets ? ` ${secrets}` : ''}`
   const needsTeam = !project.team && project.teams.length > 0
@@ -617,37 +750,51 @@ export function AddFlow({
       ? `Adds 1 environment to ${cp?.name ?? 'the project'} in iii cloud`
       : `Uses ${cp?.name ?? 'the project'} · ${env?.name ?? 'the environment'} in iii cloud`
   const production = creatingProject ? np.production : creatingEnv ? false : !!env?.production
-  const steps = [
-    {
-      title: creatingProject
-        ? `Create ${repoName} and its ${envShown || '…'} environment`
-        : creatingEnv
-          ? `Add the ${envShown || '…'} environment to ${cp?.name}`
-          : `Use ${cp?.name} · ${env?.name ?? '…'}`,
-      detail:
-        creatingProject || creatingEnv
-          ? `In iii cloud${creatingProject && teamName ? `, in team ${teamName}` : ''}. No machine, build or resource is made yet.`
-          : 'Nothing is created in iii cloud: this folder is linked to it.',
-    },
-    {
-      title: 'The first check, here',
-      detail: 'It reads the compose file, the values it needs and the build, the way iii cloud runs it.',
-    },
-    {
-      title: `Deploy ${envShown || env?.name || '…'}`,
-      detail: production
-        ? pullRequestWay(base)
-        : 'When the check passes: you, or your agent for you. Production stays a pull request.',
-    },
-  ]
+  const steps =
+    isLive && env
+      ? [
+          {
+            title: `Use ${cp?.name} · ${env.name}`,
+            detail: 'Nothing is created in iii cloud: this folder is linked to it.',
+          },
+          { title: `Open ${env.name}`, detail: `What is live, its deployments and logs. ${wayNote(env)}` },
+        ]
+      : [
+          {
+            title: creatingProject
+              ? `Create ${repoName} and its ${envShown || '…'} environment`
+              : creatingEnv
+                ? `Add the ${envShown || '…'} environment to ${cp?.name}`
+                : `Use ${cp?.name} · ${env?.name ?? '…'}`,
+            detail:
+              creatingProject || creatingEnv
+                ? `In iii cloud${creatingProject && teamName ? `, in team ${teamName}` : ''}. No machine, build or resource is made yet.`
+                : 'Nothing is created in iii cloud: this folder is linked to it.',
+          },
+          {
+            title: 'The first check, here',
+            detail: 'It reads the compose file, the values it needs and the build, the way iii cloud runs it.',
+          },
+          {
+            title: `Deploy ${envShown || env?.name || '…'}`,
+            detail: production
+              ? pullRequestWay(base)
+              : 'When the check passes: you, or your agent for you. Production stays a pull request.',
+          },
+        ]
 
   return (
     <AddPage
       step={2}
       narrow={narrow}
       back={{ label: 'Folder', onClick: toStepOne }}
-      title={`Put ${repoName} on iii cloud`}
-      lead={`${creatingProject ? `iii cloud has no project built from ${project.repository} yet. ` : ''}${narrow ? 'Change' : 'The page read your folder and filled this in: change'} what is wrong, then ${creatingProject ? 'create it' : 'continue'}.`}
+      title={isLive ? `${cp?.name ?? repoName} is already on iii cloud` : `Put ${repoName} on iii cloud`}
+      last={isLive ? 'Open' : undefined}
+      lead={
+        isLive && env
+          ? `${env.name} is live${live?.sha ? ` at ${sha7(live.sha)}` : ''}. Open it: nothing changes in iii cloud.`
+          : `${creatingProject ? `iii cloud has no project built from ${project.repository} yet. ` : ''}${narrow ? 'Change' : 'The page read your folder and filled this in: change'} what is wrong, then ${creatingProject ? 'create it' : 'continue'}.`
+      }
       foot={
         <AddFoot
           what={what}
@@ -656,7 +803,13 @@ export function AddFlow({
             actions.busy === 'use'
               ? `Preparing the copy of ${repoName} your agent works in.`
               : (why ??
-                (narrow ? `${what.replace(/ in iii cloud$/, '')}. Nothing deploys yet.` : 'Nothing deploys yet.'))
+                (checking
+                  ? 'A check is running on this page: this waits until it ends.'
+                  : isLive
+                    ? 'Nothing changes in iii cloud.'
+                    : narrow
+                      ? `${what.replace(/ in iii cloud$/, '')}. Nothing deploys yet.`
+                      : 'Nothing deploys yet.'))
           }
           working={actions.busy === 'create' || actions.busy === 'use'}
           busy={busy}
@@ -664,11 +817,15 @@ export function AddFlow({
           onBack={toStepOne}
           onGo={create}
         >
-          {creatingProject || creatingEnv ? 'Create and check' : 'Use and check'}
+          {/* Nothing is checked yet: the environment's page has the first check next. */}
+          {creatingProject || creatingEnv ? 'Create' : isLive && env ? `Open ${env.name}` : 'Use'}
         </AddFoot>
       }
     >
-      <SectionCard title="What goes to iii cloud" flush>
+      {readable
+        ? envList.map((e) => <FeedReader key={e.id} host={host} status={view} envId={e.id} onRead={onRead} />)
+        : null}
+      <SectionCard title={isLive ? 'What this folder links to' : 'What goes to iii cloud'} flush>
         <div className="iii-cloud-add-rows">
           <DetailRow
             label="Folder"
@@ -676,7 +833,7 @@ export function AddFlow({
             onChange={toStepOne}
             note={`${project.repository}${narrow ? '' : ' on GitHub'} · ${narrow ? '' : 'you are on '}${onBranch}${changed ? ` · ${plural(changed, 'uncommitted change')} stay${changed === 1 ? 's' : ''} ${narrow ? 'here' : 'in your folder'}` : ''}${project.github_access === false ? " · iii cloud can't see it yet" : ''}`}
           >
-            <Mono>{tilde(project.path)}</Mono>
+            <PathMono path={tilde(project.path)} />
             {changed ? (
               <OpenInIde
                 host={host}
@@ -723,10 +880,34 @@ export function AddFlow({
                 narrow={narrow}
               />
             </DetailRow>
+          ) : creatingEnv && envList.length === 0 && cp && open !== 'env' ? (
+            // A project with no environment yet: its first one is named here, as a new project's is.
+            <DetailRow label="First environment" note={envNote}>
+              <NewEnvironmentFields
+                project={cp}
+                copyFrom={[]}
+                baseBranch={project.default_branch}
+                value={newEnv}
+                onChange={setNe}
+              />
+            </DetailRow>
           ) : open === 'env' ? (
             envEditor
           ) : (
-            <DetailRow label="Environment" changeLabel="Change environment" onChange={toggle('env')} note={envNote}>
+            <DetailRow
+              label="Environment"
+              changeLabel="Change environment"
+              onChange={toggle('env')}
+              note={
+                envProblem ? (
+                  <>
+                    <MarkIcon mark="warn" size="sm" decorative /> {envProblem}
+                  </>
+                ) : (
+                  envNote
+                )
+              }
+            >
               <span className="iii-cloud-add-val">{envValue}</span>
             </DetailRow>
           )}
@@ -736,31 +917,48 @@ export function AddFlow({
             <DetailRow
               label="Compose file"
               changeLabel="Change compose file"
-              onChange={files.length > 1 ? toggle('file') : undefined}
-              note={narrow ? undefined : fileNoteText}
+              // The environment's own file not in this folder: the folder's one can still be picked instead.
+              onChange={files.length > 1 || (!file && !!env && files.length > 0) ? toggle('file') : undefined}
+              action={
+                noFile || unlisted ? (
+                  <span className="iii-cloud-add-acts">
+                    <StepLink disabled={!!actions.busy} onClick={reread}>
+                      Read again
+                    </StepLink>
+                    {noFile && fromGitHub && host.chat?.compose ? (
+                      <StepLink disabled={launching} onClick={writeIt}>
+                        Ask your agent to write it
+                      </StepLink>
+                    ) : null}
+                  </span>
+                ) : undefined
+              }
+              note={narrow && !noFile ? undefined : fileNoteText}
             >
               {fileValue ? <Mono>{fileValue}</Mono> : <span className="iii-cloud-faint">None</span>}
             </DetailRow>
           )}
-          {narrow ? null : (
-            <DetailRow
-              label="Your agent"
-              action={
-                mode === 'worktree' ? (
-                  <StepLink onClick={() => setAskCheckout(true)}>Edit this folder instead</StepLink>
-                ) : (
-                  <StepLink onClick={() => setMode('worktree')}>Use a separate copy instead</StepLink>
-                )
-              }
-              note={
-                mode === 'checkout'
-                  ? 'Your agent will change the files in this folder directly, with no separate copy.'
+          <DetailRow
+            label="Your agent"
+            action={
+              mode === 'worktree' ? (
+                <StepLink onClick={() => setAskCheckout(true)}>Edit this folder instead</StepLink>
+              ) : (
+                <StepLink onClick={() => setMode('worktree')}>Use a separate copy instead</StepLink>
+              )
+            }
+            note={
+              mode === 'checkout'
+                ? narrow
+                  ? 'It changes this folder directly.'
+                  : 'Your agent will change the files in this folder directly, with no separate copy.'
+                : narrow && !changed
+                  ? undefined
                   : copyNote
-              }
-            >
-              {mode === 'checkout' ? 'Works in your own files' : 'Works in a clean copy of what is committed'}
-            </DetailRow>
-          )}
+            }
+          >
+            {mode === 'checkout' ? 'Works in your own files' : 'Works in a clean copy of what is committed'}
+          </DetailRow>
           {project.github_access === null ? null : (
             <DetailRow label="GitHub">
               <Where kind={project.github_access ? 'machine' : 'plain'}>

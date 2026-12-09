@@ -55,10 +55,10 @@ pub struct IiiPlatform {
 fn vault_error(e: iii_sdk::errors::Error) -> CloudError {
     match e {
         iii_sdk::errors::Error::Remote { code, .. } => CloudError::new(
-            "INVALID_REQUEST",
+            "VAULT_UNAVAILABLE",
             format!("the vault refused the call ({code})"),
         ),
-        _ => CloudError::new("INVALID_REQUEST", "the vault did not answer"),
+        _ => CloudError::new("VAULT_UNAVAILABLE", "the vault did not answer"),
     }
 }
 
@@ -350,4 +350,15 @@ pub fn new_id() -> String {
 
 pub fn short(sha: &str) -> &str {
     &sha[..sha.len().min(7)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_vault_that_fails_has_its_own_code() {
+        let e = vault_error(iii_sdk::errors::Error::Timeout);
+        assert_eq!(e.code, "VAULT_UNAVAILABLE");
+    }
 }

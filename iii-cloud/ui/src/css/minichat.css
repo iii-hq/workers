@@ -29,7 +29,7 @@
   flex-direction: column;
   width: min(380px, calc(100cqw - 24px));
   max-height: min(720px, calc(100cqh - 48px));
-  overflow: hidden;
+  overflow-y: auto;
   border-radius: var(--radius-xl);
   font-size: 13px;
 }
@@ -211,8 +211,44 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-ask > button,
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-body > button {
   width: 100%;
-  height: 36px;
+  height: auto;
+  min-height: 36px;
+  padding-block: 6px;
   white-space: normal;
+}
+/* A choice: its label, and what it means as a second line. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-choice > small {
+  font-size: 12px;
+  font-weight: 400;
+  opacity: 0.75;
+}
+/* A long question is clamped; "Show all" opens it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-ask p[data-clamped] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-ask .iii-cloud-mini-more {
+  align-self: flex-start;
+  width: auto;
+  min-height: 0;
+  padding: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-ask > ol {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 /* What it made: the pull request, one row. */
@@ -425,7 +461,13 @@
   min-height: 44px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-ask > button,
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-body > button,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-body > button {
+  height: auto;
+  min-height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-ask .iii-cloud-mini-more {
+  min-height: 0;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-foot button,
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-chips > button,
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-composer[data-start] > button {

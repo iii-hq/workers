@@ -4,7 +4,7 @@
 //! order; one writer task drains an unbounded queue, so `notify` and
 //! `respond` never wait.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -91,6 +91,9 @@ pub enum Inbound {
         method: String,
         params: Value,
     },
+    /// The answer to a `request_fenced` came here: what precedes the fence
+    /// came before it.
+    Fence,
 }
 
 type Answer = oneshot::Sender<Result<Value, RpcError>>;
@@ -100,6 +103,8 @@ struct Shared {
     /// `None` once stdout hit EOF, so a later request fails at once instead
     /// of waiting for an answer that cannot come.
     pending: Mutex<Option<HashMap<u64, Answer>>>,
+    /// The requests whose answer puts an `Inbound::Fence` in the receiver.
+    fenced: Mutex<HashSet<u64>>,
     /// `None` after `close_input`.
     outbox: Mutex<Option<UnboundedSender<String>>>,
     eof: watch::Sender<bool>,
@@ -157,6 +162,13 @@ impl Shared {
                     let mut pending = self.pending.lock().unwrap();
                     pending.as_mut()?.remove(&id)
                 });
+                // Before the answer, so its caller finds the fence queued.
+                if id
+                    .as_u64()
+                    .is_some_and(|id| self.fenced.lock().unwrap().remove(&id))
+                {
+                    let _ = inbound.send(Inbound::Fence);
+                }
                 if let Some(waiting) = waiting {
                     let _ = waiting.send(answer);
                 }
@@ -186,6 +198,7 @@ impl RpcClient {
         let shared = Arc::new(Shared {
             next_id: AtomicU64::new(1),
             pending: Mutex::new(Some(HashMap::new())),
+            fenced: Mutex::new(HashSet::new()),
             outbox: Mutex::new(Some(outbox)),
             eof: watch::Sender::new(false),
             dropped: AtomicU64::new(0),
@@ -202,7 +215,26 @@ impl RpcClient {
 
     /// No timeout inside: callers wrap `tokio::time::timeout`.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.send_request(method, params, false).await
+    }
+
+    /// `request`, whose answer also puts an `Inbound::Fence` in the
+    /// receiver, so a caller can tell what the agent sent before the answer
+    /// from what it sent after.
+    pub async fn request_fenced(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.send_request(method, params, true).await
+    }
+
+    async fn send_request(
+        &self,
+        method: &str,
+        params: Value,
+        fenced: bool,
+    ) -> Result<Value, RpcError> {
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+        if fenced {
+            self.shared.fenced.lock().unwrap().insert(id);
+        }
         let (answer, waiting) = oneshot::channel();
         // Registered before the frame leaves, so a fast answer finds it.
         self.shared
@@ -217,6 +249,7 @@ impl RpcClient {
             if let Some(pending) = self.shared.pending.lock().unwrap().as_mut() {
                 pending.remove(&id);
             }
+            self.shared.fenced.lock().unwrap().remove(&id);
             return Err(error);
         }
         waiting.await.unwrap_or(Err(RpcError::Closed))
@@ -409,6 +442,42 @@ mod tests {
         assert_eq!(with_data.to_string(), r#"bad {"why":"x"}"#);
         assert!(!with_data.is_auth_required());
         assert_eq!(RpcError::Closed.to_string(), "the agent closed its output");
+    }
+
+    #[tokio::test]
+    async fn a_fenced_answer_splits_what_came_before_it_from_what_came_after() {
+        let (client, mut inbound, mut agent) = connect(MAX_FRAME_BYTES);
+        let note =
+            |n: u64| json!({"jsonrpc": "2.0", "method": "session/update", "params": {"n": n}});
+        let script = async {
+            let frame = agent.next().await;
+            agent.send(note(1)).await;
+            agent
+                .send(json!({"jsonrpc": "2.0", "id": frame["id"], "result": {}}))
+                .await;
+            agent.send(note(2)).await;
+            let frame = agent.next().await;
+            agent
+                .send(json!({"jsonrpc": "2.0", "id": frame["id"], "result": {}}))
+                .await;
+            agent.send(note(3)).await;
+        };
+        let requests = async {
+            let fenced = client.request_fenced("session/load", json!({})).await;
+            (fenced, client.request("session/prompt", json!({})).await)
+        };
+        let ((fenced, plain), ()) = tokio::join!(requests, script);
+        assert_eq!((fenced, plain), (Ok(json!({})), Ok(json!({}))));
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(match inbound.recv().await.unwrap() {
+                Inbound::Notification { params, .. } => params["n"].clone(),
+                Inbound::Fence => json!("fence"),
+                other => panic!("{other:?}"),
+            });
+        }
+        // Only the fenced request's answer puts a fence in.
+        assert_eq!(seen, [json!(1), json!("fence"), json!(2), json!(3)]);
     }
 
     #[tokio::test]

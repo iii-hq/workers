@@ -1002,6 +1002,30 @@ async fn a_retry_after_a_failed_deployment_is_a_new_idempotency_key() {
 // ---------------------------------------------------------------- watch
 
 #[tokio::test]
+async fn watching_an_environment_with_no_deployment_answers_no_deployment() {
+    let s = setup(plan(false)).await;
+    s.server.reset().await;
+    Mock::given(method("GET"))
+        .and(path(dep_base()))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"deployments": [], "next_cursor": null})),
+        )
+        .mount(&s.server)
+        .await;
+    let e = watch(
+        &s.h.ctx,
+        WatchRequest {
+            handoff_id: None,
+            deployment_id: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code, "NO_DEPLOYMENT");
+}
+
+#[tokio::test]
 async fn a_ready_deploy_that_serves_no_route_is_a_failure_with_the_cloud_event_as_hint() {
     let s = setup(plan(false)).await;
     s.server.reset().await;
@@ -1299,6 +1323,7 @@ async fn a_secret_value_reaches_the_env_file_and_nothing_else() {
             request_id: rec.id.clone(),
             value: Some(value.into()),
             leave_empty: None,
+            ..Default::default()
         },
     )
     .await
@@ -1327,6 +1352,7 @@ async fn a_secret_value_reaches_the_env_file_and_nothing_else() {
             request_id: rec.id.clone(),
             value: Some(value.into()),
             leave_empty: None,
+            ..Default::default()
         },
     )
     .await
@@ -1378,7 +1404,8 @@ async fn a_secret_value_reaches_the_env_file_and_nothing_else() {
             ProvideRequest {
                 request_id: rec.id,
                 value: Some("x".into()),
-                leave_empty: None
+                leave_empty: None,
+                ..Default::default()
             }
         )
         .await
@@ -1411,6 +1438,7 @@ async fn a_secret_value_reaches_the_env_file_and_nothing_else() {
             request_id: again.id.clone(),
             value: Some("a\nb".into()),
             leave_empty: None,
+            ..Default::default()
         },
     )
     .await
@@ -1446,6 +1474,7 @@ async fn a_secret_value_reaches_the_env_file_and_nothing_else() {
             request_id: again.id,
             value: None,
             leave_empty: Some(true),
+            ..Default::default()
         },
     )
     .await
@@ -1493,6 +1522,7 @@ async fn a_tracked_env_file_is_never_written_and_a_cloud_set_value_stays_out_of_
             request_id: rec.id,
             value: Some("another-secret-value".into()),
             leave_empty: None,
+            ..Default::default()
         },
     )
     .await
@@ -1671,6 +1701,7 @@ async fn a_secret_goes_to_its_requests_environment_not_the_one_selected_now() {
             request_id: rec.id,
             value: Some("v4lue-zzzz".into()),
             leave_empty: None,
+            ..Default::default()
         },
     )
     .await
@@ -1690,7 +1721,7 @@ async fn a_secret_goes_to_its_requests_environment_not_the_one_selected_now() {
 }
 
 #[tokio::test]
-async fn a_cloud_refusal_of_a_secret_carries_a_fixed_text_not_the_clouds() {
+async fn a_cloud_refusal_of_a_secret_carries_the_clouds_sentence_with_the_value_redacted() {
     let s = setup(plan(false)).await;
     // A browser session instead of the key, so the page's value is sent to the cloud.
     s.h.fake
@@ -1729,6 +1760,7 @@ async fn a_cloud_refusal_of_a_secret_carries_a_fixed_text_not_the_clouds() {
             request_id: rec.id,
             value: Some("hunter2-zzzz".into()),
             leave_empty: None,
+            ..Default::default()
         },
     )
     .await
@@ -1739,7 +1771,7 @@ async fn a_cloud_refusal_of_a_secret_carries_a_fixed_text_not_the_clouds() {
         (e.code.as_str(), e.message.as_str(), e.status, e.fix.clone()),
         (
             "CLOUD_ERROR",
-            "the cloud refused the value",
+            "the value [redacted] is not allowed",
             Some(422),
             None
         )
@@ -2170,6 +2202,7 @@ async fn the_manifest_dir_is_refreshed_and_the_env_file_follows_it() {
             request_id: rec.id,
             value: Some("some-secret-value".into()),
             leave_empty: None,
+            ..Default::default()
         },
     )
     .await
@@ -3265,6 +3298,7 @@ async fn a_provided_value_is_redacted_even_when_no_env_file_holds_it() {
             request_id: rec.id,
             value: Some(value.into()),
             leave_empty: None,
+            ..Default::default()
         },
     )
     .await
@@ -3692,7 +3726,7 @@ async fn a_create_whose_answer_is_lost_keeps_the_switch() {
     let f = env_file(&s, "worker-compose.yaml", 307).await;
     pushed_directly(&s).await;
     let err = deploy(&s.h.ctx, req("chk", None, None)).await.unwrap_err();
-    assert_eq!((err.code.as_str(), err.status), ("CLOUD_ERROR", None));
+    assert_eq!((err.code.as_str(), err.status), ("CLOUD_UNREACHABLE", None));
     assert!(
         err.message.ends_with(&format!(
             "The answer was lost: production stays on {NEXT}; see Deployments."
@@ -5574,6 +5608,7 @@ async fn a_filled_name_is_never_offered_as_a_copy_and_the_persons_save_through_p
             request_id: ask_rec.id,
             value: Some("the-persons-own-value".into()),
             leave_empty: None,
+            ..Default::default()
         },
     )
     .await

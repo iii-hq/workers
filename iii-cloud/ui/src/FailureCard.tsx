@@ -137,7 +137,7 @@ export function FixButton({
   const next = useNext()
   // Its chat only for the deployment it is on: another failure is handed off too (into the same agent).
   if (deploy ? fixingThis(status, deploy) : activeSameKind(status, 'deploy_fix')) {
-    return <OnItButton />
+    return <OnItButton status={status} />
   }
   // Done: the page's action is the next one, until its work is merged or the person closes the window.
   if (next) return <NextButton next={next} />

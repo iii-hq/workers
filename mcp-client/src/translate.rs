@@ -405,7 +405,15 @@ pub fn cap_page(mut page: Value, key: &str) -> Value {
     page
 }
 
-pub fn tool_result(result: &Value, ctx: &BlockCtx) -> Result<Value, String> {
+/// What of a tool result beyond `content` is kept: `structuredContent` for a
+/// tool with an `outputSchema` or a view, `_meta` for a tool with a view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Keep {
+    pub structured: bool,
+    pub meta: bool,
+}
+
+pub fn tool_result(result: &Value, ctx: &BlockCtx, keep: Keep) -> Result<Value, String> {
     let items = result
         .get("content")
         .and_then(Value::as_array)
@@ -422,12 +430,76 @@ pub fn tool_result(result: &Value, ctx: &BlockCtx) -> Result<Value, String> {
         return Err(cut_prefix(&texts.join("\n"), CAP_BYTES, 1).to_string());
     }
     let mut blocks: Vec<Value> = items.iter().map(|i| block(i, ctx)).collect();
-    if blocks.is_empty()
-        && let Some(sc) = result.get("structuredContent")
-    {
+    let as_text = blocks.is_empty();
+    if as_text && let Some(sc) = result.get("structuredContent") {
         blocks.push(text_block(sc.to_string()));
     }
-    Ok(json!({"content": cap_blocks(blocks, TOOL_CUT_HINT)}))
+    let mut out = json!({"content": cap_blocks(blocks, TOOL_CUT_HINT)});
+    // The result as data, and what the server put beside it, kept whole when
+    // they fit, for the tools that need them: `structuredContent` is what an
+    // `outputSchema` describes, and a view reads both. Data already turned
+    // into the text block is not sent twice.
+    let wanted = [
+        ("structuredContent", keep.structured && !as_text),
+        ("_meta", keep.meta),
+    ];
+    // Each only while the whole result still reaches the agent: the harness
+    // counts `content` twice, and drops a result that grows past its limit.
+    for (key, kept) in wanted {
+        if kept
+            && let Some(value) = result.get(key).filter(|v| v.is_object())
+            && escaped_len(&value.to_string(), 1) <= CAP_BYTES
+        {
+            out[key] = value.clone();
+            if harness_bytes(&out) > HARNESS_BYTES {
+                out.as_object_mut().map(|o| o.remove(key));
+            }
+        }
+    }
+    // The harness shows the model a result's `content`, and only when that is
+    // empty a render of the whole value: kept data beside an empty `content`
+    // would reach the model. It then gets the render it got without them.
+    let empty = out["content"].as_array().is_some_and(Vec::is_empty);
+    if empty && out.as_object().is_some_and(|o| o.len() > 1) {
+        out["content"] = json!([text_block(json!({"content": []}).to_string())]);
+    }
+    Ok(out)
+}
+
+/// The largest view handed out: views are whole HTML documents, often with
+/// their scripts inline (Excalidraw's is about 450 KB).
+pub const VIEW_CAP_BYTES: usize = 5 * 1024 * 1024;
+
+/// A view (an MCP Apps `ui://` resource) as a door or page shows it: the item
+/// read at `uri`, whole, with its `_meta`. Anything else is refused.
+pub fn view_result(result: &Value, uri: &str) -> Result<Value, String> {
+    let items = array(result, "contents");
+    let item = items
+        .iter()
+        .find(|i| str_field(i, "uri") == Some(uri))
+        .ok_or_else(|| format!("no_view: the server returned nothing at {uri}"))?;
+    let mime: String = str_field(item, "mimeType")
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if mime != crate::reconcile::VIEW_MIME {
+        return Err(format!("no_view: {uri} is not an MCP Apps view"));
+    }
+    let text = str_field(item, "text")
+        .ok_or_else(|| format!("no_view: {uri} came without its HTML as text"))?;
+    if text.len() > VIEW_CAP_BYTES {
+        return Err(format!(
+            "no_view: {uri} is {} bytes, more than the {VIEW_CAP_BYTES} handed out",
+            text.len()
+        ));
+    }
+    let mut out = json!({"uri": uri, "mimeType": crate::reconcile::VIEW_MIME, "text": text});
+    if let Some(meta) = item.get("_meta").filter(|v| v.is_object()) {
+        out["_meta"] = meta.clone();
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -480,8 +552,11 @@ pub fn failure_text(server: &str, failure: &CallFailure) -> String {
     }
 }
 
+/// What the harness hands an agent at most: past it, `harness/src/call.rs`
+/// replaces the whole result with a marker.
+pub const HARNESS_BYTES: usize = 262_144;
+
 /// Mirrors `harness/src/call.rs` result sizing: content and details both count.
-#[cfg(test)]
 pub(crate) fn harness_bytes(result: &Value) -> usize {
     let content = result["content"].as_array().filter(|c| !c.is_empty());
     match content {
@@ -662,35 +737,184 @@ mod tests {
     }
 
     #[test]
-    fn tool_result_is_one_content_shape_or_an_error() {
-        let c = ctx();
+    fn a_view_is_read_whole_with_its_meta_and_nothing_else_passes() {
+        let uri = "ui://excalidraw/mcp-app.html";
+        let read = json!({"contents": [{"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": "<html>", "_meta": {"ui": {"csp": {"resourceDomains": ["https://esm.sh"]}}}}]});
         assert_eq!(
-            tool_result(
-                &json!({"content": [text("hi")], "structuredContent": {"a": 1}}),
-                &c
-            ),
+            view_result(&read, uri),
+            Ok(
+                json!({"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": "<html>", "_meta": {"ui": {"csp": {"resourceDomains": ["https://esm.sh"]}}}})
+            )
+        );
+        let big = "x".repeat(VIEW_CAP_BYTES / 2);
+        let read = json!({"contents": [{"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": big}]});
+        assert_eq!(
+            view_result(&read, uri).unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .len(),
+            VIEW_CAP_BYTES / 2
+        );
+        let plain = json!({"contents": [{"uri": uri, "mimeType": "text/html", "text": "<html>"}]});
+        assert!(view_result(&plain, uri).unwrap_err().starts_with("no_view"));
+        assert!(
+            view_result(&json!({"contents": []}), uri)
+                .unwrap_err()
+                .starts_with("no_view")
+        );
+        let other = json!({"contents": [{"uri": "ui://other/x.html", "mimeType": "text/html;profile=mcp-app", "text": "<html>"}]});
+        assert!(view_result(&other, uri).unwrap_err().starts_with("no_view"));
+        let spaced = json!({"contents": [{"uri": uri, "mimeType": "text/html; profile=MCP-APP", "text": "<html>"}]});
+        assert!(view_result(&spaced, uri).is_ok());
+    }
+
+    /// What the model reads of a result, as `harness/src/call.rs` `normalize`
+    /// renders it: the `content` blocks, or the whole value when there are none.
+    fn model_sees(result: &Value) -> String {
+        match result["content"].as_array().filter(|c| !c.is_empty()) {
+            Some(blocks) => serde_json::to_string(blocks).unwrap(),
+            None => serde_json::to_string(result).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_view_gets_the_result_meta_and_the_model_never_does() {
+        let app = Keep {
+            structured: true,
+            meta: true,
+        };
+        let marker = json!({"view_only": "marker-7f3"});
+        for result in [
+            json!({"content": [], "_meta": marker}),
+            json!({"_meta": marker}),
+            json!({"content": [text("drawn")], "_meta": marker}),
+            json!({"content": [], "structuredContent": {"id": "c-1"}, "_meta": marker}),
+        ] {
+            let out = tool_result(&result, &ctx(), app).unwrap();
+            assert_eq!(out["_meta"], marker, "the view reads it: {result}");
+            assert!(
+                !model_sees(&out).contains("marker-7f3"),
+                "{}",
+                model_sees(&out)
+            );
+        }
+        // With nothing kept beside it, an empty result reads as it always has.
+        let plain = tool_result(&json!({"content": []}), &ctx(), Keep::default()).unwrap();
+        assert_eq!(plain, json!({"content": []}));
+        let meta_only = tool_result(&json!({"content": [], "_meta": marker}), &ctx(), app).unwrap();
+        assert_eq!(
+            model_sees(&meta_only),
+            serde_json::to_string(&json!([text("{\"content\":[]}")])).unwrap()
+        );
+    }
+
+    #[test]
+    fn kept_data_never_pushes_a_result_past_what_the_harness_hands_on() {
+        // A typed tool with a view that also writes its ~90 KB of data as text,
+        // as MCP's spec asks: the text and the data together would be dropped.
+        let data = json!({"rows": "x".repeat(90_000)});
+        let result = json!({
+            "content": [text(&data.to_string())],
+            "structuredContent": data,
+            "_meta": {"m": "y".repeat(90_000)}
+        });
+        let r = tool_result(
+            &result,
+            &ctx(),
+            Keep {
+                structured: true,
+                meta: true,
+            },
+        )
+        .unwrap();
+        assert!(harness_bytes(&r) <= HARNESS_BYTES, "{}", harness_bytes(&r));
+        assert!(r.get("content").is_some());
+        // Small ones are kept whole.
+        let small =
+            json!({"content": [text("hi")], "structuredContent": {"a": 1}, "_meta": {"m": 2}});
+        let r = tool_result(
+            &small,
+            &ctx(),
+            Keep {
+                structured: true,
+                meta: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(r["structuredContent"], json!({"a": 1}));
+        assert_eq!(r["_meta"], json!({"m": 2}));
+    }
+
+    #[test]
+    fn tool_result_is_content_with_its_data_beside_it_or_an_error() {
+        let c = ctx();
+        let full =
+            json!({"content": [text("hi")], "structuredContent": {"a": 1}, "_meta": {"m": 2}});
+        // A plain tool: content only, as before.
+        assert_eq!(
+            tool_result(&full, &c, Keep::default()),
             Ok(json!({"content": [text("hi")]}))
         );
+        // A typed tool keeps its data; a tool with a view keeps what the server put beside it.
+        let typed = Keep {
+            structured: true,
+            meta: false,
+        };
         assert_eq!(
-            tool_result(&json!({"content": [], "structuredContent": {"a": 1}}), &c),
+            tool_result(&full, &c, typed),
+            Ok(json!({"content": [text("hi")], "structuredContent": {"a": 1}}))
+        );
+        let app = Keep {
+            structured: true,
+            meta: true,
+        };
+        assert_eq!(
+            tool_result(&full, &c, app),
+            Ok(json!({"content": [text("hi")], "structuredContent": {"a": 1}, "_meta": {"m": 2}}))
+        );
+        // Data that became the text block is not sent twice.
+        assert_eq!(
+            tool_result(
+                &json!({"content": [], "structuredContent": {"a": 1}}),
+                &c,
+                typed
+            ),
             Ok(json!({"content": [text("{\"a\":1}")]}))
         );
-        assert_eq!(tool_result(&json!({}), &c), Ok(json!({"content": []})));
+        assert_eq!(
+            tool_result(&json!({}), &c, Keep::default()),
+            Ok(json!({"content": []}))
+        );
         assert_eq!(
             tool_result(
                 &json!({"content": [text("boom"), {"type": "image", "data": "QUJD", "mimeType": "image/png"}, text("line 2")], "isError": true}),
-                &c
+                &c,
+                Keep::default()
             ),
             Err("boom\nline 2".to_string())
         );
         assert_eq!(
-            tool_result(&json!({"content": [], "isError": true}), &c),
+            tool_result(
+                &json!({"content": [], "isError": true}),
+                &c,
+                Keep::default()
+            ),
             Err("the tool reported an error without a message".to_string())
         );
         let e = format!("a{}", "é".repeat(CAP_BYTES));
-        let err = tool_result(&json!({"content": [text(&e)], "isError": true}), &c).unwrap_err();
+        let err = tool_result(
+            &json!({"content": [text(&e)], "isError": true}),
+            &c,
+            Keep::default(),
+        )
+        .unwrap_err();
         assert_eq!(err.len(), CAP_BYTES - 1);
-        let ok = tool_result(&json!({"content": [text(&"x".repeat(CAP_BYTES + 5))]}), &c).unwrap();
+        let ok = tool_result(
+            &json!({"content": [text(&"x".repeat(CAP_BYTES + 5))]}),
+            &c,
+            Keep::default(),
+        )
+        .unwrap();
         assert!(
             ok["content"][0]["text"]
                 .as_str()
@@ -790,13 +1014,18 @@ mod tests {
     #[test]
     fn many_small_blocks_hold_under_the_harness_measure() {
         let blocks = vec![text(&"y".repeat(60)); 2_000];
-        let r = tool_result(&json!({"content": blocks}), &ctx()).unwrap();
+        let r = tool_result(&json!({"content": blocks}), &ctx(), Keep::default()).unwrap();
         assert!(harness_bytes(&r) <= 262_144, "{}", harness_bytes(&r));
     }
 
     #[test]
     fn empty_blocks_cannot_flood_the_result() {
-        let r = tool_result(&json!({"content": vec![text(""); 10_000]}), &ctx()).unwrap();
+        let r = tool_result(
+            &json!({"content": vec![text(""); 10_000]}),
+            &ctx(),
+            Keep::default(),
+        )
+        .unwrap();
         assert!(harness_bytes(&r) <= 262_144, "{}", harness_bytes(&r));
     }
 
@@ -804,7 +1033,7 @@ mod tests {
     fn image_data_is_measured_escaped() {
         let img =
             json!({"type": "image", "data": "\u{1}".repeat(120_000), "mimeType": "image/png"});
-        let r = tool_result(&json!({"content": [img]}), &ctx()).unwrap();
+        let r = tool_result(&json!({"content": [img]}), &ctx(), Keep::default()).unwrap();
         assert_eq!(r["content"][0]["type"], "text");
         assert!(harness_bytes(&r) <= 262_144, "{}", harness_bytes(&r));
     }
@@ -812,7 +1041,7 @@ mod tests {
     #[test]
     fn caps_hold_under_the_harness_measure() {
         let raw: String = "\"\\\n".chars().cycle().take(200_000).collect();
-        let r = tool_result(&json!({"content": [text(&raw)]}), &ctx()).unwrap();
+        let r = tool_result(&json!({"content": [text(&raw)]}), &ctx(), Keep::default()).unwrap();
         assert!(harness_bytes(&r) <= 262_144, "{}", harness_bytes(&r));
         assert!(
             r["content"][0]["text"]

@@ -23,7 +23,8 @@ const MAX_DETAIL_CHARS: usize = 200;
 pub struct ProbeTimings {
     pub initialize: Duration,
     pub session_new: Duration,
-    /// How long to wait for a `usage_update` that tells the context window.
+    /// How long to wait for the `usage_update` that tells the context window
+    /// and the `available_commands_update` that lists the slash commands.
     pub usage_wait: Duration,
     pub close: Duration,
     pub stop_grace: Duration,
@@ -52,6 +53,9 @@ pub fn initialize_params() -> Value {
             "terminal": false,
             "auth": {"terminal": true},
             "elicitation": {"form": {}},
+            // ACP's sub-agents: an agent that knows it shows its own
+            // sub-agents as child sessions; one that does not ignores it.
+            "subagents": {},
         },
         "clientInfo": {"name": "iii-acp-client", "version": env!("CARGO_PKG_VERSION")},
     })
@@ -62,11 +66,12 @@ enum Failure {
     Other(String),
 }
 
-/// `engine_url` is set as the agent's `III_URL` and `agent_path` as its
-/// `PATH` (under the entry's own `env`), as for a turn.
+/// `engine_url` is set as the agent's `III_URL` with `iii_env`, and
+/// `agent_path` as its `PATH` (under the entry's own `env`), as for a turn.
 pub async fn probe(
     entry: &AgentEntry,
     engine_url: Option<&str>,
+    iii_env: &[(&str, &str)],
     agent_path: Option<&str>,
     timings: &ProbeTimings,
 ) -> AgentCache {
@@ -76,6 +81,7 @@ pub async fn probe(
             run(
                 entry,
                 engine_url,
+                iii_env,
                 agent_path,
                 timings,
                 tmp.path(),
@@ -102,6 +108,7 @@ pub async fn probe(
 async fn run(
     entry: &AgentEntry,
     engine_url: Option<&str>,
+    iii_env: &[(&str, &str)],
     agent_path: Option<&str>,
     timings: &ProbeTimings,
     cwd: &Path,
@@ -112,6 +119,7 @@ async fn run(
         args: &entry.args,
         env: &entry.env,
         engine_url,
+        iii_env,
         path: agent_path,
         cwd,
     };
@@ -183,7 +191,7 @@ async fn talk(
     };
 
     let deadline = Instant::now() + timings.usage_wait;
-    while cache.context_size.is_none() {
+    while cache.context_size.is_none() || cache.available_commands.is_none() {
         let Ok(Some(message)) = timeout_at(deadline, inbound.recv()).await else {
             break;
         };

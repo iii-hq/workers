@@ -19,9 +19,11 @@ use support::{FakeHost, RegOp, eventually};
 
 const ANSWER: &str = "acp-fake::harness::answer";
 const CANCEL: &str = "acp-fake::harness::cancel";
+const COMMANDS: &str = "acp-fake::harness::commands";
 const DESCRIBE: &str = "acp-fake::harness::describe";
 const MODELS: &str = "acp-fake::harness::models";
 const TURN: &str = "acp-fake::harness::turn";
+const TASK: &str = "acp-fake::task";
 
 fn timings() -> ProbeTimings {
     ProbeTimings {
@@ -96,14 +98,31 @@ async fn each_enabled_agent_registers_describe_and_models_in_its_namespace() {
     apply(&manager, json!({"fake": agent.entry(), "off": off})).await;
     assert_eq!(
         host.registered_ids(),
-        [ANSWER, CANCEL, DESCRIBE, MODELS, TURN]
+        [ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, TURN, TASK]
     );
-    for id in host.registered_ids() {
-        let def = host.def(&id).unwrap();
+    for id in [ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, TURN] {
+        let def = host.def(id).unwrap();
         assert_eq!(def.metadata, json!({"internal": true}), "{id}");
     }
     let description = host.def(DESCRIBE).unwrap().description;
     assert_eq!(description, "The ACP agent Fake as a Chat harness.");
+    // Agents list and call `task`: it is not internal.
+    let task = host.def(TASK).unwrap();
+    assert_eq!(task.metadata, json!({}));
+    assert!(
+        task.description
+            .starts_with("Delegate one task to Fake through ACP"),
+        "{}",
+        task.description
+    );
+    for needed in ["agent_tasks", "session_id", "BEFORE", "restarts"] {
+        assert!(task.description.contains(needed), "{needed}");
+    }
+    let fields = &task.request_format["properties"];
+    for field in ["task", "session_id", "parent_session_id", "cwd", "model"] {
+        assert!(fields.get(field).is_some(), "{field}");
+    }
+    assert_eq!(task.request_format["required"], json!(["task"]));
 }
 
 #[tokio::test]
@@ -117,7 +136,7 @@ async fn an_invalid_entry_is_skipped_and_listed_as_an_issue() {
     .await;
     assert_eq!(
         host.registered_ids(),
-        [ANSWER, CANCEL, DESCRIBE, MODELS, TURN]
+        [ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, TURN, TASK]
     );
     let list = manager.list().await;
     assert_eq!(list.issues[0].path, "agents.Bad");
@@ -133,14 +152,16 @@ async fn a_changed_entry_unregisters_before_it_registers() {
     let mut renamed = agent.entry();
     renamed["name"] = json!("Fake Two");
     apply(&manager, json!({"fake": renamed})).await;
-    // Only the describe and turn definitions name the agent.
+    // Only the describe, turn and task definitions name the agent.
     assert_eq!(
-        host.ops()[5..],
+        host.ops()[7..],
         [
             RegOp::Unregister(DESCRIBE.into()),
             RegOp::Register(DESCRIBE.into()),
             RegOp::Unregister(TURN.into()),
             RegOp::Register(TURN.into()),
+            RegOp::Unregister(TASK.into()),
+            RegOp::Register(TASK.into()),
         ]
     );
     let description = host.def(DESCRIBE).unwrap().description;
@@ -160,15 +181,17 @@ async fn removing_or_disabling_an_entry_unregisters_its_functions() {
     assert!(host.ops().ends_with(&[
         RegOp::Unregister(ANSWER.into()),
         RegOp::Unregister(CANCEL.into()),
+        RegOp::Unregister(COMMANDS.into()),
         RegOp::Unregister(DESCRIBE.into()),
         RegOp::Unregister(MODELS.into()),
-        RegOp::Unregister(TURN.into())
+        RegOp::Unregister(TURN.into()),
+        RegOp::Unregister(TASK.into())
     ]));
 
     apply(&manager, json!({"fake": agent.entry()})).await;
     assert_eq!(
         host.registered_ids(),
-        [ANSWER, CANCEL, DESCRIBE, MODELS, TURN]
+        [ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, TURN, TASK]
     );
     apply(&manager, json!({})).await;
     assert!(host.registered_ids().is_empty());
@@ -227,11 +250,33 @@ async fn the_probe_fills_describe_models_and_state() {
     .await;
     let models = host.invoke(MODELS, json!({})).await.unwrap();
     assert_eq!(models["models"].as_array().unwrap().len(), 2);
+    let commands = host.invoke(COMMANDS, json!({})).await.unwrap();
+    assert_eq!(commands, json!({"commands": []}));
     let stored = host
         .state_value(SCOPE, "fake")
         .expect("the cache is stored");
     assert_eq!(stored["fingerprint"], fingerprint(&agent));
     assert_eq!(stored["status"], "ready");
+}
+
+#[tokio::test]
+async fn the_probe_fills_the_slash_commands() {
+    let (host, manager) = start();
+    let agent = Scripted::new(json!({"after": {"session/new": [
+        {"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "review", "description": "Review the changes", "input": {"hint": "focus"}},
+        ]},
+    ]}}));
+    apply(&manager, json!({"fake": agent.entry()})).await;
+    probed(&manager).await;
+    assert_eq!(
+        host.invoke(COMMANDS, json!({"_caller_worker_id": "w"}))
+            .await
+            .unwrap(),
+        json!({"commands": [{"name": "review", "description": "Review the changes", "input_hint": "focus"}]})
+    );
+    let stored = host.state_value(SCOPE, "fake").unwrap();
+    assert_eq!(stored["available_commands"][0]["name"], "review");
 }
 
 #[tokio::test]
@@ -248,6 +293,29 @@ async fn boot_answers_from_a_stored_cache_with_the_same_fingerprint() {
     let answer = describe(&host).await;
     assert_eq!(answer["state"], "ready", "while the probe waits: {answer}");
     assert_eq!(answer["description"], "stored, over ACP");
+}
+
+#[tokio::test]
+async fn a_probe_that_hears_no_commands_keeps_the_stored_ones() {
+    let (host, manager) = start();
+    let agent = Scripted::new(json!({}));
+    let mut stored = stored_ready(&fingerprint(&agent));
+    stored["available_commands"] = json!([{"name": "review", "description": "Review"}]);
+    host.set_state_value(SCOPE, "fake", stored);
+    apply(&manager, json!({"fake": agent.entry()})).await;
+    eventually("the boot probe ended", || async {
+        manager
+            .cache("fake")
+            .await
+            .is_some_and(|c| c.probed_at_ms > 0)
+    })
+    .await;
+    assert_eq!(
+        host.invoke(COMMANDS, json!({})).await.unwrap(),
+        json!({"commands": [{"name": "review", "description": "Review"}]})
+    );
+    let stored = host.state_value(SCOPE, "fake").unwrap();
+    assert_eq!(stored["available_commands"][0]["name"], "review");
 }
 
 #[tokio::test]

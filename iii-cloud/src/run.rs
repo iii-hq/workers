@@ -616,7 +616,7 @@ pub async fn start_with(
         return Err(CloudError::new(
             "RUN_WAITS_FOR_VALUES",
             format!(
-                "The local run waits for a value: {}. The page asks for it; it runs again once the value is saved.",
+                "The local run waits for a value: {}. The page asks for it; it runs again once the value is saved. The check is stored as {check_id}: read it with iii-cloud::check::get {{id}}.",
                 missing.join(", ")
             ),
         ));
@@ -1327,12 +1327,10 @@ impl Exec {
             .read(|s| s.project.as_ref().map(|p| PathBuf::from(&p.path)))
             .unwrap_or_else(|| self.workspace.clone());
         // The same plan the check read, saved with it: what iii cloud will resolve.
-        let cloud_set =
-            std::fs::read_to_string(crate::deploy::plan_file(&self.ctx, &self.check_id))
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                .map(|p| crate::values::cloud_set_in(&p))
-                .unwrap_or_default();
+        let plan = std::fs::read_to_string(crate::deploy::plan_file(&self.ctx, &self.check_id))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let cloud_set = crate::values::cloud_has(&self.ctx, &self.env.id, plan.as_ref());
         let filled = crate::values::here_values(
             &checkout,
             &self.workspace,

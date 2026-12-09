@@ -11,6 +11,9 @@ pub const SCOPE: &str = "acp_client_agent";
 
 const MAX_SIGN_IN_LINE_CHARS: usize = 300;
 const MAX_SIGN_IN_DESCRIPTION_CHARS: usize = 200;
+const MAX_COMMANDS: usize = 200;
+const MAX_COMMAND_NAME_CHARS: usize = 64;
+const MAX_COMMAND_TEXT_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -73,6 +76,38 @@ pub struct AgentCache {
     pub context_size: Option<u64>,
     pub auth_methods: Vec<Value>,
     pub probed_at_ms: u64,
+    /// Raw ACP `availableCommands`, from the last `available_commands_update`;
+    /// a cache stored before this reads none.
+    #[serde(default)]
+    pub available_commands: Option<Vec<Value>>,
+}
+
+/// An agent's slash command as the menu can show and send it: a name that
+/// is one token, a description and hint on one line, nothing else. None for
+/// a name that is not one token or too long to be a real command.
+fn command_row(command: &Value) -> Option<Value> {
+    let name = command.get("name")?.as_str()?.trim_start_matches('/');
+    if name.is_empty()
+        || name.chars().count() > MAX_COMMAND_NAME_CHARS
+        || name.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let text = |v: Option<&Value>| {
+        single_line(
+            v.and_then(Value::as_str).unwrap_or(""),
+            MAX_COMMAND_TEXT_CHARS,
+        )
+    };
+    let hint = text(command.get("input").and_then(|i| i.get("hint")));
+    let input = if hint.is_empty() {
+        Value::Null
+    } else {
+        serde_json::json!({"hint": hint})
+    };
+    Some(
+        serde_json::json!({"name": name, "description": text(command.get("description")), "input": input}),
+    )
 }
 
 /// Agents disagree on the case of some keys (`agy` sends both), so both are read.
@@ -198,6 +233,7 @@ impl AgentCache {
             context_size: None,
             auth_methods: Vec::new(),
             probed_at_ms: 0,
+            available_commands: None,
         }
     }
 
@@ -254,7 +290,7 @@ impl AgentCache {
     }
 
     /// One `session/update`'s `update`; kinds that say nothing about the
-    /// agent's options or window are ignored.
+    /// agent's options, window or slash commands are ignored.
     pub fn absorb_update(&mut self, update: &Value) {
         match field(update, "sessionUpdate", "session_update").and_then(Value::as_str) {
             Some("config_option_update") => self.absorb_config_options(update),
@@ -266,6 +302,19 @@ impl AgentCache {
             Some("usage_update") => {
                 if let Some(size) = update.get("size").and_then(Value::as_u64) {
                     self.context_size = Some(size);
+                }
+            }
+            Some("available_commands_update") => {
+                if let Some(commands) = field(update, "availableCommands", "available_commands")
+                    .and_then(Value::as_array)
+                {
+                    self.available_commands = Some(
+                        commands
+                            .iter()
+                            .filter_map(command_row)
+                            .take(MAX_COMMANDS)
+                            .collect(),
+                    );
                 }
             }
             _ => {}
@@ -640,11 +689,58 @@ mod tests {
 
         // Kinds the cache does not know change nothing.
         let before = cache.clone();
-        cache.absorb_update(
-            &json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
-        );
         cache.absorb_update(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}));
         assert_eq!(cache, before);
+    }
+
+    #[test]
+    fn an_available_commands_update_replaces_the_commands() {
+        let mut cache = AgentCache::new("fp");
+        assert_eq!(cache.available_commands, None);
+        let commands = vec![json!({"name": "review", "description": "Review", "input": null})];
+        cache.absorb_update(
+            &json!({"sessionUpdate": "available_commands_update", "availableCommands": commands}),
+        );
+        assert_eq!(cache.available_commands, Some(commands));
+
+        cache.absorb_update(
+            &json!({"sessionUpdate": "available_commands_update", "available_commands": []}),
+        );
+        assert_eq!(cache.available_commands, Some(vec![]));
+
+        // Only a one-token name, a one-line description and hint are kept.
+        let long = "x".repeat(65);
+        cache.absorb_update(&json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "/init", "description": "Write\nAGENTS.md", "input": {"hint": " what to cover "}, "_meta": {"big": true}},
+            {"name": "foo bar", "description": "two tokens"},
+            {"name": long, "description": "too long"},
+            {"name": "", "description": "no name"},
+            {"name": "bare", "input": {"hint": ""}},
+        ]}));
+        assert_eq!(
+            cache.available_commands,
+            Some(vec![
+                json!({"name": "init", "description": "Write AGENTS.md", "input": {"hint": "what to cover"}}),
+                json!({"name": "bare", "description": "", "input": null}),
+            ])
+        );
+        let many: Vec<Value> = (0..300).map(|i| json!({"name": format!("c{i}")})).collect();
+        cache.absorb_update(
+            &json!({"sessionUpdate": "available_commands_update", "availableCommands": many}),
+        );
+        assert_eq!(cache.available_commands.as_ref().map(Vec::len), Some(200));
+
+        cache.absorb_update(
+            &json!({"sessionUpdate": "available_commands_update", "available_commands": []}),
+        );
+        // An update without a list says nothing.
+        cache.absorb_update(&json!({"sessionUpdate": "available_commands_update"}));
+        assert_eq!(cache.available_commands, Some(vec![]));
+
+        let mut stored = serde_json::to_value(AgentCache::new("fp")).unwrap();
+        stored.as_object_mut().unwrap().remove("available_commands");
+        let back: AgentCache = serde_json::from_value(stored).unwrap();
+        assert_eq!(back.available_commands, None);
     }
 
     #[test]

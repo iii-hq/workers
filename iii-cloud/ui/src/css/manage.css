@@ -1482,3 +1482,21 @@
   border-radius: var(--radius-full);
   background: var(--color-panel-raised);
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-barnote {
+  grid-column: 2 / 4;
+}
+
+/* A need's sentence on Home (the agent's question can be long): two lines, then cut. */
+[data-iii-ui='iii-cloud'] .iii-cloud-clamp2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+/* The same for a card's or a bar's sentence elsewhere: room for the usual two or three lines, never a whole question. */
+[data-iii-ui='iii-cloud'] .iii-cloud-clamp4 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}

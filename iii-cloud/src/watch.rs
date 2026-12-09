@@ -225,8 +225,85 @@ fn origin_of(
     })
 }
 
-/// The console's names for a deploy's URL: where it was made from, else the selection.
+/// Where a deployment of a project that is not the selected one was made from, as its alert says it: the project
+/// is named by its cloud project, and its folder is the one this machine remembers for it. The console slugs are
+/// unknown, so its URL stays the cloud root rather than borrowing the selection's.
+fn origin_from_place(
+    st: &crate::store::State,
+    team: &str,
+    at: &crate::alerts::Place,
+) -> DeployOrigin {
+    let recent = at
+        .cloud_project_id
+        .as_deref()
+        .and_then(|cp| st.recent_projects.iter().find(|r| r.cloud_project_id == cp));
+    DeployOrigin {
+        team_id: team.to_string(),
+        team_slug: st
+            .connection
+            .as_ref()
+            .and_then(|c| c.teams.iter().find(|t| t.id == team))
+            .map(|t| t.slug.clone()),
+        cloud_project_id: at.cloud_project_id.clone(),
+        project_slug: None,
+        project_name: Some(at.project.clone()),
+        repository: recent.map(|r| r.repository.clone()).unwrap_or_default(),
+        environment_name: at.environment.clone(),
+        path: recent.map(|r| r.path.clone()).unwrap_or_default(),
+    }
+}
+
+/// Where a deployment was made from, kept by id: learned the first time it is seen (with its project
+/// selected, else from the alert's place). One learned from an alert has no console slug, so it is replaced
+/// once the selection can answer for it. True when an origin known without its slug was replaced.
+fn set_origin(
+    st: &mut crate::store::State,
+    id: &str,
+    env_id: &str,
+    selected_team: Option<String>,
+    at: Option<(&str, &crate::alerts::Place)>,
+) -> bool {
+    let known = st.deploy_origins.get(id).map(|o| o.project_slug.is_some());
+    let origin = match known {
+        Some(true) => None,
+        Some(false) => origin_of(st, env_id, selected_team).filter(|o| o.project_slug.is_some()),
+        None => origin_of(st, env_id, selected_team)
+            .or_else(|| at.map(|(team, place)| origin_from_place(st, team, place))),
+    };
+    let Some(origin) = origin else { return false };
+    st.deploy_origins.insert(id.to_string(), origin);
+    known == Some(false)
+}
+
+/// The console's names for a deploy's URL: where it was made from, else the selection when the deployment is one of
+/// the selected project's environments (never for another project's).
 fn names_for(ctx: &Ctx, id: &str) -> (Option<String>, Option<String>, String) {
+    // An origin learned without its slugs gets them once its project is the selected one.
+    let env = ctx.store.read(|st| {
+        st.deploys
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.environment_id.clone())
+    });
+    if let Some(env) = env {
+        let team = crate::check::selected(ctx)
+            .ok()
+            .filter(|sel| sel.env.id == env)
+            .map(|sel| sel.team_id);
+        // Read first: a followed deployment is read every few seconds, and a write is the whole state file.
+        let changes = ctx.store.read(|st| {
+            match st.deploy_origins.get(id).map(|o| o.project_slug.is_some()) {
+                Some(true) => false,
+                Some(false) => {
+                    origin_of(st, &env, team.clone()).is_some_and(|o| o.project_slug.is_some())
+                }
+                None => origin_of(st, &env, team.clone()).is_some(),
+            }
+        });
+        if changes {
+            ctx.store.update(|st| set_origin(st, id, &env, team, None));
+        }
+    }
     ctx.store
         .read(|st| {
             st.deploy_origins.get(id).map(|o| {
@@ -237,7 +314,26 @@ fn names_for(ctx: &Ctx, id: &str) -> (Option<String>, Option<String>, String) {
                 )
             })
         })
-        .unwrap_or_else(|| names(ctx))
+        .unwrap_or_else(|| {
+            let other = ctx.store.read(|st| {
+                let env = st
+                    .deploys
+                    .iter()
+                    .find(|d| d.id == id)
+                    .map(|d| d.environment_id.clone())
+                    .unwrap_or_default();
+                !env.is_empty()
+                    && st.project.as_ref().is_some_and(|p| {
+                        !p.environment.iter().any(|e| e.id == env)
+                            && !p.environments.iter().any(|e| e.id == env)
+                    })
+            });
+            if other {
+                (None, None, String::new())
+            } else {
+                names(ctx)
+            }
+        })
 }
 
 /// Store a deployment record and emit it. The wake-ups: a deployment that
@@ -245,25 +341,31 @@ fn names_for(ctx: &Ctx, id: &str) -> (Option<String>, Option<String>, String) {
 /// `replaced` is not terminal: the confirmed deployment that replaced it is
 /// the one to follow.
 pub fn record(ctx: &Ctx, deploy: &Deploy) {
-    record_with(ctx, deploy, false);
+    record_with(ctx, deploy, false, None);
 }
 
 /// `only_new`: only when the store has no record of it yet, checked in the same store update, so a discovery
 /// (`learn`) never replaces what another writer stored after it looked.
-fn record_with(ctx: &Ctx, deploy: &Deploy, only_new: bool) {
+fn record_with(
+    ctx: &Ctx,
+    deploy: &Deploy,
+    only_new: bool,
+    at: Option<(&str, &crate::alerts::Place)>,
+) {
     let selected_team = crate::check::selected(ctx)
         .ok()
         .filter(|sel| sel.env.id == deploy.environment_id)
         .map(|sel| sel.team_id);
     let Some(prev_status) = ctx.store.update(|st| {
-        if only_new && st.deploys.iter().any(|d| d.id == deploy.id) {
+        let upgraded = set_origin(
+            st,
+            &deploy.id,
+            &deploy.environment_id,
+            selected_team.clone(),
+            at,
+        );
+        if only_new && !upgraded && st.deploys.iter().any(|d| d.id == deploy.id) {
             return None;
-        }
-        // Where it was made from, the first time it is seen with its project selected.
-        if !st.deploy_origins.contains_key(&deploy.id)
-            && let Some(origin) = origin_of(st, &deploy.environment_id, selected_team.clone())
-        {
-            st.deploy_origins.insert(deploy.id.clone(), origin);
         }
         let prev = st
             .deploys
@@ -777,8 +879,32 @@ pub async fn refresh_recent(ctx: &Arc<Ctx>, team_id: &str, env_id: &str, env_nam
         let prev = ctx
             .store
             .read(|st| st.deploys.iter().find(|x| x.id == id).cloned());
-        // One that already ended is as it will be: leave it.
+        // One that already ended is as it will be: leave it, unless it was learned from an alert without its
+        // console slug (its links would go to iii cloud's root for good).
+        let slugless = ctx.store.read(|st| {
+            st.deploy_origins
+                .get(&id)
+                .is_some_and(|o| o.project_slug.is_none())
+        });
         if prev.as_ref().is_some_and(|p| p.outcome != Outcome::Running) {
+            // Only its origin and link change: no new record, so no wake-up for an end already told.
+            if slugless
+                && let Some(fresh) = to_deploy(
+                    &cfg.cloud_url,
+                    (team.as_deref(), project.as_deref(), env_name),
+                    d,
+                    prev.as_ref(),
+                    false,
+                )
+            {
+                ctx.store.update(|st| {
+                    if set_origin(st, &id, env_id, Some(team_id.to_string()), None)
+                        && let Some(x) = st.deploys.iter_mut().find(|x| x.id == id)
+                    {
+                        x.console_url = fresh.console_url;
+                    }
+                });
+            }
             continue;
         }
         let Some(mut deploy) = to_deploy(
@@ -826,7 +952,7 @@ pub async fn watch(ctx: &Arc<Ctx>, request: WatchRequest) -> Res<Deploy> {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .ok_or_else(|| {
-                    CloudError::new("CLOUD_ERROR", "This environment has no deployment yet.")
+                    CloudError::new("NO_DEPLOYMENT", "This environment has no deployment yet.")
                 })?
         }
     };
@@ -944,7 +1070,7 @@ async fn read_unknown(ctx: &Arc<Ctx>, team: &str, at: &crate::alerts::Place, id:
     if is_terminal(&deploy.status) {
         deploy = finish(ctx, team, env, deploy).await;
     }
-    record_with(ctx, &deploy, true);
+    record_with(ctx, &deploy, true, Some((team, at)));
     // Ours, or the one another writer stored meanwhile: followed while it moves.
     if ctx
         .store

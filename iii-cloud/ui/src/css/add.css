@@ -270,6 +270,25 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A path on a phone is cut at its start (the ellipsis on the left), so the folder's own name stays. The invisible
+   left-to-right mark keeps "~/" at the left of a right-to-left box. */
+[data-iii-ui='iii-cloud'] [data-narrow] .iii-cloud-pathcut {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  direction: rtl;
+  text-align: left;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] [data-narrow] .iii-cloud-pathcut::before {
+  content: '\200e';
+}
+/* A name that ends in "_" or "." keeps its end in place inside the right-to-left box. */
+[data-iii-ui='iii-cloud'] [data-narrow] .iii-cloud-pathcut::after {
+  content: '\200e';
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-add-browsernote {
   padding: 12px;
 }
@@ -391,6 +410,11 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-label {
   line-height: 20px;
 }
+/* The actions of a row that has more than one: side by side (a phone stacks them). */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-add-acts {
+  display: flex;
+  gap: 4px 16px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-value {
   display: flex;
   flex-direction: column;
@@ -414,6 +438,10 @@
   font-size: 13px;
   line-height: 18px;
 }
+/* A row's problem (a name iii cloud refuses): the warning mark on the line of its sentence */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-note .iii-cloud-mark {
+  vertical-align: -2px;
+}
 @container iii-cloud (max-width: 640px) {
   [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -422,6 +450,13 @@
   [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-label {
     font-size: 12px;
     line-height: 16px;
+  }
+  /* "Read again" and "Ask your agent to write it" share one cell: one wrapper takes the placement, they stack. */
+  [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail > .iii-cloud-add-acts {
+    grid-column: 2;
+    grid-row: 1;
+    flex-direction: column;
+    align-items: flex-end;
   }
   /* Change sits on the label's row, 4 in (Ov19); the value takes the row under. */
   [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-label {

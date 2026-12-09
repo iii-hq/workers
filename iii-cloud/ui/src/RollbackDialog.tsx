@@ -9,9 +9,21 @@ import { useState } from 'react'
 import { cloudWrite, useCloud } from './api'
 import { TypedConfirm } from './CheckStage'
 import { servingOf } from './EnvOverview'
-import { dialogWriteKey, LOCKED_WHY, settleWriteKey, useLocked } from './hub'
-import { barParts, barTotal, cap, dealtIn, STAGE_GROUPS, sha7, took, usualOf, wentLiveOf, when } from './model'
-import { Dot, ErrorPanel, Notice } from './parts'
+import { dialogWriteKey, isTransportError, LOCKED_WHY, settleWriteKey, useLocked } from './hub'
+import {
+  barParts,
+  barTotal,
+  cap,
+  dealtIn,
+  STAGE_GROUPS,
+  sha7,
+  took,
+  usualOf,
+  wentLiveOf,
+  when,
+  workerError,
+} from './model'
+import { Dot, ErrorPanel, Notice, Spinner } from './parts'
 import { barScale, StageBar } from './StageBar'
 import type { CloudDeployment, DeploymentList, RollbackPreview, Status, WorkerError } from './types'
 
@@ -28,6 +40,7 @@ export function RollbackDialog({
   restarting,
   onClose,
   onDone,
+  onSeeDeployments,
 }: {
   host: Host
   status: Status
@@ -40,6 +53,8 @@ export function RollbackDialog({
   onClose: () => void
   /** After iii cloud accepted the rollback. */
   onDone: () => void
+  /** Opens the environment's Deployments, where a rollback that timed out shows whether it started. */
+  onSeeDeployments?: () => void
 }) {
   const locked = useLocked(host, status)
   const env = status.project?.environments.find((e) => e.id === envId)?.name ?? 'this environment'
@@ -66,7 +81,8 @@ export function RollbackDialog({
   const message = (m: string | null | undefined) => m?.split('\n')[0] ?? ''
   const wentLive = target.finished_at && serving ? Date.parse(serving.since) - Date.parse(target.finished_at) : 0
 
-  const confirm = async () => {
+  /** false: it was refused; the typed-name dialog stays open with the refusal and the name. */
+  const confirm = async (): Promise<boolean> => {
     setBusy(true)
     setError(null)
     try {
@@ -81,9 +97,11 @@ export function RollbackDialog({
       )
       settleWriteKey('rollback', target.id)
       onDone()
+      return true
     } catch (err) {
       settleWriteKey('rollback', target.id, err)
-      setError({ code: errorCode(err) ?? 'ERROR', message: errorMessage(err) })
+      setError(workerError(err, errorCode(err), errorMessage(err)))
+      return false
     } finally {
       setBusy(false)
     }
@@ -171,9 +189,7 @@ export function RollbackDialog({
                   <span className="iii-cloud-mono iii-cloud-rb-time iii-cloud-rb-this">{`about ${took(Math.round(barTotal(back) / 30_000) * 30_000 || barTotal(back))}`}</span>
                 </>
               ) : null}
-              <span />
-              <span className="iii-cloud-desc">{`Nothing to build: iii cloud starts #${target.number}'s images again.`}</span>
-              <span />
+              <span className="iii-cloud-desc iii-cloud-rb-barnote">{`Nothing to build: iii cloud starts #${target.number}'s images again.`}</span>
             </div>
           ) : (
             <span className="iii-cloud-desc">{`Nothing to build: iii cloud starts #${target.number}'s images again.`}</span>
@@ -218,6 +234,23 @@ export function RollbackDialog({
         {error ? (
           <div className="iii-cloud-rb-pad">
             <ErrorPanel error={error} />
+            {isTransportError(error) ? (
+              <p className="iii-cloud-desc" role="status">
+                {`It may have started anyway. See Deployments to check whether the rollback to #${target.number} started. `}
+                {onSeeDeployments ? (
+                  <button
+                    type="button"
+                    className="iii-cloud-linkbtn"
+                    onClick={() => {
+                      onClose()
+                      onSeeDeployments()
+                    }}
+                  >
+                    See Deployments
+                  </button>
+                ) : null}
+              </p>
+            ) : null}
           </div>
         ) : null}
 
@@ -236,8 +269,8 @@ export function RollbackDialog({
             disabled={busy || locked || !preview.data}
             onClick={() => (production ? setTyping(true) : void confirm())}
           >
-            <RotateCcw size={16} aria-hidden />
-            {`Roll back to #${target.number}`}
+            {busy ? <Spinner /> : <RotateCcw size={16} aria-hidden />}
+            {busy ? 'Rolling back…' : `Roll back to #${target.number}`}
           </Button>
         </div>
         {production ? (
@@ -248,7 +281,9 @@ export function RollbackDialog({
             title={`Roll back ${env} to #${target.number}?`}
             description={`${env} is production. #${target.number} comes back as a new deployment.`}
             confirmLabel={`Roll back to #${target.number}`}
+            busyLabel="Rolling back…"
             onConfirm={confirm}
+            error={error ? <ErrorPanel error={error} /> : null}
             locked={locked ? LOCKED_WHY : null}
           />
         ) : null}

@@ -7,7 +7,7 @@
  * generic card.
  */
 
-/** ACP's tool kinds, plus the worker's own `plan`. */
+/** ACP's tool kinds, plus the worker's own `plan` and `subagent`. */
 export const KINDS = [
   'read',
   'edit',
@@ -20,6 +20,7 @@ export const KINDS = [
   'switch_mode',
   'other',
   'plan',
+  'subagent',
 ] as const
 
 /** Output or result text rendered: head and tail kept past this. */
@@ -59,6 +60,8 @@ export interface CallArgs {
   kind: string
   locations: { path: string; line?: number }[]
   input: Record<string, unknown>
+  /** What the call has shown so far while it runs. */
+  progress?: string
 }
 
 export function argsOf(input: unknown): CallArgs | null {
@@ -70,11 +73,32 @@ export function argsOf(input: unknown): CallArgs | null {
       locations.push(typeof item.line === 'number' ? { path: item.path, line: item.line } : { path: item.path })
     }
   }
-  return {
+  const args: CallArgs = {
     title: typeof input.title === 'string' ? input.title : '',
     kind: typeof input.kind === 'string' ? input.kind : '',
     locations,
     input: isPlainObject(input.input) ? input.input : {},
+  }
+  if (nonBlank(input.progress)) args.progress = input.progress
+  return args
+}
+
+/** An `agent::subagent` card: the agent's own sub-agent, and its iii session. */
+export interface Subagent {
+  title: string
+  description?: string
+  sessionId?: string
+}
+
+export function subagentOf(input: unknown): Subagent | null {
+  if (!isPlainObject(input)) return null
+  const title = firstText(input.title) ?? 'Sub-agent'
+  const description = firstText(input.description)
+  const sessionId = firstText(input.session_id)
+  return {
+    title,
+    ...(description !== undefined && description.trim() !== title.trim() ? { description } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
   }
 }
 

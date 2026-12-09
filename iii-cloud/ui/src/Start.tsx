@@ -8,7 +8,7 @@ import { ChevronRight, Cloud, ExternalLink, FolderGit2, Plus } from 'lucide-reac
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { useCloud } from './api'
 import { ConnectView } from './ConnectView'
-import { blockingCount } from './findings'
+import { blockingCount, valuesLine, needsYou as youOf } from './findings'
 import { useActions, useLocked } from './hub'
 import {
   barParts,
@@ -17,12 +17,14 @@ import {
   deletionsUrl,
   deployState,
   doingOfGroup,
+  envPageUrl,
   liveOf,
   minutesLabel,
   needsAction,
   openProblems,
   plainDetail,
   plainMessage,
+  planHeld,
   plural,
   sha7,
   shortDate,
@@ -30,6 +32,7 @@ import {
   tilde,
   when,
 } from './model'
+import { openDeploy } from './openDeploy'
 import {
   Dot,
   ErrorPanel,
@@ -40,14 +43,18 @@ import {
   moving,
   NewTabHint,
   Notice,
+  PathMono,
+  ResetNotice,
   Spinner,
   StaleNotice,
   Tile,
+  useLeave,
   useNow,
   useSwitch,
 } from './parts'
 import type { AreaProps, Route, RouteAt } from './route'
-import type { CloudDeployment, Deploy, DeploymentList, ProjectForgotten, Status } from './types'
+import type { CloudDeployment, Deploy, DeploymentList, ProjectForgotten, Status, Values } from './types'
+import { useValues } from './ValuesEditor'
 
 /** One project on this machine: a folder and a cloud project, and how the worker takes it up again. */
 export type Place = {
@@ -261,14 +268,29 @@ function envLine(s: Status, place: Place, e: Snapshot['envs'][number], needs: Ne
   const chip = chipOf(list, e.cursor)
   if (!chip) return { ...base, tone: 'ghost', word: '', detail: null, rank: 2 }
   // A deployment iii cloud holds that the worker doesn't follow (started elsewhere).
-  if (chip.word === 'needs you')
+  if (chip.word === 'needs you') {
+    // Only iii cloud's list knows it: the Overview never mentions it, so the row opens its page in iii cloud.
+    const url = place.current ? envPageUrl(s, `deployments/${chip.n}`, e.name) : null
     return {
       ...base,
+      need: url
+        ? {
+            place: place.key,
+            env: e.id,
+            tone: 'warn',
+            word: 'Needs you',
+            detail: `iii cloud holds #${chip.n}: open it in iii cloud to see what it needs.`,
+            label: 'Open in iii cloud',
+            off: false,
+            onClick: () => void window.open(url, '_blank', 'noopener,noreferrer'),
+          }
+        : null,
       tone: 'warn',
       word: 'Needs you',
-      detail: `iii cloud holds #${chip.n} until you approve it.`,
+      detail: `iii cloud holds #${chip.n}: ${url ? 'open it in iii cloud' : 'open it'} to see what it needs.`,
       rank: 0,
     }
+  }
   const p = s.project
   const here = place.current && e.id === p?.environment?.id
   if (chip.word === 'live') {
@@ -295,7 +317,7 @@ type RowProps = {
   locked: boolean
   switching: string | null
   go: (r: Route) => void
-  open: (key: string, name: string, payload: Record<string, unknown>, envName?: string | null) => void
+  open: (key: string, name: string, payload: Record<string, unknown>, envName?: string | null, then?: Route) => void
   /** The row's read failed (the message) or works again (null): the list says it once. */
   report: (key: string, failure: string | null) => void
   /** The row is still reading its project (true) or is done, with rows or with a message (false). */
@@ -325,9 +347,10 @@ export function forgetText(a: ProjectForgotten, folder: string): string {
     return `${tilde(u.place)} has ${what}`
   })
   return [
-    `Your folder ${tilde(folder)} stays, and so does everything in iii cloud. What this machine keeps for it is deleted: iii cloud's copies of your code, their branches, your choices and its checks.`,
+    `Your folder ${tilde(folder)} stays, and so does everything in iii cloud. What this machine keeps for it is deleted: iii cloud's copies of your code, their branches, your choices and its checks. The iii-cloud/ branches it pushed stay on GitHub.`,
     a.agent_working ? 'Your agent working on it stops.' : '',
     lost.length ? `Saved nowhere else, and lost for good: ${lost.join('; ')}.` : '',
+    'To delete it in iii cloud too, open its Settings in iii cloud.',
   ]
     .filter(Boolean)
     .join(' ')
@@ -351,9 +374,16 @@ function PlaceRow({
 }: RowProps) {
   const key = status.connection.api_key
   const p = status.project
+  // The project's team isn't one this account is in: iii cloud would answer 404, which is not "deleted". Nothing is read.
+  const teams = status.connection.teams
+  // The teams were read at sign-in and may be old (a person can be added later): the project is always read, and the
+  // list of teams only words a 404.
+  const outside =
+    !key && teams.length > 0 && !place.current && !!place.teamId && !teams.some((t) => t.id === place.teamId)
   const { team, envs, listed, env, deploys } = usePlaceRead(host, status, place, offline)
+  const notInTeam = outside && !offline && envs.error?.status === 404
   const gone =
-    (!place.current && envs.error?.status === 404) ||
+    (!place.current && !outside && envs.error?.status === 404) ||
     (place.current && !!status.problems?.some((x) => x.code === 'PROJECT_DELETED'))
   const deletions = useCloud<Deletions>(host, status, null, gone && team ? `/teams/${team}/deletions` : null)
   const list = deploys.data?.deployments
@@ -397,7 +427,7 @@ function PlaceRow({
     feed(rowKey, snapshot)
     return () => feed(rowKey, null)
   }, [feed, rowKey, snapshot])
-  const waiting = !snapshot && !gone && !offline && !!team && !readError
+  const waiting = !snapshot && !gone && !offline && !notInTeam && !!team && !readError
   useEffect(() => {
     wait(rowKey, waiting)
     return () => wait(rowKey, false)
@@ -413,8 +443,24 @@ function PlaceRow({
   const mine = switching === place.key
   // Only what is in iii cloud stays: the worker first says what goes (nothing is deleted), the person confirms.
   const removing = useActions(host)
+  const { leave, dialog: leaveDialog } = useLeave(host, status)
+  const switchAccount = () =>
+    leave(
+      'Switch account',
+      () =>
+        void (async () => {
+          if ((await removing.call('signout', 'iii-cloud::disconnect', {})) !== null)
+            await removing.call('connect', 'iii-cloud::connect', { method: 'browser' })
+        })(),
+      true,
+    )
   const [asked, setAsked] = useState<ProjectForgotten | null>(null)
   const target = { path: place.path, cloud_project_id: place.cp }
+  // iii cloud's own page for the team: where the project's Settings are, for the part Remove leaves.
+  const consoleHome = deletionsUrl(status, status.connection.teams.find((t) => t.id === team)?.slug)?.replace(
+    /\/deletions$/,
+    '',
+  )
   // The project in use too, once it has a workspace (then it is on this machine): it may be the only one.
   const remove =
     (place.recent || (place.current && !!p?.workspace)) && place.cp ? (
@@ -439,7 +485,24 @@ function PlaceRow({
             if (!open) setAsked(null)
           }}
           title={`Remove ${name} from this machine?`}
-          description={asked ? forgetText(asked, place.path) : ''}
+          description={
+            asked ? (
+              <>
+                {forgetText(asked, place.path)}
+                {consoleHome ? (
+                  <>
+                    {' '}
+                    <a className="iii-cloud-link" href={consoleHome} target="_blank" rel="noreferrer">
+                      Open iii cloud
+                      <NewTabHint />
+                    </a>
+                  </>
+                ) : null}
+              </>
+            ) : (
+              ''
+            )
+          }
           confirmLabel="Remove"
           busyLabel="Removing…"
           tone="danger"
@@ -491,7 +554,16 @@ function PlaceRow({
   )
   // biome-ignore-end lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout
   let body: ReactNode
-  if (gone) {
+  if (notInTeam) {
+    body = message(
+      null,
+      `Not in team ${place.teamName ?? 'that team'} with this account`,
+      <Button size="sm" variant="secondary" disabled={!!removing.busy} onClick={switchAccount}>
+        Switch account
+      </Button>,
+      place.envName,
+    )
+  } else if (gone) {
     const rec = deletions.data?.deletions.find((d) => d.kind === 'project' && d.project?.id === place.cp)
     body = message(
       <span className="iii-cloud-home-word">
@@ -532,7 +604,7 @@ function PlaceRow({
     body = lines.map((l) => {
       // One line, as iii cloud's compact list: the name, the state in ink, then what to know in faint.
       let meta: ReactNode = l.detail
-      if (l.need) meta = l.need.detail
+      if (l.need) meta = <span className="iii-cloud-clamp2">{l.need.detail}</span>
       else if (l.going) {
         const since = Date.parse((l.going.cloud ?? l.going.local)?.created_at ?? '')
         // What runs now (the stage going on), and for how long.
@@ -582,6 +654,7 @@ function PlaceRow({
   return (
     <div role="rowgroup" aria-label={name} className="iii-cloud-home-group">
       {readers}
+      {leaveDialog}
       {/* The card's head, as iii cloud's project cards: the mark, the name over its folder. */}
       <div role="row" className="iii-cloud-home-project">
         <Tile size="lg" mark={markOf(name)} />
@@ -589,7 +662,7 @@ function PlaceRow({
           <span role="rowheader" className="iii-cloud-home-name">
             {name}
           </span>
-          <Mono>{tilde(place.path)}</Mono>
+          <PathMono path={tilde(place.path)} />
         </span>
         {removing.error ? (
           <span role="alert" className="iii-cloud-desc">
@@ -635,11 +708,20 @@ function Account({ host, status }: { host: Host; status: Status }) {
     </Button>
   )
   // Sign out ends the session in the worker; Switch account signs out, then starts the browser sign-in again.
-  const signOut = () => call('signout', 'iii-cloud::disconnect', {})
-  const switchAccount = async () => {
-    if ((await signOut()) !== null) await call('connect', 'iii-cloud::connect', { method: 'browser' })
-  }
-  const leave = (
+  const { leave, dialog } = useLeave(host, status)
+  const disconnect = () => call('signout', 'iii-cloud::disconnect', {})
+  // Both ask first only while something is going on or waits (`useLeave`): a check, a deploy, the agent, a draft.
+  const signOut = () => leave('Sign out', () => void disconnect(), true)
+  const switchAccount = () =>
+    leave(
+      'Switch account',
+      () =>
+        void (async () => {
+          if ((await disconnect()) !== null) await call('connect', 'iii-cloud::connect', { method: 'browser' })
+        })(),
+      true,
+    )
+  const leaveButton = (
     <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void signOut()}>
       Sign out
     </Button>
@@ -664,11 +746,12 @@ function Account({ host, status }: { host: Host; status: Status }) {
       <>
         <div className="iii-cloud-start-account">
           <span className="iii-cloud-grow">{`Signed in as ${whoIs(status)}`}</span>
-          {leave}
+          {leaveButton}
           <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void switchAccount()}>
             Switch account
           </Button>
         </div>
+        {dialog}
         {error ? <ErrorPanel error={error} /> : null}
       </>
     )
@@ -677,8 +760,9 @@ function Account({ host, status }: { host: Host; status: Status }) {
       <div className="iii-cloud-start-account">
         <span className="iii-cloud-grow">{`API key ${c.api_key.secret} · reaches one environment`}</span>
         {signIn('Sign in with your browser', 'secondary')}
-        {leave}
+        {leaveButton}
       </div>
+      {dialog}
       {error ? <ErrorPanel error={error} /> : null}
     </>
   )
@@ -704,10 +788,11 @@ export const openPayload = (place: Place, envId: string | null) => ({
  */
 function needsYou(
   s: Status,
+  values: Values | null,
   places: Place[],
   snaps: Record<string, Snapshot>,
   go: (r: Route) => void,
-  openAt: (place: Place, envId: string) => void,
+  openAt: (place: Place, envId: string, then?: Route) => void,
   busy: boolean,
 ): Need[] {
   const out: Need[] = []
@@ -715,12 +800,15 @@ function needsYou(
   const held = moving(s).filter((m) => needsAction(m.deploy))
   for (const pl of places) {
     const off = !pl.current && busy
-    const to = (envId: string, route: Route) => (pl.current ? go(route) : openAt(pl, envId))
+    const to = (envId: string, route: Route) => (pl.current ? go(route) : openAt(pl, envId, route))
     const add = (env: string, n: Omit<Need, 'place' | 'env' | 'off'>) => out.push({ ...n, place: pl.key, env, off })
     if (pl.current && p?.environment) {
       const envId = p.environment.id
-      const waiting = s.secrets.filter((r) => r.state === 'waiting').length
-      const fixing = s.agent?.state === 'working' ? openProblems(s).length : 0
+      // The same two measures every screen reads: what iii cloud lacks, and what only this machine lacks.
+      const you = youOf(s, values)
+      const waiting = you.values.length
+      // A stale agent has nothing current to say it is fixing.
+      const fixing = s.agent?.state === 'working' && !s.agent.unreachable ? openProblems(s).length : 0
       const fixes = fixing ? ` Your agent is fixing ${plural(fixing, 'problem')}.` : ''
       // A check that found problems is a need too: the number is the one that locks Deploy (the check's head says it).
       const locking = blockingCount(s, envId)
@@ -728,13 +816,20 @@ function needsYou(
         add(envId, {
           tone: 'warn',
           word: 'Needs you',
-          detail: waiting
-            ? `The check needs ${plural(waiting, 'value')} only you have.${fixes}`
-            : `The check found ${plural(locking, 'problem')}.${fixes}`,
+          detail: waiting ? `${valuesLine(you)}.${fixes}` : `The check found ${plural(locking, 'problem')}.${fixes}`,
           label: 'Open the check',
           onClick: () => go({ at: 'deploy', env: envId }),
         })
-      if (s.agent?.state === 'waiting_for_you' && !chatDidntStart(s))
+      // An agent whose chat can't be read: its last state is not a current question.
+      if (s.agent?.unreachable)
+        add(envId, {
+          tone: 'warn',
+          word: 'Agent',
+          detail: `Can't reach your agent's chat${s.agent.last_activity_at ? ` · last heard ${when(s.agent.last_activity_at)}` : ''}.`,
+          label: 'Open',
+          onClick: () => go({ at: 'env', env: envId }),
+        })
+      else if (s.agent?.state === 'waiting_for_you' && !chatDidntStart(s))
         add(envId, {
           tone: 'warn',
           word: 'Needs you',
@@ -743,15 +838,16 @@ function needsYou(
           onClick: () => go({ at: 'env', env: envId }),
         })
     }
-    for (const m of held.filter((m) =>
-      pl.current ? !m.other : m.path === pl.path && (!pl.cp || m.cloudProject === pl.cp),
-    ))
+    // `running_deploys` has no path for another project's deployment: its cloud project is what names it.
+    for (const m of held.filter((m) => (pl.current ? !m.other : pl.cp ? m.cloudProject === pl.cp : m.path === pl.path)))
       add(m.deploy.environment_id, {
         tone: 'warn',
         word: 'Needs you',
-        detail: `iii cloud holds #${m.deploy.number} until you approve it.`,
+        detail: planHeld(m.deploy)
+          ? `iii cloud's plan blocks #${m.deploy.number}: push a fix or cancel it.`
+          : `iii cloud holds #${m.deploy.number} until you approve it.`,
         label: 'Open',
-        onClick: () => to(m.deploy.environment_id, { at: 'env', env: m.deploy.environment_id, deploy: m.deploy.id }),
+        onClick: () => to(m.deploy.environment_id, openDeploy(m.deploy)),
       })
     for (const e of snaps[pl.key]?.envs ?? []) {
       const newest = e.list?.[0]
@@ -809,18 +905,27 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
   const addRoute: Route = { at: 'setup', adding: true }
   // Adding needs iii cloud: an API key reaches one environment, and signed out the sign-in comes first.
   const canAdd = !key && !offline
-  const open: RowProps['open'] = (k, name, payload, envName) => {
+  const open: RowProps['open'] = (k, name, payload, envName, then) => {
     setTried(name)
-    switchTo(k, name, payload, envName)
+    switchTo(k, name, payload, envName, then)
   }
+  // What iii cloud already has is not asked for again: the values read behind the agent's waiting requests.
+  const values = useValues(
+    host,
+    status,
+    status.project?.environment && status.secrets.some((r) => r.state === 'waiting')
+      ? { manifest: status.check?.manifest || null }
+      : null,
+  )
   const needs = offline
     ? []
     : needsYou(
         status,
+        values.data,
         places,
         snaps,
         go,
-        (pl, envId) => open(pl.key, nameOf(status, pl), openPayload(pl, envId), null),
+        (pl, envId, then) => open(pl.key, nameOf(status, pl), openPayload(pl, envId), null, then),
         !!switching || locked,
       )
   // The worker's own deploys going on, by environment: fresher than iii cloud's list between reads.
@@ -925,6 +1030,7 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
       </Toolbar>
       <div className="iii-cloud-body iii-cloud-place iii-cloud-scroll iii-cloud-start">
         <StaleNotice host={host} status={status} />
+        <ResetNotice host={host} status={status} />
         {accountAside ? null : <Account host={host} status={status} />}
         {error ? (
           <Notice

@@ -166,7 +166,7 @@ describe('Env8: retry #20', () => {
       'Commit 2be71d0',
       'Compose file api/worker-compose.yaml',
       'Config version 6',
-      'Secrets and variables, as they are now',
+      'Secrets & variables, as they are now',
     ])
       expect(d).toContain(t)
     for (const t of ['Not in it', 'Commits pushed after 2be71d0', 'The 4 uncommitted changes in your folder'])

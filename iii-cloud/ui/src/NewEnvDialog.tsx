@@ -4,7 +4,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle } from '@iii-dev/console-ui'
 import { useState } from 'react'
-import { CreateError, createEnvironment, type NewEnv, NewEnvironmentFields, newEnvReady } from './CreateForms'
+import { CreateError, createEnvironment, type NewEnv, NewEnvironmentFields, nameOf, newEnvProblem } from './CreateForms'
 import { hubOf, useActions } from './hub'
 import { composeFile, envPageUrl } from './model'
 import { Dot, NewTabHint, Spinner } from './parts'
@@ -50,7 +50,7 @@ export function NewEnvDialog({
 }) {
   const p = status.project
   const { busy, error, call } = useActions(host)
-  const [ne, setNe] = useState<NewEnv>({ name: typed, branch: '', copy: '' })
+  const [ne, setNe] = useState<NewEnv>({ name: nameOf(typed), branch: '', copy: '' })
   if (!p?.cloud_project) return null
   const listed = p.cloud_projects?.find((c) => c.id === p.cloud_project?.id)
   const cp: CloudProjectChoice = {
@@ -76,6 +76,10 @@ export function NewEnvDialog({
     ...new Set([value.manifest ?? '', ...(status.compose_files ?? []).filter((f) => f.choosable).map((f) => f.path)]),
   ].filter(Boolean)
   const name = value.name.trim()
+  const problem = newEnvProblem(
+    value,
+    copyFrom.map((e) => e.name),
+  )
   const url = envPageUrl(status, 'new-environment')
   const create = async () => {
     const out = await createEnvironment(call, cp, copyFrom, p.environment?.manifest, value)
@@ -83,6 +87,16 @@ export function NewEnvDialog({
     const id =
       out.environment_id ??
       out.cloud_projects?.find((c) => c.id === cp.id)?.environments?.find((e) => e.name === name)?.id
+    // A create only makes it in iii cloud; `use` gives it its copy, in the mode this project already works in.
+    const used =
+      id &&
+      (await call('use', 'iii-cloud::project::use', {
+        path: p.path,
+        cloud_project_id: cp.id,
+        environment_id: id,
+        mode: p.workspace?.mode ?? 'worktree',
+      }))
+    if (used === null) return
     await hubOf(host).refresh(false)
     go({ at: 'env', env: id ?? '' })
   }
@@ -95,7 +109,7 @@ export function NewEnvDialog({
           className="iii-cloud-ned-form"
           onSubmit={(e) => {
             e.preventDefault()
-            if (newEnvReady(value) && !busy) void create()
+            if (!problem && !busy) void create()
           }}
         >
           <NewEnvironmentFields
@@ -116,17 +130,11 @@ export function NewEnvDialog({
             {`${name || 'The new environment'} shows under Environments as Not deployed yet, and the page opens it. Its first deploy goes through the check, like every deploy from this machine.`}
           </span>
         </div>
-        {newEnvReady(value) ? null : (
-          <p className="iii-cloud-desc">
-            {name
-              ? 'Use lowercase letters, digits and hyphens for the name, and pick a branch.'
-              : 'Name the environment first.'}
-          </p>
-        )}
+        {problem ? <p className="iii-cloud-desc">{problem}</p> : null}
         <div className="iii-cloud-ned-foot">
           {url ? (
             <a className="iii-cloud-linkbtn iii-cloud-small iii-cloud-grow" href={url} target="_blank" rel="noreferrer">
-              Set it up in iii cloud's console instead
+              Set it up in iii cloud's website instead
               <NewTabHint />
             </a>
           ) : (
@@ -137,7 +145,7 @@ export function NewEnvDialog({
           </Button>
           <Button
             variant="primary"
-            disabled={!newEnvReady(value) || !!busy}
+            disabled={!!problem || !!busy}
             aria-busy={!!busy || undefined}
             onClick={() => void create()}
           >

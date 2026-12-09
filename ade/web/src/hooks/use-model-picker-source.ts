@@ -88,7 +88,9 @@ export function useModelPickerSource(
     if (!hasCatalog.current) setCatalogLoading(true)
     try {
       // Asked beside the lists, never after them: it only narrows them.
-      const runningRead = runningProviders()
+      // Only iii's groups are provider workers: another harness names its own.
+      const runningRead =
+        harness === DEFAULT_HARNESS_ID ? runningProviders() : null
       const [rows, providers] = viaHarness
         ? await fetchHarnessModels(harness).then(
             (list) => [list.rows, list.providers] as const,

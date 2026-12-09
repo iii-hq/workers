@@ -148,6 +148,47 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(meanwhile.detail).toContain('Your agent is fixing 1 problem meanwhile.')
   })
 
+  it('values: the card says the two measures in the two shared sentences, never "Set N values"', () => {
+    const item = (name: string, over: object) =>
+      ({
+        name,
+        need: 'required',
+        default: null,
+        type: 'secret',
+        database: false,
+        containers: ['api'],
+        line: 1,
+        in_cloud: 'unset',
+        value: null,
+        updated_at: null,
+        asked: null,
+        suggestions: [],
+        here: 'not_needed',
+        here_file: null,
+        skipped: false,
+        ...over,
+      }) as never
+    const values = {
+      environment_id: DEV.id,
+      environment: 'dev',
+      manifest: 'worker-compose.yaml',
+      read_from: 'workspace',
+      cloud: 'read',
+      save: 'ok',
+      items: [
+        item('NEEDS_CLOUD', {}),
+        item('ONLY_HERE', { in_cloud: 'set', here: 'unset' }),
+        item('ALSO_HERE', { in_cloud: 'set', here: 'unset' }),
+      ],
+    } as never
+    const quiet = { ...check(false, false), environment_id: DEV.id, problems: [] }
+    const n = next(dev({ check: quiet, secrets: [] }), { values })
+    expect(n.detail).toContain(
+      "1 value iii cloud doesn't have yet and 2 names have no value for the run on this machine",
+    )
+    expect(n.detail).not.toContain('Set ')
+  })
+
   it('the agent is working and nothing needs you: a plain card with Open the check as the secondary action', () => {
     const n = next(dev({ check: agentOnly, agent: agent('working') }))
     expect(n).toMatchObject({
@@ -179,7 +220,7 @@ describe('the next-action card: one state for each combination of Env2', () => {
       action: { label: 'Follow', kind: 'go', to: { at: 'deploy', env: DEV.id, deploy: 'dep-7' } },
     })
     expect(n.title).toMatch(new RegExp(`^Deploying ${running7.commit.sha.slice(0, 7)} to dev`))
-    expect(n.detail).toContain("Nothing to do: you can leave this screen, the console tells you when it's live.")
+    expect(n.detail).toContain("Nothing to do: you can leave this screen, this page tells you when it's live.")
   })
 
   it('a deployment iii cloud holds for approval needs you: Review it, on the Deploy place', () => {
@@ -270,7 +311,7 @@ describe('the next-action card: one state for each combination of Env2', () => {
     })
     expect(n.title).toBe('Check registry before its first deploy')
     expect(n.detail).toBe(
-      'The check reads api/worker-compose-prod.yaml, the values it needs and the build, the way iii cloud runs it. About 2 minutes.',
+      'The check reads api/worker-compose-prod.yaml, the values it needs and the build, the way iii cloud runs it. A few minutes the first time.',
     )
   })
 
@@ -506,7 +547,7 @@ describe('the environment page', () => {
     expect(path()).toBe('Home / registry · dev')
   })
 
-  it("Secrets and variables counts only the person's names, not iii cloud's built-ins, and none when there are none", async () => {
+  it("Secrets & variables counts only the person's names, not iii cloud's built-ins, and none when there are none", async () => {
     const vars = (variables: object[]) =>
       mount(base, ctx({ at: 'env', env: ENV.id }), cloudAnswers({ [apiPath('/variables')]: { variables } }))
     await vars([
@@ -819,7 +860,7 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
     down = true
     await click(btn('Check again'))
     await settle()
-    expect(text()).toContain("Couldn't check again: iii cloud did not answer.")
+    expect(text()).toContain("Couldn't check again: Couldn't reach iii cloud from this machine. Check your connection.")
     expect(text()).not.toMatch(checked)
     expect((btn('Check again') as HTMLButtonElement).disabled).toBe(false)
   })
@@ -957,10 +998,10 @@ describe('Activity (canvas Ov5)', () => {
     let down = true
     await open(() =>
       down
-        ? { status: 503, body: { code: 'UNAVAILABLE', message: 'down' } }
+        ? { status: 503, body: { code: 'CLOUD_ERROR', message: 'down' } }
         : { status: 200, body: { entries: [], next_cursor: null } },
     )
-    expect(panel()?.textContent).toContain("iii cloud didn't answer")
+    expect(panel()?.textContent).toContain('iii cloud had a problem. Try again in a moment.')
     expect(panel()?.textContent).not.toContain('Nothing here yet')
     down = false
     await click(btn('Try again'))

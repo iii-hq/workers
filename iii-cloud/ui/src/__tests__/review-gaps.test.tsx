@@ -34,6 +34,15 @@ describe('the settings form', () => {
     expect(text()).toContain("Couldn't read whether you're signed in")
     expect(text()).not.toContain('fatal:')
   })
+  // DJ-08, DJ-16, DJ-17
+  it("shows this worker's version beside the iii binary, the gh field, and the restart note", async () => {
+    const Form = createConfigForm(fakeHost(base).host)
+    await act(async () => root.render(<Form {...props} />))
+    await settle()
+    expect(text()).toContain(`this worker ${base.worker.version}`)
+    expect(text()).toContain('GitHub CLI')
+    expect(text()).toContain('takes effect after a restart, with empty records: move the folder first')
+  })
 })
 
 describe('the config import', () => {

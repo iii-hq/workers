@@ -377,6 +377,14 @@
           "null"
         ]
       },
+      "checked_at": {
+        "default": null,
+        "description": "When the check the problems below are of was made.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "checkout_path": {
         "description": "The person's own checkout: do not touch it.",
         "type": [
@@ -399,6 +407,10 @@
             "type": "null"
           }
         ]
+      },
+      "environment_id": {
+        "default": "",
+        "type": "string"
       },
       "handoff_id": {
         "type": "string"
@@ -470,6 +482,11 @@
             "type": "null"
           }
         ]
+      },
+      "team_id": {
+        "default": "",
+        "description": "The team and the environment this hand-off is of: the ids the `iii-cloud::api` paths take.",
+        "type": "string"
       },
       "worktree": {
         "anyOf": [

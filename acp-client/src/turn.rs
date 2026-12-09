@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
+use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
@@ -24,9 +24,10 @@ use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
-    CLOSE_TIMEOUT, Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest,
-    clear_turn, lock, save_row, stop_idle,
+    Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, clear_turn, lock,
+    save_row, stop_idle,
 };
+use crate::subagents::Subagents;
 use crate::transcript::{End, Mapper, StopReason, Write, stop_reason, stopped_notice};
 use crate::writer::{TranscriptWriter, WRITE_TIMEOUT_MS};
 
@@ -41,17 +42,25 @@ const MAX_UNSHOWN_QUESTION_NOTICES: u32 = 3;
 
 /// The first block of the first prompt of an agent session opened with
 /// `session/new`, when the agent's shell can reach this engine with `iii`:
-/// ACP has no system prompt.
-pub const III_CLI_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
+/// ACP has no system prompt. `turn_idle` is how long a silent agent keeps its
+/// turn, which an `iii observe` must stay under.
+pub fn iii_cli_note(turn_idle: Duration) -> String {
+    let limit = turn_idle.as_millis();
+    let bound = limit / 2;
+    format!(
+        r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
 You can call iii functions from your shell with the `iii` command line tool. It is on your PATH and already points at this workspace's engine.
 It connects to the engine over the local network: if your shell runs in a sandbox, run `iii` with network access.
-- Call a function: `iii call <function::id> key=value`, or `iii call <function::id> --json '{"key": "value"}'`. The result is printed as JSON.
+- Call a function: `iii call <function::id> key=value`, or `iii call <function::id> --json '{{"key": "value"}}'`. The result is printed as JSON.
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
+- Wait for something to happen: `iii observe <function::id> --once --timeout-ms <ms>` prints the next call of that function as one JSON line and exits (`--filter` picks which call: `iii observe --help`). Use it instead of calling a function again and again, and wait for it in the same turn: a command left in the background does not bring you back once you have answered. This turn ends when you send nothing for {limit} ms, so keep `--timeout-ms` at most {bound} and run it again when it times out. If your `iii` has no `observe` command, poll with a pause instead.
 - When the `directory::` functions exist, the full guide to iii is `iii call directory::skills::get id=iii`.
 - Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these two answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
 - Adding a worker runs new code and removing one takes its functions away: say what you are about to add, remove or restart before you do it. Always name one `container` when you restart, and never restart `acp-client`: a restart of the whole project, `compose::update`, `compose::down` and `compose::stop` can end this conversation, so leave those to the person.
-Use these only when the person's request is about iii or needs one of its functions. The person's message follows."#;
+Use these only when the person's request is about iii or needs one of its functions. The person's message follows."#
+    )
+}
 
 /// Why a turn ended before the agent answered its prompt.
 enum Failure {
@@ -135,6 +144,7 @@ pub(crate) async fn run(
     entry: AgentEntry,
     req: TurnRequest,
     row: SessionRow,
+    held: Arc<tokio::sync::Mutex<Option<Live>>>,
     (sender, mut events): (UnboundedSender<TurnEvent>, UnboundedReceiver<TurnEvent>),
 ) {
     let writer = TranscriptWriter::new(
@@ -160,7 +170,9 @@ pub(crate) async fn run(
         req,
         row,
     };
-    let mut live = None;
+    // Held for the whole turn; a shutdown that aborts the turn finds the
+    // process there once the guard is gone.
+    let mut live = held.lock().await;
     let result = turn.drive(&conv, &mut live, &mut events).await;
     // A request read after the prompt ended may have opened one.
     turn.withdraw().await;
@@ -169,14 +181,16 @@ pub(crate) async fn run(
         turn.note(&event);
     }
     let report = turn.end(result).await;
+    // Written before the report: once the harness has it, the next turn may
+    // abort this one.
+    turn.manager.settle_task(&report, turn.mapper.reply()).await;
     // Back before the report goes out, so the next turn finds it.
-    if let Some(mut live) = live {
-        live.idle = Some(idle_stop(&turn.manager, conv.clone()).await);
-        *lock(&conv.live) = Some(live);
+    if live.is_some() {
+        between::park(&turn.manager, &conv, &mut live, &turn.req.turn_id).await;
         // Checked after the process is back: `stop_agent` runs once the
         // entry is gone, and may have looked before.
         if !turn.manager.is_enabled(&turn.entry.key) {
-            stop_idle(std::slice::from_ref(&conv), turn.timings().stop_grace).await;
+            stop_idle(std::slice::from_ref(&conv)).await;
         }
     }
     let turn_id = turn.req.turn_id.clone();
@@ -215,13 +229,17 @@ impl Turn {
             return Err(Failure::Other(missing.to_string()));
         }
         let cwd = self.folder()?;
-        let left = lock(&conv.live).take();
-        let kept = match left {
-            Some(left) => self.reuse(left, &cwd).await,
-            None => None,
-        };
-        let live = match kept {
-            Some(kept) => slot.insert(kept),
+        // The process the task hands back stays in `conv.live` until it is
+        // in `slot`, so a shutdown finds it in one or the other.
+        let answered = lock(&conv.live).as_mut().map(Parked::wake);
+        if let Some(answered) = answered {
+            answered.await;
+        }
+        let parked = lock(&conv.live).take();
+        *slot = parked.and_then(|parked| parked.take(conv));
+        self.reuse(slot, &cwd).await;
+        let live = match slot {
+            Some(kept) => kept,
             None => match self.start(&cwd, events).await? {
                 Some(started) => slot.insert(started),
                 None => return Ok(StopReason::Aborted),
@@ -229,6 +247,7 @@ impl Turn {
         };
         if let Err(failure) = self.apply(live).await {
             if live.process.rpc.is_closed() {
+                self.lose(live).await;
                 let live = slot.take().expect("the turn's process is up");
                 return Err(self.exited(live.process).await);
             }
@@ -236,18 +255,7 @@ impl Turn {
         }
         let model = live.values.model().and_then(|m| m.current);
         self.writer.set_model(model.as_deref().unwrap_or_default());
-        // A turn stopped before its prompt never prompts.
-        let pending = std::iter::from_fn(|| events.try_recv().ok()).find_map(stops);
-        if let Some(event) = pending {
-            self.note(&event);
-            if let TurnEvent::Remove(why) = event {
-                if let Some(live) = slot.take() {
-                    live.process.stop(self.timings().stop_grace).await;
-                }
-                return Err(Failure::Other(why));
-            }
-            return Ok(StopReason::Aborted);
-        }
+        live.set_model(model.as_deref().unwrap_or_default());
         self.prompt(slot, events).await
     }
 
@@ -278,18 +286,35 @@ impl Turn {
         Ok(cwd)
     }
 
-    /// The process the last turn left, when it can serve this one; else it
-    /// is stopped.
-    async fn reuse(&self, mut left: Live, cwd: &str) -> Option<Live> {
-        if let Some(idle) = left.idle.take() {
-            idle.abort();
+    /// Keeps the process the last turn left in `slot` when it can serve
+    /// this one; else it is stopped.
+    async fn reuse(&self, slot: &mut Option<Live>, cwd: &str) {
+        let fits = slot.as_ref().is_some_and(|left| {
+            left.fingerprint == self.entry.fingerprint()
+                && left.builtin == self.entry.builtin
+                && left.cwd == cwd
+                && !left.process.rpc.is_closed()
+        });
+        if !fits {
+            Live::stop(slot, self.timings().stop_grace).await;
         }
-        let same = left.fingerprint == self.entry.fingerprint() && left.cwd == cwd;
-        if same && !left.process.rpc.is_closed() {
-            return Some(left);
+    }
+
+    /// The sub-agents still working end as lost, their cards written in
+    /// this turn, and what the agent began between turns ends: the process
+    /// is going.
+    async fn lose(&mut self, live: &mut Live) {
+        let writes = live.subagents.lose(&mut self.mapper).await;
+        self.write(writes).await;
+        live.subagents.settled();
+        live.between.finish().await;
+    }
+
+    async fn stop_live(&mut self, slot: &mut Option<Live>) {
+        if let Some(live) = slot.as_mut() {
+            self.lose(live).await;
         }
-        left.process.stop(self.timings().stop_grace).await;
-        None
+        Live::stop(slot, self.timings().stop_grace).await;
     }
 
     /// `None` when the turn was stopped before the agent was ready; its
@@ -307,6 +332,7 @@ impl Turn {
             args: &entry.args,
             env: &entry.env,
             engine_url: engine_url.as_deref(),
+            iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
             path: agent_path.as_deref(),
             cwd: Path::new(cwd),
         };
@@ -335,15 +361,22 @@ impl Turn {
                 // prompt, which never comes if the process stops first.
                 let note_owed =
                     new && engine_url.is_some() && self.iii_on_path(agent_path.as_deref(), cwd);
+                let host = self.manager.host().clone();
+                let (session_id, harness) = (&self.req.session_id, self.entry.harness_id());
+                let batch = self.timings().stream_batch;
+                let subagents = Subagents::new(host, session_id, &harness, batch);
+                let between = Between::new(&subagents, &format!("{}_before", self.req.turn_id));
                 Ok(Some(Live {
                     process,
                     inbound,
                     acp_session_id,
                     values,
                     fingerprint: self.entry.fingerprint(),
+                    builtin: self.entry.builtin,
                     cwd: cwd.to_string(),
-                    idle: None,
                     note_owed,
+                    subagents,
+                    between,
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -458,7 +491,10 @@ impl Turn {
         };
         if let Some(method) = method {
             let params = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
-            match self.replay(process, inbound, values, method, params).await {
+            match self
+                .replay(process, inbound, values, method, &id, params)
+                .await
+            {
                 Ok(result) => {
                     values.absorb_session(&result);
                     return Ok(Some(id));
@@ -479,26 +515,41 @@ impl Turn {
         Ok(None)
     }
 
-    /// Sends `method` and, until it answers, drops what the agent replays of
-    /// the conversation: the transcript already holds it.
+    /// Sends `method` for the ACP session `id` and, until it answers, drops
+    /// what the agent replays of the conversation and its sub-agents: the
+    /// transcripts already hold it.
     async fn replay(
         &self,
         process: &AgentProcess,
         inbound: &mut UnboundedReceiver<Inbound>,
         values: &mut AgentCache,
         method: &str,
+        id: &str,
         params: Value,
     ) -> Result<Value, Failure> {
         let limit = self.timings().resume;
-        let mut answer = pin!(timeout(limit, process.rpc.request(method, params)));
+        let request = process.rpc.request_fenced(method, params);
+        let mut answer = pin!(timeout(limit, request));
+        // What comes after the answer's fence is live: an agent reports its
+        // sub-agents' states again once the session is back.
+        let mut fenced = false;
         let answer = loop {
             tokio::select! {
-                Some(message) = inbound.recv() => replayed(&process.rpc, values, message),
+                Some(message) = inbound.recv(), if !fenced => match message {
+                    Inbound::Fence => fenced = true,
+                    message => replayed(&process.rpc, values, id, message),
+                },
                 answer = &mut answer => break answer,
             }
         };
-        while let Ok(message) = inbound.try_recv() {
-            replayed(&process.rpc, values, message);
+        // An answer queues its fence first, so this stops there.
+        if !fenced && matches!(answer, Ok(Ok(_) | Err(RpcError::Remote { .. }))) {
+            while let Ok(message) = inbound.try_recv() {
+                match message {
+                    Inbound::Fence => break,
+                    message => replayed(&process.rpc, values, id, message),
+                }
+            }
         }
         Ok(answer.map_err(|_| too_late(method, limit))??)
     }
@@ -593,11 +644,32 @@ impl Turn {
         };
         let grace = self.timings().stop_grace;
         let live = slot.as_mut().expect("the turn's process is up");
+        // Read before the prompt goes out, so the between-turn side's; what
+        // comes after it is this turn's. Only what is queued now: a busy
+        // child must not hold off the prompt.
+        for _ in 0..live.inbound.len() {
+            let Ok(message) = live.inbound.try_recv() else {
+                break;
+            };
+            between::handle(&self.manager, &self.entry.key, live, message).await;
+        }
+        live.between.close().await;
+        // A turn stopped before its prompt never prompts.
+        let pending = std::iter::from_fn(|| events.try_recv().ok()).find_map(stops);
+        if let Some(event) = pending {
+            self.note(&event);
+            if let TurnEvent::Remove(why) = event {
+                self.stop_live(slot).await;
+                return Err(Failure::Other(why));
+            }
+            return Ok(StopReason::Aborted);
+        }
+        let live = slot.as_mut().expect("the turn's process is up");
         let mut prompt = prompt_blocks(&self.req.message, live.values.caps.prompt_image);
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
         if live.note_owed && !starts_with_slash(&prompt) {
-            prompt.insert(0, json!({"type": "text", "text": III_CLI_NOTE}));
+            prompt.insert(0, json!({"type": "text", "text": iii_cli_note(turn_idle)}));
             live.note_owed = false;
         }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
@@ -615,6 +687,7 @@ impl Turn {
                     last_inbound = Instant::now();
                     self.route(live, message).await;
                     self.writer.tick().await;
+                    live.tick().await;
                 }
                 answer = &mut answer => break Ended::Answer(answer),
                 Some(event) = events.recv() => match event {
@@ -645,7 +718,10 @@ impl Turn {
                 // the person, not the agent.
                 () = quiet, if kill_at.is_none() && self.question.is_none() => break Ended::Quiet,
                 () = rpc.closed(), if kill_at.is_none() => break Ended::Closed,
-                () = sleep(batch) => self.writer.tick().await,
+                () = sleep(batch) => {
+                    self.writer.tick().await;
+                    live.tick().await;
+                }
             }
         };
         // While the process lives.
@@ -656,14 +732,13 @@ impl Turn {
                 while let Ok(message) = live.inbound.try_recv() {
                     self.route(live, message).await;
                 }
+                self.lose(live).await;
                 let live = slot.take().expect("the turn's process is up");
                 return Err(self.exited(live.process).await);
             }
             Ended::Answer(answer) => answer,
             Ended::Closed | Ended::Killed => {
-                if let Some(live) = slot.take() {
-                    live.process.stop(grace).await;
-                }
+                self.stop_live(slot).await;
                 return Ok(StopReason::Aborted);
             }
             Ended::Quiet => {
@@ -671,9 +746,7 @@ impl Turn {
                 let _ = rpc.notify("session/cancel", params);
                 // The cancel gets a moment to reach the agent before the stop.
                 let _ = timeout(grace, &mut answer).await;
-                if let Some(live) = slot.take() {
-                    live.process.stop(grace).await;
-                }
+                self.stop_live(slot).await;
                 let message = format!(
                     "{} said nothing for {} s, so acp-client stopped it.",
                     self.entry.name,
@@ -686,15 +759,17 @@ impl Turn {
                 });
             }
             Ended::Removed(why) => {
-                if let Some(live) = slot.take() {
-                    live.process.stop(grace).await;
-                }
+                self.stop_live(slot).await;
                 return Err(Failure::Other(why));
             }
         };
         // The reader hands over every update that came before the answer
-        // before it resolves the answer.
-        while let Ok(message) = live.inbound.try_recv() {
+        // before it resolves the answer; what a busy child sends after it
+        // must not hold off the turn's end.
+        for _ in 0..live.inbound.len() {
+            let Ok(message) = live.inbound.try_recv() else {
+                break;
+            };
             self.route(live, message).await;
         }
         if kill_at.is_some() {
@@ -738,13 +813,21 @@ impl Turn {
         }
     }
 
+    /// An update goes by its session: the conversation's own is this turn's,
+    /// a sub-agent's goes to its child session, any other is dropped.
     async fn route(&mut self, live: &mut Live, message: Inbound) {
-        let update = match message {
+        let (session, update) = match message {
             // Not `params["update"]`: that panics on an array or a scalar.
-            Inbound::Notification { method, mut params } if method == "session/update" => params
-                .get_mut("update")
-                .map(Value::take)
-                .unwrap_or_default(),
+            Inbound::Notification { method, mut params } if method == "session/update" => (
+                params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                params
+                    .get_mut("update")
+                    .map(Value::take)
+                    .unwrap_or_default(),
+            ),
             Inbound::Request { id, method, params } => {
                 match method == elicitation::METHOD {
                     true => self.question(&live.process.rpc, id, params).await,
@@ -761,8 +844,15 @@ impl Turn {
                 }
                 return;
             }
-            Inbound::Notification { .. } => return,
+            Inbound::Notification { .. } | Inbound::Fence => return,
         };
+        let turn = Some(self.req.turn_id.as_str());
+        if session.as_deref() != Some(live.acp_session_id.as_str()) {
+            live.subagents
+                .child(session.as_deref(), &update, turn)
+                .await;
+            return;
+        }
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("usage_update") => {
                 live.values.absorb_update(&update);
@@ -773,6 +863,15 @@ impl Turn {
                 self.manager
                     .update_cache(&self.entry.key, |c| c.absorb_update(&update))
                     .await;
+            }
+            Some("subagent_update" | "session_message" | "session_message_chunk") => {
+                let writes = live.subagents.conversation(&update, turn, &mut self.mapper);
+                let writes = writes.await;
+                self.write(writes).await;
+                live.subagents.settled();
+            }
+            Some("tool_call" | "tool_call_update") if live.between.has_call(&update) => {
+                live.between.update_call(&update).await;
             }
             _ => {
                 let writes = self.mapper.update(&update);
@@ -1088,29 +1187,6 @@ impl Turn {
     }
 }
 
-/// Closes the agent's session and stops its process once it has sat idle
-/// for the idle timeout. A turn that takes the process aborts this first.
-async fn idle_stop(manager: &Manager, conv: Arc<Conversation>) -> JoinHandle<()> {
-    let timings = &manager.options.run;
-    let after = match timings.idle {
-        Some(idle) => idle,
-        None => manager.settings().await.0,
-    };
-    let grace = timings.stop_grace;
-    tokio::spawn(async move {
-        sleep(after).await;
-        let Some(live) = lock(&conv.live).take() else {
-            return;
-        };
-        if live.values.caps.close {
-            let params = json!({"sessionId": live.acp_session_id});
-            let close = live.process.rpc.request("session/close", params);
-            let _ = timeout(CLOSE_TIMEOUT, close).await;
-        }
-        live.process.stop(grace).await;
-    })
-}
-
 /// The next event that stops the turn.
 async fn next_stop(events: &mut UnboundedReceiver<TurnEvent>) -> Option<TurnEvent> {
     loop {
@@ -1129,22 +1205,24 @@ fn stops(event: TurnEvent) -> Option<TurnEvent> {
     }
 }
 
-/// Keeps what a replayed message says about the session's options and
-/// window; answers what it asks, a permission request or a question, as
-/// unseen.
-fn replayed(rpc: &RpcClient, values: &mut AgentCache, message: Inbound) {
+/// Keeps what a replayed message says about the session `session`'s
+/// options and window, not a sub-agent's; answers what it asks, a
+/// permission request or a question, as unseen.
+fn replayed(rpc: &RpcClient, values: &mut AgentCache, session: &str, message: Inbound) {
     match message {
         Inbound::Request { id, method, .. } => {
             let _ = rpc.respond(id, Ok(elicitation::unshown(&method)));
         }
-        Inbound::Notification { method, params } if method == "session/update" => {
+        Inbound::Notification { method, params }
+            if method == "session/update" && params["sessionId"] == session =>
+        {
             let update = &params["update"];
             let kind = update.get("sessionUpdate").and_then(Value::as_str);
             if let Some("config_option_update" | "current_mode_update" | "usage_update") = kind {
                 values.absorb_update(update);
             }
         }
-        Inbound::Notification { .. } => {}
+        Inbound::Notification { .. } | Inbound::Fence => {}
     }
 }
 

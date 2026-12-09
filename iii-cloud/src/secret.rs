@@ -15,9 +15,27 @@ use crate::error::{CloudError, Res, WorkerError};
 use crate::tool;
 use crate::types::*;
 
+/// The longest name iii cloud stores.
+const MAX_NAME: usize = 128;
+
+/// Why a name the person typed on the page can't be a secret, in the person's words.
+pub fn name_refusal(name: &str) -> Option<String> {
+    if name.starts_with("III_") || name.starts_with("IIICLOUD_") {
+        Some("Names that start with III_ or IIICLOUD_ are iii cloud's own.".into())
+    } else if name.len() > MAX_NAME {
+        Some(format!("A name can have at most {MAX_NAME} characters."))
+    } else if !valid_name(name) {
+        Some("iii cloud takes names of capital letters, digits and underscores that don't start with a digit.".into())
+    } else {
+        None
+    }
+}
+
 pub fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
-    !name.starts_with("III_")
+    name.len() <= MAX_NAME
+        && !name.starts_with("III_")
+        && !name.starts_with("IIICLOUD_")
         && chars
             .next()
             .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
@@ -134,11 +152,85 @@ pub fn emit(ctx: &Ctx, r: &SecretRequest) {
     );
 }
 
+/// The request for a name the person adds on the page: no compose-file check (the person
+/// may set any secret), refusals in the person's words. A database-shaped name that the
+/// compose file does not bind is the person's own database, so it is `external` unless the page says otherwise.
+async fn page_request(ctx: &Arc<Ctx>, request: &ProvideRequest) -> Res<SecretRequest> {
+    let name = request
+        .name
+        .as_deref()
+        .ok_or_else(|| CloudError::invalid("send request_id or name"))?;
+    if let Some(why) = name_refusal(name) {
+        return Err(CloudError::new("NAME_NOT_ALLOWED", why));
+    }
+    let sel = selected(ctx)?;
+    if request
+        .environment_id
+        .as_deref()
+        .is_some_and(|id| id != sel.env.id)
+    {
+        return Err(CloudError::new(
+            "ENVIRONMENT_CHANGED",
+            "Another environment is selected now: read the values again.",
+        ));
+    }
+    let bound = crate::values::manifest_of(ctx, &sel, None)
+        .ok()
+        .and_then(|manifest| crate::local::Manifest::load(&sel.workspace, Some(&manifest)))
+        .is_some_and(|m| m.binds(name));
+    if bound {
+        return Err(CloudError::new(
+            "BOUND_BY_CLOUD",
+            format!("iii cloud sets {name} itself at each deploy, so there is nothing to type."),
+        ));
+    }
+    let open = ctx.store.read(|s| {
+        s.secrets
+            .iter()
+            .find(|r| {
+                r.environment_id == sel.env.id
+                    && r.name == name
+                    && matches!(r.state, SecretState::Waiting | SecretState::Failed)
+            })
+            .cloned()
+    });
+    if let Some(open) = open {
+        return Ok(open);
+    }
+    let record = SecretRequest {
+        id: new_id(),
+        environment_id: sel.env.id.clone(),
+        name: name.to_string(),
+        description: request
+            .description
+            .clone()
+            .unwrap_or_else(|| "Added on the Secrets & variables page.".into()),
+        mode: SecretMode::Ask,
+        state: SecretState::Waiting,
+        cloud: None,
+        local: None,
+        asked_at: now(),
+        resolved_at: None,
+        error: None,
+        external: request
+            .external
+            .unwrap_or_else(|| crate::local::database_shaped(name)),
+        target: Some(sel),
+    };
+    ctx.store.update(|s| s.secrets.insert(0, record.clone()));
+    emit(ctx, &record);
+    Ok(record)
+}
+
 /// The page's call: the value goes to the cloud and to `.env`.
-pub async fn provide(ctx: &Arc<Ctx>, request: ProvideRequest) -> Res<SecretRequest> {
+pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretRequest> {
+    // Before the by-name request: a call with no value leaves no stray waiting request.
     let leave_empty = request.leave_empty.unwrap_or(false);
     if leave_empty == request.value.is_some() {
         return Err(CloudError::invalid("send either value or leave_empty"));
+    }
+    if request.request_id.is_empty() {
+        request.request_id = page_request(ctx, &request).await?.id;
     }
     let current = ctx
         .store
@@ -189,17 +281,29 @@ pub async fn provide(ctx: &Arc<Ctx>, request: ProvideRequest) -> Res<SecretReque
         next.error = match &written.cloud_error {
             Some(e) if e.code == "NEEDS_BROWSER_SIGN_IN" || e.status == Some(403) => {
                 key_refused = true;
+                // A 403 of a browser session is the role, not the key.
+                let by_key = ctx.conn().await.method == Some(Method::ApiKey)
+                    || e.code == "NEEDS_BROWSER_SIGN_IN";
                 Some(WorkerError {
-                    code: "NEEDS_BROWSER_SIGN_IN".into(),
-                    message: "This API key cannot write variables. Sign in to iii cloud in the browser, or set the value in the console.".into(),
+                    code: if by_key {
+                        "NEEDS_BROWSER_SIGN_IN"
+                    } else {
+                        "ROLE_REQUIRED"
+                    }
+                    .into(),
+                    message: if by_key {
+                        "This API key cannot write variables. Sign in to iii cloud in the browser, or set the value on iii cloud's website.".into()
+                    } else {
+                        crate::values::refusal_text(ctx, e)
+                    },
                     status: e.status,
                     fix: None,
                 })
             }
-            // The cloud's own message is not copied: a fixed text and the code.
+            // The cloud's own sentence (it never quotes a value), or "didn't answer".
             Some(e) => Some(WorkerError {
                 code: e.code.clone(),
-                message: "the cloud refused the value".into(),
+                message: crate::values::refusal_text(ctx, e),
                 status: e.status,
                 fix: None,
             }),

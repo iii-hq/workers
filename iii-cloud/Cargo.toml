@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-cloud"
-version = "0.2.11"
+version = "0.2.13"
 edition = "2024"
 publish = false
 
@@ -48,6 +48,7 @@ uuid = { version = "1", features = ["v4"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
+serde_path_to_error = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

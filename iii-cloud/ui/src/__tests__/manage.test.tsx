@@ -258,11 +258,31 @@ describe('the environment page', () => {
   })
 })
 
+describe('the team menu (GP-16)', () => {
+  it('says one line why the other teams are not choices', async () => {
+    await board('manage-home')
+    await settle()
+    await click(el.querySelector('button[aria-label^="Team:"]'))
+    expect(text()).toContain('A project stays in its team')
+  })
+})
+
+describe('the sidebar names the agent copy with its path (DJ-09)', () => {
+  it('shows where the copy is, not only that there is one', async () => {
+    await board('manage-home')
+    await settle()
+    expect(el.querySelector('.iii-cloud-side-foot')?.textContent).toContain('your agent works in a copy')
+    expect(el.querySelector('.iii-cloud-side-foot')?.textContent).toContain('~/workspaces/registry-iii-cloud')
+  })
+})
+
 describe('the top bar and the places (canvas Ov1, Ov6, Ov7)', () => {
   it("the team menu signs out; Settings is the environment's in the console; Activity leads with this machine's check", async () => {
     const h = await board('manage-home')
     await settle()
-    expect(byText('a', 'Settings')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev/config')
+    expect(byText('a', 'Settings in iii cloud')?.getAttribute('href')).toBe(
+      'https://cloud.iii.dev/iii/registry/dev/config',
+    )
     expect(el.querySelector('[aria-label=Activity] .iii-cloud-acttext')?.textContent).toBe(
       `This machine · Checked ${NEW_SHA.slice(0, 7)}: passed, ready to deploy.`,
     )
@@ -336,14 +356,17 @@ describe('page states (Mng9)', () => {
     expect((btn('Review and deploy') as HTMLButtonElement).disabled).toBe(false)
     down = true
     await click(btn('Refresh'))
-    const note = byText('[role=status] b', `iii cloud isn't answering · showing what it said at ${clock(T(9))}`)
+    const note = byText(
+      '[role=status] b',
+      `The iii cloud worker on this machine isn't answering · showing what it said at ${clock(T(9))}`,
+    )
     expect(note?.parentElement?.textContent).toContain('Deploying and saves stay locked.')
     expect(el.querySelector('[data-stale]')).not.toBeNull()
     expect((btn('Review and deploy') as HTMLButtonElement).disabled).toBe(true)
     expect(el.querySelector('section[aria-label=Next]')?.textContent).toContain('passed the check')
     down = false
     await click(btn('Try again'))
-    expect(text()).not.toContain("iii cloud isn't answering")
+    expect(text()).not.toContain("isn't answering")
     expect((btn('Review and deploy') as HTMLButtonElement).disabled).toBe(false)
   })
 
@@ -354,7 +377,7 @@ describe('page states (Mng9)', () => {
     expect(note?.getAttribute('data-variant')).toBe('alert')
     const until = shortDate(new Date(Date.UTC(2026, 11, 3, 12)).toISOString())
     expect(note?.textContent).toContain(
-      `It can be restored until ${until} in the iii cloud console. Nothing can deploy to it.`,
+      `It can be restored until ${until} in iii cloud's website. Nothing can deploy to it.`,
     )
     expect(byText('a', 'Open in iii cloud')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/deletions')
     expect(reads(h)).toEqual([`/teams/${TEAM.id}/deletions`])

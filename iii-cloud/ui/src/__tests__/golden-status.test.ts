@@ -17,6 +17,7 @@ const STATUS_KEYS: Record<keyof Status, true> = {
   pr_error: true,
   deploys: true,
   refreshed_at: true,
+  reset: true,
   agent: true,
   handoff_brief: true,
   auto_fix: true,

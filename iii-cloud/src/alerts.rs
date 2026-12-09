@@ -261,7 +261,14 @@ impl AlertBook {
                     .as_deref()
                     .filter(|t| !t.trim().is_empty())
                     .map(sentence)
-                    .unwrap_or_else(|| "iii cloud holds it until you approve or cancel it.".into());
+                    .unwrap_or_else(|| {
+                        // A plan that failed validation can never be confirmed (the page's planHeld).
+                        if d.error.as_ref().is_some_and(|e| e.stage == "validation") {
+                            "iii cloud's plan blocks it: push a fix or cancel it.".into()
+                        } else {
+                            "iii cloud holds it until you approve or cancel it.".into()
+                        }
+                    });
                 changed |= self.light(base(
                     AlertKind::NeedsAction,
                     format!("needs_action:{}", d.id),
@@ -857,6 +864,24 @@ mod tests {
             NOW
         ));
         assert!(b.list().is_empty());
+    }
+
+    #[test]
+    fn a_plan_held_deployment_says_the_plan_blocks_it() {
+        let mut b = AlertBook::default();
+        let mut d = deploy("d30", 30, "env-prod", "needs_action");
+        d.error = Some(DeployError {
+            stage: "validation".into(),
+            worker: None,
+            code: "PLAN_INVALID".into(),
+            hint: "The plan is invalid".into(),
+            action: None,
+        });
+        assert!(b.deploy(&at("env-prod"), &d, None, None, NOW));
+        assert_eq!(
+            b.list()[0].detail,
+            "iii cloud's plan blocks it: push a fix or cancel it."
+        );
     }
 
     #[test]

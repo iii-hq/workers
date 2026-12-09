@@ -26,7 +26,7 @@ import { retryPayload } from './CheckStage'
 import { sameCommit } from './commits'
 import type { Again } from './EnvSide'
 import { FixButton } from './FailureCard'
-import { needsYou } from './findings'
+import { needsYou, valuesLine } from './findings'
 import { useMachinesStream } from './follow'
 import { handOff } from './handoff'
 import { LOCKED_WHY, useActions, useLocked } from './hub'
@@ -36,6 +36,7 @@ import {
   agentWorking,
   barLeft,
   barParts,
+  barPartsOfCloud,
   barTotal,
   cap,
   chatDidntStart,
@@ -287,7 +288,7 @@ export function nextAction(
       wait: false,
       primary: false,
       title: `Deploying ${sha7(running.commit.sha)} to ${name}${said ? ` · ${said}` : ''}`,
-      detail: `${o.checked ? 'Checked here and passed. ' : ''}Nothing to do: you can leave this screen, the console tells you when it's live.`,
+      detail: `${o.checked ? 'Checked here and passed. ' : ''}Nothing to do: you can leave this screen, this page tells you when it's live.`,
       action: {
         label: 'Follow',
         kind: 'go',
@@ -302,16 +303,16 @@ export function nextAction(
   const you = c && !c.ready && c.run?.status !== 'running' ? needsYou(s, opts.values ?? null) : null
   const n = you?.count ?? 0
   // Only an agent that works is "fixing": a waiting, stalled or asking one still keeps its `working_on` ids.
-  const a = agentWorking(s) ? s.agent : null
+  const a = agentWorking(s) && !s.agent?.unreachable ? s.agent : null
   const waiting = s.agent?.state === 'waiting' ? s.agent : null
   const fixing = workingOnIds(s).size
   if (you && n) {
     const first =
       you.items[0]?.title ??
       (you.decide[0]
-        ? `${name}'s ${you.decide[0].setting} was changed in iii cloud's console`
+        ? `${name}'s ${you.decide[0].setting} was changed in iii cloud's website`
         : you.values.length
-          ? `Set ${plural(you.values.length, 'value')} for ${name}`
+          ? valuesLine(you)
           : (s.agent?.question ?? 'Your agent has a question in its chat.'))
     // A first deploy's count needs the values read (it groups what a .env can fill): without it, no number.
     const title = opts.valuesPending
@@ -490,7 +491,7 @@ export function nextAction(
       wait: true,
       primary: true,
       title: `Check ${projectName(s)} before its first deploy`,
-      detail: `The check reads ${composeFile(p?.environment?.id === envId ? p.environment.manifest : null)}, the values it needs and the build, the way iii cloud runs it. About 2 minutes.`,
+      detail: `The check reads ${composeFile(p?.environment?.id === envId ? p.environment.manifest : null)}, the values it needs and the build, the way iii cloud runs it. A few minutes the first time.`,
       action: { label: 'Check now', kind: 'check' },
     }
   }
@@ -501,7 +502,9 @@ export function nextAction(
       primary: false,
       title: `Nothing is live on ${name} yet`,
       detail: env?.production
-        ? `It deploys when a pull request into ${env.branch} is merged.`
+        ? s.pr?.state === 'OPEN'
+          ? `It deploys when a pull request into ${env.branch} is merged.`
+          : `Nothing is waiting to be merged into ${env.branch}. Check it, then deploy what it holds.`
         : 'Deploying puts the first version live. It starts with the check.',
       action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: envId } },
     }
@@ -530,6 +533,7 @@ export function useBars(status: Status, envId: string) {
   return {
     now,
     parts,
+    cloudParts: (c: CloudDeployment) => barPartsOfCloud(c, usual, now),
     scaleMs: barScale(mine.slice(0, LIST_SHOWN).map((d) => barTotal(parts(d)))),
   }
 }
@@ -641,7 +645,9 @@ export function NextCard({
         )}
         <div className="iii-cloud-next-text">
           <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
-          <p className="iii-cloud-desc">{monoShas(next.detail)}</p>
+          <p className="iii-cloud-desc iii-cloud-clamp4" title={next.detail}>
+            {monoShas(next.detail)}
+          </p>
           <OpenInIde host={host} context={next.ide ?? null} what="the uncommitted changes" />
         </div>
         {blocked ? (
@@ -773,7 +779,18 @@ export function useWatch(host: Host, status: Status, envId: string, serving: Ser
     return () => clearTimeout(t)
   }, [live.snapshots, readHealth])
   const seen = serving ? watchOf(health.data, serving.since) : null
-  return { open, now, until, serving, health: health.data, machines: live.machines ?? read.data, seen }
+  // `healthError` and `readHealth`: Manage says a health read that failed, not "no workers".
+  return {
+    open,
+    now,
+    until,
+    serving,
+    health: health.data,
+    healthError: health.error,
+    readHealth,
+    machines: live.machines ?? read.data,
+    seen,
+  }
 }
 export type Watch = ReturnType<typeof useWatch>
 

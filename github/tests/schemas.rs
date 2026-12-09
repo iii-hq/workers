@@ -34,7 +34,7 @@ fn spec_to_pretty_json(spec: &FunctionSpec) -> String {
 
 /// The catalog must cover exactly the registered functions, in registration
 /// order (kept in lockstep with `register_all`; `github::on-config-change`
-/// is internal and excluded).
+/// and `github::on-secret-change` are internal and excluded).
 #[test]
 fn catalog_lists_all_functions_in_registration_order() {
     let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();

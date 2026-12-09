@@ -151,15 +151,18 @@ export function errorSubtitle(output: unknown): string | null {
 /**
  * A renderer's `rowSummary` as the row may show it: a title that is text and
  * not blank, and a subtitle only when it is text and not blank, each made
- * one line and clipped. Null for anything else, so the host's row stays.
+ * one line and clipped, and `failed` only when it is `true`. Null for
+ * anything else, so the host's row stays.
  */
 export function normalizeRowSummary(
   value: unknown,
 ): FunctionCallRowSummary | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const { title, subtitle } = value as Record<string, unknown>
+  const { title, subtitle, failed } = value as Record<string, unknown>
   if (typeof title !== 'string' || !title.trim()) return null
-  return typeof subtitle === 'string' && subtitle.trim()
-    ? { title: clip(title), subtitle: clip(subtitle) }
-    : { title: clip(title) }
+  const summary: FunctionCallRowSummary = { title: clip(title) }
+  if (typeof subtitle === 'string' && subtitle.trim())
+    summary.subtitle = clip(subtitle)
+  if (failed === true) summary.failed = true
+  return summary
 }

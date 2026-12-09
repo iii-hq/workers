@@ -267,6 +267,18 @@ fn remote_urls_parse_in_every_github_form() {
         "git@github.com:ada/hello-iii.git",
         "ssh://git@github.com/ada/hello-iii.git",
         "https://github.com/ada/hello-iii/",
+        "git@github.com-work:ada/hello-iii.git",
+        "git@github-work:ada/hello-iii",
+        "github.com:ada/hello-iii.git",
+        "https://user@github.com/ada/hello-iii",
+        "https://user:token@github.com/ada/hello-iii.git",
+        "git://github.com/ada/hello-iii",
+        "https://www.github.com/ada/hello-iii",
+        "ssh://git@github.com:22/ada/hello-iii.git",
+        "git+ssh://git@github.com/ada/hello-iii.git",
+        "https://GitHub.com/ada/hello-iii",
+        "git@GitHub.com:ada/hello-iii.git",
+        "  https://github.com:443/ada/hello-iii\n",
     ] {
         assert_eq!(parse_remote(url).as_deref(), Some("ada/hello-iii"), "{url}");
     }
@@ -275,6 +287,18 @@ fn remote_urls_parse_in_every_github_form() {
         "/srv/git/x.git",
         "file:///tmp/x.git",
         "https://github.com/ada",
+        "https://github.company.com/ada/x",
+        // An SSH alias is SSH's: in a URL another host is another host.
+        "https://github-work.com/ada/x",
+        "https://github.com-evil.io/ada/x",
+        "git@github.company.com:ada/x.git",
+        "https://notgithub.com/ada/x",
+        "https://github.com.evil.io/ada/x",
+        "https://github.com/ada/x/extra",
+        "git@github.com:ada/x/extra.git",
+        "ftp://github.com/ada/x",
+        "https://github.com:abc/ada/x",
+        "https://github.com/ada/x y",
         "",
     ] {
         assert_eq!(parse_remote(url), None, "{url}");
@@ -935,18 +959,100 @@ fn a_manifest_path_from_the_cloud_stays_inside_the_workspace() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_state_file_is_set_aside_not_overwritten() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    std::fs::write(&path, "{\"merges\": []}").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        return; // root reads anything
+    }
+    let store = iii_cloud::store::Store::open(dir.path());
+    let reset = store.read(|s| s.reset.clone()).unwrap();
+    assert_eq!(reset.sections, vec!["everything"]);
+    // Renamed aside: the same bytes, under the name the reset gives.
+    std::fs::set_permissions(&reset.file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&reset.file).unwrap(),
+        "{\"merges\": []}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_state_file_that_cannot_be_set_aside_is_left_untouched_and_unnamed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    std::fs::write(&path, "{\"merges\": []}").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A read-only folder: no rename, no new file; the file itself cannot be read to copy.
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let unreadable = std::fs::read(&path).is_err();
+    let store = iii_cloud::store::Store::open(dir.path());
+    let reset = store.read(|s| s.reset.clone());
+    store.update(|s| s.merges.clear());
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    if !unreadable {
+        return; // root reads anything
+    }
+    assert_eq!(reset.unwrap().file, "", "no file is named");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"merges\": []}");
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        1,
+        "nothing was written beside it"
+    );
+}
+
+#[test]
+fn a_state_file_set_aside_whose_new_write_fails_is_put_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    std::fs::write(&path, "{ not json, merges: [").unwrap();
+    // A folder where the write's temp file goes stands in for a full disk: the rename aside works, the write does not.
+    std::fs::create_dir(dir.path().join("state.json.tmp")).unwrap();
+    let store = iii_cloud::store::Store::open(dir.path());
+    store.update(|s| s.merges.clear());
+    let reset = store.read(|s| s.reset.clone()).unwrap();
+    assert_eq!(
+        reset.file, "",
+        "no file is named: the original is back in place"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{ not json, merges: ["
+    );
+    // The next start finds it again, so the person still hears of it.
+    std::fs::remove_dir(dir.path().join("state.json.tmp")).unwrap();
+    let again = iii_cloud::store::Store::open(dir.path());
+    assert!(again.read(|s| s.reset.is_some()));
+}
+
 #[test]
 fn a_state_file_that_does_not_parse_is_kept_not_replaced() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("state.json"), "{ not json, merges: [").unwrap();
     let store = iii_cloud::store::Store::open(dir.path());
     assert!(store.read(|s| s.merges.is_empty()));
+    // Kept whole under a dated name (never overwritten), and the reset is recorded in the new state.
+    let reset = store.read(|s| s.reset.clone()).unwrap();
+    assert!(reset.file.contains("state.json.bad-"));
     assert_eq!(
-        std::fs::read_to_string(dir.path().join("state.json.bad")).unwrap(),
+        std::fs::read_to_string(&reset.file).unwrap(),
         "{ not json, merges: ["
     );
-    // Nothing was written over it before an update.
-    assert!(!dir.path().join("state.json").exists());
+    // Nothing was written over it: the original name now holds the new state, not the old bytes.
+    assert!(
+        !std::fs::read_to_string(dir.path().join("state.json"))
+            .unwrap()
+            .contains("not json")
+    );
+    assert_eq!(reset.sections, vec!["everything"]);
     assert!(!iii_cloud::watch::is_terminal("replaced"));
     assert!(
         iii_cloud::watch::is_terminal("ready")
@@ -2065,4 +2171,56 @@ fn a_name_iii_cloud_binds_for_a_managed_state_queue_or_storage_is_never_unset_he
             "TOKEN"
         ]
     );
+}
+
+#[test]
+fn an_issue_with_no_message_shows_its_plain_context_fields() {
+    let issue = json!({"code": "QUEUE_SEMANTICS_CHANGED",
+        "context": {"queue": "release-control-deployments", "differs": ["max_retries", "redeliver_on_engine_restart"], "nested": {"a": 1}}});
+    let detail = iii_cloud::problems::plan_detail(&issue).unwrap();
+    assert_eq!(
+        detail,
+        "differs: max_retries, redeliver_on_engine_restart; queue: release-control-deployments"
+    );
+    // A message of its own still wins, and a bare issue still has no detail.
+    let own = json!({"message": "Plain.", "context": {"queue": "q"}});
+    assert_eq!(
+        iii_cloud::problems::plan_detail(&own).as_deref(),
+        Some("Plain.")
+    );
+    assert_eq!(
+        iii_cloud::problems::plan_detail(&json!({"code": "X"})),
+        None
+    );
+}
+
+#[test]
+fn a_database_url_the_person_gave_iii_cloud_is_an_ordinary_value_not_a_block() {
+    // AD-01: DATABASE_URL set in iii cloud (or kept outside it with `external`) no longer blocks.
+    let ws = tempfile::tempdir().unwrap();
+    write(
+        ws.path(),
+        "worker-compose.yaml",
+        "containers:\n  api:\n    worker: path://./workers/api\n    environment:\n      DATABASE_URL: ${DATABASE_URL}\n",
+    );
+    let manifest = Manifest::load(ws.path(), None).unwrap();
+    let settings = json!({});
+    let cloud_set = vec!["DATABASE_URL".to_string()];
+    let problems = local_checks(&LocalInput {
+        workspace: ws.path(),
+        manifest: Some(&manifest),
+        filled: &[],
+        cloud_set: &cloud_set,
+        settings: &settings,
+        matrix: None,
+        local_iii: None,
+        plan_workers: None,
+    });
+    assert!(problems.iter().all(|p| p.code != "DATABASE_NOT_MANAGED"));
+    // The normal value rule applies: no value here is a value to set.
+    let unset = problems
+        .iter()
+        .find(|p| p.code == "LOCAL_VARIABLE_UNSET")
+        .expect("a value missing here becomes a value");
+    assert_eq!(unset.owner, Owner::Person);
 }

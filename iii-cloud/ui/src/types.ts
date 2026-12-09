@@ -35,6 +35,8 @@ export type Status = {
   pr_error: WorkerError | null
   deploys: Deploy[] // newest first, at most 20
   refreshed_at: string | null
+  /** The worker set some of its local records aside when it started (an unreadable state file): where they went. */
+  reset?: { at: string; sections: string[]; file: string } | null
   agent?: AgentRun | null
   handoff_brief?: HandoffBrief | null
   /** The worker's `auto_fix` setting; absent on an older worker (read as off: nothing starts by itself). */
@@ -475,6 +477,8 @@ export type AgentRun = {
   problem_ids?: string[]
   /** The message waits in a chat for the person to send it: while `starting`, the agent has not begun. */
   draft?: boolean
+  /** The worker could not read the agent's chat for a while: `state` is the last one it heard (at `last_activity_at`), not a current one. */
+  unreachable?: boolean
 }
 
 export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto'
@@ -520,6 +524,9 @@ export type BriefProblem = {
 /** Everything the agent needs for a hand-off (`status.handoff_brief`); the chat text stays one sentence. */
 export type HandoffBrief = {
   handoff_id: string
+  team_id?: string
+  environment_id?: string
+  checked_at?: string | null
   kind: HandoffKind
   repository: string | null
   project: string | null
@@ -826,6 +833,8 @@ export type FeedAsk = {
   choices: { label: string; description?: string; recommended: boolean }[]
   /** One question, one pick: the mini chat can answer it; any other is answered in the chat. */
   answerable: boolean
+  /** The ask's other questions, read-only: an ask with more than one question is answered in the chat. */
+  more?: { question: string; choices: { label: string; description?: string; recommended: boolean }[] }[]
 }
 
 export type AgentFeed = { session_id: string | null; lines: FeedLine[]; asks: FeedAsk[] }
