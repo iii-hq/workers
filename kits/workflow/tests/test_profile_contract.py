@@ -1319,10 +1319,11 @@ class ProfileContractTests(unittest.TestCase):
         # With some passed, the items left run again on the same ticket, in the same round: no ticket is created,
         # the passed results are posted before the card shrinks, and `attempts` bounds the waves.
         self.assertHasAll(listfile, [
-            "- some items passed, in this run or an earlier one of this ticket: first, when this run passed any, "
+            "- some items passed, in this run or an earlier one of this ticket: first, when this run passed any that no "
+            "`**Passed**` comment holds, "
             "post one comment on the ticket that opens `**Passed**` and holds each one's `result` under `### <item>`",
             "(board off: in the chat, whole; under One ticket: as a comment on R)",
-            "only then take those names out of the card's `Items` bullet, changing nothing else.",
+            "only then take the names this run passed out of the card's `Items` bullet, changing nothing else.",
             "Then, when every item left falls in the table's last row (no `blocked` claim, no `unsure` verdict) and "
             "fewer than `attempts` waves of this round ran this ticket, it does not settle",
             "is the `result` of each item its last run passed and no `**Passed**` comment holds, under `### <item>`, "
@@ -1337,7 +1338,7 @@ class ProfileContractTests(unittest.TestCase):
             "(`attempts` bounds this ticket's waves instead: Outcome)",
             "with every result its `**Passed**` comments hold, is one of the `Inputs:`"])
         self.assertLess(listfile.index("post one comment on the ticket that opens `**Passed**`"),
-                        listfile.index("only then take those names out of the card's `Items` bullet"))
+                        listfile.index("only then take the names this run passed out of the card's `Items` bullet"))
         # The second and third bullets exclude each other: a ticket that passed items earlier never takes the third.
         self.assertEqual(listfile.count(", in this run or an earlier one of this ticket:"), 2)
         for gone in ("Split from", "max_items", "**Moved:**", "plain ticket of its own", "does not apply"):
