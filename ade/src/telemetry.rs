@@ -95,4 +95,20 @@ mod tests {
     async fn no_engine_is_off() {
         assert_eq!(runtime(None).await, off());
     }
+
+    // The case the fail-closed rule is about: a client whose call fails (here nothing listens, so it never
+    // connects) must not turn telemetry on from the ade's own environment.
+    #[tokio::test]
+    async fn a_call_that_fails_is_off() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let iii = iii_sdk::register_worker(
+            &format!("ws://127.0.0.1:{port}"),
+            iii_sdk::InitOptions::default(),
+        );
+        assert_eq!(runtime(Some(&iii)).await, off());
+    }
 }
