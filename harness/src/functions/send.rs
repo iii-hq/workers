@@ -554,6 +554,7 @@ async fn start_compaction(
                         &message_text(&req.message),
                         command.instructions.as_deref(),
                         &compaction_id,
+                        AgentMessage::now_ms(),
                     ),
                     &entry_id,
                     Some(&json!({ "compaction_id": compaction_id })),
@@ -842,11 +843,12 @@ async fn start_with_delivery_lock(
     // (`subagent::folder_preload_budget`); later sends carry them with the
     // prompt.
     if prev.is_none() && options.filesystem_root().is_some() && !cfg.folder_preload.is_empty() {
-        let model = deps
+        let lookup = deps
             .router()
             .await
-            .models_get(options.provider.as_deref(), &options.model)
+            .model_lookup(options.provider.as_deref(), &options.model)
             .await;
+        let model = folder_preload_model(&options.model, lookup);
         seed_folder_contracts(deps, &cfg, &mut options, model.as_ref()).await;
     }
     if let (true, Some(prev)) = (
@@ -2266,6 +2268,43 @@ pub(crate) async fn prepare_skill_context(
     Ok(())
 }
 
+/// The catalog row a folder conversation's preload is sized by: the model's,
+/// else for an id several providers serve (a send that names no provider)
+/// the row with the smallest input window, so the block fits whichever
+/// answers. A model the router does not list, or a lookup that failed, has
+/// none and gets no preload; a failure is a warning, the router being
+/// absent or stalled.
+pub(crate) fn folder_preload_model(
+    model_id: &str,
+    lookup: crate::clients::router::ModelLookup,
+) -> Option<Model> {
+    use crate::clients::router::ModelLookup;
+    match lookup {
+        ModelLookup::Found(model) => Some(*model),
+        ModelLookup::Shared(rows) => {
+            let smallest = rows.into_iter().min_by_key(crate::subagent::input_window)?;
+            tracing::info!(
+                model = %model_id,
+                provider = %smallest.provider,
+                "folder preload sized by the smallest window of the providers serving this model id"
+            );
+            Some(smallest)
+        }
+        ModelLookup::Unlisted => {
+            tracing::info!(model = %model_id, "no folder preload: the router does not list the model");
+            None
+        }
+        ModelLookup::Failed(error) => {
+            tracing::warn!(
+                model = %model_id,
+                %error,
+                "no folder preload: the model's catalog lookup failed"
+            );
+            None
+        }
+    }
+}
+
 /// Seed a folder conversation's first turn with the `folder_preload`
 /// contracts present on the engine and allowed by its policy, next to a
 /// profile's own preload (chat-ux W3.1). `model` is the conversation's
@@ -2285,10 +2324,10 @@ pub(crate) async fn seed_folder_contracts(
         options.preloaded_contracts.as_ref(),
     );
     let budget = crate::subagent::folder_preload_budget(model);
-    if budget == 0 && !ids.is_empty() {
+    if budget == 0 && !ids.is_empty() && model.is_some() {
         tracing::debug!(
             model = %options.model,
-            "no folder preload: the model's window is unknown or under 32,000 tokens"
+            "no folder preload: the model's input window is under 32,000 tokens"
         );
     }
     let policy = crate::policy::CompiledPolicy::from(options.functions.as_ref());
@@ -2773,6 +2812,38 @@ mod tests {
             .unwrap()
             .extend(row.as_object().unwrap().clone());
         serde_json::from_value(base).unwrap()
+    }
+
+    /// chat-ux W3.1: the folder preload is sized by the model's row; an id
+    /// two providers serve by the smaller window; an unlisted model, or a
+    /// lookup that failed, has no row and gets no preload.
+    #[test]
+    fn the_folder_preload_is_sized_by_the_smallest_serving_window() {
+        use crate::clients::router::ModelLookup;
+        let kimi = catalog_model(serde_json::json!({
+            "id": "kimi-k2.6", "provider": "kimi",
+            "context_window": 262_144, "max_output_tokens": 32_768
+        }));
+        let opencode = catalog_model(serde_json::json!({
+            "id": "kimi-k2.6", "provider": "opencode-go",
+            "context_window": 262_144, "max_output_tokens": 65_536
+        }));
+        assert_eq!(
+            folder_preload_model("kimi-k2.6", ModelLookup::Found(Box::new(kimi.clone()))),
+            Some(kimi.clone())
+        );
+        assert_eq!(
+            folder_preload_model(
+                "kimi-k2.6",
+                ModelLookup::Shared(vec![kimi.clone(), opencode.clone()])
+            ),
+            Some(opencode)
+        );
+        assert_eq!(folder_preload_model("m", ModelLookup::Unlisted), None);
+        assert_eq!(
+            folder_preload_model("m", ModelLookup::Failed("timed out".into())),
+            None
+        );
     }
 
     #[test]

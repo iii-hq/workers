@@ -896,8 +896,15 @@ async fn compact_command_keeps_the_user_row() {
         "the command row comes first"
     );
     assert_eq!(row["origin"]["compaction_id"], started.compaction_id);
+    let mut custom = row["custom"].clone();
+    let sent_at = custom["data"]
+        .as_object_mut()
+        .and_then(|data| data.remove("timestamp"))
+        .and_then(|timestamp| timestamp.as_i64())
+        .expect("the command row carries the time it was sent");
+    assert!(sent_at > 0);
     assert_eq!(
-        row["custom"],
+        custom,
         json!({
             "custom_type": "command",
             "data": {

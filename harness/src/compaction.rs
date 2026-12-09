@@ -952,12 +952,19 @@ fn settled_prefix(candidate: &[(String, AgentMessage)], live_turn: Option<&str>)
 }
 
 /// The data of the `command` row that keeps a person's `/compact`:
-/// `{text, name: "compact", instructions?, compaction_id}`.
-pub fn command_data(text: &str, instructions: Option<&str>, compaction_id: &str) -> Value {
+/// `{text, name: "compact", instructions?, compaction_id, timestamp}`, the
+/// time it was sent in ms (a client re-reading the row shows it there).
+pub fn command_data(
+    text: &str,
+    instructions: Option<&str>,
+    compaction_id: &str,
+    timestamp: i64,
+) -> Value {
     let mut data = json!({
         "text": text,
         "name": "compact",
         "compaction_id": compaction_id,
+        "timestamp": timestamp,
     });
     if let Some(instructions) = instructions {
         data["instructions"] = json!(instructions);
@@ -1638,16 +1645,21 @@ mod tests {
             command_data(
                 "/compact keep the retry decisions",
                 Some("keep the retry decisions"),
-                "cmp_1"
+                "cmp_1",
+                1_700
             ),
             json!({
                 "text": "/compact keep the retry decisions", "name": "compact",
-                "instructions": "keep the retry decisions", "compaction_id": "cmp_1"
+                "instructions": "keep the retry decisions", "compaction_id": "cmp_1",
+                "timestamp": 1_700
             })
         );
         assert_eq!(
-            command_data("/compact", None, "cmp_2"),
-            json!({ "text": "/compact", "name": "compact", "compaction_id": "cmp_2" })
+            command_data("/compact", None, "cmp_2", 1_800),
+            json!({
+                "text": "/compact", "name": "compact", "compaction_id": "cmp_2",
+                "timestamp": 1_800
+            })
         );
         let req = Request {
             instructions: Some("keep the retry decisions".into()),

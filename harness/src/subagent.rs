@@ -279,36 +279,45 @@ const CHILD_SEED_SCOPE: &str = "this sub-agent task";
 pub(crate) const FOLDER_SEED_SCOPE: &str = "this conversation's folder";
 /// The share of its model's input window, in percent, a folder
 /// conversation's preloaded contracts may take.
-pub(crate) const FOLDER_PRELOAD_WINDOW_PERCENT: u64 = 5;
+pub(crate) const FOLDER_PRELOAD_WINDOW_PERCENT: u64 = 10;
 /// The smallest input window, in tokens, a folder conversation is preloaded
 /// for.
 pub(crate) const FOLDER_PRELOAD_MIN_WINDOW: u64 = 32_000;
 
+/// A model's input window as context-manager counts it: the catalog's
+/// `input_limit`, else `context_window - max_output_tokens`.
+pub(crate) fn input_window(model: &Model) -> u64 {
+    model
+        .input_limit
+        .unwrap_or_else(|| model.context_window.saturating_sub(model.max_output_tokens))
+}
+
 /// How many tokens a folder conversation's preloaded contracts may take
-/// (chat-ux W3.1): 5 % of the model's input window, which is the catalog's
-/// `input_limit`, else `context_window - max_output_tokens`, as
-/// context-manager counts it. Nothing below a 32,000-token window, and
-/// nothing for a model the router does not list, for which context-manager
-/// assumes an 8,192-token window. So a local model with a small window keeps
-/// its room for the conversation, while the default eight contracts (about
-/// 5,000 tokens) still fit whole from a 128k model up: those get 5,580 to
-/// 6,000 tokens, 200k ones 6,800 or more.
+/// (chat-ux W3.1): 10 % of the model's [`input_window`]. Nothing below a
+/// 32,000-token input window, and nothing for a model the router does not
+/// list, for which context-manager assumes an 8,192-token window, so a
+/// small local model keeps its room for the conversation. The default
+/// eight contracts (about 20,000 characters, which [`estimated_tokens`]
+/// counts as 6,700 tokens) fit whole from an input window of about 67,000
+/// tokens: Kimi's 131k models (98,304 of input, 9,830 of room) and the
+/// larger models whose output cap leaves that much. A 64k model with an
+/// 8k output cap keeps the list's first contracts.
 pub(crate) fn folder_preload_budget(model: Option<&Model>) -> u64 {
     let Some(model) = model else {
         return 0;
     };
-    let window = model
-        .input_limit
-        .unwrap_or_else(|| model.context_window.saturating_sub(model.max_output_tokens));
+    let window = input_window(model);
     if window < FOLDER_PRELOAD_MIN_WINDOW {
         return 0;
     }
     window.saturating_mul(FOLDER_PRELOAD_WINDOW_PERCENT) / 100
 }
 
-/// A block's size in tokens, at the harness's four characters a token.
+/// A block's size in tokens, counted at three characters a token, fewer
+/// than the harness's usual four: contracts are code and JSON schemas,
+/// which tokenize densely, and the cap must hold in real tokens.
 fn estimated_tokens(text: &str) -> u64 {
-    (text.chars().count() as u64).div_ceil(4)
+    (text.chars().count() as u64).div_ceil(3)
 }
 
 /// The ids a conversation in a folder is seeded with (chat-ux W3.1): the
@@ -2840,7 +2849,8 @@ mod tests {
         .unwrap()
     }
 
-    /// Claude Haiku 4.5's row: 200k, 64k out. The default block fits whole.
+    /// A 200k window with a 64k output cap, as provider-antigravity
+    /// declares its models. The default block fits whole.
     fn large_window() -> Model {
         window(200_000, 64_000, None)
     }
@@ -2978,7 +2988,7 @@ mod tests {
         assert_eq!(none.preloaded_contracts, None);
     }
 
-    /// The folder preload's share: 5 % of the input window (`input_limit`,
+    /// The folder preload's share: 10 % of the input window (`input_limit`,
     /// else the window less the output cap), none under 32,000 tokens.
     #[test]
     fn folder_preload_budget_follows_the_window() {
@@ -2987,18 +2997,22 @@ mod tests {
         assert_eq!(folder_preload_budget(None), 0);
         // llama.cpp without a declared window (4,096, half of it for output).
         assert_eq!(budget(window(4_096, 2_048, None)), 0);
-        // llama.cpp at 32k: 8,192 out leaves 24,576 of input.
+        // llama.cpp at 32k, and the 32k fallback rows of OpenRouter and
+        // GitHub Copilot: under 32,000 tokens of input.
         assert_eq!(budget(window(32_768, 8_192, None)), 0);
-        assert_eq!(budget(window(40_192, 8_192, None)), 1_600);
-        // llama.cpp at 64k: room for some of the contracts.
-        assert_eq!(budget(window(65_536, 8_192, None)), 2_867);
-        // 128k models keep the whole default block (about 5,000 tokens).
-        assert_eq!(budget(window(128_000, 16_384, None)), 5_580);
-        assert_eq!(budget(window(128_000, 8_000, None)), 6_000);
-        assert_eq!(budget(large_window()), 6_800);
-        assert_eq!(budget(window(1_000_000, 128_000, None)), 43_600);
+        assert_eq!(budget(window(32_768, 16_384, None)), 0);
+        assert_eq!(budget(window(40_192, 8_192, None)), 3_200);
+        // 64k models with an 8k output cap (Sarvam's 30b, llama.cpp at 64k).
+        assert_eq!(budget(window(64_000, 8_192, None)), 5_580);
+        assert_eq!(budget(window(65_536, 8_192, None)), 5_734);
+        // Kimi's 131k models: 32k out leaves 98,304 of input.
+        assert_eq!(budget(window(131_072, 32_768, None)), 9_830);
+        assert_eq!(budget(window(128_000, 16_384, None)), 11_161);
+        assert_eq!(budget(window(200_000, 128_000, None)), 7_200);
+        assert_eq!(budget(large_window()), 13_600);
+        assert_eq!(budget(window(1_000_000, 128_000, None)), 87_200);
         // The catalog's input limit wins over the window.
-        assert_eq!(budget(window(400_000, 128_000, Some(272_000))), 13_600);
+        assert_eq!(budget(window(400_000, 128_000, Some(272_000))), 27_200);
         assert_eq!(budget(window(400_000, 128_000, Some(20_000))), 0);
         // A malformed row (output cap over the window) preloads nothing.
         assert_eq!(budget(window(8_000, 16_000, None)), 0);
@@ -3087,8 +3101,21 @@ mod tests {
             .collect()
     }
 
-    /// From a 128k window up, today's block is unchanged; a 64k local model
-    /// keeps the list's first contracts.
+    /// What a 64k model with an 8k output cap keeps of the default list
+    /// (by id), and what it leaves out.
+    const KEPT_AT_64K: [&str; 6] = [
+        "coder::create-file",
+        "coder::list-folder",
+        "coder::read-file",
+        "coder::search",
+        "coder::tree",
+        "coder::update-file",
+    ];
+    const LEFT_OUT_AT_64K: [&str; 2] = ["shell::exec", "web::fetch"];
+
+    /// The default block stays whole from Kimi's 131k models (98,304 tokens
+    /// of input) up; a 64k model with an 8k output cap keeps the list's
+    /// first contracts.
     #[tokio::test]
     async fn large_windows_keep_the_whole_block() {
         let deps = crate::functions::observe::tests::disconnected_deps();
@@ -3102,10 +3129,14 @@ mod tests {
             FOLDER_SEED_SCOPE,
         )
         .await;
-        let tokens = estimated_tokens(whole.as_deref().unwrap());
-        assert!((4_900..5_400).contains(&tokens), "{tokens}");
+        let whole_chars = whole.as_deref().unwrap().chars().count();
+        assert!((19_500..21_000).contains(&whole_chars), "{whole_chars}");
         for model in [
+            // Kimi: 131k, 32k out.
+            window(131_072, 32_768, None),
             window(128_000, 16_384, None),
+            // Z.ai's GLM 5: 200k, 128k out leaves 72,000 of input.
+            window(200_000, 128_000, None),
             large_window(),
             window(1_000_000, 128_000, None),
         ] {
@@ -3124,32 +3155,19 @@ mod tests {
             &deps,
             &cfg,
             &mut options,
-            Some(&window(65_536, 8_192, None)),
+            Some(&window(64_000, 8_000, None)),
         )
         .await;
         let block = options.seeded_contracts.expect("some fit");
-        assert!(estimated_tokens(&block) <= 2_867);
+        assert!(estimated_tokens(&block) <= 5_600);
         let kept: Vec<&String> = options
             .preloaded_contracts
             .as_ref()
             .unwrap()
             .keys()
             .collect();
-        assert_eq!(
-            kept,
-            [
-                "coder::create-file",
-                "coder::read-file",
-                "coder::search",
-                "coder::update-file"
-            ]
-        );
-        for left_out in [
-            "coder::tree",
-            "coder::list-folder",
-            "shell::exec",
-            "web::fetch",
-        ] {
+        assert_eq!(kept, KEPT_AT_64K);
+        for left_out in LEFT_OUT_AT_64K {
             assert!(!block.contains(&format!("### `{left_out}`")), "{left_out}");
         }
     }

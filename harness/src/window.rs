@@ -428,6 +428,7 @@ mod tests {
                     "/compact keep the retry decisions",
                     Some("keep the retry decisions"),
                     "cmp_1",
+                    1,
                 ),
             ),
             custom(

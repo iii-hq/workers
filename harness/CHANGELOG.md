@@ -44,9 +44,10 @@
 - `harness::context-items` links include the pages the agent fetched
   (`source: "fetched"`, `title`, `session_id`).
 - A conversation in a folder starts with the coder, shell and web::fetch contracts
-  preloaded (`folder_preload`), as many as fit in 5 % of its model's input window
-  (the list's last ones are left out first); none for a model with a window under
-  32,000 tokens or one the router does not list.
+  preloaded (`folder_preload`), as many as fit in 10 % of its model's input window,
+  counted at three characters a token (the list's last ones are left out first); none
+  for a model with an input window under 32,000 tokens or one the router does not
+  list. An id several providers serve is sized by the smallest of their windows.
 - After a conversation's first turn the harness writes its title once
   (`title_by: "harness"`), unless the person or the agent named it; a client's
   provisional title (`title_by: "client"`) may be replaced. Chat settings say
@@ -69,8 +70,8 @@
 
 ### Changed
 
-- `/compact` keeps the person's command as a `command` entry, written only when a
-  compaction starts; the start notice has its own id. One sent while another compaction
+- `/compact` keeps the person's command as a `command` entry (with the time it was
+  sent), written only when a compaction starts; the start notice has its own id. One sent while another compaction
   runs answers `busy` under the command's id, and a retry whose row is already there is
   answered as a duplicate. Compaction notices carry `context_before` (and
   `context_after`), and the start notice the `instructions`. A `/compact` that worked

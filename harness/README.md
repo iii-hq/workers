@@ -267,7 +267,7 @@ copies them into `harness-chat` and drops them from `harness` at boot.
 default_model:                   # the model new conversations start with on this engine (harness::chat-settings::set changes it); absent: none
   model: anthropic::claude-haiku-5-5  # the catalogue key <provider>::<id>
   thinking_level: low            # or null
-folder_preload:                  # contracts a conversation in a folder starts with, as <preloaded_functions> (those present and allowed, in order, up to 5 % of the model's window); default below
+folder_preload:                  # contracts a conversation in a folder starts with, as <preloaded_functions> (those present and allowed, in order, up to 10 % of the model's input window); default below
   - coder::read-file
   - coder::update-file
   - coder::create-file
@@ -437,13 +437,16 @@ A conversation in a folder (`metadata.fs_scope.root` on its first send) starts
 with the `folder_preload` contracts in a `<preloaded_functions>` block, those
 the engine lists once in this namespace and the policy allows, merged with an
 agent profile's own preload up to 30; later sends carry it with the prompt.
-The model calls them without a discovery round. The block takes at most 5 % of
-the first send's model's input window (the catalog's `input_limit`, else
-`context_window - max_output_tokens`): the list's last contracts are left out
-until it fits, and a model with an input window under 32,000 tokens, or one
-the router does not list, starts without it, so a small local model keeps its
-room for the conversation. The default eight (about 5,000 tokens) fit whole
-from a 128k model up (5,580 tokens of room or more). The block sits after the
+The model calls them without a discovery round. The block takes at most 10 %
+of the first send's model's input window (the catalog's `input_limit`, else
+`context_window - max_output_tokens`), counted at three characters a token:
+the list's last contracts are left out until it fits, and a model with an
+input window under 32,000 tokens, or one the router does not list, starts
+without it, so a small local model keeps its room for the conversation. An id
+several providers serve (a send that names no provider) is sized by the
+smallest of their windows; a catalog lookup that fails preloads nothing and
+logs a warning. The default eight (about 20,000 characters) fit whole from
+about 67,000 tokens of input: Kimi's 131k models (98,304) and larger ones. The block sits after the
 stable prefix and before the per-session tail, as a cache section of its own
 (below), so later conversations on the same profile, policy and preload read it
 from the provider's cache.
