@@ -24,6 +24,10 @@ struct Slot {
     file_refs: Vec<(String, String)>,
     create: Option<Value>,
     retry: Option<super::field::DraftKey>,
+    /// The save that failed, to be repeated: the slot's revision then and
+    /// the queue's number for it. Another pane may save the conversation
+    /// meanwhile, and a retry must not land over that newer save.
+    failed_save: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +57,8 @@ pub(crate) enum Response {
     Saved {
         id: String,
         revision: u64,
+        /// The queue's number for this save of the conversation.
+        save: u64,
         result: Result<(), String>,
     },
 }
@@ -70,6 +76,8 @@ enum Work {
         images: Vec<(u32, Arc<PastedImage>)>,
         files: Vec<String>,
         create: Option<Value>,
+        /// The queue's number of the failed save this one repeats.
+        repeats: Option<u64>,
     },
     /// A full read at shutdown, answered here rather than as an event.
     Load {
@@ -117,6 +125,9 @@ impl Writer {
 
 async fn run(io: impl Call, mut rx: mpsc::UnboundedReceiver<Job>) {
     let mut panes: HashMap<u64, PaneState> = HashMap::new();
+    // Per conversation, the number of the last save taken, whichever pane
+    // asked: a retry of an older one is dropped (see `superseded`).
+    let mut saves: HashMap<String, u64> = HashMap::new();
     while let Some(Job { pane, events, work }) = rx.recv().await {
         let state = panes.entry(pane).or_default();
         let response = match work {
@@ -142,25 +153,43 @@ async fn run(io: impl Call, mut rx: mpsc::UnboundedReceiver<Job>) {
                 images,
                 files,
                 create,
+                repeats,
             } => {
-                let result = async {
-                    if let Some(create) = create {
-                        io.call("session::ensure", create).await?;
-                    }
-                    write(&io, &id, &text, images, files, &mut state.uploaded).await
-                }
-                .await
-                .map_err(err);
-                if let Err(e) = &result {
-                    state.failures.insert(id.clone(), e.clone());
-                } else if let Ok(stamp) = &result {
-                    state.known.insert(id.clone(), stamp.clone());
+                let latest = saves.get(&id).copied();
+                if superseded(latest, repeats) {
+                    // A newer save of this conversation went through since
+                    // the one this repeats: the older text must not land
+                    // over it, and the failure it repeats is moot.
                     state.failures.remove(&id);
-                }
-                Response::Saved {
-                    id,
-                    revision,
-                    result: result.map(|_| ()),
+                    Response::Saved {
+                        id,
+                        revision,
+                        save: latest.unwrap_or_default(),
+                        result: Ok(()),
+                    }
+                } else {
+                    let save = latest.unwrap_or_default().saturating_add(1);
+                    saves.insert(id.clone(), save);
+                    let result = async {
+                        if let Some(create) = create {
+                            io.call("session::ensure", create).await?;
+                        }
+                        write(&io, &id, &text, images, files, &mut state.uploaded).await
+                    }
+                    .await
+                    .map_err(err);
+                    if let Err(e) = &result {
+                        state.failures.insert(id.clone(), e.clone());
+                    } else if let Ok(stamp) = &result {
+                        state.known.insert(id.clone(), stamp.clone());
+                        state.failures.remove(&id);
+                    }
+                    Response::Saved {
+                        id,
+                        revision,
+                        save,
+                        result: result.map(|_| ()),
+                    }
                 }
             }
             Work::Load { id, done } => {
@@ -178,6 +207,13 @@ async fn run(io: impl Call, mut rx: mpsc::UnboundedReceiver<Job>) {
         };
         let _ = events.send(AppEvent::Reply(Reply::Draft(response)));
     }
+}
+
+/// Whether repeating save `repeats` would land over a newer save of its
+/// conversation: `latest` is the last save the queue took for it, from
+/// either pane. A first try (`None`) is never superseded.
+fn superseded(latest: Option<u64>, repeats: Option<u64>) -> bool {
+    repeats.is_some_and(|repeats| latest.is_some_and(|latest| latest > repeats))
 }
 
 pub(super) struct Drafts {
@@ -482,6 +518,13 @@ impl App {
             .filter(|(_, token)| slot.text.contains(token))
             .map(|(id, _)| id.clone())
             .collect();
+        // Repeating the save that failed carries its number, so it cannot
+        // land over a newer save; a newer edit is a save of its own.
+        let repeats = slot
+            .failed_save
+            .take()
+            .filter(|(revision, _)| *revision == slot.revision)
+            .map(|(_, save)| save);
         let work = Work::Save {
             id: id.into(),
             revision: slot.revision,
@@ -489,6 +532,7 @@ impl App {
             images,
             files,
             create: slot.create.clone(),
+            repeats,
         };
         self.drafts.send(work);
     }
@@ -502,6 +546,7 @@ impl App {
             Response::Saved {
                 id,
                 revision,
+                save,
                 result: Err(e),
             } => {
                 if self.sessions.is_deleted(&id) {
@@ -511,6 +556,7 @@ impl App {
                     && slot.revision == revision
                 {
                     slot.dirty = Some(Instant::now() + Duration::from_secs(5));
+                    slot.failed_save = Some((revision, save));
                 }
                 self.notify(format!("Could not save draft: {e}"), Tone::Warn);
             }
@@ -756,13 +802,20 @@ mod tests {
 
     /// Answers the draft calls from memory. A save whose text starts with
     /// "slow" takes a while, as a busy engine would; conversation "broken"
-    /// cannot be read.
+    /// cannot be read; while `down`, no draft can be saved.
     #[derive(Clone, Default)]
-    struct Store(Arc<std::sync::Mutex<HashMap<String, String>>>);
+    struct Store {
+        drafts: Arc<std::sync::Mutex<HashMap<String, String>>>,
+        down: Arc<std::sync::atomic::AtomicBool>,
+    }
 
     impl Store {
         fn draft(&self, id: &str) -> Option<String> {
-            self.0.lock().unwrap().get(id).cloned()
+            self.drafts.lock().unwrap().get(id).cloned()
+        }
+
+        fn set_down(&self, down: bool) {
+            self.down.store(down, Ordering::SeqCst);
         }
     }
 
@@ -783,11 +836,15 @@ mod tests {
                         Ok(json!({"meta": {"session_id": id, "draft": draft}}))
                     }
                     "session::set-draft" => {
+                        anyhow::ensure!(
+                            !store.down.load(Ordering::SeqCst),
+                            "session::set-draft failed"
+                        );
                         let draft = payload["draft"].as_str().unwrap().to_owned();
                         if draft.starts_with("slow") {
                             tokio::time::sleep(Duration::from_millis(50)).await;
                         }
-                        store.0.lock().unwrap().insert(id, draft);
+                        store.drafts.lock().unwrap().insert(id, draft);
                         Ok(json!({}))
                     }
                     other => anyhow::bail!("unexpected call {other}"),
@@ -804,6 +861,7 @@ mod tests {
             images: Vec::new(),
             files: Vec::new(),
             create: None,
+            repeats: None,
         }
     }
 
@@ -834,10 +892,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_draft_that_cannot_load_does_not_stop_the_others_from_saving() {
-        let store = Store::default();
-        let (tx, _rx) = mpsc::unbounded_channel();
+    /// A pane on the draft queue `writer`, and its events.
+    fn pane_app(writer: &Writer) -> (App, mpsc::UnboundedReceiver<AppEvent>) {
+        let (tx, rx) = mpsc::unbounded_channel();
         let config = super::super::Config {
             cwd: "/work".into(),
             session: None,
@@ -846,7 +903,43 @@ mod tests {
             vim: true,
         };
         let engine = crate::engine::Engine::offline(tx.clone());
-        let mut app = App::new(engine, tx, &config, &Writer::spawn(store.clone()));
+        (App::new(engine, tx, &config, writer), rx)
+    }
+
+    /// The next draft answer among `rx`'s events.
+    async fn next_draft(rx: &mut mpsc::UnboundedReceiver<AppEvent>) -> Response {
+        loop {
+            match rx.recv().await {
+                Some(AppEvent::Reply(Reply::Draft(response))) => return response,
+                Some(_) => {}
+                None => panic!("no draft answer"),
+            }
+        }
+    }
+
+    /// `app` saves `text` as the draft of conversation "c" (with `None`,
+    /// what its slot holds, as a due retry does) and takes the answer.
+    async fn save_in(
+        app: &mut App,
+        rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+        text: Option<&str>,
+    ) {
+        let slot = app.drafts.slots.entry("c".into()).or_default();
+        if let Some(text) = text {
+            slot.text = text.into();
+            slot.revision += 1;
+            slot.loaded = true;
+        }
+        slot.dirty = Some(Instant::now());
+        app.queue_draft("c");
+        let answer = next_draft(rx).await;
+        app.draft_reply(answer);
+    }
+
+    #[tokio::test]
+    async fn a_draft_that_cannot_load_does_not_stop_the_others_from_saving() {
+        let store = Store::default();
+        let (mut app, _rx) = pane_app(&Writer::spawn(store.clone()));
         for (id, loaded) in [("broken", false), ("fine", true)] {
             let slot = Slot {
                 text: format!("typed in {id}"),
@@ -894,6 +987,34 @@ mod tests {
         main.send(save("c", "from the main pane"));
         answer(&mut main_rx).await;
         assert_eq!(store.draft("c").as_deref(), Some("from the main pane"));
+    }
+
+    #[tokio::test]
+    async fn a_side_retry_never_overwrites_a_newer_main_save() {
+        let store = Store::default();
+        let writer = Writer::spawn(store.clone());
+        let (mut main, mut main_rx) = pane_app(&writer);
+        let (mut side, mut side_rx) = pane_app(&writer);
+        store.set_down(true);
+        save_in(&mut side, &mut side_rx, Some("older, from the side pane")).await;
+        store.set_down(false);
+        save_in(&mut main, &mut main_rx, Some("newer, from the main pane")).await;
+        save_in(&mut side, &mut side_rx, None).await;
+        assert_eq!(
+            store.draft("c").as_deref(),
+            Some("newer, from the main pane")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lone_failed_save_is_retried() {
+        let store = Store::default();
+        let (mut side, mut side_rx) = pane_app(&Writer::spawn(store.clone()));
+        store.set_down(true);
+        save_in(&mut side, &mut side_rx, Some("typed in the side pane")).await;
+        store.set_down(false);
+        save_in(&mut side, &mut side_rx, None).await;
+        assert_eq!(store.draft("c").as_deref(), Some("typed in the side pane"));
     }
 
     #[tokio::test]
