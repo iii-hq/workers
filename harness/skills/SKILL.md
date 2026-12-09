@@ -92,7 +92,9 @@ Consumer-facing:
   turn ever ran. For recovery and guards, not rendering.
 - `harness::spawn` — spawn a sub-agent in a child session. Model-facing (invoked
   through `agent_call`), not a consumer entry point. Its end wakes the spawning
-  session with the child's final reply.
+  session with the child's final reply; called directly (outside a turn), it
+  wakes the session named in `parent_session_id` the same way, with no policy
+  from it (the response's `report` says whether a report will come).
 - `harness::observe` / `harness::unobserve` — the agent's observe tools,
   intercepted by the turn loop for the calling session (see Agent observers).
   Called directly (outside a turn) they need `session_id`, the session to act
@@ -243,7 +245,8 @@ them (see [Agent observers](#agent-observers)).
 None takes args: filter on `input.session_id`, or on
 `input.parent_session_id` / `input.parent.session_id` to watch the children a
 turn `spawn`s (in-turn spawns only — a direct `harness::spawn` call creates no
-parent link, so filter those by `input.session_id`). Observe
+parent link, so filter those by `input.session_id`; it still reports to the
+`parent_session_id` it names). Observe
 `on-turn-completed` for outcomes and to chain the next hop; observe
 `on-turn-started` only for observability. Delivery is at-most-once and
 unordered — treat each event as an edge. Re-seed with `harness::status` and
@@ -293,7 +296,29 @@ function ...: turn events are not agent-observable`. The two exceptions are
 target, scoped to the calling session or the children it names under the
 `<session_id>-` prefix (see [Hooks](#hooks-policy-siblings-only)).
 
-Watch what the work writes instead. A sub-agent reports back by itself: when a
+To be woken when another iii session's turn ends (one you started with
+`harness::send`, not a child you spawn: its report wakes you), observe its
+status change from `working` to `done` or `error`, before the send; that
+change is the turn's end, with success or error (a change of reason alone
+stays `working`). Then read the reply with
+`harness::status { "session_id": "<the other session>" }`, field `result`.
+When `expects_wake` is true there, that turn waits on a wake of its own and
+its reply is not final: observe again, then read it once more. A session
+another harness runs has no `result` there. A direct call (outside a turn)
+adds your `session_id`:
+
+```json
+harness::observe {
+  "function_id": "session::on-status-changed",
+  "filters": {
+    "input.session_id": { "$eq": "<the other session>" },
+    "input.previous_status": { "$eq": "working" },
+    "input.status": { "$in": ["done", "error"] }
+  }
+}
+```
+
+Or watch what the work writes. A sub-agent reports back by itself: when a
 child spawned in your turn ends, its final reply wakes you as
 `[notification] child <name> finished: …`. If you armed another wake in that
 turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a `failed` or `max_turns` end wakes you, as

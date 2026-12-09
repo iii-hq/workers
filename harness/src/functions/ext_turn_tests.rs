@@ -2115,3 +2115,62 @@ async fn a_direct_post_turn_observe_on_a_foreign_session_is_refused() {
     .to_string();
     assert!(err.contains("never run a post-turn validator"), "{err}");
 }
+
+// Prevents: an agent another harness runs that spawns an iii sub-agent naming
+// its own session as the parent and is never woken when the child ends. The
+// report a direct spawn arms (no parent turn) reaches it through its worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_spawns_child_report_wakes_a_foreign_parent_once() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let link = crate::types::turn::ParentLink {
+        session_id: "s1".into(),
+        turn_id: "e_spawn_1".into(),
+        function_call_id: "c1".into(),
+    };
+    let armed = crate::child_report::arm(&stack.deps, &link, None, "c1", "Reader")
+        .await
+        .unwrap();
+    assert_eq!(
+        armed.report(),
+        crate::child_report::Report::On(crate::child_report::Mode::All)
+    );
+    let mut child = crate::types::turn::tests::record();
+    child.session_id = "c1".into();
+    child.turn_id = "t-c1".into();
+    child.status = TurnStatus::Completed;
+    child.result = Some(json!("42"));
+    child.updated_at = AgentMessage::now_ms() + 1;
+    child.exchange_finished = true;
+    child.display_parent_session_id = Some("s1".into());
+    crate::state::put_turn(&stack.deps.iii, &child, 1000)
+        .await
+        .unwrap();
+
+    let id = crate::ids::child_report_binding_id("e_spawn_1", "c1");
+    let delivered = crate::child_report::catch_up(&stack.deps, &id)
+        .await
+        .unwrap();
+    assert!(delivered.delivered, "{delivered:?}");
+    assert!(
+        crate::child_report::catch_up(&stack.deps, &id)
+            .await
+            .is_none()
+    );
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["session_id"], "s1");
+    let wake = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["entry_id"] == turns[0]["user_entry_id"])
+        .expect("the report is in the transcript");
+    let text = wake["message"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        text.starts_with("[notification] child Reader finished: session c1"),
+        "{text}"
+    );
+    assert_eq!(wake["origin"]["notification"], true);
+}

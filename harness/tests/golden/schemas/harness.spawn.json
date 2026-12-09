@@ -330,7 +330,7 @@
         ]
       },
       "parent_session_id": {
-        "description": "Display-only parent for the console tree when there is no live parent turn; grants no policy inheritance.",
+        "description": "Parent for the console tree when there is no live parent turn: the child's end wakes it with the child's final reply (see `report`); grants no policy inheritance.",
         "type": [
           "string",
           "null"
@@ -369,6 +369,10 @@
       "child_turn_id": {
         "type": "string"
       },
+      "report": {
+        "description": "What the child's end tells `parent_session_id`: `all` wakes it once with the final reply; `capacity` means no report, as that session already holds 64 observers; `off` means no report, as no parent was named or it cannot take a wake (an iii session that never ran a turn, or whose last turn was stopped), or the task joined a running turn that reports to another parent.",
+        "type": "string"
+      },
       "reused": {
         "default": false,
         "description": "The named session already existed and was reused — its prior transcript and parent linkage were retained (only possible with an explicit `session_id`).",
@@ -377,7 +381,8 @@
     },
     "required": [
       "child_session_id",
-      "child_turn_id"
+      "child_turn_id",
+      "report"
     ],
     "title": "SpawnResponse",
     "type": "object"

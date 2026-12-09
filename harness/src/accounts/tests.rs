@@ -1810,6 +1810,36 @@ async fn retry_rearms_child_report() {
     );
 }
 
+// Prevents: a direct spawn's parent that heard the failure and never hears the retried end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_rearms_a_direct_childs_report() {
+    let fake = Fake::with_accounts(json!({})).await;
+    fake.session(PARENT, json!({}));
+    let mut child = failed_turn(false);
+    child.display_parent_session_id = Some(PARENT.into());
+    crate::state::put_turn(&fake.deps.iii, &child, TIMEOUT)
+        .await
+        .unwrap();
+    retry(
+        &fake.deps,
+        RetryRequest {
+            session_id: S.into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+    let reports = reports_of(&fake, PARENT).await;
+    assert_eq!(reports.len(), 1, "a new once report on the named parent");
+    let args = reports[0].source.as_ref().unwrap().args.as_ref().unwrap();
+    assert_eq!(args["session_id"], S);
+    assert_eq!(args["report"], "all");
+    assert_eq!(
+        reports[0].target.payload,
+        Some(json!({ "session_id": PARENT }))
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_without_parent_is_unchanged() {
     let fake = Fake::with_accounts(json!({})).await;
