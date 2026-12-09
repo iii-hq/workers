@@ -10,13 +10,18 @@
 //! ```json
 //! {"type":"meta","meta":{ ...SessionMeta }}
 //! {"type":"entry","entry":{ ...SessionEntry }}
-//! {"type":"leaf","entry_id":"e_..."}
+//! {"type":"leaf","entry_id":"e_..."}          // "settled":true from a snapshot
 //! {"type":"append","entry":{ ...SessionEntry },"meta":{ ...SessionMeta }}
 //! ```
 //!
 //! Mutations append (meta rewrites, entry writes/updates, leaf moves);
 //! replay is last-wins per key, so the newest meta / entry revision /
 //! leaf pointer is authoritative. Deleting a session removes its file.
+//!
+//! A streamed reply appends one revision per update. When the stream ends
+//! (its final write), a file mostly made of superseded revisions is
+//! rewritten with only its live records ([`FsStore::consolidate`]). Loading
+//! prunes the same way, which migrates files older versions wrote.
 //!
 //! Attachments are not part of the log. Each one is a pair of files under
 //! `<data_dir>/attachments/<encoded_session_id>/`:
@@ -43,7 +48,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use super::{CommitAppendResult, SessionStore, StoreError};
-use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
+use crate::types::{AgentMessage, AttachmentMeta, SessionEntry, SessionMeta};
 
 /// One JSONL line.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +62,12 @@ enum Record {
     },
     Leaf {
         entry_id: Option<String>,
+        /// Written by a snapshot when no legacy append was pending: the
+        /// leaf does not start one. Omitted when false, so other leaf
+        /// lines keep their bytes; a version that does not know it starts
+        /// one, as before.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        settled: bool,
     },
     Append {
         entry: SessionEntry,
@@ -68,7 +79,7 @@ enum Record {
 }
 
 /// Materialized state of one session file.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 struct LoadedSession {
     meta: Option<SessionMeta>,
     entries: BTreeMap<String, SessionEntry>,
@@ -94,9 +105,9 @@ impl LoadedSession {
             Record::Entry { entry } => {
                 self.entries.insert(entry.id().to_string(), entry);
             }
-            Record::Leaf { entry_id } => {
+            Record::Leaf { entry_id, settled } => {
                 self.leaf = entry_id;
-                self.pending_legacy_append = true;
+                self.pending_legacy_append = !settled;
             }
             Record::Append { entry, meta } => {
                 let id = entry.id().to_string();
@@ -112,20 +123,37 @@ impl LoadedSession {
         }
     }
 
+    /// Mark the active path committed, as a legacy multi-write append
+    /// (entry, leaf, meta) implies. Only ids that have an entry: a leaf
+    /// whose entry was deleted must not come back committed, or a later
+    /// commit of a re-added entry with that id would be taken as done.
     fn mark_active_path_committed(&mut self) {
-        let mut cursor = self.leaf.clone();
-        while let Some(id) = cursor {
-            if !self.committed.insert(id.clone()) {
-                break;
-            }
-            cursor = self
-                .entries
-                .get(&id)
-                .and_then(|entry| entry.parent_id().map(str::to_string));
+        for id in self.active_path_to_commit() {
+            self.committed.insert(id);
         }
     }
 
-    /// All live records, in a stable replayable order.
+    /// The ids [`Self::mark_active_path_committed`] commits: from the leaf
+    /// up through parents, to the first one already committed, missing, or
+    /// seen before (a parent cycle in a damaged file).
+    fn active_path_to_commit(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        let mut cursor = self.leaf.as_deref();
+        while let Some(id) = cursor {
+            let Some(entry) = self.entries.get(id) else {
+                break;
+            };
+            if self.committed.contains(id) || !seen.insert(id) {
+                break;
+            }
+            cursor = entry.parent_id();
+        }
+        seen.into_iter().map(str::to_string).collect()
+    }
+
+    /// All live records, in a stable replayable order. The leaf goes last
+    /// and carries whether a legacy append is pending (`settled`), so the
+    /// flag replays as it was even with no meta after it.
     fn snapshot_records(&self) -> Vec<Record> {
         let mut records = Vec::with_capacity(self.entries.len() + 2);
         if let Some(meta) = &self.meta {
@@ -144,10 +172,55 @@ impl LoadedSession {
         if self.leaf.is_some() {
             records.push(Record::Leaf {
                 entry_id: self.leaf.clone(),
+                settled: !self.pending_legacy_append,
             });
         }
         records
     }
+
+    /// The size of the file [`FsStore::write_snapshot`] writes for this
+    /// state: what a prune would leave.
+    fn snapshot_bytes(&self) -> u64 {
+        self.snapshot_records()
+            .iter()
+            .map(|record| serde_json::to_vec(record).map_or(0, |line| line.len() as u64 + 1))
+            .sum()
+    }
+
+    /// Whether replaying [`Self::snapshot_records`] gives back exactly this
+    /// state, so a file rewritten from it loses nothing.
+    fn snapshot_is_faithful(&self) -> bool {
+        let mut replayed = LoadedSession::default();
+        for record in self.snapshot_records() {
+            replayed.apply(record);
+        }
+        replayed == *self
+    }
+}
+
+/// A pruned copy of a session file, removed when dropped. Once renamed
+/// into place, the remove finds nothing. So a copy is never left behind,
+/// even when the load that wrote it is cancelled and its result dropped.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.0)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %self.0.display(), error = %e, "could not remove temporary session file");
+        }
+    }
+}
+
+/// Whether `entry` is an assistant reply still streaming (its final write,
+/// which sets the stop reason, has not landed yet).
+fn is_streaming(entry: &SessionEntry) -> bool {
+    matches!(
+        entry,
+        SessionEntry::Message { message, .. }
+            if matches!(**message, AgentMessage::Assistant { streaming: true, .. })
+    )
 }
 
 fn with_parent(entry: &SessionEntry, parent_id: Option<String>) -> SessionEntry {
@@ -293,6 +366,16 @@ impl LiveSizes {
         self.assert_consistent();
     }
 
+    /// The live sizes of the file [`FsStore::write_snapshot`] writes for
+    /// `session`: what a snapshot rewrite, prune or consolidation leaves.
+    fn of_snapshot(session: &LoadedSession) -> Self {
+        let mut sizes = Self::default();
+        for record in session.snapshot_records() {
+            sizes.record(&record, json_len(&record) + 1);
+        }
+        sizes
+    }
+
     /// Drop what `session` no longer holds.
     fn retain_live(&mut self, session: &LoadedSession) {
         let mut dropped = 0;
@@ -341,6 +424,27 @@ fn json_len(value: &impl Serialize) -> u64 {
     }
 }
 
+/// A session file at least this big is pruned (see [`PRUNE_LIVE_RATIO`]):
+/// when a streamed reply ends (see [`FsStore::consolidate`]), and when a
+/// file an older version wrote is loaded (see [`FsStore::loaded`]).
+const PRUNE_MIN_FILE_BYTES: u64 = 1024 * 1024;
+/// Prune when the file is more than this many times the size of its
+/// snapshot (all live records: meta, entries, commits and leaf).
+const PRUNE_LIVE_RATIO: u64 = 2;
+
+/// What [`FsStore::replay_file`] found.
+#[derive(Default)]
+struct Replayed {
+    session: LoadedSession,
+    /// Live sizes: each live entry's last record and the current meta.
+    sizes: LiveSizes,
+    file_bytes: u64,
+    /// Rewriting the file from `session` keeps everything and saves at least
+    /// half of it: big enough, no line skipped, the snapshot replays to the
+    /// same state, and every live record re-serializes to the same bytes.
+    prune: bool,
+}
+
 /// One cached session, with what the eviction needs.
 struct Slot {
     session: LoadedSession,
@@ -349,6 +453,10 @@ struct Slot {
     bytes: u64,
     /// `Cache::clock` at the last touch; the smallest is evicted first.
     used: u64,
+    /// Changes whenever the file is replaced (a snapshot rewrite) or the
+    /// session is cached again. A consolidation started at one epoch puts
+    /// its copy in place only if the epoch is still the same.
+    epoch: u64,
 }
 
 /// The session cache: write-through, bounded by `budget` (see
@@ -363,6 +471,8 @@ struct Cache {
     /// eviction in between may have dropped writes made after that read,
     /// and the stale state must not come back (see [`FsStore::loaded`]).
     evictions: HashMap<String, u64>,
+    /// Source of [`Slot::epoch`].
+    epochs: u64,
 }
 
 impl Cache {
@@ -373,7 +483,17 @@ impl Cache {
             budget,
             clock: 0,
             evictions: HashMap::new(),
+            epochs: 0,
         }
+    }
+
+    fn next_epoch(&mut self) -> u64 {
+        self.epochs += 1;
+        self.epochs
+    }
+
+    fn epoch(&self, session_id: &str) -> Option<u64> {
+        self.slots.get(session_id).map(|slot| slot.epoch)
     }
 
     fn evictions(&self, session_id: &str) -> u64 {
@@ -402,6 +522,7 @@ impl Cache {
         self.clock += 1;
         let bytes = sizes.total();
         self.bytes += bytes;
+        let epoch = self.next_epoch();
         self.slots.insert(
             session_id.to_string(),
             Slot {
@@ -409,6 +530,7 @@ impl Cache {
                 sizes,
                 bytes,
                 used: self.clock,
+                epoch,
             },
         );
         self.evict_over_budget(session_id);
@@ -428,11 +550,16 @@ impl Cache {
         self.evict_over_budget(session_id);
     }
 
-    /// Account for a snapshot rewrite: entries (and a meta) no longer held
-    /// stop counting.
-    fn rewrote(&mut self, session_id: &str) {
+    /// Account for a file replaced by a snapshot rewrite or a
+    /// consolidation: the session's live sizes become `sizes`, those of the
+    /// new file's records (entries and a meta no longer held stop counting;
+    /// the current meta still counts), and the file is a new one (a new
+    /// epoch).
+    fn rewrote(&mut self, session_id: &str, sizes: LiveSizes) {
+        let epoch = self.next_epoch();
         if let Some(slot) = self.slots.get_mut(session_id) {
-            slot.sizes.retain_live(&slot.session);
+            slot.epoch = epoch;
+            slot.sizes = sizes;
             let bytes = slot.sizes.total();
             self.bytes = self.bytes - slot.bytes + bytes;
             slot.bytes = bytes;
@@ -476,6 +603,8 @@ pub struct FsStore {
     after_mutation_write: Option<ReplayHook>,
     #[cfg(test)]
     after_snapshot_write: Option<ReplayHook>,
+    #[cfg(test)]
+    before_consolidation_swap: Option<ReplayHook>,
 }
 
 impl FsStore {
@@ -484,6 +613,7 @@ impl FsStore {
         let dir = dir.into();
         std::fs::create_dir_all(&dir)
             .map_err(|e| StoreError(format!("create data_dir {}: {e}", dir.display())))?;
+        Self::remove_temporary_files(&dir);
         Ok(Self {
             dir,
             cache: Mutex::new(Cache::new(CACHE_BUDGET_BYTES)),
@@ -496,7 +626,25 @@ impl FsStore {
             after_mutation_write: None,
             #[cfg(test)]
             after_snapshot_write: None,
+            #[cfg(test)]
+            before_consolidation_swap: None,
         })
+    }
+
+    /// Remove `<session>.jsonl.*.tmp` files a crash left between a
+    /// snapshot write and its rename. Nothing else writes the directory
+    /// before the store opens, so none of them is in use.
+    fn remove_temporary_files(dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.ends_with(".tmp") && name.contains(".jsonl.") {
+                drop(TempFile(entry.path()));
+            }
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -523,54 +671,154 @@ impl FsStore {
     /// doubled the peak. A line that is not valid UTF-8 is skipped like any
     /// other malformed line, rather than failing the whole session.
     ///
-    /// Also returns the live size: the bytes of each entry's last record
-    /// and of the current meta. A file of streamed replies is mostly
-    /// superseded revisions, so this can be a small part of the file (14 MB
-    /// of a 3.7 GB one seen live).
-    fn replay_file(
-        path: &Path,
-        session_id: &str,
-    ) -> Result<(LoadedSession, LiveSizes), StoreError> {
+    /// Also measures the live size (the bytes of each entry's last record
+    /// and of the current meta: see [`LiveSizes`]) and decides whether the
+    /// file may be pruned (see [`Replayed`]). A file of streamed replies is
+    /// mostly superseded revisions, so the live size can be a small part of
+    /// the file (14 MB of a 3.7 GB one seen live).
+    fn replay_file(path: &Path, session_id: &str) -> Result<Replayed, StoreError> {
+        Self::replay_prefix(path, session_id, u64::MAX)
+    }
+
+    /// [`Self::replay_file`] over the first `limit` bytes of the file only:
+    /// a consolidation replays the file as it was when the stream ended,
+    /// while later appends may land past that point.
+    fn replay_prefix(path: &Path, session_id: &str, limit: u64) -> Result<Replayed, StoreError> {
+        let read_err = |e: std::io::Error| StoreError(format!("read {}: {e}", path.display()));
         let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((LoadedSession::default(), LiveSizes::default()));
+                return Ok(Replayed::default());
             }
-            Err(e) => return Err(StoreError(format!("read {}: {e}", path.display()))),
+            Err(e) => return Err(read_err(e)),
         };
+        let file_bytes = file.metadata().map_err(read_err)?.len().min(limit);
 
-        let mut reader = std::io::BufReader::new(file);
+        let mut reader = std::io::BufReader::new(file.take(limit));
         let mut loaded = LoadedSession::default();
         let mut sizes = LiveSizes::default();
+        // Where each record that can be live was last seen: (offset, len).
+        let mut entry_at: HashMap<String, (u64, u64)> = HashMap::new();
+        let mut meta_at = None;
+        // Records with effects no later record replaces: all are checked.
+        let mut lasting_at = Vec::new();
+        let mut skipped = 0usize;
         let mut line = Vec::new();
         let mut number = 0usize;
+        let mut offset = 0u64;
         loop {
             line.clear();
-            let read = reader
-                .read_until(b'\n', &mut line)
-                .map_err(|e| StoreError(format!("read {}: {e}", path.display())))?;
+            let read = reader.read_until(b'\n', &mut line).map_err(read_err)?;
             if read == 0 {
                 break;
             }
+            let at = (offset, read as u64);
+            offset += read as u64;
             number += 1;
             if line.trim_ascii().is_empty() {
                 continue;
             }
             match serde_json::from_slice::<Record>(&line) {
                 Ok(record) => {
-                    sizes.record(&record, line.len() as u64);
+                    sizes.record(&record, read as u64);
+                    match &record {
+                        Record::Entry { entry } => {
+                            entry_at.insert(entry.id().to_string(), at);
+                        }
+                        // An append also moves the leaf and commits its
+                        // entry, effects later records may not replace.
+                        Record::Append { entry, .. } => {
+                            entry_at.insert(entry.id().to_string(), at);
+                            meta_at = Some(at);
+                            lasting_at.push(at);
+                        }
+                        Record::Meta { .. } => {
+                            meta_at = Some(at);
+                            // It commits a pending legacy append: lasting,
+                            // and so are the entry records whose parents
+                            // chose the path it commits.
+                            if loaded.pending_legacy_append {
+                                lasting_at.push(at);
+                                lasting_at.extend(
+                                    loaded
+                                        .active_path_to_commit()
+                                        .iter()
+                                        .filter_map(|id| entry_at.get(id).copied()),
+                                );
+                            }
+                        }
+                        // A leaf move can commit a path (legacy append).
+                        Record::Leaf { .. } => lasting_at.push(at),
+                        Record::Commit { .. } => lasting_at.push(at),
+                    }
                     loaded.apply(record);
                 }
-                Err(e) => tracing::warn!(
-                    session_id,
-                    line = number,
-                    error = %e,
-                    "skipping malformed session record (possibly a truncated tail)"
-                ),
+                Err(e) => {
+                    skipped += 1;
+                    tracing::warn!(
+                        session_id,
+                        line = number,
+                        error = %e,
+                        "skipping malformed session record (possibly a truncated tail)"
+                    );
+                }
             }
         }
+        let live_at: Vec<(u64, u64)> = loaded
+            .entries
+            .keys()
+            .filter_map(|id| entry_at.get(id).copied())
+            .collect();
         sizes.retain_live(&loaded);
-        Ok((loaded, sizes))
+        // The size check counts the whole snapshot (meta, leaf and commits
+        // too), so a file that is mostly one large meta is not rewritten
+        // to the same size on each load.
+        let prune = file_bytes >= PRUNE_MIN_FILE_BYTES
+            && skipped == 0
+            && !loaded.is_empty()
+            && loaded.snapshot_bytes().saturating_mul(PRUNE_LIVE_RATIO) < file_bytes
+            && loaded.snapshot_is_faithful()
+            && {
+                let mut lines: BTreeSet<(u64, u64)> = live_at.into_iter().collect();
+                lines.extend(meta_at);
+                lines.extend(lasting_at);
+                // The handle the replay read: if another reader prunes the
+                // path meanwhile, these offsets still match this file.
+                Self::lines_round_trip(&mut reader.into_inner().into_inner(), path, &lines)?
+            };
+        Ok(Replayed {
+            session: loaded,
+            sizes,
+            file_bytes,
+            prune,
+        })
+    }
+
+    /// Whether each line at `(offset, len)` re-serializes to the same bytes.
+    /// One that does not holds something this version does not model (a
+    /// field added by a newer one, say), and rewriting it would drop that.
+    /// Only the live records are checked: what a prune drops is gone anyway.
+    fn lines_round_trip(
+        file: &mut std::fs::File,
+        path: &Path,
+        lines: &BTreeSet<(u64, u64)>,
+    ) -> Result<bool, StoreError> {
+        let read_err = |e: std::io::Error| StoreError(format!("read {}: {e}", path.display()));
+        let mut line = Vec::new();
+        for &(offset, len) in lines {
+            line.resize(len as usize, 0);
+            file.seek(SeekFrom::Start(offset))
+                .and_then(|_| file.read_exact(&mut line))
+                .map_err(read_err)?;
+            let exact = serde_json::from_slice::<Record>(&line)
+                .ok()
+                .and_then(|record| serde_json::to_vec(&record).ok())
+                .is_some_and(|bytes| bytes == line.trim_ascii());
+            if !exact {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The meta a full replay of the file would end with, read without
@@ -694,6 +942,13 @@ impl FsStore {
     /// finds the session's eviction count changed since it started is
     /// read again: the evicted state may have held writes made after the
     /// read.
+    ///
+    /// The load also prunes a file that is mostly superseded revisions (see
+    /// [`Replayed::prune`]). Since streamed replies are consolidated when
+    /// they end ([`Self::consolidate`]), this is the migration path: it
+    /// shrinks files older versions wrote, and files whose stream never
+    /// ended (the writer died mid-turn). A file this version keeps stays
+    /// under the threshold, so its load only measures and moves on.
     async fn loaded(
         &self,
         session_id: &str,
@@ -710,23 +965,229 @@ impl FsStore {
             let id = session_id.to_string();
             #[cfg(test)]
             let after_replay = self.after_replay.clone();
-            let (replayed, sizes) = tokio::task::spawn_blocking(move || {
-                let loaded = Self::replay_file(&path, &id);
-                #[cfg(test)]
-                if let Some(hook) = &after_replay {
-                    hook(&id);
+            let (replayed, pruned) = tokio::task::spawn_blocking({
+                let path = path.clone();
+                move || {
+                    let replayed = Self::replay_file(&path, &id)?;
+                    // The pruned file (and its live sizes) are written and
+                    // measured here, off the cache lock; under it, only the
+                    // rename (see below).
+                    let pruned = replayed
+                        .prune
+                        .then(|| Self::write_pruned(&path, &id, &replayed))
+                        .flatten()
+                        .map(|tmp| (tmp, LiveSizes::of_snapshot(&replayed.session)));
+                    #[cfg(test)]
+                    if let Some(hook) = &after_replay {
+                        hook(&id);
+                    }
+                    Ok::<_, StoreError>((replayed, pruned))
                 }
-                loaded
             })
             .await
             .map_err(|e| StoreError(format!("replay {session_id}: {e}")))??;
             let mut cache = self.lock();
+            // A pruned copy not put in place below is removed on drop.
             if cache.touch(session_id).is_some() {
                 return Ok(cache);
             }
-            if cache.evictions(session_id) == evictions {
-                cache.insert(session_id, replayed, sizes);
-                return Ok(cache);
+            if cache.evictions(session_id) != evictions {
+                continue;
+            }
+            // Nothing wrote the file since it was read: writes go through the
+            // cache, the session was not cached, and it was not evicted since.
+            // So the replayed state is the file's, and so is the pruned copy.
+            // The cache counts the records of the file as it ends up: the
+            // pruned copy's if it was put in place, else the replayed ones.
+            let mut sizes = replayed.sizes;
+            if let Some((tmp, pruned_sizes)) = pruned {
+                match Self::replace_file(&tmp.0, &path) {
+                    Ok(()) => {
+                        sizes = pruned_sizes;
+                        tracing::info!(
+                            session_id,
+                            before = replayed.file_bytes,
+                            after = std::fs::metadata(&path).map_or(0, |m| m.len()),
+                            "pruned superseded revisions from session file"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(session_id, error = %e, "could not prune session file");
+                    }
+                }
+            }
+            cache.insert(session_id, replayed.session, sizes);
+            return Ok(cache);
+        }
+    }
+
+    /// Whether the file of a cached session is worth consolidating now: at
+    /// least [`PRUNE_MIN_FILE_BYTES`] and more than [`PRUNE_LIVE_RATIO`]
+    /// times its live entries and meta. A cheap estimate (one `stat`);
+    /// the replay in [`Self::consolidate`] decides for real. Returns the
+    /// session's epoch and the file length to consolidate up to.
+    fn consolidation_due(&self, cache: &Cache, session_id: &str) -> Option<(u64, u64)> {
+        let slot = cache.slots.get(session_id)?;
+        let len = std::fs::metadata(self.file_path(session_id)).ok()?.len();
+        // The live size counts the entries and the current meta.
+        let live = slot.bytes;
+        (len >= PRUNE_MIN_FILE_BYTES && len > live.saturating_mul(PRUNE_LIVE_RATIO))
+            .then_some((slot.epoch, len))
+    }
+
+    /// Consolidate a session's file once a streamed reply has ended: rewrite
+    /// it with only its live records, so the revisions the stream appended
+    /// do not outlive the turn. Called from [`SessionStore::put_entry`] when
+    /// a write ends a stream and [`Self::consolidation_due`] holds.
+    ///
+    /// It reuses the load-time prune: off the cache lock, it replays the
+    /// first `limit` bytes (the file when the stream ended) with every
+    /// lossless check of [`Self::replay_file`], and writes and flushes the
+    /// snapshot under a name of its own. Under the lock, it goes ahead only
+    /// if the session is still cached at the same `epoch` (no eviction, no
+    /// snapshot rewrite, no other consolidation since). Records appended
+    /// meanwhile (all appends hold the lock, so they are whole lines past
+    /// `limit`) are copied after the snapshot, and the copy is renamed in
+    /// place only if replaying it gives exactly the cached state. Anything
+    /// else drops the copy (removed on drop) and leaves the file as it was:
+    /// failures only log, the write that triggered this already succeeded.
+    async fn consolidate(&self, session_id: &str, epoch: u64, limit: u64) {
+        let path = self.file_path(session_id);
+        let id = session_id.to_string();
+        #[cfg(test)]
+        let before_swap = self.before_consolidation_swap.clone();
+        let work = tokio::task::spawn_blocking({
+            let path = path.clone();
+            move || {
+                let replayed = Self::replay_prefix(&path, &id, limit)?;
+                if !replayed.prune {
+                    return Ok(None);
+                }
+                let done = Self::write_pruned(&path, &id, &replayed).map(|tmp| {
+                    let sizes = LiveSizes::of_snapshot(&replayed.session);
+                    (replayed.session, sizes, tmp)
+                });
+                #[cfg(test)]
+                if let Some(hook) = &before_swap {
+                    hook(&id);
+                }
+                Ok::<_, StoreError>(done)
+            }
+        })
+        .await;
+        let (mut state, mut sizes, tmp) = match work {
+            Ok(Ok(Some(done))) => done,
+            Ok(Ok(None)) => return,
+            Ok(Err(e)) => {
+                tracing::warn!(session_id, error = %e, "could not consolidate session file");
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(session_id, error = %e, "could not consolidate session file");
+                return;
+            }
+        };
+        let mut cache = self.lock();
+        if cache.epoch(session_id) != Some(epoch) {
+            tracing::debug!(session_id, "session changed under a consolidation; skipped");
+            return;
+        }
+        let swapped =
+            Self::carry_tail(&path, &tmp.0, limit, &mut state, &mut sizes).and_then(|carried| {
+                if carried && state == *cache.session(session_id) {
+                    Self::replace_file(&tmp.0, &path).map(|()| true)
+                } else {
+                    Ok(false)
+                }
+            });
+        match swapped {
+            Ok(true) => {
+                sizes.retain_live(&state);
+                cache.rewrote(session_id, sizes);
+                tracing::info!(
+                    session_id,
+                    before = limit,
+                    after = std::fs::metadata(&path).map_or(0, |m| m.len()),
+                    "consolidated session file after a streamed reply"
+                );
+            }
+            Ok(false) => {
+                tracing::warn!(
+                    session_id,
+                    "consolidated copy does not match the session; skipped"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(session_id, error = %e, "could not consolidate session file");
+            }
+        }
+    }
+
+    /// Copy the records appended to `path` past `limit` to the end of the
+    /// consolidated copy `tmp`, applying them to `state` (the copy's
+    /// replayed state) and their sizes to `sizes` (the copy's live sizes)
+    /// as they go, then flush `tmp`. Called under the cache
+    /// lock, so nothing appends meanwhile. `false` if the file shrank below
+    /// `limit` or holds a line that does not parse (a failed append's
+    /// partial tail): the copy is then not used.
+    fn carry_tail(
+        path: &Path,
+        tmp: &Path,
+        limit: u64,
+        state: &mut LoadedSession,
+        sizes: &mut LiveSizes,
+    ) -> Result<bool, StoreError> {
+        let read_err = |e: std::io::Error| StoreError(format!("read {}: {e}", path.display()));
+        let mut file = std::fs::File::open(path).map_err(read_err)?;
+        let len = file.metadata().map_err(read_err)?.len();
+        if len < limit {
+            return Ok(false);
+        }
+        let mut tail = vec![0; (len - limit) as usize];
+        file.seek(SeekFrom::Start(limit))
+            .and_then(|_| file.read_exact(&mut tail))
+            .map_err(read_err)?;
+        if tail.is_empty() {
+            return Ok(true);
+        }
+        if tail.last() != Some(&b'\n') {
+            return Ok(false);
+        }
+        for line in tail.split(|byte| *byte == b'\n') {
+            if line.trim_ascii().is_empty() {
+                continue;
+            }
+            match serde_json::from_slice::<Record>(line) {
+                Ok(record) => {
+                    // With its newline, as a replay counts it.
+                    sizes.record(&record, line.len() as u64 + 1);
+                    state.apply(record);
+                }
+                Err(_) => return Ok(false),
+            }
+        }
+        let write_err = |e: std::io::Error| StoreError(format!("write {}: {e}", tmp.display()));
+        let mut out = std::fs::OpenOptions::new()
+            .append(true)
+            .open(tmp)
+            .map_err(write_err)?;
+        out.write_all(&tail).map_err(write_err)?;
+        out.sync_all().map_err(write_err)?;
+        Ok(true)
+    }
+
+    /// Write the pruned copy of a replayed session beside its file, under
+    /// a name no other writer uses. `None` (logged) if that fails: the
+    /// session is then loaded unpruned.
+    fn write_pruned(path: &Path, session_id: &str, replayed: &Replayed) -> Option<TempFile> {
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = TempFile(path.with_extension(format!("jsonl.prune-{n}.tmp")));
+        match Self::write_snapshot(&tmp.0, &replayed.session) {
+            Ok(()) => Some(tmp),
+            Err(e) => {
+                tracing::warn!(session_id, error = %e, "could not prune session file");
+                None
             }
         }
     }
@@ -801,6 +1262,17 @@ impl FsStore {
 
     async fn append_and_apply(&self, session_id: &str, record: Record) -> Result<(), StoreError> {
         let mut cache = self.loaded(session_id).await?;
+        self.append_locked(&mut cache, session_id, record)
+    }
+
+    /// Append `record` to a session the caller holds loaded under `cache`,
+    /// then apply it to the cached state.
+    fn append_locked(
+        &self,
+        cache: &mut Cache,
+        session_id: &str,
+        record: Record,
+    ) -> Result<(), StoreError> {
         let written = self.append_record(session_id, &record)?;
         #[cfg(test)]
         if let Some(hook) = &self.after_mutation_write {
@@ -824,14 +1296,16 @@ impl FsStore {
         if let Some(hook) = &self.after_snapshot_write {
             hook(session_id);
         }
+        let sizes = LiveSizes::of_snapshot(&next);
         *cache.session(session_id) = next;
-        cache.rewrote(session_id);
+        cache.rewrote(session_id, sizes);
         Ok(())
     }
 
     /// Persist a full snapshot: rewrite the file atomically (tmp +
     /// rename), or remove it when the session state is empty. Used by
-    /// the delete paths; appends never rewrite.
+    /// the delete paths; the prune and consolidation copies are put in
+    /// place with [`Self::replace_file`] directly.
     fn persist_snapshot(&self, session_id: &str, loaded: &LoadedSession) -> Result<(), StoreError> {
         let path = self.file_path(session_id);
         if loaded.is_empty() {
@@ -842,6 +1316,15 @@ impl FsStore {
             };
         }
 
+        let tmp = TempFile(path.with_extension("jsonl.tmp"));
+        Self::write_snapshot(&tmp.0, loaded)?;
+        Self::replace_file(&tmp.0, &path)
+    }
+
+    /// Write `loaded`'s live records to `tmp` and flush them to the disk
+    /// (`sync_all`, which is `F_FULLFSYNC` on macOS) before any rename can
+    /// put the file in place.
+    fn write_snapshot(tmp: &Path, loaded: &LoadedSession) -> Result<(), StoreError> {
         let mut body = String::new();
         for record in loaded.snapshot_records() {
             let line = serde_json::to_string(&record)
@@ -849,16 +1332,30 @@ impl FsStore {
             body.push_str(&line);
             body.push('\n');
         }
-        let tmp = path.with_extension("jsonl.tmp");
-        std::fs::write(&tmp, body)
-            .map_err(|e| StoreError(format!("write {}: {e}", tmp.display())))?;
-        std::fs::rename(&tmp, &path).map_err(|e| {
+        let write_err = |e: std::io::Error| StoreError(format!("write {}: {e}", tmp.display()));
+        let mut file = std::fs::File::create(tmp).map_err(write_err)?;
+        file.write_all(body.as_bytes()).map_err(write_err)?;
+        file.sync_all().map_err(write_err)
+    }
+
+    /// Put a flushed `tmp` in place of `path` (atomic rename), then flush
+    /// the directory so the rename itself survives a power loss. A failed
+    /// directory flush only logs: the rename is done, and either version
+    /// the disk keeps is complete.
+    fn replace_file(tmp: &Path, path: &Path) -> Result<(), StoreError> {
+        std::fs::rename(tmp, path).map_err(|e| {
             StoreError(format!(
                 "rename {} -> {}: {e}",
                 tmp.display(),
                 path.display()
             ))
         })?;
+        #[cfg(unix)]
+        if let Some(dir) = path.parent()
+            && let Err(e) = std::fs::File::open(dir).and_then(|dir| dir.sync_all())
+        {
+            tracing::warn!(dir = %dir.display(), error = %e, "could not flush the session directory after a rewrite");
+        }
         Ok(())
     }
 
@@ -1027,11 +1524,33 @@ impl SessionStore for FsStore {
             .await
     }
 
+    /// Appends the revision. A revision that ends a streamed reply (the
+    /// stored one is streaming, this one is not: the final write of a
+    /// turn's assistant message) then consolidates the file, dropping the
+    /// revisions the stream appended (see [`FsStore::consolidate`]).
     async fn put_entry(&self, session_id: &str, entry: &SessionEntry) -> Result<(), StoreError> {
         let record = Record::Entry {
             entry: entry.clone(),
         };
-        self.append_and_apply(session_id, record).await
+        let due = {
+            let mut cache = self.loaded(session_id).await?;
+            let ends_stream = !is_streaming(entry)
+                && cache
+                    .session(session_id)
+                    .entries
+                    .get(entry.id())
+                    .is_some_and(is_streaming);
+            self.append_locked(&mut cache, session_id, record)?;
+            if ends_stream {
+                self.consolidation_due(&cache, session_id)
+            } else {
+                None
+            }
+        };
+        if let Some((epoch, limit)) = due {
+            self.consolidate(session_id, epoch, limit).await;
+        }
+        Ok(())
     }
 
     async fn commit_append(
@@ -1122,6 +1641,7 @@ impl SessionStore for FsStore {
     async fn set_active_leaf(&self, session_id: &str, entry_id: &str) -> Result<(), StoreError> {
         let record = Record::Leaf {
             entry_id: Some(entry_id.to_string()),
+            settled: false,
         };
         self.append_and_apply(session_id, record).await
     }
@@ -1283,7 +1803,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use crate::types::{AgentMessage, ContentBlock, SessionKind, SessionStatus};
+    use crate::types::{ContentBlock, SessionKind, SessionStatus, StopReason};
 
     fn meta(session_id: &str, title: &str) -> SessionMeta {
         SessionMeta {
@@ -1826,7 +2346,7 @@ mod tests {
 
         // Each matches what a full replay ends with.
         for id in ["far", "renamed", "gone", "single"] {
-            let replayed = FsStore::replay_file(&path(id), id).unwrap().0.meta;
+            let replayed = FsStore::replay_file(&path(id), id).unwrap().session.meta;
             let scanned = FsStore::last_meta(&path(id)).unwrap();
             assert_eq!(scanned.map(|m| m.title), replayed.map(|m| m.title), "{id}");
         }
@@ -2153,8 +2673,167 @@ mod tests {
             .path()
             .join(format!("{}.jsonl", encode_session_id("s_1")));
         assert!(std::fs::metadata(&path).unwrap().len() > 50_000);
-        let live: u64 = FsStore::replay_file(&path, "s_1").unwrap().1.total();
+        let live: u64 = FsStore::replay_file(&path, "s_1").unwrap().sizes.total();
         assert!((1_000..2_000).contains(&live), "{live}");
+    }
+
+    /// A session file that is one live entry plus many streamed revisions:
+    /// over the prune size, and mostly superseded.
+    async fn bloated_session(dir: &Path) -> PathBuf {
+        let store = FsStore::new(dir).unwrap();
+        store.put_meta(&meta("s_1", "session")).await.unwrap();
+        let first = store
+            .commit_append("s_1", &entry("e_1", None, "first", 0), false)
+            .await
+            .unwrap();
+        assert!(first.committed);
+        let text = "r".repeat(20_000);
+        for revision in 1..80 {
+            store
+                .put_entry("s_1", &entry("e_2", Some("e_1"), &text, revision))
+                .await
+                .unwrap();
+        }
+        store.set_active_leaf("s_1", "e_2").await.unwrap();
+        let path = dir.join(format!("{}.jsonl", encode_session_id("s_1")));
+        assert!(std::fs::metadata(&path).unwrap().len() > PRUNE_MIN_FILE_BYTES);
+        path
+    }
+
+    fn file_len(path: &Path) -> u64 {
+        std::fs::metadata(path).unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_mostly_one_large_meta_is_not_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let mut big = meta("s_1", "session");
+        big.draft = Some("d".repeat(1_100_000));
+        // Short superseded metas, then the large one: the file is over the
+        // prune size, but a snapshot would be almost as large.
+        store.put_meta(&meta("s_1", "a")).await.unwrap();
+        store.put_meta(&meta("s_1", "b")).await.unwrap();
+        store.put_meta(&big).await.unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        assert!(file_len(&path) > PRUNE_MIN_FILE_BYTES);
+        let replayed = FsStore::replay_file(&path, "s_1").unwrap();
+        assert!(replayed.session.entries.is_empty());
+        assert!(!replayed.prune, "a prune would not halve this file");
+    }
+
+    #[tokio::test]
+    async fn a_mostly_superseded_file_is_pruned_on_load_and_keeps_its_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = bloated_session(dir.path()).await;
+        let before = FsStore::replay_file(&path, "s_1").unwrap();
+        assert!(before.prune);
+
+        let store = FsStore::new(dir.path()).unwrap();
+        assert_eq!(
+            store.get_meta("s_1").await.unwrap().unwrap().title,
+            "session"
+        );
+        assert!(file_len(&path) < 25_000, "pruned to {}", file_len(&path));
+
+        // The pruned file replays to the same state, and is not pruned again.
+        let after = FsStore::replay_file(&path, "s_1").unwrap();
+        assert_eq!(after.session, before.session);
+        assert!(!after.prune);
+
+        // It stays a normal session: writes append, a commit stays idempotent.
+        let again = store
+            .commit_append("s_1", &entry("e_1", None, "first", 0), false)
+            .await
+            .unwrap();
+        assert!(!again.committed, "the committed entry was forgotten");
+        store
+            .put_entry("s_1", &entry("e_3", Some("e_2"), "three", 0))
+            .await
+            .unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        assert_eq!(store.list_entries("s_1").await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_file_with_a_line_this_version_cannot_read_is_not_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = bloated_session(dir.path()).await;
+        // A record type from a newer version, say.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"{\"type\":\"from_the_future\"}\n").unwrap();
+        drop(file);
+        let len = file_len(&path);
+
+        let store = FsStore::new(dir.path()).unwrap();
+        store.get_meta("s_1").await.unwrap();
+        assert_eq!(file_len(&path), len);
+    }
+
+    /// A state the snapshot cannot rebuild exactly is not pruned. Here a
+    /// cleared leaf leaves a legacy append pending, which a snapshot (no
+    /// leaf record for an empty leaf) would not carry.
+    #[tokio::test]
+    async fn a_state_the_snapshot_cannot_rebuild_is_not_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = bloated_session(dir.path()).await;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"{\"type\":\"leaf\",\"entry_id\":null}\n")
+            .unwrap();
+        drop(file);
+
+        let replayed = FsStore::replay_file(&path, "s_1").unwrap();
+        assert!(!replayed.session.snapshot_is_faithful());
+        assert!(!replayed.prune);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_field_blocks_pruning_only_on_a_live_record() {
+        let text = "r".repeat(20_000);
+        let line = |revision: u64| {
+            let mut value = serde_json::to_value(Record::Entry {
+                entry: entry("e_1", None, &text, revision),
+            })
+            .unwrap();
+            value["entry"]["added_by_a_newer_version"] = serde_json::json!(true);
+            serde_json::to_string(&value).unwrap()
+        };
+        let plain = |revision: u64| {
+            serde_json::to_string(&Record::Entry {
+                entry: entry("e_1", None, &text, revision),
+            })
+            .unwrap()
+        };
+        let meta_line = serde_json::to_string(&Record::Meta {
+            meta: meta("s_1", "session"),
+        })
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+
+        // Unknown field on the last revision: rewriting would drop it.
+        let mut body = vec![meta_line.clone()];
+        body.extend((0..80).map(plain));
+        body.push(line(80));
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        assert!(!FsStore::replay_file(&path, "s_1").unwrap().prune);
+
+        // Only on superseded revisions: nothing live is lost.
+        let mut body = vec![meta_line];
+        body.extend((0..80).map(line));
+        body.push(plain(80));
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
     }
 
     /// A revision that grows an entry grows the session's size, so many
@@ -2198,24 +2877,19 @@ mod tests {
         let path = dir
             .path()
             .join(format!("{}.jsonl", encode_session_id("s_1")));
-        // `replay`: also compare with a fresh replay of the file. Skipped
-        // after a snapshot rewrite, which re-frames an `append`'s meta as a
-        // `meta` line and so replays a few bytes larger than the cache keeps.
-        let check = |store: &FsStore, replay: bool| {
+        let check = |store: &FsStore| {
             let cache = store.lock();
             let slot = &cache.slots["s_1"];
             let recount = slot.sizes.entries.values().sum::<u64>() + slot.sizes.meta;
             assert_eq!(slot.sizes.total(), recount);
             assert_eq!(slot.bytes, recount);
             assert_eq!(cache.bytes, recount);
-            if replay {
-                let replayed = FsStore::replay_file(&path, "s_1").unwrap().1;
-                assert_eq!(replayed.total(), recount, "cache and replay disagree");
-            }
+            let replayed = FsStore::replay_file(&path, "s_1").unwrap().sizes;
+            assert_eq!(replayed.total(), recount, "cache and replay disagree");
         };
 
         store.put_meta(&meta("s_1", "session")).await.unwrap();
-        check(&store, true);
+        check(&store);
         for i in 0..20 {
             let id = format!("e_{i}");
             store
@@ -2223,38 +2897,38 @@ mod tests {
                 .await
                 .unwrap();
         }
-        check(&store, true);
+        check(&store);
         for revision in 1..10 {
             let text = "g".repeat(revision as usize * 500);
             store
                 .put_entry("s_1", &entry("e_3", None, &text, revision))
                 .await
                 .unwrap();
-            check(&store, true);
+            check(&store);
         }
         let drafted = SessionMeta {
             draft: Some("d".repeat(4_000)),
             ..meta("s_1", "session")
         };
         store.put_meta(&drafted).await.unwrap();
-        check(&store, true);
+        check(&store);
         store.put_meta(&meta("s_1", "session")).await.unwrap();
-        check(&store, true);
+        check(&store);
         store
             .commit_append("s_1", &entry("c_1", None, "committed", 0), false)
             .await
             .unwrap();
-        check(&store, true);
+        check(&store);
         store.set_active_leaf("s_1", "c_1").await.unwrap();
-        check(&store, true);
+        check(&store);
         // A snapshot rewrite drops every entry; the meta stays.
         store.delete_entries("s_1").await.unwrap();
-        check(&store, false);
+        check(&store);
         store
             .put_entry("s_1", &entry("e_new", None, "again", 0))
             .await
             .unwrap();
-        check(&store, false);
+        check(&store);
         store.delete_meta("s_1").await.unwrap();
         let cache = store.lock();
         if let Some(slot) = cache.slots.get("s_1") {
@@ -2331,6 +3005,759 @@ mod tests {
         let listed = store.list_metas().await.unwrap();
         assert_eq!(listed[0].title, "valid");
         assert_eq!(store.get_meta("s_1").await.unwrap().unwrap().title, "valid");
+    }
+
+    /// A delete keeps the leaf but drops its entry and the committed ids.
+    /// After a reload, the same id must commit again, as it does without one.
+    #[tokio::test]
+    async fn a_reload_after_delete_entries_does_not_commit_the_deleted_leaf() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let store = FsStore::new(dir.path()).unwrap();
+            store.put_meta(&meta("s_1", "session")).await.unwrap();
+            store
+                .commit_append("s_1", &entry("e_1", None, "first", 0), false)
+                .await
+                .unwrap();
+            store.delete_entries("s_1").await.unwrap();
+            let replayed = FsStore::replay_file(
+                &dir.path()
+                    .join(format!("{}.jsonl", encode_session_id("s_1"))),
+                "s_1",
+            )
+            .unwrap();
+            assert!(
+                replayed.session.committed.is_empty(),
+                "a deleted leaf came back committed"
+            );
+        }
+        let store = FsStore::new(dir.path()).unwrap();
+        let again = store
+            .commit_append("s_1", &entry("e_1", None, "again", 0), false)
+            .await
+            .unwrap();
+        assert!(again.committed);
+    }
+
+    /// Two cold loads of a bloated file both write a pruned copy; the one
+    /// that finds the session cached when it is done removes its copy, so
+    /// one prune lands and no temporary file is left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prune_that_loses_the_race_removes_its_copy() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, mpsc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = bloated_session(dir.path()).await;
+        let before = FsStore::replay_file(&path, "s_1").unwrap().session;
+
+        let (parked_tx, parked_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(Some(release_rx));
+        let first = AtomicBool::new(true);
+        let mut store = FsStore::new(dir.path()).unwrap();
+        store.after_replay = Some(Arc::new(move |_id: &str| {
+            if first.swap(false, Ordering::SeqCst) {
+                parked_tx.send(()).unwrap();
+                if let Some(rx) = release_rx.lock().unwrap().take() {
+                    rx.recv().unwrap();
+                }
+            }
+        }));
+        let store = Arc::new(store);
+
+        // The loser has replayed and written its pruned copy, then parks.
+        let loser = tokio::spawn({
+            let store = Arc::clone(&store);
+            async move { store.list_entries("s_1").await.unwrap().len() }
+        });
+        tokio::task::spawn_blocking(move || parked_rx.recv_timeout(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .expect("the first replay reached the seam");
+        // The winner prunes and caches the session meanwhile.
+        assert_eq!(store.list_entries("s_1").await.unwrap().len(), 2);
+        assert!(file_len(&path) < PRUNE_MIN_FILE_BYTES);
+
+        release_tx.send(()).unwrap();
+        assert_eq!(loser.await.unwrap(), 2);
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "temporary files left: {left:?}");
+        assert_eq!(FsStore::replay_file(&path, "s_1").unwrap().session, before);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_load_removes_its_pruned_copy() {
+        use std::sync::{Arc, mpsc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = bloated_session(dir.path()).await;
+        let bloated = file_len(&path);
+        let temporary = |dir: &Path| -> Vec<String> {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.ends_with(".tmp"))
+                .collect()
+        };
+
+        let (parked_tx, parked_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(Some(release_rx));
+        let mut store = FsStore::new(dir.path()).unwrap();
+        store.after_replay = Some(Arc::new(move |_id: &str| {
+            parked_tx.send(()).unwrap();
+            if let Some(rx) = release_rx.lock().unwrap().take() {
+                rx.recv().unwrap();
+            }
+        }));
+        let store = Arc::new(store);
+
+        // The load replays and writes its pruned copy, then parks.
+        let load = tokio::spawn({
+            let store = Arc::clone(&store);
+            async move { store.list_entries("s_1").await }
+        });
+        tokio::task::spawn_blocking(move || parked_rx.recv_timeout(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .expect("the replay reached the seam");
+        assert_eq!(temporary(dir.path()).len(), 1);
+
+        // Its caller goes away; the blocking task finishes and is dropped.
+        load.abort();
+        assert!(load.await.unwrap_err().is_cancelled());
+        release_tx.send(()).unwrap();
+        for _ in 0..100 {
+            if temporary(dir.path()).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            temporary(dir.path()).is_empty(),
+            "temporary files left: {:?}",
+            temporary(dir.path())
+        );
+        assert_eq!(file_len(&path), bloated);
+    }
+
+    /// An assistant reply at `revision`, streaming or final.
+    fn reply(id: &str, parent: &str, text: &str, revision: u64, streaming: bool) -> SessionEntry {
+        SessionEntry::Message {
+            id: id.into(),
+            parent_id: Some(parent.into()),
+            timestamp: 1,
+            revision,
+            origin: None,
+            message: Box::new(AgentMessage::Assistant {
+                content: vec![ContentBlock::Text { text: text.into() }],
+                stop_reason: StopReason::End,
+                native_stop_reason: None,
+                error_message: None,
+                error_kind: None,
+                warnings: None,
+                usage: None,
+                agent: None,
+                streaming,
+                model: "m".into(),
+                provider: "p".into(),
+                timestamp: 1,
+            }),
+        }
+    }
+
+    /// A turn as the harness writes it: the user message, the reply
+    /// appended empty and streaming, then `revisions` streamed updates (each
+    /// an entry revision and a meta, as `session::update-message` writes),
+    /// growing the reply to 20 kB. The final write is left to the caller.
+    async fn stream_a_reply(store: &FsStore, revisions: u64) -> PathBuf {
+        store.put_meta(&meta("s_1", "session")).await.unwrap();
+        store
+            .commit_append("s_1", &entry("e_1", None, "question", 0), false)
+            .await
+            .unwrap();
+        store
+            .commit_append("s_1", &reply("e_2", "e_1", "", 0, true), false)
+            .await
+            .unwrap();
+        for revision in 1..=revisions {
+            let text = "r".repeat((20_000 * revision / revisions) as usize);
+            store
+                .put_entry("s_1", &reply("e_2", "e_1", &text, revision, true))
+                .await
+                .unwrap();
+            let mut updated = meta("s_1", "session");
+            updated.updated_at = revision as i64;
+            store.put_meta(&updated).await.unwrap();
+        }
+        store
+            .dir()
+            .join(format!("{}.jsonl", encode_session_id("s_1")))
+    }
+
+    fn cached(store: &FsStore) -> LoadedSession {
+        store.lock().slots["s_1"].session.clone()
+    }
+
+    /// Lines of the file that are a record of entry `id`.
+    fn entry_lines(path: &Path, id: &str) -> usize {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(&format!("\"id\":\"{id}\"")))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_streamed_reply_is_consolidated_when_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let path = stream_a_reply(&store, 120).await;
+        let streamed = file_len(&path);
+        assert!(streamed > PRUNE_MIN_FILE_BYTES, "{streamed}");
+        assert_eq!(entry_lines(&path, "e_2"), 121);
+
+        // The final write: stop reason set, stream over.
+        let text = "r".repeat(20_000);
+        store
+            .put_entry("s_1", &reply("e_2", "e_1", &text, 121, false))
+            .await
+            .unwrap();
+        assert!(file_len(&path) < 25_000, "{}", file_len(&path));
+        assert_eq!(
+            entry_lines(&path, "e_2"),
+            1,
+            "a superseded revision is left"
+        );
+        let on_disk = FsStore::replay_file(&path, "s_1").unwrap();
+        assert_eq!(on_disk.session, cached(&store));
+        assert!(!on_disk.prune);
+
+        // update-message's meta write lands after it, as a normal append.
+        let mut last = meta("s_1", "session");
+        last.updated_at = 999;
+        store.put_meta(&last).await.unwrap();
+        let state = cached(&store);
+        assert_eq!(FsStore::replay_file(&path, "s_1").unwrap().session, state);
+
+        // A restart reads the same session, and the commits still hold.
+        let store = FsStore::new(dir.path()).unwrap();
+        assert_eq!(
+            store.get_meta("s_1").await.unwrap().unwrap().updated_at,
+            999
+        );
+        assert_eq!(cached(&store), state);
+        let again = store
+            .commit_append("s_1", &reply("e_2", "e_1", "", 0, true), false)
+            .await
+            .unwrap();
+        assert!(!again.committed, "the committed reply was forgotten");
+        assert_eq!(again.entry.revision(), 121);
+    }
+
+    /// Mid-stream nothing is rewritten, and the last revision is what any
+    /// later prune keeps.
+    #[tokio::test]
+    async fn a_reply_still_streaming_is_not_consolidated() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let path = stream_a_reply(&store, 120).await;
+        assert!(file_len(&path) > PRUNE_MIN_FILE_BYTES);
+        assert_eq!(entry_lines(&path, "e_2"), 121);
+        // A non-final update of another entry does not end the stream.
+        store
+            .put_entry("s_1", &entry("e_1", None, "question, edited", 1))
+            .await
+            .unwrap();
+        assert_eq!(entry_lines(&path, "e_2"), 121);
+        let state = cached(&store);
+
+        // The writer dies mid-turn: the next load prunes (migration path)
+        // and keeps the last streamed revision, still streaming.
+        drop(store);
+        let store = FsStore::new(dir.path()).unwrap();
+        let e2 = store.get_entry("s_1", "e_2").await.unwrap().unwrap();
+        assert_eq!(e2.revision(), 120);
+        assert!(is_streaming(&e2));
+        assert_eq!(cached(&store), state);
+        assert!(file_len(&path) < 25_000);
+    }
+
+    /// A file an older version wrote (no write-time consolidation) is still
+    /// pruned when loaded: the one-time migration.
+    #[tokio::test]
+    async fn a_legacy_bloated_file_is_still_pruned_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let path = stream_a_reply(&store, 120).await;
+        // What an older version left: the final write appended too.
+        let text = "r".repeat(20_000);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let line = serde_json::to_string(&Record::Entry {
+            entry: reply("e_2", "e_1", &text, 121, false),
+        })
+        .unwrap();
+        writeln!(file, "{line}").unwrap();
+        drop(file);
+        drop(store);
+        let before = FsStore::replay_file(&path, "s_1").unwrap();
+        assert!(before.prune);
+
+        let store = FsStore::new(dir.path()).unwrap();
+        assert_eq!(store.list_entries("s_1").await.unwrap().len(), 2);
+        assert!(file_len(&path) < 25_000);
+        assert_eq!(entry_lines(&path, "e_2"), 1);
+        assert_eq!(cached(&store), before.session);
+    }
+
+    /// A consolidation or a load-time prune replaces the file, and the
+    /// cache then counts the compact file's records: the current meta (here
+    /// a large draft) still counts, so a second draft-heavy session evicts
+    /// the first.
+    #[tokio::test]
+    async fn a_consolidated_or_pruned_session_still_counts_its_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let draft = |id: &str| SessionMeta {
+            draft: Some("d".repeat(40_000)),
+            ..meta(id, "session")
+        };
+        let live = |store: &FsStore, id: &str| {
+            let cache = store.lock();
+            let slot = &cache.slots[id];
+            (slot.bytes, slot.sizes.meta)
+        };
+        let path = {
+            let store = FsStore::new(dir.path()).unwrap();
+            let path = stream_a_reply(&store, 120).await;
+            store.put_meta(&draft("s_1")).await.unwrap();
+            let text = "r".repeat(20_000);
+            store
+                .put_entry("s_1", &reply("e_2", "e_1", &text, 121, false))
+                .await
+                .unwrap();
+            assert_eq!(entry_lines(&path, "e_2"), 1, "not consolidated");
+
+            // The counted size is the compact file's, meta included.
+            let (bytes, meta_bytes) = live(&store, "s_1");
+            let on_disk = FsStore::replay_file(&path, "s_1").unwrap().sizes;
+            assert_eq!(bytes, on_disk.total());
+            assert_eq!(meta_bytes, on_disk.meta);
+            assert!(meta_bytes > 40_000, "{meta_bytes}");
+            assert_eq!(store.lock().bytes, bytes);
+
+            // A second draft-heavy session over the budget evicts it.
+            store.lock().budget = bytes + 30_000;
+            store.put_meta(&draft("s_2")).await.unwrap();
+            let cache = store.lock();
+            assert!(cache.slots.contains_key("s_2"));
+            assert!(!cache.slots.contains_key("s_1"), "s_1 is not evicted");
+            assert!(cache.bytes <= cache.budget, "{}", cache.bytes);
+            path
+        };
+
+        // The same through a load-time prune of a file an older version
+        // wrote: every revision, then the final write, appended.
+        std::fs::remove_file(&path).unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        stream_a_reply(&store, 120).await;
+        store.put_meta(&draft("s_1")).await.unwrap();
+        drop(store);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let line = serde_json::to_string(&Record::Entry {
+            entry: reply("e_2", "e_1", &"r".repeat(20_000), 121, false),
+        })
+        .unwrap();
+        writeln!(file, "{line}").unwrap();
+        drop(file);
+        assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
+
+        let store = FsStore::new(dir.path()).unwrap();
+        store.get_meta("s_1").await.unwrap();
+        assert_eq!(entry_lines(&path, "e_2"), 1, "not pruned");
+        let (bytes, meta_bytes) = live(&store, "s_1");
+        let on_disk = FsStore::replay_file(&path, "s_1").unwrap().sizes;
+        assert_eq!(bytes, on_disk.total());
+        assert_eq!(meta_bytes, on_disk.meta);
+        assert!(meta_bytes > 40_000, "{meta_bytes}");
+
+        store.lock().budget = bytes + 30_000;
+        store.get_meta("s_2").await.unwrap();
+        let cache = store.lock();
+        assert!(cache.slots.contains_key("s_2"));
+        assert!(!cache.slots.contains_key("s_1"), "s_1 is not evicted");
+    }
+
+    /// Records appended while the consolidated copy is written off the lock
+    /// are carried over into it, not lost.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_during_a_consolidation_is_carried_into_the_copy() {
+        use std::sync::{Arc, mpsc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (parked_tx, parked_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(Some(release_rx));
+        let mut store = FsStore::new(dir.path()).unwrap();
+        store.before_consolidation_swap = Some(Arc::new(move |_id: &str| {
+            if let Some(rx) = release_rx.lock().unwrap().take() {
+                parked_tx.send(()).unwrap();
+                rx.recv().unwrap();
+            }
+        }));
+        let store = Arc::new(store);
+        let path = stream_a_reply(&store, 120).await;
+
+        let finisher = tokio::spawn({
+            let store = Arc::clone(&store);
+            async move {
+                let text = "r".repeat(20_000);
+                store
+                    .put_entry("s_1", &reply("e_2", "e_1", &text, 121, false))
+                    .await
+                    .unwrap();
+            }
+        });
+        tokio::task::spawn_blocking(move || parked_rx.recv_timeout(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .expect("the consolidation reached the seam");
+        // Written after the copy, before the swap.
+        let mut renamed = meta("s_1", "renamed meanwhile");
+        renamed.updated_at = 7;
+        store.put_meta(&renamed).await.unwrap();
+        store
+            .put_entry("s_1", &entry("e_3", Some("e_2"), "next", 0))
+            .await
+            .unwrap();
+        release_tx.send(()).unwrap();
+        finisher.await.unwrap();
+
+        assert!(file_len(&path) < 25_000, "{}", file_len(&path));
+        let state = cached(&store);
+        assert_eq!(state.meta.as_ref().unwrap().title, "renamed meanwhile");
+        assert!(state.entries.contains_key("e_3"));
+        assert_eq!(FsStore::replay_file(&path, "s_1").unwrap().session, state);
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "temporary files left: {left:?}");
+    }
+
+    /// A snapshot rewrite while the copy is written makes it stale: it is
+    /// dropped, and the rewrite stands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_consolidation_that_loses_to_a_rewrite_is_dropped() {
+        use std::sync::{Arc, mpsc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (parked_tx, parked_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(Some(release_rx));
+        let mut store = FsStore::new(dir.path()).unwrap();
+        store.before_consolidation_swap = Some(Arc::new(move |_id: &str| {
+            if let Some(rx) = release_rx.lock().unwrap().take() {
+                parked_tx.send(()).unwrap();
+                rx.recv().unwrap();
+            }
+        }));
+        let store = Arc::new(store);
+        let path = stream_a_reply(&store, 120).await;
+
+        let finisher = tokio::spawn({
+            let store = Arc::clone(&store);
+            async move {
+                store
+                    .put_entry("s_1", &reply("e_2", "e_1", "done", 121, false))
+                    .await
+                    .unwrap();
+            }
+        });
+        tokio::task::spawn_blocking(move || parked_rx.recv_timeout(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .expect("the consolidation reached the seam");
+        store.delete_active_leaf("s_1").await.unwrap();
+        let rewritten = std::fs::read(&path).unwrap();
+        release_tx.send(()).unwrap();
+        finisher.await.unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), rewritten);
+        let state = cached(&store);
+        assert_eq!(state.leaf, None);
+        assert_eq!(FsStore::replay_file(&path, "s_1").unwrap().session, state);
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "temporary files left: {left:?}");
+    }
+
+    /// A small session is left alone when its reply ends: below the size
+    /// threshold a rewrite would cost more than it saves.
+    #[tokio::test]
+    async fn a_small_session_is_not_rewritten_when_its_reply_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let path = stream_a_reply(&store, 5).await;
+        store
+            .put_entry("s_1", &reply("e_2", "e_1", "done", 6, false))
+            .await
+            .unwrap();
+        assert_eq!(entry_lines(&path, "e_2"), 7);
+    }
+
+    #[test]
+    fn opening_the_store_removes_temporary_files_a_crash_left() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["s_1.jsonl.tmp", "s_1.jsonl.prune-3.tmp"] {
+            std::fs::write(dir.path().join(name), "partial").unwrap();
+        }
+        std::fs::write(dir.path().join("s_1.jsonl"), "").unwrap();
+        FsStore::new(dir.path()).unwrap();
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["s_1.jsonl"]);
+    }
+
+    /// After `delete_entries` (with or without `delete_meta`), a reload
+    /// must not change what later writes do: re-adding the deleted leaf's
+    /// id and writing the meta, then committing that id, commits it either
+    /// way.
+    #[tokio::test]
+    async fn a_reload_after_delete_entries_changes_nothing_later_writes_do() {
+        async fn run(delete_meta: bool, reload: bool) -> bool {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = FsStore::new(dir.path()).unwrap();
+            store.put_meta(&meta("s_1", "session")).await.unwrap();
+            store
+                .commit_append("s_1", &entry("e_1", None, "first", 0), false)
+                .await
+                .unwrap();
+            store.delete_entries("s_1").await.unwrap();
+            if delete_meta {
+                store.delete_meta("s_1").await.unwrap();
+            }
+            let cached = store.lock().session("s_1").clone();
+            let path = dir
+                .path()
+                .join(format!("{}.jsonl", encode_session_id("s_1")));
+            assert_eq!(FsStore::replay_file(&path, "s_1").unwrap().session, cached);
+            if reload {
+                store = FsStore::new(dir.path()).unwrap();
+            }
+            store
+                .put_entry("s_1", &entry("e_1", None, "again", 0))
+                .await
+                .unwrap();
+            store.put_meta(&meta("s_1", "session")).await.unwrap();
+            store
+                .commit_append("s_1", &entry("e_1", None, "again", 0), false)
+                .await
+                .unwrap()
+                .committed
+        }
+        for delete_meta in [false, true] {
+            assert!(run(delete_meta, false).await, "delete_meta={delete_meta}");
+            assert!(
+                run(delete_meta, true).await,
+                "delete_meta={delete_meta}, reloaded"
+            );
+        }
+    }
+
+    /// An `append` keeps supplying the leaf and a commit after later
+    /// records replace its entry and meta, so a field this version does not
+    /// model on it blocks pruning too.
+    #[tokio::test]
+    async fn an_unknown_field_on_a_replaced_append_blocks_pruning() {
+        let text = "r".repeat(20_000);
+        let mut append = serde_json::to_value(Record::Append {
+            entry: entry("e_1", None, "first", 0),
+            meta: meta("s_1", "session"),
+        })
+        .unwrap();
+        append["added_by_a_newer_version"] = serde_json::json!(true);
+        let mut body = vec![serde_json::to_string(&append).unwrap()];
+        body.extend((1..80).map(|revision| {
+            serde_json::to_string(&Record::Entry {
+                entry: entry("e_1", None, &text, revision),
+            })
+            .unwrap()
+        }));
+        body.push(
+            serde_json::to_string(&Record::Meta {
+                meta: meta("s_1", "renamed"),
+            })
+            .unwrap(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        assert!(!FsStore::replay_file(&path, "s_1").unwrap().prune);
+
+        // Without the field, the same file is pruned.
+        body[0] = serde_json::to_string(&Record::Append {
+            entry: entry("e_1", None, "first", 0),
+            meta: meta("s_1", "session"),
+        })
+        .unwrap();
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
+    }
+
+    #[test]
+    fn an_unknown_field_on_a_meta_that_commits_a_legacy_append_blocks_pruning() {
+        let text = "r".repeat(20_000);
+        let record = |r: Record| serde_json::to_string(&r).unwrap();
+        let mut committing = serde_json::to_value(Record::Meta {
+            meta: meta("s_1", "session"),
+        })
+        .unwrap();
+        committing["added_by_a_newer_version"] = serde_json::json!(true);
+        // A legacy append (entry, leaf, meta), then streamed revisions and
+        // a later meta that replaces the committing one.
+        let mut body = vec![
+            record(Record::Entry {
+                entry: entry("e_1", None, "first", 0),
+            }),
+            record(Record::Leaf {
+                entry_id: Some("e_1".into()),
+                settled: false,
+            }),
+            serde_json::to_string(&committing).unwrap(),
+        ];
+        body.extend((1..80).map(|revision| {
+            record(Record::Entry {
+                entry: entry("e_1", None, &text, revision),
+            })
+        }));
+        body.push(record(Record::Meta {
+            meta: meta("s_1", "renamed"),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        let replayed = FsStore::replay_file(&path, "s_1").unwrap();
+        assert!(replayed.session.committed.contains("e_1"));
+        assert!(!replayed.prune);
+
+        // Without the field, the same file is pruned.
+        body[2] = record(Record::Meta {
+            meta: meta("s_1", "session"),
+        });
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
+    }
+
+    #[test]
+    fn a_legacy_commit_stops_at_a_parent_cycle() {
+        let record = |r: Record| serde_json::to_string(&r).unwrap();
+        // A is its own parent; B and C are each other's.
+        for (leaf, entries) in [
+            ("e_a", vec![entry("e_a", Some("e_a"), "a", 0)]),
+            (
+                "e_b",
+                vec![
+                    entry("e_b", Some("e_c"), "b", 0),
+                    entry("e_c", Some("e_b"), "c", 0),
+                ],
+            ),
+        ] {
+            let mut body: Vec<String> = entries
+                .iter()
+                .map(|entry| {
+                    record(Record::Entry {
+                        entry: entry.clone(),
+                    })
+                })
+                .collect();
+            body.push(record(Record::Leaf {
+                entry_id: Some(leaf.into()),
+                settled: false,
+            }));
+            body.push(record(Record::Meta {
+                meta: meta("s_1", "session"),
+            }));
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir
+                .path()
+                .join(format!("{}.jsonl", encode_session_id("s_1")));
+            std::fs::write(&path, body.join("\n") + "\n").unwrap();
+            let replayed = FsStore::replay_file(&path, "s_1").unwrap();
+            assert_eq!(replayed.session.committed.len(), entries.len());
+        }
+    }
+
+    #[test]
+    fn an_unknown_field_on_an_entry_a_legacy_commit_walked_blocks_pruning() {
+        let text = "r".repeat(20_000);
+        let record = |r: Record| serde_json::to_string(&r).unwrap();
+        let mut walked = serde_json::to_value(Record::Entry {
+            entry: entry("e_c", Some("e_a"), "c", 0),
+        })
+        .unwrap();
+        walked["entry"]["added_by_a_newer_version"] = serde_json::json!(true);
+        // A legacy append of C (parent A) commits C and A. Later revisions
+        // move C under B, so the first C record is not live, but its
+        // parent chose what was committed.
+        let mut body = vec![
+            record(Record::Entry {
+                entry: entry("e_a", None, "a", 0),
+            }),
+            record(Record::Entry {
+                entry: entry("e_b", None, "b", 0),
+            }),
+            serde_json::to_string(&walked).unwrap(),
+            record(Record::Leaf {
+                entry_id: Some("e_c".into()),
+                settled: false,
+            }),
+            record(Record::Meta {
+                meta: meta("s_1", "session"),
+            }),
+        ];
+        body.extend((1..80).map(|revision| {
+            record(Record::Entry {
+                entry: entry("e_c", Some("e_b"), &text, revision),
+            })
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        let replayed = FsStore::replay_file(&path, "s_1").unwrap();
+        assert!(replayed.session.committed.contains("e_a"));
+        assert!(!replayed.session.committed.contains("e_b"));
+        assert!(!replayed.prune);
+
+        // Without the field, the same file is pruned.
+        body[2] = record(Record::Entry {
+            entry: entry("e_c", Some("e_a"), "c", 0),
+        });
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
     }
 
     /// The cache drops least recently used sessions past its budget, and a

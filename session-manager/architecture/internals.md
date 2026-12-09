@@ -175,25 +175,71 @@ Record per line, discriminated by `type`:
 ```json
 {"type":"meta","meta":{ ...SessionMeta }}
 {"type":"entry","entry":{ ...SessionEntry }}
-{"type":"leaf","entry_id":"e_..."}
+{"type":"leaf","entry_id":"e_...","settled":true}   // settled: snapshots only, omitted when false
 ```
 
 - **Append-only writes.** Every mutation appends one line — meta rewrites,
   entry writes *and* updates (full snapshot at the new revision), leaf moves.
   Replay is last-wins per key (last meta, last record per entry id, last
-  leaf). Streaming a long reply therefore appends one entry record per
-  update; there is **no compaction** today (see §11).
+  leaf). Streaming a long reply therefore appends one entry record (and one
+  meta) per update, so while it streams a file grows past its live state.
+- **Consolidation when a reply ends.** The write that ends a stream (a
+  `put_entry` whose stored revision is a streaming assistant message and
+  whose new one is not: the final `session::update-message` of a turn, which
+  sets the stop reason) checks the file against the prune threshold below.
+  The check is cheap: one `stat`, compared with the cached live size. If the
+  file is due, the store rewrites it right then with only its live records,
+  so the turn's streamed revisions do not outlive it. The work reuses the
+  load-time prune: off the cache lock, it replays the file up to its length
+  at the end of the stream, runs the same lossless checks, then writes and
+  flushes the copy under its own name. Under the lock it goes ahead only if
+  the session is still cached at the same epoch (no eviction, snapshot
+  rewrite or other consolidation since). Records appended in the meantime
+  (every append holds the lock, so they are whole lines past that length)
+  are copied after the snapshot and flushed. The copy is renamed in place
+  (then the directory is flushed) only if replaying it gives exactly the
+  cached state. Otherwise the copy is dropped and the file stays as it was.
+  A failure only logs: the write that triggered the check has already
+  succeeded. Mid-stream writes never trigger it, and if they did, the
+  rewrite would still keep the newest revision of every entry.
+- **Pruning on load (migration).** When a replay finds a file of at least
+  1 MiB that is more than twice the size of its snapshot (all live records:
+  meta, entries, commits and leaf), the file is rewritten with only those
+  records. Since replies are consolidated when they end, this handles the
+  files consolidation never saw: files written by older versions (a one-time
+  shrink), and files whose stream never ended because the writer died
+  mid-turn. A file this version consolidated stays under the threshold, so
+  its load measures the file and leaves it alone. The pruned copy is written and flushed off the cache lock,
+  under a name of its own; under the lock, the store checks again that the
+  session is not cached and was not evicted since the replay (so no write
+  landed in between) and only then renames the copy in place. A load that
+  loses that check, or whose caller cancels it, removes its copy (the
+  copy is removed when dropped). Leftover `*.jsonl.*.tmp` files from a
+  crash are removed when the store opens. Not to be
+  confused with the harness's history compaction (an LLM summary record):
+  pruning drops only superseded revisions and never changes what a session
+  holds. It is skipped unless the rewrite is lossless: no line was skipped,
+  the snapshot replays to the identical state, and every record that still
+  has an effect (each entry's last record, the last meta, and every
+  `append`, `leaf` and `commit`, and each meta that commits a legacy
+  append, with the entry records on the path it commits) re-serializes to its exact bytes (a field
+  from a newer version blocks it).
 - **Deletes rewrite or remove.** `delete_entries` / `delete_active_leaf` /
   `delete_meta` (the service calls all three when deleting a session) rewrite
   the file from the live snapshot via tmp-file + rename; when the session
-  state becomes empty the file is removed.
+  state becomes empty the file is removed. Every rewrite flushes the tmp file
+  (`sync_all`, `F_FULLFSYNC` on macOS) before the rename and the directory
+  after it (Unix), so a power loss leaves either the old or the new file
+  whole.
 - **Lazy write-through cache, bounded.** `Mutex<Cache>`: a session's file is
   replayed on first access (read one line at a time, never whole), then kept
   in sync by writes. Past `CACHE_BUDGET_BYTES` (256 MiB of live JSONL: the
   last record of each entry plus the current meta, so a large draft counts;
   superseded revisions and metas do not) the least recently
   used sessions are evicted and replayed again on next touch; the session in
-  use always stays. A replay publishes only if the session's eviction count
+  use always stays. A snapshot rewrite, consolidation or load-time prune
+  resets the session's counted size to the records of the file it put in
+  place, so the current meta keeps counting after one. A replay publishes only if the session's eviction count
   did not change while it read, so state evicted with newer writes cannot
   come back. Coherent because of the single-writer + per-session-lock model.
   A restart is just an empty cache — replay rebuilds identical state (pinned
@@ -490,10 +536,13 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 
 ## 11. Sharp edges and known limitations
 
-- **No JSONL compaction.** Heavy streaming appends one full entry snapshot
-  per update; files grow until the session is deleted (deletes rewrite). If
-  this bites, add compaction on load (rewrite when live records ≪ lines) —
-  the tmp+rename machinery already exists in `persist_snapshot`.
+- **Consolidation is amortized, not per turn.** A reply's end rewrites the
+  file only once it is at least 1 MiB and more than twice its live size, so
+  each rewrite costs about as much as the superseded data it drops. Between
+  rewrites, a file can hold up to that much of earlier turns' revisions.
+  Updates that do not end a stream (an edited user message, `details` on a
+  function result) do not trigger it. They are small, and the next reply's
+  end or the next load drops them.
 - **`session::list` is O(all sessions)** — full meta scan + in-memory sort
   per call. Fine for thousands of sessions; an index is a backend concern if
   it ever isn't.
