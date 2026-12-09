@@ -985,7 +985,7 @@ fn output_preview(call: &CallView, room: usize) -> Vec<Line<'static>> {
     let Ok(value) = serde_json::from_str::<Value>(&result.text) else {
         return Vec::new();
     };
-    let failed = value.get("exit_code").and_then(Value::as_i64).unwrap_or(0) != 0;
+    let failed = !present::exec_succeeded(&value);
     let (stream, style) = if failed {
         ("stderr", Style::new().fg(theme::ERROR))
     } else {

@@ -324,6 +324,53 @@ fn count_array(value: &Value, key: &str) -> usize {
     value.get(key).and_then(Value::as_array).map_or(0, Vec::len)
 }
 
+/// Whether a `shell::exec` result ran to a zero exit. A run that timed out
+/// or reports no exit code did not succeed, whatever it printed: a missing
+/// code is never read as 0.
+pub fn exec_succeeded(v: &Value) -> bool {
+    v.get("timed_out").and_then(Value::as_bool) != Some(true)
+        && v.get("exit_code").and_then(Value::as_i64) == Some(0)
+}
+
+/// The outcome of a `shell::exec` result: passing tests are counted only
+/// for a run that succeeded.
+fn exec_outcome(v: &Value) -> (String, Kind) {
+    if v.get("timed_out").and_then(Value::as_bool) == Some(true) {
+        return ("timed out".to_string(), Kind::Error);
+    }
+    let Some(code) = v.get("exit_code").and_then(Value::as_i64) else {
+        return ("no exit code".to_string(), Kind::Error);
+    };
+    let stdout = str_at(v, "stdout");
+    if code == 0 {
+        let mut suites = stdout
+            .lines()
+            .filter_map(|line| {
+                let (count, rest) = line
+                    .trim()
+                    .strip_prefix("test result: ok. ")?
+                    .split_once(" passed; ")?;
+                rest.starts_with("0 failed;")
+                    .then(|| count.parse::<usize>().ok())
+                    .flatten()
+            })
+            .peekable();
+        if suites.peek().is_some() {
+            let passed = suites.fold(0usize, usize::saturating_add);
+            return (
+                format!("{} passed", plural(passed, "test", "tests")),
+                Kind::Ok,
+            );
+        }
+    }
+    let kind = if code == 0 { Kind::Muted } else { Kind::Error };
+    let lines = stdout.lines().count();
+    (
+        format!("exit {code} · {}", plural(lines, "line", "lines")),
+        kind,
+    )
+}
+
 /// The line under `⎿`: what the call did, or why it failed.
 pub fn outcome(call: &CallView) -> (String, Kind) {
     let result = match (call.status(), &call.result) {
@@ -355,36 +402,7 @@ pub fn outcome(call: &CallView) -> (String, Kind) {
     let function = call.function_id.as_str();
     if let Some(v) = &value {
         match function {
-            "shell::exec" if v.get("exit_code").is_some() => {
-                let code = v.get("exit_code").and_then(Value::as_i64).unwrap_or(0);
-                let lines = str_at(v, "stdout").lines().count();
-                let kind = if code == 0 { Kind::Muted } else { Kind::Error };
-                if code == 0 {
-                    let mut suites = str_at(v, "stdout")
-                        .lines()
-                        .filter_map(|line| {
-                            let (count, rest) = line
-                                .trim()
-                                .strip_prefix("test result: ok. ")?
-                                .split_once(" passed; ")?;
-                            rest.starts_with("0 failed;")
-                                .then(|| count.parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .peekable();
-                    if suites.peek().is_some() {
-                        let passed = suites.fold(0usize, usize::saturating_add);
-                        return (
-                            format!("{} passed", plural(passed, "test", "tests")),
-                            Kind::Ok,
-                        );
-                    }
-                }
-                return (
-                    format!("exit {code} · {}", plural(lines, "line", "lines")),
-                    kind,
-                );
-            }
+            "shell::exec" if v.is_object() => return exec_outcome(v),
             "shell::exec_bg" => return (format!("job {}", str_at(v, "job_id")), Kind::Muted),
             "coder::read-file" => {
                 if let Some(n) = v.get("lines_returned").and_then(Value::as_u64) {
@@ -760,5 +778,35 @@ mod tests {
             call("engine::functions::info", json!({})),
         ];
         assert_eq!(group_summary(&calls), "2 files, 1 search, 1 lookup");
+    }
+
+    #[test]
+    fn a_run_that_timed_out_or_has_no_exit_code_is_not_a_success() {
+        let passing = "test result: ok. 12 passed; 0 failed; 0 ignored";
+        let outcomes = [
+            json!({"exit_code":0,"timed_out":true,"stdout":passing}),
+            json!({"exit_code":null,"timed_out":false,"stdout":passing}),
+            json!({"stdout":passing}),
+        ]
+        .map(|body| {
+            let mut run = call("shell::exec", json!({ "command": "cargo test" }));
+            run.result = Some(crate::model::CallResult {
+                entry_id: "r".to_string(),
+                is_error: false,
+                text: body.to_string(),
+                details: Value::Null,
+                elided: false,
+            });
+            outcome(&run)
+        });
+        let failed = |text: &str| (text.to_string(), Kind::Error);
+        assert_eq!(
+            outcomes,
+            [
+                failed("timed out"),
+                failed("no exit code"),
+                failed("no exit code")
+            ]
+        );
     }
 }
