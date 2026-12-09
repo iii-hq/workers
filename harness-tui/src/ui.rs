@@ -1016,6 +1016,12 @@ fn output_preview(call: &CallView, room: usize) -> Vec<Line<'static>> {
     out
 }
 
+/// Whether a call failed, by its result's error flag or by what its outcome
+/// reads: a failed call whose result body was elided reads only "done".
+fn call_failed(call: &CallView) -> bool {
+    call.status() == CallStatus::Error || present::outcome(call).1 == Kind::Error
+}
+
 fn group_lines(
     calls: &[CallView],
     expanded: bool,
@@ -1025,10 +1031,7 @@ fn group_lines(
     headings: &mut HashMap<usize, RunningHeading>,
 ) {
     let running = calls.iter().find(|c| c.status() == CallStatus::Running);
-    let failed = calls
-        .iter()
-        .filter(|c| present::outcome(c).1 == Kind::Error)
-        .count();
+    let failed = calls.iter().filter(|c| call_failed(c)).count();
     let status = if running.is_some() {
         CallStatus::Running
     } else if failed > 0 {
@@ -1064,7 +1067,7 @@ fn group_lines(
             let cmd = commands
                 .iter()
                 .rev()
-                .find(|c| present::outcome(c).1 == Kind::Error)
+                .find(|c| call_failed(c))
                 .unwrap_or(last);
             let (_, target) = present::title(cmd, cwd);
             let (summary, kind) = present::outcome(cmd);
@@ -2347,6 +2350,29 @@ mod tests {
             assert!(headings.is_empty());
             assert_eq!(lines[0].spans[1].content.trim(), mark);
         }
+    }
+
+    #[test]
+    fn a_folded_group_counts_a_failed_call_whose_result_was_elided() {
+        let call = |key: &str, is_error: bool, elided: bool| CallView {
+            key: key.to_string(),
+            entry_id: "a".to_string(),
+            function_id: "coder::read-file".to_string(),
+            description: None,
+            arguments: json!({"path":"src/lib.rs"}),
+            elided: false,
+            result: Some(crate::model::CallResult {
+                entry_id: format!("{key}-result"),
+                is_error,
+                text: String::new(),
+                details: Value::Null,
+                elided,
+            }),
+        };
+        let calls = [call("read", false, false), call("lost", true, true)];
+        let mut lines = Vec::new();
+        group_lines(&calls, false, "", 80, &mut lines, &mut HashMap::new());
+        assert!(lines[0].to_string().contains("1 failed"));
     }
 
     #[test]
