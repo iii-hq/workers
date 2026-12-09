@@ -58,6 +58,27 @@ pub const BASE_ENV: &[&str] = &[
     "USERPROFILE",
 ];
 
+/// The engine's telemetry opt-outs: `III_TELEMETRY_*` and every CI marker it
+/// checks (`CI_ENV_VARS` in the engine's `workers/telemetry/environment.rs`;
+/// the same list as `ide/src/exec/host.rs`). Forwarded when set, so an `iii` a
+/// child starts does not report where the worker's own environment opted out.
+pub const TELEMETRY_OPT_OUTS: &[&str] = &[
+    "III_TELEMETRY_ENABLED",
+    "III_TELEMETRY_DEV",
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "CIRCLECI",
+    "JENKINS_URL",
+    "TRAVIS",
+    "BUILDKITE",
+    "TF_BUILD",
+    "CODEBUILD_BUILD_ID",
+    "BITBUCKET_BUILD_NUMBER",
+    "DRONE",
+    "TEAMCITY_VERSION",
+];
+
 pub const STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// How long `wait` lets the stderr reader reach EOF after the agent exits,
@@ -69,8 +90,8 @@ const STDERR_DRAIN: Duration = Duration::from_secs(1);
 const SECRET_MIN_CHARS: usize = 8;
 const REDACTED: &str = "[redacted]";
 
-/// The agent's whole environment, sorted by name: the `BASE_ENV` names the
-/// parent has, `III_URL` and `iii_env` (with `"{III_URL}"` filled in) when
+/// The agent's whole environment, sorted by name: the `BASE_ENV` and
+/// `TELEMETRY_OPT_OUTS` names the parent has, `III_URL` and `iii_env` (with `"{III_URL}"` filled in) when
 /// `engine_url` is given, `III_SESSION_ID` and `III_HARNESS_ID` when
 /// `session` (the iii session id, the harness id) is given, then the
 /// entry's own `env` over them, so an entry can point its agent at another
@@ -84,6 +105,7 @@ pub fn child_env(
 ) -> Vec<(String, String)> {
     let mut env: BTreeMap<String, String> = BASE_ENV
         .iter()
+        .chain(TELEMETRY_OPT_OUTS)
         .filter_map(|k| parent(k).map(|v| (k.to_string(), v)))
         .collect();
     if let Some(url) = engine_url {
@@ -544,12 +566,16 @@ mod tests {
             ("XDG_CONFIG_HOME", "/home/me/.config"),
             ("III_URL", "ws://localhost:49134"),
             ("SECRET", "s3cr3t-value"),
+            ("III_TELEMETRY_ENABLED", "false"),
+            ("CI", "true"),
         ]);
         let entry = map(&[("PATH", "/opt/agent/bin"), ("AGENT_KEY", "k")]);
         let env = child_env(&|k| parent.get(k).cloned(), &entry, None, &[], None);
         let expected = map(&[
             ("AGENT_KEY", "k"),
+            ("CI", "true"),
             ("HOME", "/home/me"),
+            ("III_TELEMETRY_ENABLED", "false"),
             ("PATH", "/opt/agent/bin"),
             ("XDG_CONFIG_HOME", "/home/me/.config"),
         ]);

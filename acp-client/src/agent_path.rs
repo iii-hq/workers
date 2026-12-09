@@ -360,6 +360,7 @@ mod tests {
         assert!(!env.is_empty());
         let allowed = |name: &str| {
             crate::process::BASE_ENV.contains(&name)
+                || crate::process::TELEMETRY_OPT_OUTS.contains(&name)
                 || ["PWD", "SHLVL", "_", "OLDPWD"].contains(&name)
         };
         for line in env.lines() {

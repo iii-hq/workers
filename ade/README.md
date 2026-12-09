@@ -415,12 +415,8 @@ To stop the reports, turn off the engine's telemetry: set
 CI environment, with `III_TELEMETRY_DEV=true`, or when
 `~/.iii/telemetry_dev_optout` exists.
 
-An engine that does not have `iii-telemetry::settings` gets a local check
-instead: the ADE worker reads the same environment variables and files in its
-own process, and its device id from `~/.iii/telemetry.yaml`. This check cannot
-see the engine's config, and `POSTHOG_PROJECT_API_KEY` (or `POSTHOG_API_KEY`)
-and `POSTHOG_HOST` in the ADE worker's environment change the PostHog project and
-host.
+When the console gets no answer from the engine (no engine connected, a
+timeout, or an engine without `iii-telemetry::settings`), it does not report.
 
 ## Injectable UI
 
