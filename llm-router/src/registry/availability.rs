@@ -79,9 +79,10 @@ pub fn make_provider_list(
 /// The model to start with, given the provider's ordered preferences and
 /// the chat model ids its catalog slice holds right now. Candidates are the
 /// listed ids, every slice model in the first preference's family (the id
-/// up to its first `-`, e.g. `claude`, `gpt`, `codex/gpt`), and every slice
-/// model with a ranked variant and the same `vendor/` prefix, so one
-/// provider can rank GPT and Claude models in one list.
+/// up to the first `-` past its `vendor/` prefix, e.g. `claude`, `gpt`,
+/// `codex/gpt`, `claude-code/claude`), and every slice model with a ranked
+/// variant and the same `vendor/` prefix, so one provider can rank GPT and
+/// Claude models in one list.
 ///
 /// 1. Variant first. A variant is the first all-letter id segment after
 ///    the family (`terra` in `gpt-6.1-terra`, `sonnet` in
@@ -95,10 +96,12 @@ pub fn make_provider_list(
 /// 3. No candidate: `None`, and consumers keep their old behaviour.
 pub fn resolve_default_model(preferences: &[String], slice_ids: &[String]) -> Option<String> {
     let first = preferences.first()?;
-    let family_len = first.find('-').map_or(first.len(), |i| i + 1);
     // `copilot/` in `copilot/gpt-6.1-terra`: a ranked variant from another
     // family still needs it.
-    let vendor = &first[..first[..family_len].rfind('/').map_or(0, |i| i + 1)];
+    let vendor = &first[..first.len() - name(first).len()];
+    let family_len = name(first)
+        .find('-')
+        .map_or(first.len(), |i| vendor.len() + i + 1);
     let mut variants: Vec<&str> = Vec::new();
     for v in preferences.iter().filter_map(|p| variant(p)) {
         if !variants.contains(&v) {
@@ -118,7 +121,7 @@ pub fn resolve_default_model(preferences: &[String], slice_ids: &[String]) -> Op
     };
     // `claude-sonnet-4-6-20260115` → [4, 6]: the numbers around the variant.
     let variant_version = |id: &str| {
-        let rest = id.split_once('-').map_or("", |(_, rest)| rest);
+        let rest = name(id).split_once('-').map_or("", |(_, rest)| rest);
         let skip = variant(id).unwrap_or_default();
         version(
             &rest
@@ -155,11 +158,18 @@ pub fn resolve_default_model(preferences: &[String], slice_ids: &[String]) -> Op
         .map(|(_, id)| id.clone())
 }
 
+/// The id past its `vendor/` prefix, whose hyphens are not the model's:
+/// `claude-code/claude-sonnet-5-5` → `claude-sonnet-5-5`.
+fn name(id: &str) -> &str {
+    &id[id.rfind('/').map_or(0, |i| i + 1)..]
+}
+
 /// The model variant: the first all-letter segment after the family,
 /// `gpt-6-terra` → `terra`, `claude-sonnet-5-5` → `sonnet`. Ids with no
 /// such segment (`kimi-k3`, `glm-5.3`) have none.
 fn variant(id: &str) -> Option<&str> {
-    id.split('-')
+    name(id)
+        .split('-')
         .skip(1)
         .find(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic()))
 }
@@ -453,6 +463,64 @@ mod tests {
         assert_eq!(
             resolve_default_model(&prefs, &ids(&["codex/gpt-6-sol"])).as_deref(),
             Some("codex/gpt-6-sol")
+        );
+    }
+
+    #[test]
+    fn a_hyphen_in_the_vendor_prefix_is_not_the_end_of_the_family() {
+        // provider-claude-code's list: the id's first hyphen is in `claude-code/`.
+        let prefs = ids(&[
+            "claude-code/claude-sonnet-5-5",
+            "claude-code/claude-sonnet-5",
+            "claude-code/claude-sonnet-4-6",
+            "claude-code/claude-opus-5-5",
+            "claude-code/claude-opus-5",
+            "claude-code/claude-fable-5-1",
+            "claude-code/claude-haiku-5-5",
+            "claude-code/claude-haiku-4-5",
+        ]);
+        let pick = |slice: &[&str]| resolve_default_model(&prefs, &ids(slice));
+        // The catalog that picked `claude-code/claude-sonnet-5` before.
+        assert_eq!(
+            pick(&[
+                "claude-code/claude-opus-5-5",
+                "claude-code/claude-sonnet-4-6",
+                "claude-code/claude-sonnet-5",
+                "claude-code/claude-sonnet-5-5",
+            ])
+            .as_deref(),
+            Some("claude-code/claude-sonnet-5-5")
+        );
+        // An unlisted newer version wins, the plain id over its snapshot.
+        assert_eq!(
+            pick(&[
+                "claude-code/claude-sonnet-5",
+                "claude-code/claude-sonnet-6-1-20270115",
+                "claude-code/claude-sonnet-6-1",
+            ])
+            .as_deref(),
+            Some("claude-code/claude-sonnet-6-1")
+        );
+        assert_eq!(
+            pick(&[
+                "claude-code/claude-haiku-5-5",
+                "claude-code/claude-opus-5",
+                "claude-code/claude-opus-5-5",
+            ])
+            .as_deref(),
+            Some("claude-code/claude-opus-5-5")
+        );
+        // The prefix is part of the family here too.
+        assert_eq!(pick(&["claude-sonnet-5-5"]), None);
+        // A word of the prefix is not the variant.
+        let prefs = ids(&["my-own-proxy/gpt-6.1-terra", "my-own-proxy/gpt-6.1-luna"]);
+        assert_eq!(
+            resolve_default_model(
+                &prefs,
+                &ids(&["my-own-proxy/gpt-7-luna", "my-own-proxy/gpt-5-terra"])
+            )
+            .as_deref(),
+            Some("my-own-proxy/gpt-5-terra")
         );
     }
 
