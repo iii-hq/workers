@@ -319,6 +319,31 @@ struct Session {
     focus_message: bool,
 }
 
+/// Where a key press goes in the demo.
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    /// Leave the demo.
+    Exit,
+    /// Close the scene and show the examples menu.
+    Menu,
+    /// The examples menu handles it.
+    Choose,
+    /// The open scene's workspace handles it.
+    Workspace,
+}
+
+/// F4 returns to the examples menu from a scene. Every other key of an open
+/// scene, Esc included, reaches its workspace, so a dialog's "Esc back"
+/// works there; the menu is the one place Esc exits.
+fn route(scene_open: bool, code: KeyCode) -> Route {
+    match (scene_open, code) {
+        (true, KeyCode::F(4)) => Route::Menu,
+        (true, _) => Route::Workspace,
+        (false, KeyCode::Esc | KeyCode::Char('q')) => Route::Exit,
+        (false, _) => Route::Choose,
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Demo {
     selected: usize,
@@ -349,31 +374,30 @@ impl Demo {
         if let Event::Key(key) = &event
             && key.kind != KeyEventKind::Release
         {
-            match key.code {
-                KeyCode::Esc => return true,
-                KeyCode::F(4) => {
+            match route(self.session.is_some(), key.code) {
+                Route::Exit => return true,
+                Route::Menu => {
                     self.session = None;
                     return false;
                 }
-                _ => {}
-            }
-            if self.session.is_none() {
-                match key.code {
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        self.selected = self.selected.saturating_sub(1)
+                Route::Workspace => {}
+                Route::Choose => {
+                    match key.code {
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            self.selected = self.selected.saturating_sub(1)
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            self.selected = (self.selected + 1).min(SCENES.len() - 1)
+                        }
+                        KeyCode::Enter => self.start(config),
+                        KeyCode::Char(c @ '1'..='4') => {
+                            self.selected = c as usize - '1' as usize;
+                            self.start(config);
+                        }
+                        _ => {}
                     }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        self.selected = (self.selected + 1).min(SCENES.len() - 1)
-                    }
-                    KeyCode::Enter => self.start(config),
-                    KeyCode::Char(c @ '1'..='4') => {
-                        self.selected = c as usize - '1' as usize;
-                        self.start(config);
-                    }
-                    KeyCode::Char('q') => return true,
-                    _ => {}
+                    return false;
                 }
-                return false;
             }
         }
         if let Some(s) = &mut self.session {
@@ -429,7 +453,7 @@ impl Demo {
             frame.render_widget(Clear, line);
             frame.render_widget(
                 Paragraph::new(format!(
-                    " DEMO · Esc exit · F4 examples · {}",
+                    " DEMO · F4 returns to the menu · {}",
                     SCENES[self.selected].2
                 ))
                 .style(theme::accent()),
@@ -508,5 +532,15 @@ mod tests {
             }
         }
         assert_eq!(added, ["e_idem_m1", "m1-reply"]);
+    }
+
+    #[test]
+    fn esc_reaches_an_open_scene_and_exits_only_from_the_menu() {
+        let routes = [
+            route(true, KeyCode::Esc),
+            route(true, KeyCode::F(4)),
+            route(false, KeyCode::Esc),
+        ];
+        assert_eq!(routes, [Route::Workspace, Route::Menu, Route::Exit]);
     }
 }

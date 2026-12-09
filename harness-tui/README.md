@@ -129,8 +129,8 @@ draft remains available through the parent's `F2` panel.
 Run `cargo run --release --locked -- --demo` or use `:demo` inside a live
 conversation. Choose Side chat, Tool activity, Subworkers, or Review changes.
 The examples use local sample sessions and the normal keyboard controls.
-`F4` returns to the examples and `Esc` exits the demo. In a live session,
-your draft and selection are available when you return.
+`F4` returns to the examples menu, where `Esc` exits the demo. In a live
+session, your draft and selection are available when you return.
 
 ### Images
 
