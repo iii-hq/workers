@@ -12,6 +12,7 @@ mod event;
 mod folder;
 mod graphics;
 mod images;
+mod intro;
 mod markdown;
 mod mermaid;
 mod model;
@@ -25,7 +26,7 @@ mod ui;
 use std::io::{self, Stdout, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
@@ -341,13 +342,26 @@ async fn main() -> Result<()> {
 
     let mut tick = tokio::time::interval(TICK);
     let mut block_cursor: Option<bool> = None;
+    let mut intro_started = Some(Instant::now());
     let result: Result<()> = async {
         loop {
-            terminal.draw(|frame| workspace.draw(frame))?;
+            let intro_elapsed = intro_started
+                .map(|start| start.elapsed())
+                .filter(|&elapsed| elapsed < intro::DURATION);
+            terminal.draw(|frame| match intro_elapsed {
+                Some(elapsed) => intro::draw(frame, elapsed),
+                None => {
+                    intro_started = None;
+                    workspace.draw(frame);
+                }
+            })?;
             let app = workspace.active();
             if let Some(graphics) = app.graphics {
                 let target = match &app.popup {
-                    Some(app::Popup::Detail { preview: Some(app::preview::Preview::Ready(ticket, picture)), .. }) => Some((*ticket, picture)),
+                    Some(app::Popup::Detail {
+                        preview: Some(app::preview::Preview::Ready(ticket, picture)),
+                        ..
+                    }) => Some((*ticket, picture)),
                     _ => None,
                 };
                 if displayed.sync(terminal.backend_mut(), graphics, target)? {
@@ -371,18 +385,30 @@ async fn main() -> Result<()> {
                 execute!(terminal.backend_mut(), style)?;
                 block_cursor = Some(block);
             }
-            tokio::select! {
+            let first = tokio::select! {
                 event = rx.recv() => match event {
-                    Some(AppEvent::InputError(error)) => bail!("could not read the terminal: {error}"),
-                    Some(event) => workspace.handle(event),
+                    Some(event) => Some(event),
                     None => break,
                 },
-                Some(event) = side_rx.recv() => workspace.handle_side(event),
-                _ = tick.tick() => workspace.handle(AppEvent::Tick),
-            }
-            while let Ok(event) = rx.try_recv() {
+                Some(event) = side_rx.recv() => {
+                    workspace.handle_side(event);
+                    None
+                },
+                _ = tick.tick() => Some(AppEvent::Tick),
+                _ = tokio::time::sleep(intro::FRAME_TIME), if intro_elapsed.is_some() => None,
+            };
+            for event in first
+                .into_iter()
+                .chain(std::iter::from_fn(|| rx.try_recv().ok()))
+            {
                 if let AppEvent::InputError(error) = event {
                     bail!("could not read the terminal: {error}");
+                }
+                if intro_started.is_some()
+                    && let AppEvent::Input(input) = &event
+                    && intro::dismisses(input)
+                {
+                    intro_started = None;
                 }
                 workspace.handle(event);
             }
