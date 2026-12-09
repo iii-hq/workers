@@ -25,7 +25,8 @@ export type HubState = {
 export type Hub = {
   get(): HubState
   subscribe(listener: () => void): () => void
-  refresh(fresh?: boolean): Promise<void>
+  /** `coalesce`: a read already going answers it (focus and visibility fire together). A read asked after a write is never coalesced. */
+  refresh(fresh?: boolean, coalesce?: boolean): Promise<void>
   /**
    * A check of an environment is running: the page shows it for that environment everywhere, not only on the button
    * that asked. No `envId`: the environment is unknown, and it counts for every one.
@@ -209,6 +210,44 @@ export function hubOf(host: Host): Hub {
     }
     set({ status: state.status ? applyChange(state.status, ev) : state.status })
   }
+  // One fresh read answers every coalescing `refresh(true, true)` that comes while it goes.
+  let inflight: Promise<void> | null = null
+  // While the worker does not answer, the page asks again by itself: 2 s, 4 s, ... up to a minute.
+  let retry: ReturnType<typeof setTimeout> | null = null
+  let failures = 0
+  const stopRetry = () => {
+    if (retry) clearTimeout(retry)
+    retry = null
+  }
+  const readStatus = async (fresh: boolean) => {
+    const mine = ++seq
+    try {
+      const next = await host.iii.call<Status>('iii-cloud::status', fresh ? { refresh: true } : {})
+      if (mine !== seq) return
+      if (next.check) remember('check', next.check.id, next.check)
+      if (next.check?.run) remember('run', next.check.run.id, next.check.run)
+      for (const d of next.deploys) remember('deploy', d.id, d)
+      for (const r of next.secrets) remember('secret', r.id, r)
+      // The next status read after a `use` says what is selected, whatever it reports.
+      if (mine > pendingSeq) pendingEnv = ''
+      failures = 0
+      stopRetry()
+      set({ status: next, error: null, loaded: true })
+    } catch (err) {
+      if (mine !== seq) return
+      set({ error: errorMessage(err), loaded: true })
+      if (listeners.size && !retry) {
+        failures += 1
+        retry = setTimeout(
+          () => {
+            retry = null
+            if (listeners.size) void hub.refresh(false)
+          },
+          Math.min(60_000, 2000 * 2 ** (failures - 1)),
+        )
+      }
+    }
+  }
   const hub: Hub = {
     get: () => state,
     record: (kind, id) => records.get(`${kind}:${id}`),
@@ -240,21 +279,15 @@ export function hubOf(host: Host): Hub {
       set({ checking: n ? { ...rest, [envId]: n } : rest })
     },
     checkEndedAt: (envId) => endedAt.get(envId) ?? 0,
-    async refresh(fresh = false) {
-      const mine = ++seq
-      try {
-        const next = await host.iii.call<Status>('iii-cloud::status', fresh ? { refresh: true } : {})
-        if (mine !== seq) return
-        if (next.check) remember('check', next.check.id, next.check)
-        if (next.check?.run) remember('run', next.check.run.id, next.check.run)
-        for (const d of next.deploys) remember('deploy', d.id, d)
-        for (const r of next.secrets) remember('secret', r.id, r)
-        // The next status read after a `use` says what is selected, whatever it reports.
-        if (mine > pendingSeq) pendingEnv = ''
-        set({ status: next, error: null, loaded: true })
-      } catch (err) {
-        if (mine === seq) set({ error: errorMessage(err), loaded: true })
-      }
+    refresh(fresh = false, coalesce = false) {
+      if (fresh && coalesce && inflight) return inflight
+      const run = readStatus(fresh)
+      if (!fresh) return run
+      const shared: Promise<void> = run.finally(() => {
+        if (inflight === shared) inflight = null
+      })
+      inflight = shared
+      return shared
     },
     subscribe(listener) {
       listeners.add(listener)
@@ -277,6 +310,7 @@ export function hubOf(host: Host): Hub {
       return () => {
         listeners.delete(listener)
         if (listeners.size === 0) {
+          stopRetry()
           dispose?.()
           dispose = null
         }
@@ -287,6 +321,9 @@ export function hubOf(host: Host): Hub {
   return hub
 }
 
+/** A status the worker kept longer than this is read again from iii cloud when the page opens. */
+const STALE_AFTER = 5 * 60_000
+
 /**
  * The status, and a first read on mount. It stays current by the worker's `on-change` events; coming back to the
  * tab (visible again, or focused) reads it once more, the one thing the worker cannot push (a branch moved, a pull
@@ -296,10 +333,14 @@ export function useStatus(host: Host, { refresh }: { refresh: boolean }) {
   const hub = hubOf(host)
   const state = useSyncExternalStore(hub.subscribe, hub.get)
   useEffect(() => {
-    void hub.refresh(false)
+    // A status the worker kept from a while ago is not shown as current: it is read again from iii cloud.
+    void hub.refresh(false).then(() => {
+      const at = hub.get().status?.refreshed_at
+      if (refresh && at && Date.now() - Date.parse(at) > STALE_AFTER) void hub.refresh(true, true)
+    })
     if (!refresh) return
     const back = () => {
-      if (document.visibilityState === 'visible') void hub.refresh(true)
+      if (document.visibilityState === 'visible') void hub.refresh(true, true)
     }
     document.addEventListener('visibilitychange', back)
     window.addEventListener('focus', back)
@@ -358,8 +399,7 @@ const CHECK_WAIT = 305_000
 
 /** Runs one worker call at a time per key, keeping the busy key and the worker's error. */
 /** A timeout or a lost connection: the worker may have done it already, so it is not a refusal. */
-export const isTransportError = (e: { code?: string; message?: string }) =>
-  /timeout|timed out|abort|network|connection|closed|disconnect/i.test(`${e.code} ${e.message}`)
+export { isTransportError } from './model'
 
 const dialogKeys = new Map<string, string>()
 /** The idempotency key of a write on one deployment ('retry', 'rollback'), kept outside the dialog so a reopened one after a timeout repeats the same write. */

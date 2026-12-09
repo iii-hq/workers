@@ -2,7 +2,7 @@ import { Button, EmptyState, Panel, PanelHeader, SegmentedControl, Skeleton } fr
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { CalendarDays, ChevronDown, ChevronRight, Copy, ExternalLink, Pause, Play, X } from 'lucide-react'
 import { Fragment, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { useCloud } from './api'
+import { type Cloud, useCloud } from './api'
 import { clock } from './asked'
 import { servingOf, useDeployments } from './EnvOverview'
 import { FilterSelect, FilterToggle, FindField } from './Find'
@@ -30,20 +30,10 @@ import {
   timeOf,
   utcOf,
   windowOf,
+  zoneName,
 } from './loglines'
 import { envPageUrl, plural, type Tone } from './model'
-import {
-  Dot,
-  ErrorPanel,
-  InShell,
-  NewTabHint,
-  Notice,
-  PathBar,
-  PlaceTitle,
-  SectionCard,
-  StaleNotice,
-  StatePill,
-} from './parts'
+import { Dot, ErrorPanel, InShell, NewTabHint, Notice, PathBar, PlaceTitle, SectionCard, StatePill } from './parts'
 import { type AreaProps, LOG_LEVELS, LOG_SOURCES, type LogsFilter, pathOf, type RouteAt } from './route'
 import type { CloudLogPage, Health, LogHistogram } from './types'
 
@@ -56,6 +46,15 @@ const MAX_LIVE = 500
 /** How many lines the card shows; Show older adds this many again. */
 const PAGE = 100
 const ALL = 'all'
+const PAST_WHY = 'A past window has nothing new to follow'
+
+/** The last answer of a read while it is read again for a window that moved on (same `key`): never a blank list. */
+function useHeld<T>(read: Cloud<T>, key: string): Cloud<T> {
+  const held = useRef<{ key: string; data: T } | null>(null)
+  if (read.data) held.current = { key, data: read.data }
+  const data = read.data ?? (!read.error && held.current?.key === key ? held.current.data : null)
+  return data === read.data ? read : { ...read, data }
+}
 
 type Live = { id: number; line?: LogLine; missed?: number }
 type Row = { key: string; line?: LogLine; missed?: number }
@@ -86,15 +85,26 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
   const serving = servingOf(status, envId, feed.data?.deployments)
   const stale = useStale(host)
   const trace = f.trace
+  const copyTrace = useCopyFlash(trace ?? '')
 
-  // The window is made when the filter changes, not on the clock: the page never rereads by itself.
+  // The window is made when the filter changes or the status is read again, so "Last hour" moves on with each read;
+  // the page never rereads by itself.
+  // While older pages are loaded the window stays where it is: their cursors belong to it.
+  const paged = useRef(false)
+  const stamp = useRef(status.refreshed_at)
+  if (!paged.current) stamp.current = status.refreshed_at
   const win = useMemo(
     () => windowOf(f, Date.now(), serving?.since ?? null),
-    [f.since, f.until, f.trace, f.period, f.deploy, serving?.since],
+    [f.since, f.until, f.trace, f.period, f.deploy, serving?.since, stamp.current],
   )
   const query = logsQuery(f, win)
-  const first = useCloud<CloudLogPage>(host, status, envId, blocked ? null : `/logs${query}`)
-  const hist = useCloud<LogHistogram>(host, status, envId, blocked || trace ? null : `/logs/histogram${query}`)
+  // A relative window moves with each status read: the last answer stays until the moved window answers.
+  const same = `${logsQuery(f, { until: win.until })}|${f.period ?? ''}|${f.since ?? ''}|${serving?.since ?? ''}`
+  const first = useHeld(useCloud<CloudLogPage>(host, status, envId, blocked ? null : `/logs${query}`), same)
+  const hist = useHeld(
+    useCloud<LogHistogram>(host, status, envId, blocked || trace ? null : `/logs/histogram${query}`),
+    same,
+  )
   const health = useCloud<Health>(host, status, envId, blocked ? null : '/health')
 
   // Older pages: one cursor at a time, each page kept (they reset with the query).
@@ -104,6 +114,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
     asking: null,
   })
   const older = more.key === query ? more : { key: query, pages: [], asking: null }
+  paged.current = older.pages.length > 0
   const asked = useCloud<CloudLogPage>(
     host,
     status,
@@ -134,28 +145,42 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
       const i = at < 0 ? l.length : at
       return [...l.slice(0, i), { ...item, id: ids.current++ }, ...l.slice(i)].slice(0, MAX_LIVE)
     })
+  // iii cloud's worker has not answered the follow yet: it is "Starting…", not live.
+  const [opened, setOpened] = useState(false)
   const [ended, setEnded] = useState<string | null>(null)
+  // The refusal's own sentence, when the stream ended because the worker refused it.
+  const [endedWhy, setEndedWhy] = useState<string | null>(null)
   const worker = f.worker
+  // A past window has nothing new to follow: picking one stops the follow.
+  useEffect(() => {
+    if (win.until) setFollowing(false)
+  }, [win.until])
   useEffect(() => {
     if (!following) return
     first.refetch()
-    return follow<LogEvent>(host, { fn: 'logs', environment_id: envId, ...(worker ? { worker } : {}) }, (e) => {
-      if (e.type === 'line' && e.line) addLive({ line: e.line })
-      else if (e.type === 'gap') addLive({ missed: e.missed ?? 0 })
-      else if (e.type === 'end') {
-        setEnded(e.reason ?? 'stream_ended')
-        setFollowing(false)
-      }
-    })
+    setOpened(false)
+    return follow<LogEvent>(
+      host,
+      { fn: 'logs', environment_id: envId, ...(worker ? { worker } : {}) },
+      (e) => {
+        if (e.type === 'line' && e.line) addLive({ line: e.line })
+        else if (e.type === 'gap') addLive({ missed: e.missed ?? 0 })
+        else if (e.type === 'end') {
+          setEnded(e.reason ?? 'stream_ended')
+          setEndedWhy(e.message ?? null)
+          setFollowing(false)
+        }
+      },
+      () => setOpened(true),
+    )
   }, [host, envId, following, worker])
   const start = () => {
     setEnded(null)
+    setEndedWhy(null)
     setFollowing(true)
   }
 
   const [open, setOpen] = useState<string | null>(null)
-  const [copied, setCopied] = useState(false)
-  useEffect(() => setCopied(false), [trace])
   const inShell = useContext(InShell)
 
   const numberOf = (id: string | null | undefined) =>
@@ -190,15 +215,15 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
       title="Stop following"
       onClick={() => setFollowing(false)}
     >
-      <Dot tone="ok" />
-      Following live
+      <Dot tone={stale ? 'warn' : opened ? 'ok' : 'ghost'} />
+      {stale ? 'Following, not live' : opened ? 'Following live' : 'Starting…'}
     </button>
   ) : (
     <button
       type="button"
       className="iii-cloud-ovlink"
       disabled={!!win.until}
-      title={win.until ? 'A past window has nothing new to follow' : undefined}
+      title={win.until ? PAST_WHY : undefined}
       onClick={start}
     >
       <Play />
@@ -213,10 +238,19 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
     if (f.deploy && !seen.has(f.deploy)) seen.set(f.deploy, -1)
     return [...seen].sort((a, b) => b[1] - a[1]).slice(0, 20)
   }, [status.deploys, feed.data, envId, f.deploy])
-  // The workers iii cloud's filter can name: the ones whose lines this page has read, and the one it is on.
+  // The workers iii cloud's filter can name: the ones that run now (health), the ones whose lines this page has
+  // read, and the one it is on.
+  const running = health.data?.workers
   const workers = useMemo(
-    () => [...new Set([...(f.worker ? [f.worker] : []), ...read.flatMap((l) => (l.worker ? [l.worker] : []))])].sort(),
-    [read, f.worker],
+    () =>
+      [
+        ...new Set([
+          ...(f.worker ? [f.worker] : []),
+          ...(running ?? []).map((w) => w.worker),
+          ...read.flatMap((l) => (l.worker ? [l.worker] : [])),
+        ]),
+      ].sort(),
+    [read, f.worker, running],
   )
 
   const period = f.period ?? '7d'
@@ -325,8 +359,14 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
           />
         </div>
       ) : null}
-      {following || trace || narrow ? null : (
-        <p className="iii-cloud-desc">Paused: new lines are not added. Follow adds them on top as they arrive.</p>
+      {following || trace ? null : (
+        <p className="iii-cloud-desc">
+          {win.until
+            ? `Paused: ${PAST_WHY.toLowerCase()}. Pick a window that reaches now to follow.`
+            : narrow
+              ? null
+              : 'Paused: new lines are not added. Follow adds them on top as they arrive.'}
+        </p>
       )}
     </div>
   )
@@ -430,7 +470,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
       <Notice
         variant={ended === 'stream_ended' || ended === 'time_limit' ? 'info' : 'alert'}
         headline="Following stopped"
-        detail={ENDED[ended] ?? `iii cloud ended the stream (${ended}).`}
+        detail={endedWhy ?? ENDED[ended] ?? `iii cloud ended the stream (${ended}).`}
         action={
           <Button size="sm" variant="secondary" onClick={start}>
             Follow again
@@ -447,17 +487,15 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
           : total !== null && shownLines < total
             ? `Showing ${shownLines} of ${total}`
             : `${plural(shownLines, 'line')}${next && shownLines === lines.length ? ' so far' : ''}`}
+        {live.length >= MAX_LIVE ? ` · only the newest ${MAX_LIVE} followed lines are kept` : ''}
       </span>
       {trace ? (
-        <button
-          type="button"
-          className="iii-cloud-linkbtn"
-          onClick={() => {
-            void navigator.clipboard?.writeText(trace)
-            setCopied(true)
-          }}
-        >
-          {copied ? 'Copied' : 'Copy the trace id'}
+        <button type="button" className="iii-cloud-linkbtn" onClick={() => copyTrace.copy()}>
+          {copyTrace.state === 'copied'
+            ? 'Copied'
+            : copyTrace.state === 'failed'
+              ? "Couldn't copy"
+              : 'Copy the trace id'}
         </button>
       ) : null}
       {next || rows.length > limit ? (
@@ -483,7 +521,13 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
       label="Lines"
       className="iii-cloud-logs-lines"
       count={narrow || (total === null && !rows.length) ? undefined : trace ? lines.length : (total ?? lines.length)}
-      sub={trace ? 'the whole trace, oldest first · every level' : 'Newest first'}
+      sub={
+        trace
+          ? 'the whole trace, oldest first · every level'
+          : narrow
+            ? `Newest first · times in ${zoneName()}`
+            : 'Newest first'
+      }
       flush
     >
       {first.error ? (
@@ -497,7 +541,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
       ) : rows.length ? (
         <>
           <div className="iii-cloud-lhead" data-trace={trace ? '' : undefined} aria-hidden>
-            <span>Time</span>
+            <span>{`Time (${zoneName()})`}</span>
             <span>Level</span>
             <span>Source</span>
             <span>Origin</span>
@@ -537,12 +581,14 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
         </span>
         <span className="iii-cloud-desc">
           {following && stale
-            ? `iii cloud isn't answering · ${lastPushed ? `last line ${timeOf(lastPushed)}` : 'no line yet'}`
+            ? `not live · ${lastPushed ? `last line ${timeOf(lastPushed)}` : 'no line yet'}`
             : following
-              ? `live from iii cloud · ${lastPushed ? `last line ${timeOf(lastPushed)}` : 'waiting for a line'}`
+              ? `${opened ? 'live from iii cloud' : 'starting'} · ${lastPushed ? `last line ${timeOf(lastPushed)}` : 'waiting for a line'}`
               : ended
-                ? (ENDED[ended] ?? 'iii cloud ended the stream.')
-                : 'new lines come in at the top'}
+                ? (endedWhy ?? ENDED[ended] ?? 'iii cloud ended the stream.')
+                : win.until
+                  ? PAST_WHY.toLowerCase()
+                  : 'new lines come in at the top'}
         </span>
       </span>
       {following ? (
@@ -597,7 +643,6 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
                 </a>
               ) : null}
             </PlaceTitle>
-            {stale ? <StaleNotice host={host} status={status} /> : null}
             {filters}
             {endedNote}
             {trace ? lanes : first.error && hist.error ? null : chart}

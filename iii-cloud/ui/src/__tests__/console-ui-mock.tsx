@@ -314,10 +314,11 @@ export const SettingsRow = ({ label, description }: P) => (
     {label as ReactNode} {description as ReactNode}
   </div>
 )
-export const SettingsField = ({ id, label, meta, renderControl }: P) => (
+export const SettingsField = ({ id, label, meta, description, renderControl }: P) => (
   <div>
     <label htmlFor={id as string}>{label as ReactNode}</label>
     <span>{meta as ReactNode}</span>
+    <span>{description as ReactNode}</span>
     {(renderControl as (p: { id: string }) => ReactNode)({ id: id as string })}
   </div>
 )

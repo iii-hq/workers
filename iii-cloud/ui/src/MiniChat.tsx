@@ -19,7 +19,16 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
-import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { AgentControls } from './AgentRow'
 import { withCheck } from './AutoButton'
 import { agentNudge, agentSteps, checkBar, failureBar, isFloating } from './agentView'
@@ -41,6 +50,7 @@ import {
   minutesLabel,
   plainMessage,
   servingDeploy,
+  when,
   workingOnIds,
 } from './model'
 import { StepList, useNow } from './parts'
@@ -67,8 +77,12 @@ type Shared = {
   go: (r: Route) => void
   open: boolean
   setOpen: (open: boolean) => void
+  /** Where the focus goes when the window or the pill mounts next: the composer after the pill opened, the pill after Minimize. */
+  want: RefObject<'composer' | 'pill' | null>
   /** Counts the presses of a page button that asks for the mini chat: the composer takes the focus. */
   focus: number
+  /** A phone: opening the window never focuses the composer (the keyboard would scroll the header away). */
+  narrow: boolean
   /** The full chat was opened beside the page: the mini chat hides until the person is back on the page. */
   onAway: () => void
   /** The agent is done and its work is still open (not merged, not closed): the window shows it. */
@@ -79,39 +93,58 @@ type Shared = {
   next: Next
 }
 
-/** The page's children, and the mini chat over them. */
+/** The page's children, and the mini chat over them. Never keyed by the hand-off: the page under it keeps its state. */
 export function WithMiniChat({
   host,
   status,
   go,
+  narrow = false,
   children,
 }: {
   host: Host
   status: Status
   go: (r: Route) => void
+  /** A phone: the window starts as the pill, so it never covers the page's main action. */
+  narrow?: boolean
   children: ReactNode
 }) {
-  const [open, setOpen] = useState(false)
-  const [focus, setFocus] = useState(0)
-  // A new piece of work (a new hand-off, or the agent going back to work) opens the window.
   const a = status.agent
+  // Open or minimized is the person's, kept per hand-off in one map (no remount: the page under the window keeps its
+  // state when a hand-off starts); missing: not decided yet (a new hand-off).
+  // ponytail: one entry per hand-off ever seen, a few bytes each; prune if it ever matters.
+  const id = a?.handoff_id ?? ''
+  const [opens, setOpens] = usePaneState<Record<string, boolean>>('iii-cloud:mini:open', {})
+  const stored = opens[id] ?? null
+  const setOpen = useCallback((v: boolean) => setOpens((m) => ({ ...m, [id]: v })), [id, setOpens])
+  const open = stored ?? false
+  const want = useRef<'composer' | 'pill' | null>(null)
+  const [focus, setFocus] = useState(0)
+  // Only a new piece of work opens it by itself: a new hand-off, or the agent going back to work. A reload keeps
+  // what the person chose.
   const working = agentOn(status) && a?.state === 'working'
+  const wasWorking = useRef<boolean | null>(null)
   useEffect(() => {
-    if (agentOn(status)) setOpen(true)
+    const was = wasWorking.current
+    wasWorking.current = working
+    if (!agentOn(status)) return
+    if (stored === null) setOpen(!narrow)
+    else if (was === false && working && !narrow) setOpen(true)
   }, [a?.handoff_id, working])
   const show = useCallback(() => {
     setOpen(true)
     setFocus((n) => n + 1)
-  }, [])
+  }, [setOpen])
   const asks = agentAsks(status)
   // Done stays until the pull request this hand-off made merges or the person closes it.
-  const [closed, setClosed] = usePaneState<boolean>(`iii-cloud:mini:closed:${a?.handoff_id}`, false)
+  const [closeds, setCloseds] = usePaneState<Record<string, boolean>>('iii-cloud:mini:closed', {})
+  const closed = closeds[id] ?? false
+  const setClosed = (v: boolean) => setCloseds((m) => ({ ...m, [id]: v }))
   const pr = handoffPr(status)
   const done = a?.state === 'done' && !closed && pr?.state !== 'MERGED'
   const envId = status.check?.environment_id ?? status.project?.environment?.id ?? ''
   const next = useMemo<Next>(
     () => ({
-      label: pr?.state === 'OPEN' ? 'Merge and deploy on the Check' : 'Open the Check',
+      label: pr?.state === 'OPEN' ? 'Merge and deploy on the Check' : 'Open the check',
       run: () => go({ at: 'deploy', env: envId }),
     }),
     [pr?.state, go, envId],
@@ -126,7 +159,9 @@ export function WithMiniChat({
         go={go}
         open={open}
         setOpen={setOpen}
+        want={want}
         focus={focus}
+        narrow={narrow}
         done={done}
         close={() => setClosed(true)}
         next={next}
@@ -183,7 +218,7 @@ function useFit(slot: RefObject<HTMLDivElement | null>) {
     if (!el || !shell) return
     const vv = window.visualViewport
     const fit = () => {
-      const bar = shell.querySelector('.iii-cloud-cs-bar, .iii-cloud-recbar')
+      const bar = shell.querySelector('.iii-cloud-cs-bar, .iii-cloud-recbar, .iii-cloud-logs-bar')
       const foot = shell.getBoundingClientRect().bottom
       const lift = bar ? Math.max(0, foot - bar.getBoundingClientRect().top) : 0
       el.style.setProperty('--iii-cloud-mini-lift', `${Math.round(lift)}px`)
@@ -222,15 +257,33 @@ function Pill({
   words,
   lead,
   unread,
+  want,
   onOpen,
 }: {
   words: string
   lead: ReactNode
   unread?: boolean
+  want: RefObject<'composer' | 'pill' | null>
   onOpen: () => void
 }) {
+  const me = useRef<HTMLButtonElement>(null)
+  // Minimize hands the focus back to the pill.
+  useEffect(() => {
+    if (want.current !== 'pill') return
+    want.current = null
+    me.current?.focus()
+  }, [want])
   return (
-    <button type="button" className="iii-cloud-mini-pill" aria-label={`Show your agent: ${words}`} onClick={onOpen}>
+    <button
+      ref={me}
+      type="button"
+      className="iii-cloud-mini-pill"
+      aria-label={`Show your agent: ${words}`}
+      onClick={() => {
+        want.current = 'composer'
+        onOpen()
+      }}
+    >
       {lead}
       <span>{words}</span>
       <ChevronUp aria-hidden className="iii-cloud-mini-chev" />
@@ -258,7 +311,17 @@ function Frame({
   children: ReactNode
 }) {
   return (
-    <section className="iii-cloud-mini" aria-label={label}>
+    <section
+      className="iii-cloud-mini"
+      aria-label={label}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !e.defaultPrevented) {
+          e.stopPropagation()
+          onMin()
+        }
+      }}
+    >
       <header className="iii-cloud-mini-head">
         <Bot aria-hidden />
         <b>Your agent</b>
@@ -379,18 +442,23 @@ function starters(s: Status): { label: string; text: string }[] {
 }
 
 /** No agent: the pill, and the window with a composer that starts one. */
-function Idle({ host, status: s, open, setOpen, focus }: Shared) {
+function Idle({ host, status: s, open, setOpen, want, focus, narrow }: Shared) {
   const actions = useActions(host)
   const launching = useLaunch()?.kind === 'launching'
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const area = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
-    if (focus && open) area.current?.focus()
-  }, [focus, open])
+    if (!open) return
+    if (!narrow && (focus || want.current === 'composer')) area.current?.focus()
+    // A phone: the window itself, so Esc reaches it without the keyboard opening or the page scrolling.
+    else if (narrow && focus) area.current?.closest<HTMLElement>('section')?.focus({ preventScroll: true })
+    if (want.current === 'composer') want.current = null
+  }, [focus, open, want, narrow])
   if (!open) {
     return (
       <Pill
+        want={want}
         words="Ask your agent…"
         lead={
           <PillIcon>
@@ -418,7 +486,15 @@ function Idle({ host, status: s, open, setOpen, focus }: Shared) {
     }
   }
   return (
-    <Frame label="Your agent" mark={null} since="· nothing running" onMin={() => setOpen(false)}>
+    <Frame
+      label="Your agent"
+      mark={null}
+      since="· nothing running"
+      onMin={() => {
+        want.current = 'pill'
+        setOpen(false)
+      }}
+    >
       <div className="iii-cloud-mini-body">
         <p className="iii-cloud-mini-note">{startsOn(s)}</p>
         <div className="iii-cloud-mini-chips">
@@ -455,6 +531,7 @@ function Idle({ host, status: s, open, setOpen, focus }: Shared) {
 function useFeed(host: Host, session: string | null, live: boolean, fast: boolean) {
   const [feed, setFeed] = useState<AgentFeed | null>(null)
   const [tick, setTick] = useState(0)
+  const [fails, setFails] = useState(0)
   useEffect(() => {
     void tick
     if (!session) {
@@ -466,9 +543,13 @@ function useFeed(host: Host, session: string | null, live: boolean, fast: boolea
     const load = async () => {
       try {
         const f = await host.iii.call<AgentFeed>('iii-cloud::agent::feed', {})
-        if (!stop) setFeed({ session_id: f?.session_id ?? null, lines: f?.lines ?? [], asks: f?.asks ?? [] })
+        if (!stop) {
+          setFeed({ session_id: f?.session_id ?? null, lines: f?.lines ?? [], asks: f?.asks ?? [] })
+          setFails(0)
+        }
       } catch {
-        // The next read tries again; the window keeps what it had.
+        // The next read tries again; the window keeps what it had, and says so after a few misses.
+        if (!stop) setFails((n) => n + 1)
       }
       if (!stop && live) timer = setTimeout(load, fast ? POLL_OPEN : POLL_PILL)
     }
@@ -478,8 +559,11 @@ function useFeed(host: Host, session: string | null, live: boolean, fast: boolea
       clearTimeout(timer)
     }
   }, [host, session, live, fast, tick])
-  return { feed, reload: useCallback(() => setTick((n) => n + 1), []) }
+  return { feed, failed: fails >= FEED_FAILS, reload: useCallback(() => setTick((n) => n + 1), []) }
 }
+
+/** Reads of the feed that fail in a row before the window says it can't read the chat. */
+const FEED_FAILS = 3
 
 /** What the agent's work deployed: the deployment and where it stands, one row like the pull request's. */
 function DeployCard({ d, serving }: { d: Deploy; serving: string | null }) {
@@ -531,38 +615,104 @@ function Lines({ lines, onFile }: { lines: FeedLine[]; onFile?: (path: string) =
   )
 }
 
-/** The agent's question: its choices as buttons, the one it recommends the ink primary; else all secondary. */
+/** A question, cut to a few lines with "Show all" when it is long. */
+function Question({ text }: { text: string }) {
+  const [all, setAll] = useState(false)
+  const [cut, setCut] = useState(false)
+  const me = useRef<HTMLParagraphElement>(null)
+  // "Show all" only when the text really is cut: the page measures it, at this width.
+  useLayoutEffect(() => {
+    const el = me.current
+    if (!el || all) return
+    const measure = () => setCut(el.scrollHeight > el.clientHeight + 1)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const size = new ResizeObserver(measure)
+    size.observe(el)
+    return () => size.disconnect()
+  }, [text, all])
+  return (
+    <>
+      <p ref={me} data-clamped={all ? undefined : ''}>
+        {text}
+      </p>
+      {cut || all ? (
+        <Button className="iii-cloud-mini-more" variant="ghost" size="sm" onClick={() => setAll(!all)}>
+          {all ? 'Show less' : 'Show all'}
+        </Button>
+      ) : null}
+    </>
+  )
+}
+
+/**
+ * The agent's question. One it can be answered here: its choices as buttons, the one it recommends the ink primary,
+ * else all secondary; once sent, "Answer sent". Any other (several questions, several picks, or none read): the
+ * questions as they are known, and the way to the full chat, where it is answered.
+ */
 function AskCard({
   ask,
   question,
+  position,
+  answered,
   busy,
   onPick,
+  onChat,
 }: {
   ask?: FeedAsk
   question: string
+  /** "1 of 2" when the agent has more than one question open. */
+  position?: string
+  answered: boolean
   busy: boolean
   onPick: (label: string) => void
+  onChat?: () => void
 }) {
+  const here = !!ask?.answerable && !answered
   return (
-    <div className="iii-cloud-mini-ask">
+    <div className="iii-cloud-mini-ask" role="status">
       <span className="iii-cloud-mini-asklead">
         <MarkIcon mark="warn" size="sm" decorative />
-        Your agent asks
+        Your agent asks{position ? ` · ${position}` : ''}
       </span>
-      <p>{ask?.question ?? question}</p>
-      {ask?.answerable
+      {ask?.more?.length ? (
+        <ol>
+          {[ask, ...ask.more].map((q) => (
+            <li key={q.question}>
+              <Question text={q.question} />
+              {q.choices.length ? (
+                <small className="iii-cloud-mini-note">{q.choices.map((c) => c.label).join(' · ')}</small>
+              ) : null}
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <Question text={ask?.question ?? question} />
+      )}
+      {answered ? <p className="iii-cloud-mini-note">Answer sent. Your agent picks it up from here.</p> : null}
+      {here
         ? ask.choices.map((c) => (
             <Button
               key={c.label}
+              className="iii-cloud-mini-choice"
               variant={c.recommended ? 'primary' : 'secondary'}
               disabled={busy}
-              title={c.description}
               onClick={() => onPick(c.label)}
             >
-              {c.label}
+              <span>{c.label}</span>
+              {c.description ? <small>{c.description}</small> : null}
             </Button>
           ))
         : null}
+      {!here && !answered ? (
+        onChat ? (
+          <Button variant="primary" onClick={onChat}>
+            Answer in the full chat
+          </Button>
+        ) : (
+          <p className="iii-cloud-mini-note">Answer in your agent's chat.</p>
+        )
+      ) : null}
     </div>
   )
 }
@@ -574,7 +724,9 @@ function Active({
   go,
   open,
   setOpen,
+  want,
   focus,
+  narrow,
   onAway,
   done: shown,
   close,
@@ -627,13 +779,15 @@ function Active({
     ? shown
       ? 'done'
       : null
-    : bar?.phase === 'asks'
-      ? 'asks'
-      : bar && isFloating(bar.phase)
-        ? 'working'
-        : null
+    : a.unreachable
+      ? 'working'
+      : bar?.phase === 'asks'
+        ? 'asks'
+        : bar && isFloating(bar.phase)
+          ? 'working'
+          : null
   const session = chatOf(a)
-  const { feed, reload } = useFeed(
+  const { feed, failed, reload } = useFeed(
     host,
     mode ? (a.session_id ?? null) : null,
     mode === 'working' || mode === 'asks',
@@ -643,8 +797,22 @@ function Active({
   const [text, setText] = useState('')
   const area = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
-    if (focus && open) area.current?.focus()
-  }, [focus, open])
+    if (!open) return
+    if (!narrow && (focus || want.current === 'composer')) {
+      // The composer is off while the card asks for the full chat: its button takes the focus, so Esc still reaches the window.
+      const frame = area.current?.closest('section')
+      if (area.current && !area.current.disabled) area.current.focus()
+      else (frame?.querySelector<HTMLElement>('.iii-cloud-mini-ask button:not(:disabled)') ?? frame)?.focus()
+    }
+    // A phone: the window itself, so Esc reaches it without the keyboard opening or the page scrolling.
+    else if (narrow && focus) area.current?.closest<HTMLElement>('section')?.focus({ preventScroll: true })
+    if (want.current === 'composer') want.current = null
+  }, [focus, open, want, narrow])
+  // The question the person answered here: "Answer sent" until the agent stops asking.
+  const [answeredAsk, setAnsweredAsk] = useState<FeedAsk | null>(null)
+  useEffect(() => {
+    if (mode !== 'asks') setAnsweredAsk(null)
+  }, [mode])
   // Unread: the newest line is not the one last seen (kept per session); the first read is the baseline.
   const lines = feed?.lines.length
     ? feed.lines
@@ -666,7 +834,9 @@ function Active({
         go={go}
         open={open}
         setOpen={setOpen}
+        want={want}
         focus={focus}
+        narrow={narrow}
         onAway={onAway}
         done={false}
         close={close}
@@ -690,19 +860,38 @@ function Active({
     may: s.handoff_brief?.auto ?? null,
   })
   const at = steps.findIndex((x) => x.state === 'now')
+  // The ask the page can take an answer for; and the one it shows (the answered one stays, so "Answer sent" has a card).
   const ask = mode === 'asks' ? feed?.asks.find((x) => x.answerable) : undefined
-  const word =
-    mode === 'asks' ? 'Asks you' : mode === 'done' ? 'Done' : (PHASE_WORD[bar?.phase ?? 'working'] ?? 'Waiting')
-  const mark = mode === 'asks' ? 'warn' : mode === 'done' ? 'ok' : 'live'
-  const unread = !open && !!newest && seen !== null && seen !== newest
-  const pillWords =
-    mode === 'working' && bar?.phase === 'working' && at >= 0
+  // "Answer sent" only while no open ask is another question than the one answered: a newer question shows.
+  const answered =
+    mode === 'asks' && !!answeredAsk && (ask ? ask.question_id === answeredAsk.question_id : !feed?.asks.length)
+  const card = answered ? answeredAsk : (ask ?? feed?.asks[0])
+  const index = feed?.asks.findIndex((x) => x.question_id === card?.question_id) ?? -1
+  const position = feed && feed.asks.length > 1 && index >= 0 ? `${index + 1} of ${feed.asks.length}` : undefined
+  // The feed's asks could not be read, or none can be answered here: the composer cannot answer, and says where to.
+  const toChat = mode === 'asks' && !ask && !answered
+  const stale = !!a.unreachable
+  const heardAt = when(a.last_activity_at ?? a.started_at)
+  const word = stale
+    ? "Can't reach it"
+    : mode === 'asks'
+      ? 'Asks you'
+      : mode === 'done'
+        ? 'Done'
+        : (PHASE_WORD[bar?.phase ?? 'working'] ?? 'Waiting')
+  const mark = stale || mode === 'asks' ? 'warn' : mode === 'done' ? 'ok' : 'live'
+  const unread = !open && (mode === 'asks' || (!!newest && seen !== null && seen !== newest))
+  const pillWords = stale
+    ? "Can't reach your agent"
+    : mode === 'working' && bar?.phase === 'working' && at >= 0
       ? `Working · step ${at + 1} of ${steps.length}`
       : mode === 'done'
         ? `Done${pr ? ` · PR #${pr.number}` : ''}`
         : word
   if (!open) {
-    return <Pill words={pillWords} unread={unread} lead={<MiniDot mark={mark} />} onOpen={() => setOpen(true)} />
+    return (
+      <Pill want={want} words={pillWords} unread={unread} lead={<MiniDot mark={mark} />} onOpen={() => setOpen(true)} />
+    )
   }
 
   const sent = async (id: string, payload: Record<string, unknown>) => {
@@ -712,10 +901,14 @@ function Active({
   }
   const send = async () => {
     const t = text.trim()
+    if (toChat) return
     const out = ask
       ? await sent('iii-cloud::agent::answer', { question_id: ask.question_id, text: t })
       : await sent('iii-cloud::agent::send', { text: t })
-    if (out) setText('')
+    if (out) {
+      if (ask) setAnsweredAsk(ask)
+      setText('')
+    }
   }
   // What only needs a word on the page (a message to send, a check going on) is the bar's: here the note of a
   // phase that says more than the status word (it waits for something, it stalled, it is starting).
@@ -728,8 +921,17 @@ function Active({
       label={doing ? 'Your agent, doing it for you' : 'Your agent'}
       mark={mark}
       word={word}
-      since={mode === 'asks' && at >= 0 ? `· step ${at + 1} of ${steps.length}` : `· ${since}`}
-      onMin={() => setOpen(false)}
+      since={
+        stale
+          ? `· last heard ${heardAt}`
+          : mode === 'asks' && at >= 0
+            ? `· step ${at + 1} of ${steps.length}`
+            : `· ${since}`
+      }
+      onMin={() => {
+        want.current = 'pill'
+        setOpen(false)
+      }}
       onClose={
         mode === 'done'
           ? () => {
@@ -739,7 +941,13 @@ function Active({
           : undefined
       }
     >
-      {mode === 'working' ? (
+      {stale ? (
+        <div className="iii-cloud-mini-body">
+          <p className="iii-cloud-mini-note" role="status">
+            Can't reach your agent's chat · last heard {heardAt}
+          </p>
+        </div>
+      ) : mode === 'working' ? (
         <div className="iii-cloud-mini-body">
           {noted.length ? (
             <p className="iii-cloud-mini-note">
@@ -799,17 +1007,48 @@ function Active({
           <p className="iii-cloud-mini-note">{noted}</p>
         </div>
       ) : null}
-      <Lines
-        lines={lines}
-        onFile={canOpenIde(host) ? (p) => openInIde(host, { type: 'file', path: inWorkspace(s, p) }) : undefined}
-      />
-      {mode === 'asks' ? (
+      {failed ? (
+        <div className="iii-cloud-mini-body">
+          <p className="iii-cloud-mini-note" role="status">
+            Can't read your agent's chat right now.
+          </p>
+          {onChat ? (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                if (openChatFor(host, session)) onAway()
+              }}
+            >
+              Open full chat
+            </Button>
+          ) : null}
+        </div>
+      ) : (
+        <Lines
+          lines={lines}
+          onFile={canOpenIde(host) ? (p) => openInIde(host, { type: 'file', path: inWorkspace(s, p) }) : undefined}
+        />
+      )}
+      {mode === 'asks' && !stale ? (
         <div className="iii-cloud-mini-body">
           <AskCard
-            ask={ask}
+            ask={card}
             question={a.question ?? 'Your agent has a question in its chat.'}
+            position={position}
+            answered={answered}
             busy={actions.busy === 'answer'}
-            onPick={(label) => void sent('iii-cloud::agent::answer', { question_id: ask?.question_id, choice: label })}
+            onPick={(label) =>
+              void sent('iii-cloud::agent::answer', { question_id: ask?.question_id, choice: label }).then((out) => {
+                if (out && ask) setAnsweredAsk(ask)
+              })
+            }
+            onChat={
+              onChat
+                ? () => {
+                    if (openChatFor(host, session)) onAway()
+                  }
+                : undefined
+            }
           />
         </div>
       ) : null}
@@ -838,9 +1077,17 @@ function Active({
         value={text}
         onChange={setText}
         onSend={() => void send()}
-        placeholder={ask ? 'Answer in your words…' : mode === 'done' ? 'Ask for more…' : 'Tell your agent something…'}
+        placeholder={
+          toChat
+            ? 'Answer in the full chat'
+            : ask
+              ? 'Answer in your words…'
+              : mode === 'done'
+                ? 'Ask for more…'
+                : 'Tell your agent something…'
+        }
         busy={actions.busy === 'send' || actions.busy === 'answer'}
-        disabled={!a.session_id}
+        disabled={!a.session_id || toChat}
         error={actions.error ? plainMessage(actions.error) : null}
       />
       <footer className="iii-cloud-mini-foot">

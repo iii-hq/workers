@@ -28,10 +28,10 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useCloud } from './api'
 import { blockingCount } from './findings'
-import { ago, cap, deployOrigin, plural, sha7, type Tone } from './model'
-import { Dot, Mono, monoShas, NewTabHint, SectionCard, StatePill } from './parts'
+import { ago, cap, deployOrigin, plainMessage, plural, sha7, type Tone } from './model'
+import { Dot, Mono, monoShas, NewTabHint, type ReadState, readOf, SectionCard, StatePill, Unread } from './parts'
 import type { Route } from './route'
-import type { Activity, CloudPlan, Health, Machines, PlanIssue, Resources, Status } from './types'
+import type { Activity, CloudPlan, Health, Machines, PlanIssue, Resources, Status, WorkerError } from './types'
 
 /** The plan of a branch that deploys by pull request: its blocking issues, or null when it can deploy (or isn't read). */
 export function usePlanBlock(host: Host, status: Status, envId: string, read: boolean) {
@@ -113,11 +113,19 @@ const CHIPS = 12
 /** Each worker and whether it is up, the group it runs in, and whether any restarts. */
 export function WorkersPanel({
   health,
+  read = 'ok',
+  error,
+  retry,
   machines,
   restartUrl,
   narrow,
 }: {
   health: Health | null
+  /** The health read's state: a read that failed or goes says so, it never hides the panel as if there were no workers. */
+  read?: ReadState
+  /** Why the read failed: the Unread line says it. */
+  error?: WorkerError | null
+  retry?: () => void
   machines: Machines | null
   /** The environment in the console: a restart or a new size is made there, never from this page. */
   restartUrl?: string | null
@@ -127,6 +135,8 @@ export function WorkersPanel({
   const [folded, setFolded] = useState(true)
   // The groups whose every worker shows; the others show the first CHIPS, those in trouble first.
   const [opened, setOpened] = useState<string[]>([])
+  if (!health && read !== 'ok')
+    return <Unread what="the workers" state={read} retry={retry} note={error ? plainMessage(error) : undefined} />
   if (!health?.workers?.length) return null
   const ws = [...health.workers].sort((a, b) => a.worker.localeCompare(b.worker))
   const up = ws.filter((w) => w.ready).length
@@ -245,7 +255,18 @@ const KIND: Record<string, [string, LucideIcon]> = {
 
 /** What iii cloud made for the environment: a database, state; a row each with its icon and whether it is ready. */
 export function DataPanel({ host, status, envId }: { host: Host; status: Status; envId: string }) {
-  const r = useCloud<Resources>(host, status, envId, '/resources').data
+  const read = useCloud<Resources>(host, status, envId, '/resources')
+  const r = read.data
+  const state = readOf(read)
+  if (state !== 'ok')
+    return (
+      <Unread
+        what="the data iii cloud made"
+        state={state}
+        retry={read.refetch}
+        note={read.error ? plainMessage(read.error) : undefined}
+      />
+    )
   if (!r?.resources.length) return null
   const cap = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1)}`
   return (
@@ -435,7 +456,7 @@ export function ActivityPanel({
       ) : a.error ? (
         <EmptyState
           compact
-          title="iii cloud didn't answer"
+          title={plainMessage(a.error)}
           description={`${env}'s activity can't be listed right now.`}
           action={{ label: 'Try again', onClick: a.refetch }}
         />
@@ -449,7 +470,7 @@ export function ActivityPanel({
       )}
       {rows.length && a.error ? (
         <p className="iii-cloud-desc iii-cloud-panel-pad" role="status">
-          {"iii cloud didn't answer: its deployments aren't listed. "}
+          {`${plainMessage(a.error as WorkerError)} Its deployments aren't listed. `}
           <button type="button" className="iii-cloud-linkbtn" onClick={a.refetch}>
             Try again
           </button>

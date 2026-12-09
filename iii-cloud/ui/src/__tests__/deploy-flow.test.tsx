@@ -308,7 +308,7 @@ describe('Deploying, as the canvas has it (Next1 at 150 s)', () => {
     expect(card).toContain('Starting the workers: 4 of 11 up')
     expect(card).toContain("7 workers in 3 groups aren't up yet.")
     expect(card).toMatch(/dev keeps serving #5 until #6 is live\. About 1 min left, live around \d\d:\d\d\./)
-    expect(card).toContain("You can leave this screen: the console tells you when it's done.")
+    expect(card).toContain("You can leave this screen: this page tells you when it's done.")
     expect(steps()).toEqual([
       expect.stringMatching(/^Plan3 susually 3 s$/),
       expect.stringMatching(/^Build2 min 10 susually 1 min 58 s$/),
@@ -907,7 +907,7 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
   it('the plan-held page says the next action once the agent is done, not "Fix with your agent"', async () => {
     await mount({ ...status(blocked), agent: { ...agent('done'), kind: 'deploy_fix' } } as Status, at, cloudList())
     const labels = [...el.querySelectorAll('.iii-cloud-cs-acts button')].map((b) => b.textContent)
-    expect(labels).toContain('Open the Check')
+    expect(labels).toContain('Open the check')
     expect(labels).not.toContain('Fix with your agent')
   })
 

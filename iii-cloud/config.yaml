@@ -15,8 +15,6 @@ gh_bin: gh
 # `gh pr merge` flag: merge, squash or rebase.
 merge_method: squash
 
-# The local Postgres for a database resource (pgvector included, like the cloud).
-
 # The whole run here, from install to healthcheck, in seconds.
 run_timeout_s: 900
 

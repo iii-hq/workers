@@ -483,7 +483,7 @@ pub async fn choose(ctx: &Arc<Ctx>, request: OverrideChoose) -> Res<OverrideChos
         CloudError::new(
             "NO_SUCH_OVERRIDE",
             format!(
-                "The newest check has no console override of {}: check again.",
+                "The newest check has no setting of {} from iii cloud's website: check again.",
                 request.setting
             ),
         )

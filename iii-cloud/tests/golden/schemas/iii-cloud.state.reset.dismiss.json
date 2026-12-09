@@ -1,0 +1,26 @@
+{
+  "description": "The page's own: dismiss the notice that some of this worker's local records were set aside when it started (status.reset). Agents never call it.",
+  "function_id": "iii-cloud::state::reset::dismiss",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::state::reset::dismiss` input: none.",
+    "title": "ResetDismiss",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "dismissed": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "dismissed"
+    ],
+    "title": "AlertsDismissed",
+    "type": "object"
+  }
+}

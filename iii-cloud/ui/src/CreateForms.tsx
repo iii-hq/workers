@@ -90,9 +90,11 @@ export function NewProjectFields({
               aria-label="First environment"
               value={value.env}
               onChange={(typed) => {
+                // The switch follows the name across the production line: on as it becomes one, off as it stops.
                 const env = nameOf(typed)
-                const named = PRODUCTION_NAMES.includes(env) && !PRODUCTION_NAMES.includes(value.env)
-                onChange({ ...value, env, production: named || value.production })
+                const is = PRODUCTION_NAMES.includes(env)
+                const was = PRODUCTION_NAMES.includes(value.env)
+                onChange({ ...value, env, production: is === was ? value.production : is })
               }}
               aria-invalid={badEnv || undefined}
               aria-describedby="iii-cloud-np-env-hint"

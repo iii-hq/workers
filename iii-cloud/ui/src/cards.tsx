@@ -2,6 +2,7 @@ import type { FunctionCallMessage, FunctionCallRenderer, Host } from '@iii-dev/c
 import { Button, Card, MetaRow } from '@iii-dev/console-ui'
 import { KeyRound, Rocket, ShieldCheck, ShieldQuestion } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { failureTitle } from './FailureCard'
 import { useRecord, useStatusSnapshot } from './hub'
 import {
   CALL_IDS,
@@ -10,8 +11,6 @@ import {
   deviceLabel,
   duration,
   envSlug,
-  failedStage,
-  failureWords,
   isFailedDeploy,
   needsAction,
   PAGE_ID,
@@ -22,6 +21,7 @@ import {
   sha7,
   unwrapDetails,
 } from './model'
+import { openDeploy } from './openDeploy'
 import { PROPOSE_ID, ProposeCard, ProposeRefused, proposeError } from './ProposeCard'
 import { Dot, StatePill } from './parts'
 import type { Route } from './route'
@@ -165,7 +165,7 @@ function secretView(r: SecretRequest, env: string): CardView {
     ],
     action:
       r.state === 'waiting'
-        ? { label: 'Secrets and variables', open: { at: 'secrets', env: r.environment_id } }
+        ? { label: 'Secrets & variables', open: { at: 'secrets', env: r.environment_id } }
         : undefined,
   }
 }
@@ -174,8 +174,7 @@ function deployView(d: Deploy, fn: string, env: string): CardView {
   const rows = deployRows(d)
   const lines: Line[] = []
   if (isFailedDeploy(d)) {
-    const e = d.error
-    lines.push({ tone: 'alert', text: `${failedStage(d)}: ${e ? failureWords(e) : d.outcome}` })
+    lines.push({ tone: 'alert', text: failureTitle(d) })
   } else if (d.outcome === 'ready') {
     lines.push({ tone: 'ok', text: 'Ready' })
   } else if (needsAction(d)) {
@@ -211,10 +210,10 @@ function deployView(d: Deploy, fn: string, env: string): CardView {
             : { tone: 'neutral', label: d.outcome },
     lines,
     // A deployment going is followed in the Deploy place; any other has its record on the environment's page.
-    action:
-      d.outcome === 'running'
-        ? { label: `Watch deployment #${d.number}`, open: { at: 'deploy', env: d.environment_id, deploy: d.id } }
-        : { label: 'Open the deployment', open: { at: 'env', env: d.environment_id, deploy: d.id } },
+    action: {
+      label: d.outcome === 'running' && !needsAction(d) ? `Watch deployment #${d.number}` : 'Open the deployment',
+      open: openDeploy(d),
+    },
   }
 }
 

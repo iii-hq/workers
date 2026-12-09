@@ -1,5 +1,5 @@
 {
-  "description": "Follow a deploy to Ready and bring back the evidence when it fails.",
+  "description": "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be woken when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence). An environment with no deployment answers NO_DEPLOYMENT.",
   "function_id": "iii-cloud::watch",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

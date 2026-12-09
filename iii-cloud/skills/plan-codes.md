@@ -58,7 +58,7 @@ directory and fixes the path, and asks the person only when no such directory ex
 | `INVALID_BRANCH` | block | resolve_here | person | Person decides: the environment's branch name is not valid. The person sets an existing branch in the environment's settings on the page; you never write settings. Verify: `check` again. |
 | `INVALID_RELEASE_WORKER` | block | resolve_here | person | Person decides: `cloud.release.worker` names no worker in the file. Set it to a worker that exists. Verify: `check` again. |
 | `WEB_CONTAINER_UNKNOWN` | block | resolve_here | person | Person decides: `cloud.web.container` names no container in the file. Set it to a real container name. Verify: `check` again. |
-| `WEB_CONTAINER_NOT_SERVABLE` | block | resolve_here | person | Person decides: that container has no http port to serve. The Web setting may be stored in the environment (an earlier manifest, the console) and not in the compose file: change Web in the environment's settings, or set it to none (the `http` package already serves your routes). Verify: `check` again. |
+| `WEB_CONTAINER_NOT_SERVABLE` | block | resolve_here | person | Person decides: that container has no http port to serve. The Web setting may be stored in the environment (an earlier manifest, iii cloud's website) and not in the compose file: change Web in the environment's settings, or set it to none (the `http` package already serves your routes). Verify: `check` again. |
 | `WEB_CONTAINER_OUTSIDE_HTTP_GROUP` | block | resolve_here | person | Person decides: put the web container in the http group in the group settings. Verify: `check` again. |
 | `WEB_PORT_RESERVED` | block | resolve_here | person | Person decides: the web port is one the cloud reserves. Choose another port in `cloud.web`. Verify: `check` again. |
 | `WEB_CONSOLE_PUBLIC` | block | resolve_here | person | Person decides: the console must not be public. Set `cloud.web` access to team only. Verify: `check` again. |
@@ -125,7 +125,7 @@ These come from the checks on this machine. All block, except where noted. Ready
 | `BROUGHT_FILES` | agent | The worktree's uncommitted files are the same files, with the same content, that are uncommitted in the person's folder: an older worker copied them. Do not commit them: remove them from the copy (`git checkout -- <file>` for a tracked one, delete an untracked one). Verify: `check` again. |
 | `BROUGHT_FILES_COMMIT` | agent | A commit "Uncommitted changes from <branch>" in `base..HEAD` was made by an older worker and holds copies of the person's uncommitted files; a deploy would push them. Drop only that commit, keeping the rest: `git rebase --onto <sha>^ <sha>`. Verify: `check` again. |
 | `OLD_ATTEMPT_COMMITS` | agent | The worktree branch holds commits from an earlier try that are not on the base. Reset to `base.sha` of your brief (`git reset --hard <base sha>`) and redo the fixes. Verify: `check` again. |
-| `SIGN_IN_REQUIRED` | person | Not signed in to iii cloud, so only the checks on this machine ran. Sign in (`iii-cloud::connect`), then check again. |
+| `SIGN_IN_REQUIRED` | person | Not signed in to iii cloud, so only the checks on this machine ran. Sign in: `iii-cloud::connect {method: "browser"}`, give the person `device.user_code`, wait for `iii-cloud::on-change` kind `connection` with `terminal`, then check again. |
 | `HTTP_WORKER_NOT_PACKAGE` | agent | A container named `http` (or whose `iii.worker.yaml` says `http`) is not `package://http`; the cloud treats it as plain code and routes nothing to it. Edit the compose file: use `package://http` with a pinned version, move the route code to a worker that registers on it. Verify: `check {run: true}` passes the routes stage. |
 | `PROJECT_DELETED` | person | The selected project was removed in iii cloud (`status.problems`). Tell the person; they choose another with `iii-cloud::project::use`. |
 | `ENVIRONMENT_DELETED` | person | The selected environment was removed in iii cloud (`status.problems`). The person picks another environment. |
@@ -168,7 +168,7 @@ The cloud table above also lists `BUILD_FAILED`, `RELEASE_FAILED`,
 
 Besides problems, a call can fail with a code:
 
-- `RUN_BUSY`: "A local run of <env> is going since HH:MM: stop it, or wait for it to end." You cannot stop it: commit your fix, then wait on `iii-cloud::on-change` kind `run` with the id its `fix` names and `terminal`, with an expiry.
+- `RUN_BUSY`: "A local run of <env> is going since HH:MM: stop it, or wait for it to end." You cannot stop it: commit your fix, then wait on `iii-cloud::on-change` kind `run` with the id the message's `Fix:` part names and `terminal`, with an expiry.
 - `RUN_WAITS_FOR_VALUES`: the local run did not start: a value it needs is missing (the message names it). The page asks the person for it and checks again once it is saved. Do not ask for it and do not start the run again; check without `run`.
 - `DATABASE_FROM_CLOUD`: `iii-cloud::secret` answers this for a database URL. iii cloud creates the database: follow `DATABASE_NOT_MANAGED`. Pass `external: true` only when the person chose a database outside iii cloud.
 - `BOUND_BY_CLOUD`: `iii-cloud::secret` answers this for `STATE_URL`, `QUEUE_URL` or a `STORAGE_<ALIAS>_*` of a `state`, `queue` or `storage` worker in the compose file. iii cloud sets it at each deploy: never ask for it. The local run leaves it empty.

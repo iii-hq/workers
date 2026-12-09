@@ -1,5 +1,5 @@
 {
-  "description": "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers) for the selected environment: whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only: never a secret's value. manifest: another worker-compose*.yaml; from: checkout reads the person's folder.",
+  "description": "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers) for the selected environment: whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only, except that a set variable's value comes back and a secret's never does. manifest: another worker-compose*.yaml; from: checkout reads the person's folder.",
   "function_id": "iii-cloud::values",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -38,6 +38,14 @@
         ],
         "default": null,
         "description": "Default `workspace`."
+      },
+      "handoff_id": {
+        "default": null,
+        "description": "The hand-off whose environment this reads; default the selected one.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "manifest": {
         "default": null,

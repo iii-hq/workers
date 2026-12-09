@@ -9,7 +9,18 @@ import { cloudWrite, useCloud, useDeployments } from './api'
 import { TypedConfirm } from './CheckStage'
 import { servingOf } from './EnvOverview'
 import { dialogWriteKey, hubOf, LOCKED_WHY, settleWriteKey, useLocked } from './hub'
-import { barParts, barTotal, failedStage, minutesLabel, STAGE_GROUPS, sha7, took, usualOf, wentLiveOf } from './model'
+import {
+  barParts,
+  barTotal,
+  failedStage,
+  minutesLabel,
+  STAGE_GROUPS,
+  sha7,
+  took,
+  usualOf,
+  wentLiveOf,
+  workerError,
+} from './model'
 import { Dot, ErrorPanel, Mono, uncommittedCount } from './parts'
 import { barScale, StageBar } from './StageBar'
 import type { ConfigVersions, Deploy, Status, WorkerError } from './types'
@@ -65,7 +76,8 @@ export function RetryDialog({
   const changed = uncommittedCount(status.project?.checkout.changed_files ?? [])
   const stage = failedStage(deploy)
 
-  const confirm = async () => {
+  /** false: it was refused; the typed-name dialog stays open with the refusal and the name. */
+  const confirm = async (): Promise<boolean> => {
     setBusy(true)
     setError(null)
     try {
@@ -86,9 +98,11 @@ export function RetryDialog({
       }
       settleWriteKey('retry', deploy.id)
       onDone(id)
+      return true
     } catch (err) {
       settleWriteKey('retry', deploy.id, err)
-      setError({ code: errorCode(err) ?? 'ERROR', message: errorMessage(err) })
+      setError(workerError(err, errorCode(err), errorMessage(err)))
+      return false
     } finally {
       setBusy(false)
     }
@@ -189,7 +203,7 @@ export function RetryDialog({
                   )
                 : null}
               {config != null ? row('config', 'same', `Config version ${config}`) : null}
-              {row('vars', 'same', 'Secrets and variables, as they are now')}
+              {row('vars', 'same', 'Secrets & variables, as they are now')}
             </ul>
           </div>
           <div className="iii-cloud-rb-col">
@@ -246,7 +260,9 @@ export function RetryDialog({
             title={`Retry #${deploy.number} on ${name}?`}
             description={`${name} is production. iii cloud deploys the same commit again as a new deployment.`}
             confirmLabel="Retry as a new deployment"
+            busyLabel="Retrying…"
             onConfirm={confirm}
+            error={error ? <ErrorPanel error={error} /> : null}
             locked={locked ? LOCKED_WHY : null}
           />
         ) : null}

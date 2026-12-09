@@ -1,4 +1,4 @@
-/* The values editor (ValuesEditor), the dialog of the check and of the secrets place: "Secrets and variables for dev".
+/* The values editor (ValuesEditor), the dialog of the check and of the secrets place: "Secrets & variables for dev".
    Needed and Optional are two groups; a row is the name and its kind, then where the value comes from and the field.
    On a phone the dialog is the whole screen: 44 px controls, the footer fixed at the bottom. Rules start with [data-iii-ui='iii-cloud']. */
 

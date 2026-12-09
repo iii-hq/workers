@@ -139,7 +139,7 @@ describe('its Fix once the agent is done', () => {
     await mount(st, ctx({ at: 'env', env: DEV.id }, 5), cloudAnswers(watching.cloud ?? {}))
     await settle()
     expect(btn('Fix with your agent')).toBeNull()
-    expect(btn('Open the Check')).not.toBeNull()
+    expect(btn('Open the check')).not.toBeNull()
   })
 })
 

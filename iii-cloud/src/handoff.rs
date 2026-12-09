@@ -23,7 +23,7 @@ const CHECK_RETRY_SECONDS: u64 = 60;
 /// Stop looking for a session that never shows up.
 const GIVE_UP_SECONDS: u64 = 1800;
 const CURRENT_MAX: usize = 120;
-const QUESTION_MAX: usize = 200;
+const QUESTION_MAX: usize = 1000;
 /// The failed run's lines in the brief.
 const RUN_LOG_LINES: usize = 40;
 /// "Continue" messages per hand-off before the state is `stalled`.
@@ -471,7 +471,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         }) {
             return Err(CloudError::new(
                 "NOT_IMPORTED",
-                "The project is not in iii cloud yet: the person imports it first, then asks for the whole way.",
+                "The project is not in iii cloud yet: the person adds it on the page first (Add a project, then Create), then asks for the whole way.",
             ));
         }
         if request.check_id.is_none() {
@@ -751,6 +751,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             question_source: None,
             problem_ids: request.problem_ids.clone().unwrap_or_default(),
             draft: request.draft == Some(true),
+            unreachable: false,
         },
         checked: false,
         pending_text: None,
@@ -917,6 +918,7 @@ pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffSto
         let agent = ctx.store.update(|s| {
             let h = s.handoffs.iter_mut().find(|h| h.id == request.id)?;
             h.agent.state = AgentPhase::Stopped;
+            h.agent.unreachable = false;
             h.agent.working_on.clear();
             h.agent.note = None;
             Some(h.agent.clone())
@@ -934,6 +936,7 @@ pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffSto
         let h = s.handoffs.iter_mut().find(|h| h.id == request.id)?;
         let before = h.agent.clone();
         h.agent.state = AgentPhase::Stopped;
+        h.agent.unreachable = false;
         h.agent.working_on.clear();
         h.agent.note = None;
         Some(before)
@@ -1110,6 +1113,8 @@ struct Local {
     other: HashSet<String>,
     watermark: Option<String>,
     steps: u32,
+    /// Reads of the agent's chat that failed in a row.
+    failed_reads: u32,
     seen_working: bool,
     /// The fast check of this idle stretch has run (reset when the session works again).
     idle_checked: bool,
@@ -1226,6 +1231,29 @@ async fn count_steps(ctx: &Ctx, session: &str, local: &mut Local) {
     }
 }
 
+/// Failed reads of the agent's chat in a row before its state is marked as not current.
+const UNREACHABLE_AFTER: u32 = 6;
+
+/// A read of the agent's chat failed: this poll judges nothing. After `UNREACHABLE_AFTER` in a row the
+/// stored state is marked `unreachable`, so the page stops showing the last heard state as current.
+fn unread(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
+    local.failed_reads += 1;
+    if local.failed_reads == UNREACHABLE_AFTER {
+        let marked = ctx.store.update(|s| {
+            let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+            if h.agent.unreachable || h.agent.state == AgentPhase::Stopped {
+                return None;
+            }
+            h.agent.unreachable = true;
+            Some(h.agent.clone())
+        });
+        if let Some(agent) = marked {
+            emit(ctx, &agent);
+        }
+    }
+    Poll::Continue
+}
+
 async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let Some(handoff) = ctx
         .store
@@ -1318,6 +1346,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             let ended = ctx.store.update(|s| {
                 let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
                 h.agent.state = AgentPhase::Stopped;
+                h.agent.unreachable = false;
                 h.agent.working_on.clear();
                 h.agent.note = Some(note);
                 Some(h.agent.clone())
@@ -1336,7 +1365,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         .call("session::get", json!({ "session_id": session }))
         .await
     else {
-        return Poll::Continue;
+        return unread(ctx, id, local);
     };
     // The chat is gone: the record ends with the reason, or it stays "working" for ever and
     // blocks every new hand-off of the environment.
@@ -1347,6 +1376,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 return None;
             }
             h.agent.state = AgentPhase::Stopped;
+            h.agent.unreachable = false;
             h.agent.working_on.clear();
             h.agent.note = Some("The agent's chat is gone.".into());
             Some(h.agent.clone())
@@ -1376,7 +1406,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         )
         .await
     else {
-        return Poll::Continue;
+        return unread(ctx, id, local);
     };
     {
         let items = tail
@@ -1427,8 +1457,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         )
         .await
     else {
-        return Poll::Continue;
+        return unread(ctx, id, local);
     };
+    // Every read answered: whatever the page showed as unreachable is reachable again.
+    local.failed_reads = 0;
+    agent.unreachable = false;
     obs.question = asks
         .pointer("/entries/0/questions/0/question")
         .and_then(Value::as_str)
@@ -1809,6 +1842,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         &before.current,
         &before.question,
         &before.waiting_for,
+        before.unreachable,
     ) != (
         agent.state,
         &agent.session_id,
@@ -1816,6 +1850,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         &agent.current,
         &agent.question,
         &agent.waiting_for,
+        agent.unreachable,
     );
     if changed {
         emit(ctx, &agent);
@@ -2186,7 +2221,7 @@ pub fn waits_for_person_text(theirs: &[(String, String)], value_names: &[String]
             value_names.len()
         };
         return format!(
-            "Your agent's part is done for now. It waits for {n} value{}: set {} in Secrets and variables.",
+            "Your agent's part is done for now. It waits for {n} value{}: set {} in Secrets & variables.",
             if n == 1 { "" } else { "s" },
             if n == 1 { "it" } else { "them" }
         );
@@ -2611,7 +2646,11 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             .as_ref()
             .or_else(|| project.and_then(|p| p.environment.as_ref()))
     };
-    let check = h.check_id.as_deref().and_then(|id| s.find_check(id));
+    // The newest check this hand-off owns (its agent's checks come after the one it was made from), else
+    // the one it was made from: the problems below are of the check the agent last saw.
+    let check = own_checks(s, h)
+        .next()
+        .or_else(|| h.check_id.as_deref().and_then(|id| s.find_check(id)));
     let clean = |t: &str, max: usize| cut(&crate::run::redact(t, secrets), max);
     let scope = &h.agent.problem_ids;
     let problems = |owner: Owner| -> Vec<BriefProblem> {
@@ -2663,7 +2702,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     let next_step = match h.kind {
         HandoffKind::Ready => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request.",
         HandoffKind::DeployFix => "Read the failure, fix it in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request.",
-        HandoffKind::Import => "You cannot import the project: the person imports it on the page (the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`.",
+        HandoffKind::Import => "You cannot import the project: the person adds it on the page (Add a project, then Create; the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`. If the person's message asks you for a compose file instead, write it as step 2 of iii://iii-cloud/onboarding says: on a new branch from the default branch, in a worktree of the folder at `checkout_path`, never in that folder itself; push and open a pull request to the default branch.",
         HandoffKind::PullRequest => "Push the worktree's branch and open the pull request with `gh pr create`, using the ready check's report as the body.",
         // The whole way, from an imported environment: Ready's work, and on a non-production
         // environment the deploy is the agent's own (the pushes_directly text below). On production
@@ -2776,6 +2815,9 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         other_compose_files,
         remote_branch_note,
         handoff_id: h.id.clone(),
+        team_id: h.team_id.clone(),
+        environment_id: h.environment_id.clone(),
+        checked_at: check.map(|c| c.checked_at.clone()),
         kind: h.kind,
         repository: source.map(|p| p.repository.clone()),
         project: source.map(|p| {

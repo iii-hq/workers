@@ -189,14 +189,23 @@ export function defaultRoute(s: Status): Route {
   return known(s) ? { at: 'start' } : { at: 'setup' }
 }
 
+/** The names of an environment's places: the sidebar, the phone menu and the path bar all read this one table. */
+export const PLACE_LABEL = {
+  env: 'Overview',
+  deploy: 'Check',
+  deployments: 'Deployments',
+  logs: 'Logs',
+  secrets: 'Secrets & variables',
+} as const
+
 export type PathItem = { label: string; to?: Route }
 
 /**
  * The path bar of a route: its ancestors, each with where it goes, then the place itself (`Home`,
- * `Home / registry · dev`, `… / Deploy` (on a phone `Deploy to dev`), `… / Deployment #6`, `… / Secrets and variables`,
+ * `Home / registry · dev`, `… / Deploy` (on a phone too), `… / Deployment #6`, `… / Secrets & variables`,
  * `Home / Add a project`). Back goes to the last ancestor with a `to`: always the parent, never the history.
  */
-export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
+export function pathOf(r: Route, s: Status, _narrow = false): PathItem[] {
   const p = s.project
   const projects: PathItem = { label: 'Home', to: { at: 'start' } }
   const label = (id: string) => {
@@ -214,7 +223,7 @@ export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
       return [projects, env(r.env), { label: n ? `Deployment #${n}` : 'Deployment' }]
     }
     case 'deployments': {
-      return [projects, env(r.env), { label: 'Deployments' }]
+      return [projects, env(r.env), { label: PLACE_LABEL.deployments }]
     }
     case 'deploy': {
       // A failed deployment's page is its record: "Deployment #68", on a phone too.
@@ -222,14 +231,13 @@ export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
         (d) => d.id === r.deploy && (d.outcome === 'failed' || d.outcome === 'no_route' || planHeld(d)),
       )
       if (failed) return [projects, env(r.env), { label: `Deployment #${failed.number}` }]
-      // A phone's bar names only the place, so it carries the environment: "Deploy to dev".
-      const name = p?.environments.find((e) => e.id === r.env)?.name
-      return [projects, env(r.env), { label: narrow && name ? `Deploy to ${name}` : 'Check' }]
+      // One label for the place, wide or narrow (the sidebar's table says Check too).
+      return [projects, env(r.env), { label: PLACE_LABEL.deploy }]
     }
     case 'secrets':
-      return [projects, env(r.env), { label: 'Secrets and variables' }]
+      return [projects, env(r.env), { label: PLACE_LABEL.secrets }]
     case 'logs':
-      return [projects, env(r.env), { label: 'Logs' }]
+      return [projects, env(r.env), { label: PLACE_LABEL.logs }]
     case 'setup':
       return known(s) || r.adding
         ? [projects, { label: 'Add a project' }]

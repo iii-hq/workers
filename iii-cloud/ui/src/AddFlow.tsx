@@ -29,7 +29,17 @@ import { hubOf, isTransportError, useActions, useChecking } from './hub'
 import { OpenInIde } from './ide'
 import { MarkIcon } from './marks'
 import { ASSISTED, assistedHow, composeFile, liveOf, looksLikeTest, plural, pullRequestWay, sha7, tilde } from './model'
-import { DetailRow, ErrorPanel, Mono, Notice, SectionCard, StepLink, secretsNote, uncommittedCount } from './parts'
+import {
+  DetailRow,
+  ErrorPanel,
+  Mono,
+  Notice,
+  PathMono,
+  SectionCard,
+  StepLink,
+  secretsNote,
+  uncommittedCount,
+} from './parts'
 import type { AreaProps, Route, RouteAt } from './route'
 import { FeedReader } from './Sidebar'
 import { placesOf } from './Start'
@@ -199,9 +209,13 @@ export function AddFlow({
   // A team that has a project built from this repository already is refused another one: only the others can take it.
   const lacking = teams.filter((t) => !cloudProjects.some((c) => (c.team?.id ?? project?.team?.id) === t.id))
   const canNew = !project || teams.length === 0 || lacking.length > 0
+  // A new project's team: the one the folder names, then one where the role can create (Owner or Admin), never a
+  // team the role cannot create in while another is open to it.
+  const creates = (t: { role: string }) => /^(owner|admin)$/i.test(t.role)
+  const own = lacking.find((t) => t.id === project?.team?.id)
   const team =
     np.team ||
-    (lacking.find((t) => t.id === project?.team?.id) ?? lacking[0])?.id ||
+    (own && creates(own) ? own : (lacking.find(creates) ?? own ?? lacking[0]))?.id ||
     project?.team?.id ||
     teams[0]?.id ||
     ''
@@ -303,9 +317,20 @@ export function AddFlow({
                 : unlisted
                   ? `iii cloud could not read ${project.repository}'s files on GitHub yet. Press Read again.`
                   : noFile
-                    ? `No compose file iii cloud can run ${fromGitHub ? `is on ${ghBranch} on GitHub` : 'is in this folder'} yet. ${fromGitHub ? `Push one to ${ghBranch}` : 'Add one'}, then press Read again.`
+                    ? `iii cloud runs your app from a worker-compose.yaml ${fromGitHub ? `on ${ghBranch}` : 'in this folder'}, and there isn't one yet. ${fromGitHub ? `Push one to ${ghBranch}` : 'Add one'}, then press Read again.`
                     : null
   const busy = !!actions.busy || checking
+  // No compose file on the default branch: the agent writes one and opens the pull request (DJ-02).
+  const writeIt = () =>
+    void handOff(
+      host,
+      status,
+      'import',
+      undefined,
+      importChoice,
+      `Add a worker-compose.yaml to ${project?.repository ?? 'this repository'} so iii cloud can run the app from it, and open a pull request to ${ghBranch}.`,
+      { candidate: adding },
+    )
 
   const create = async () => {
     if (!project || why) return
@@ -484,6 +509,7 @@ export function AddFlow({
             account={account}
             reading={reading}
             onPick={(dir) => pickFolder(dir)}
+            narrow={narrow}
           />
         ) : (
           <CloudStep
@@ -523,10 +549,7 @@ export function AddFlow({
         teams={teams}
         onTeam={(id) => setNp({ ...np, team: id })}
         waiting={{ folder: tilde(project.path), project: `New · ${repoName}`, environment: envShown || '…' }}
-        canAgent={!!host.chat?.compose}
-        asking={launching}
         checking={resolving}
-        onAgent={() => void handOff(host, status, 'import', undefined, importChoice, undefined, { candidate: adding })}
         onCheck={recheck}
         onBack={toStepOne}
         failed={errors}
@@ -782,10 +805,10 @@ export function AddFlow({
               : (why ??
                 (checking
                   ? 'A check is running on this page: this waits until it ends.'
-                  : narrow
-                    ? `${what.replace(/ in iii cloud$/, '')}. Nothing deploys yet.`
-                    : isLive
-                      ? 'Nothing changes in iii cloud.'
+                  : isLive
+                    ? 'Nothing changes in iii cloud.'
+                    : narrow
+                      ? `${what.replace(/ in iii cloud$/, '')}. Nothing deploys yet.`
                       : 'Nothing deploys yet.'))
           }
           working={actions.busy === 'create' || actions.busy === 'use'}
@@ -802,7 +825,7 @@ export function AddFlow({
       {readable
         ? envList.map((e) => <FeedReader key={e.id} host={host} status={view} envId={e.id} onRead={onRead} />)
         : null}
-      <SectionCard title="What goes to iii cloud" flush>
+      <SectionCard title={isLive ? 'What this folder links to' : 'What goes to iii cloud'} flush>
         <div className="iii-cloud-add-rows">
           <DetailRow
             label="Folder"
@@ -810,7 +833,7 @@ export function AddFlow({
             onChange={toStepOne}
             note={`${project.repository}${narrow ? '' : ' on GitHub'} · ${narrow ? '' : 'you are on '}${onBranch}${changed ? ` · ${plural(changed, 'uncommitted change')} stay${changed === 1 ? 's' : ''} ${narrow ? 'here' : 'in your folder'}` : ''}${project.github_access === false ? " · iii cloud can't see it yet" : ''}`}
           >
-            <Mono>{tilde(project.path)}</Mono>
+            <PathMono path={tilde(project.path)} />
             {changed ? (
               <OpenInIde
                 host={host}
@@ -898,9 +921,16 @@ export function AddFlow({
               onChange={files.length > 1 || (!file && !!env && files.length > 0) ? toggle('file') : undefined}
               action={
                 noFile || unlisted ? (
-                  <StepLink disabled={!!actions.busy} onClick={reread}>
-                    Read again
-                  </StepLink>
+                  <span className="iii-cloud-add-acts">
+                    <StepLink disabled={!!actions.busy} onClick={reread}>
+                      Read again
+                    </StepLink>
+                    {noFile && fromGitHub && host.chat?.compose ? (
+                      <StepLink disabled={launching} onClick={writeIt}>
+                        Ask your agent to write it
+                      </StepLink>
+                    ) : null}
+                  </span>
                 ) : undefined
               }
               note={narrow && !noFile ? undefined : fileNoteText}

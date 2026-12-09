@@ -7,7 +7,8 @@ When you are ready, it merges the pull request (production) or, for any other
 environment, sends the checked commit to the environment's own branch (an
 assisted deploy), and deploys, pinned to the plan you saw, and follows the deploy to Ready. Your agent knows the path through the
 `cloud-ready` profile and the `iii-cloud` skill. The worker adds the
-`iii cloud` page to the console.
+`iii cloud` page to the console. This is a worker of your harness, not the
+`iii cloud` command-line tool: the two are separate.
 
 ## Install
 
@@ -19,6 +20,19 @@ iii call compose::add worker=iii-cloud
 
 `iii call compose::add` resolves the worker and its dependencies, writes exact
 declarations to `worker-compose.yaml`, and reconciles the Compose project.
+
+## Upgrade
+
+Update the worker (`iii call compose::update worker=iii-cloud`) to take the
+newest version; `compose::add` only declares a worker the compose file lacks.
+What survives: your sign-in, your projects, the checks, the
+hand-offs and the choices you made, because they live in the data directory
+(`data_dir`, below) and the worker reads them on start. What does not: a local
+run going at that moment (it fails with `WORKER_RESTARTED`). If the worker
+cannot read some of its records after an upgrade, it sets them aside in a dated
+`state.json.bad-*` file next to them and says so on the page, wherever it opens;
+if it cannot set the file aside it leaves it as it is and saves nothing over
+it. Nothing changes in iii cloud. The page shows the worker's version in its settings.
 
 The worker needs these on the machine:
 
@@ -35,29 +49,45 @@ The worker needs these on the machine:
 ## Quickstart
 
 Ask your agent: "Put this project on iii cloud." Pick the `Cloud ready` profile
-if you want it from the start. It plans the steps, does them, and calls you for
-two things: approving a device code and authorizing GitHub.
+if you want it from the start. It plans the steps and does them. You act at these
+moments, and only on the page or at the cloud:
 
-To drive it yourself, use the functions in order:
+- the sign-in code, typed at the cloud's device page;
+- GitHub access, when iii cloud cannot see the repository yet;
+- Create, on the page, which adds the project and its first environment;
+- the values (secrets and variables) your app needs, typed on the page;
+- the decisions your agent brings you, such as a choice between two fixes;
+- the deploy: "Deploy" for an environment that is not production;
+- merging the pull request, for production.
+
+To drive it yourself, use the functions in order. Name the namespace your
+compose file declares (`namespace:`) with `-n <namespace>`: without it `iii call`
+looks in `default`. The default timeout is 30 s, so the long calls carry
+`--timeout-ms`:
 
 ```bash
 # 1. Sign in. Type the code it returns at <cloud_url>/device.
-iii call iii-cloud::connect method=browser
+iii call -n <namespace> iii-cloud::connect method=browser
 
 # 2. Find the project and its environment from the folder's git remote.
-iii call iii-cloud::project::resolve path=/path/to/your/project
+iii call -n <namespace> iii-cloud::project::resolve path=/path/to/your/project
 
 # 3. Select the environment and create a worktree to work in.
-iii call iii-cloud::project::use path=/path/to/your/project \
-  environment_id=<environment id> mode=worktree
+iii call -n <namespace> --timeout-ms 300000 iii-cloud::project::use \
+  path=/path/to/your/project environment_id=<environment id> mode=worktree
 
 # 4. Check: the cloud plan plus the fast checks here. Add run=true to run the app.
-iii call iii-cloud::check run=true
+iii call -n <namespace> --timeout-ms 300000 iii-cloud::check run=true
 ```
+
+A project iii cloud does not have yet is added on the page ("Add a project"):
+step 2 finds nothing to select until then, so there is no environment id.
 
 `check run=true` waits up to 240 s. When the run is still going then, the call
 returns with `run.status: "running"`: follow it with `iii-cloud::check::get id=<check id>`
-(or observe `iii-cloud::on-change`, below). `iii-cloud::check::cancel` stops
+(or observe `iii-cloud::on-change`, below). If your client gave up first (the
+CLI's timeout), the check is still kept: read it with `iii-cloud::check::get`,
+never start the check again. `iii-cloud::check::cancel` stops
 the local run going for the selected environment (`RUN_CANCELLED`; `NO_RUN`
 when none is going).
 
@@ -81,8 +111,12 @@ To sign in with an API key instead, save the key in the secrets vault from the
 page, then pass only its name:
 
 ```bash
-iii call iii-cloud::connect method=api_key secret=<secret name>
+iii call -n <namespace> iii-cloud::connect method=api_key secret=<secret name>
 ```
+
+The worker finds the key's team and environment through the cloud. Older
+clouds cannot do that: pass `team_id` and `environment_id` too. A key can check
+and deploy one environment. It cannot import a project or change settings.
 
 `iii-cloud::disconnect` signs out: it stops a sign-in that is waiting and
 forgets the stored credential. It never deletes the secret from the vault.
@@ -96,9 +130,19 @@ work that is on no remote. A running agent and the local runs of the project
 are stopped first. The project in use can be removed too, even when it is the
 only one: nothing is selected afterwards, and Home starts over.
 
-The worker finds the key's team and environment through the cloud. Older
-clouds cannot do that: pass `team_id` and `environment_id` too. A key can check
-and deploy one environment. It cannot import a project or change settings.
+## After the first deploy
+
+The `iii cloud` page keeps working on the project. Its places, from the sidebar:
+
+- **Overview**: what is live and what to do next.
+- **Check**: the check, then the deploy.
+- **Deployments**: the history, and a rollback.
+- **Logs**: the environment's logs, live.
+- **Secrets & variables**: the values, set here and in iii cloud.
+- **Settings in iii cloud**: the environment's settings, on iii cloud's website.
+
+A push to the environment's branch deploys it in iii cloud, and the page shows
+that deployment. The next change to the project is a new check, then a deploy.
 
 ## Automatic mode
 
@@ -177,8 +221,8 @@ For these, the worker follows the deploy after the merge. When it fails, the
 evidence goes back to your agent.
 
 Secret values never enter your agent's context. You type them on the page. They
-go to iii cloud and to the project's local `.env`, and the agent only sees that
-they were saved.
+go to iii cloud and to the `.env` of the copy your agent works in (the page
+shows that copy's path), and the agent only sees that they were saved.
 
 The skill and the profile ship in this worker: see the
 [skill](https://github.com/iii-hq/workers/blob/main/iii-cloud/skills/SKILL.md)

@@ -59,18 +59,20 @@ pub const LOGS_UNFOLLOW_ID: &str = "iii-cloud::logs::unfollow";
 pub const STREAM_FOLLOW_ID: &str = "iii-cloud::stream::follow";
 pub const STREAM_UNFOLLOW_ID: &str = "iii-cloud::stream::unfollow";
 pub const ALERTS_ID: &str = "iii-cloud::alerts";
+pub const RESET_DISMISS_ID: &str = "iii-cloud::state::reset::dismiss";
+pub const RESET_DISMISS_DESC: &str = "The page's own: dismiss the notice that some of this worker's local records were set aside when it started (status.reset). Agents never call it.";
 pub const ALERTS_DISMISS_ID: &str = "iii-cloud::alerts::dismiss";
 pub const SITE_PREVIEW_ID: &str = "iii-cloud::site::preview";
 
-pub const CONNECT_DESC: &str = "Sign in with the browser (the person types a code) or with an API key saved in the vault. A key connects with the secret's name alone.";
+pub const CONNECT_DESC: &str = "Sign in. Call it with {method: \"browser\"} and give the person device.user_code to type at the cloud's device page; then wait for iii-cloud::on-change kind connection. Or {method: \"api_key\", secret} with an API key already saved in the vault: the secret's name alone is enough.";
 pub const STATUS_DESC: &str = "The stored state: connection, project, latest check, run, secrets, pull request and deploy. refresh re-reads the checkout, the pull request, the variables and the deployments.";
 pub const RESOLVE_DESC: &str = "Read the local folder and find its project and environment in iii cloud. While a project with a workspace is selected, the folder is kept as status.candidate, not selected: project::use selects it.";
 pub const FOLDERS_DESC: &str = "The page's own: the folders of one folder under the home folder (default: the one that holds the project in use, else ~/workspaces), each with its GitHub repository and branch when it is a git repository. Add a project lists them to pick a folder from.";
-pub const USE_DESC: &str = "Select the environment and prepare a worktree for you to work in.";
+pub const USE_DESC: &str = "Select the environment and prepare a worktree for you to work in. `path` and `mode` (`worktree`, recommended, or `checkout`) are required.";
 pub const FORGET_DESC: &str = "The page's own: take a project off this machine. Only what is in iii cloud stays: its row on Home, the worker's records of its environments, its local runs, the worktrees this worker made and their iii-cloud/ branches are deleted; the person's checkout stays. Without confirm nothing is deleted and the answer lists what would be, unsaved work included. Agents never call it.";
 pub const CREATE_PROJECT_DESC: &str = "The page's own: import the repository as a new cloud project with its first environment, on the person's explicit choice, then select it (while another project is selected, it becomes status.candidate instead). Agents never call it.";
 pub const CREATE_ENVIRONMENT_DESC: &str = "The page's own: make a new environment in a cloud project (branch, compose file and copy_from default sensibly), on the person's explicit choice, then select it (an environment of status.candidate's project is not selected). Agents never call it.";
-pub const API_DESC: &str = "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /logs, /logs/histogram, /plan, /resources, /domains, /variables, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. The ids are in iii-cloud::status (project.team.id, project.environments, recent_projects). Skill iii-cloud, Reading what runs: what each answers.";
+pub const API_DESC: &str = "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /logs, /logs/histogram, /plan, /resources, /domains, /variables, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. In a hand-off the ids are in the brief (team_id, environment_id); another project's are in iii-cloud::status (recent_projects). Answers {status, body}: a non-2xx is an answer, not an error. Skill iii-cloud, Reading what runs: what each answers.";
 pub const API_WRITE_DESC: &str = "The page's own: change an iii cloud route as the person (POST, PUT, PATCH, DELETE); secret values are refused. Agents never call it.";
 pub const CHECK_DESC: &str = "The cloud plan for a commit plus the fast checks here; with run: true, also the run here. Without manifest it checks the file the work is on: the newest check's of this environment if it named one and the environment's file is unchanged since, else the environment's own. manifest checks another worker-compose*.yaml instead, changing nothing in iii cloud. push: true pushes the workspace's fix branch first, never an environment's branch.";
 pub const CHECK_READ_DESC: &str = "Read, for a kept check, a slice of its run's whole redacted log (`log: {from_line, lines}`, at most 400 lines a call, with the line count) and/or a file the run left that the worker kept (`left: <path>`, only a path in the run's `restored` or `moved`, text up to 256 KiB). No path is read from disk by you.";
@@ -78,13 +80,13 @@ pub const DISCONNECT_DESC: &str = "The page's own: sign out of iii cloud. Stops 
 pub const CHECK_CANCEL_DESC: &str = "The page's own: stop the local run going for the selected folder or environment (run_id names one). Answers the run as it ended (failed, RUN_CANCELLED); NO_RUN when none is going. Agents never call it.";
 pub const CHECK_GET_DESC: &str = "Read one kept check by id (status.checks lists them, a deploy names its check_id), as it was recorded; nothing runs again.";
 pub const SECRET_DESC: &str = "Ask the person, on the page, for the value of one secret the compose file reads (a name like STRIPE_KEY in ${STRIPE_KEY}), or mark such a name as not needed (mode: not_needed). It is not for workers, groups or any choice that is not a variable: a decision goes to the person with harness::ask.";
-pub const PROVIDE_DESC: &str = "The page's own: the person's secret value goes to iii cloud and the worktree's .env. Agents never call it, and the value never comes back.";
+pub const PROVIDE_DESC: &str = "The page's own: the person's secret value goes to iii cloud and the worktree's .env, for an open request (`request_id`) or for any name the person types (`name`, which makes the request itself; `environment_id`, the one the page shows, is refused with ENVIRONMENT_CHANGED when another is selected). Agents never call it, and the value never comes back.";
 pub const DEPLOY_DESC: &str = "The page's own: merge the pull request and deploy, push the checked commit to an environment's own branch and deploy it, or confirm a waiting deployment, pinned to the plan the person saw. A check of another compose file switches the environment to it first. Only the person deploys; agents never call it.";
 pub const AUTO_DEPLOY_DESC: &str = "Deploy the automatic hand-off's newest ready check to its environment, only when the environment is not production (production is the person's, on the page) and `check {run: true}` said ready. Refuses with NOT_AUTOMATIC, PRODUCTION_IS_THE_PERSONS or NOT_READY. Answers like `iii-cloud::deploy`; follow it with `iii-cloud::watch`.";
 pub const AUTO_FILL_DESC: &str = "Test mode of an automatic hand-off, non-production only: the worker itself writes a generated value (`generate`) or a marked placeholder (`placeholder`), as a secret, for names the compose file reads and iii cloud lacks. You never supply or receive a value: the answer is names and how. Refuses the whole call (nothing written) for a name that is not read by the file, is iii's own, a database URL, bound by iii cloud, or already set (ALREADY_SET: the person's value is never overwritten).";
 pub const PROMOTE_DESC: &str = "The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.";
 pub const PROPOSE_DESC: &str = "Prepare a rollback, a cancel or a retry of one deployment for the person to confirm. It only reads (GET) and changes nothing in iii cloud: it checks the deployment can take the action, and answers the proposal (action, environment, project, the deployment, what serves now, and for a rollback what comes back and what stays) or an error with a code and a message to repeat to the person (ALREADY_LIVE, NOT_A_ROLLBACK_TARGET, NOT_RUNNING, NOT_RETRYABLE). The chat draws a card from the answer, and the person confirms there, on the page; you never do. Say the confirmation waits on the card, never that it was done.";
-pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails.";
+pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be woken when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence). An environment with no deployment answers NO_DEPLOYMENT.";
 pub const HANDOFF_DESC: &str = "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker finds the agent's session by it and publishes what the agent is doing as status.agent.";
 pub const HANDOFF_STOP_DESC: &str = "The page's own: stop the agent's running turn for a hand-off, with the harness's own stop. Agents never call it.";
 pub const HANDOFF_PROGRESS_DESC: &str = "Tell the person which problems you start on: call it before each group of fixes with the problem ids or codes (a code stands for every open problem of it) and a short plain note. Clears itself when those problems leave a newer check or the hand-off ends.";
@@ -93,7 +95,7 @@ pub const HANDOFF_WORKTREE_DESC: &str = "Your hand-off's own worktree: {path, br
 pub const AGENT_FEED_DESC: &str = "The page's mini chat: the newest lines of the selected environment's agent chat (the agent's words, the person's, and what each call says it does; secrets redacted) and the questions the agent has open, with their choices. Empty when the environment has no agent.";
 pub const AGENT_SEND_DESC: &str = "The page's own: the person's text into the selected environment's agent chat. Agents never call it.";
 pub const AGENT_ANSWER_DESC: &str = "The page's own: the person's pick (`choice`, an option's label) or own words (`text`) for one open question of the selected environment's agent, through harness::ask::answer. Agents never call it.";
-pub const VALUES_DESC: &str = "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers) for the selected environment: whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only: never a secret's value. manifest: another worker-compose*.yaml; from: checkout reads the person's folder.";
+pub const VALUES_DESC: &str = "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers) for the selected environment: whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only, except that a set variable's value comes back and a secret's never does. manifest: another worker-compose*.yaml; from: checkout reads the person's folder.";
 pub const VALUES_SAVE_DESC: &str = "The page's own: write the values the person chose to iii cloud, one by one, and the run's .env where the compose file reads `${NAME}`. Agents never call it.";
 pub const VALUES_SKIP_DESC: &str = "The page's own: skip names for now in the selected environment (`skip: false` undoes it). A skipped name gets an empty value in the run here and no LOCAL_VARIABLE_UNSET; EMPTY_DEFAULT_VARIABLE turns to info; SECRET_MISSING stays a block. Agents never call it.";
 pub const PROBLEM_SKIP_DESC: &str = "The page's own: skip a cloud warning for now in the selected environment (`skip: false` undoes it); only LOCAL_CONFIG_NOT_SET. The next check shows it skipped, as info. Agents never call it.";
@@ -190,6 +192,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<UnfollowRequest, Unfollowed>(STREAM_UNFOLLOW_ID, STREAM_UNFOLLOW_DESC),
         spec::<AlertsRequest, Alerts>(ALERTS_ID, ALERTS_DESC),
         spec::<AlertDismiss, AlertsDismissed>(ALERTS_DISMISS_ID, ALERTS_DISMISS_DESC),
+        spec::<ResetDismiss, AlertsDismissed>(RESET_DISMISS_ID, RESET_DISMISS_DESC),
         spec::<SitePreviewRequest, SitePreview>(SITE_PREVIEW_ID, SITE_PREVIEW_DESC),
         spec::<ChangeEvent, ChangeEvent>(ON_CHANGE_FN, ON_CHANGE_DESC),
         spec::<LogEvent, LogEvent>(ON_LOG_FN, ON_LOG_DESC),
@@ -217,21 +220,33 @@ pub fn parse_request<T: DeserializeOwned>(payload: Value) -> Res<T> {
         // The engine stamps `_caller_worker_id` (and may add other `_` keys) on every call.
         map.retain(|key, _| !key.starts_with('_'));
     }
-    serde_json::from_value(payload).map_err(|error| {
-        let text = error.to_string();
+    serde_path_to_error::deserialize(payload).map_err(|error| {
+        let path = error.path().to_string();
+        let text = error.inner().to_string();
         let named = ["missing field `", "unknown field `", "unknown variant `"]
             .iter()
             .any(|p| text.starts_with(p));
         let word = text.split('`').nth(1).unwrap_or_default();
-        let plain = word.len() <= 40
-            && word
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
-        CloudError::invalid(if named && plain {
-            text.lines().next().unwrap_or_default().to_string()
+        let plain = |w: &str| {
+            w.len() <= 80
+                && w.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '[' | ']'))
+        };
+        if named && word.len() <= 40 && plain(word) {
+            return CloudError::invalid(text.lines().next().unwrap_or_default().to_string());
+        }
+        // A wrong type: where it is and what was expected, never the value that was sent.
+        let field = if path == "." || !plain(&path) {
+            "the request".to_string()
         } else {
-            "the request does not match the function's input".to_string()
-        })
+            format!("`{path}`")
+        };
+        match text.rsplit_once(", expected ") {
+            Some((_, want)) if !want.contains('\n') && want.len() <= 120 => CloudError::invalid(
+                format!("{field} does not match the function's input: expected {want}"),
+            ),
+            _ => CloudError::invalid(format!("{field} does not match the function's input")),
+        }
     })
 }
 
@@ -642,6 +657,19 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ALERTS_DISMISS_DESC,
         false,
         |c, r: AlertDismiss| async move { crate::alerts::dismiss(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        RESET_DISMISS_ID,
+        RESET_DISMISS_DESC,
+        false,
+        |c, _r: ResetDismiss| async move {
+            let had = c.store.update(|s| s.reset.take().is_some());
+            Ok(AlertsDismissed {
+                dismissed: u32::from(had),
+            })
+        },
     );
     register(
         iii,

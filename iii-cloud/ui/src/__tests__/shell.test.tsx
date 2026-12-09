@@ -7,6 +7,7 @@ import { agent, apiPath, base, ENV, earlierReady, signedOut } from '../fixtures/
 import { cloudDeploy } from '../fixtures/manage'
 import { DEV, FILE } from '../fixtures/setup'
 import { hubOf } from '../hub'
+import { drafts } from '../model'
 import type { ChangeEvent, Status } from '../types'
 import { fakeHost } from './host'
 import {
@@ -93,11 +94,11 @@ describe('Manage', () => {
     // An Owner's New environment opens the dialog; the console stays one link away inside it.
     await click(btn('New environment'))
     const link = el.querySelector('[role=dialog] a')
-    expect(link?.textContent).toBe("Set it up in iii cloud's console instead (opens in a new tab)")
+    expect(link?.textContent).toBe("Set it up in iii cloud's website instead (opens in a new tab)")
     expect(link?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/production/new-environment')
   })
 
-  it('an environment page: the path names it, no tabs, Refresh reads the status again, Secrets and variables is a page', async () => {
+  it('an environment page: the path names it, no tabs, Refresh reads the status again, Secrets & variables is a page', async () => {
     const live40 = cloudDeploy(40, earlierReady.commit.sha, '', 'ready', 60, null, { current: true })
     const h = await mount(
       live,
@@ -125,7 +126,12 @@ describe('Manage', () => {
   })
 
   it('an environment that is not selected is selected first, once, with a skeleton until it is', async () => {
-    const h = await mount(live, ctx({ at: 'home' }))
+    // An environment with nothing deployed answers an empty list: only an answer says "Not deployed yet".
+    const h = await mount(
+      live,
+      ctx({ at: 'home' }),
+      cloudAnswers({ [apiPath('/deployments', 'e-dev')]: { deployments: [] } }),
+    )
     await click(envItem('dev'))
     expect(uses(h).map((c) => c.payload)).toEqual([
       { path: '/home/you/workspaces/registry', environment_id: 'e-dev', mode: 'worktree' },
@@ -144,6 +150,23 @@ describe('Manage', () => {
     const h = await mount(live)
     expect(current()).toContain('production')
     expect(uses(h)).toEqual([])
+  })
+
+  it('the connection drops while a dialog holds a draft: the pane stays and says so in place (N1)', async () => {
+    const draft = Symbol('draft')
+    ui.panes['iii-cloud:route:t'] = { at: 'env', env: ENV.id }
+    const out = { ...main, connection: signedOut }
+    // Without a draft the pane goes to where signing in starts.
+    await mount(out)
+    expect(text()).not.toContain('What you typed is still here')
+    drafts.add(draft)
+    try {
+      await mount(out)
+      expect(text()).toContain('You were signed out of iii cloud')
+      expect(text()).toContain('What you typed is still here')
+    } finally {
+      drafts.delete(draft)
+    }
   })
 
   it('a pane whose env another pane moved the selection away from opens the selected one, not a skeleton', async () => {
@@ -517,7 +540,11 @@ describe('the hand-over between places, end to end', () => {
         Number(
           /You (\d+)/.exec(el.querySelector('[role=region][aria-label="Problems"]')?.textContent ?? '')?.[1] ?? 0,
         ) +
-          (/values? iii cloud needs/.test(el.querySelector('.iii-cloud-cs-verdict > span')?.textContent ?? '') ? 1 : 0),
+          (/values? iii cloud doesn't have yet/.test(
+            el.querySelector('.iii-cloud-cs-verdict > span')?.textContent ?? '',
+          )
+            ? 1
+            : 0),
       )
     const ws = b.status.project!.workspace!
     const status = {
