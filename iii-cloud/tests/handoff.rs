@@ -4560,6 +4560,44 @@ async fn a_harness_without_chat_functions_marks_the_chat_unsupported_never_unrea
     until(&h, "supported again", |a| !a.chat_unsupported).await;
 }
 
+/// The dev stack's case: no session worker at all, so `session::get` is missing too. A hand-off 0.2.13 left marked
+/// `unreachable` becomes `chat_unsupported`, with its recorded state, and is never "can't reach" again.
+#[tokio::test]
+async fn a_harness_without_a_session_worker_marks_the_chat_unsupported_and_clears_unreachable() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    // What an older worker stored: the chat was "unreachable".
+    h.ctx.store.update(|s| {
+        s.handoffs
+            .iter_mut()
+            .find(|x| x.id == created.id)
+            .unwrap()
+            .agent
+            .unreachable = true
+    });
+    for f in [
+        "session::get",
+        "session::messages-tail",
+        "harness::ask::list",
+    ] {
+        h.fake.on(f, move |_| {
+            Err(iii_cloud::error::CloudError::new(
+                "ENGINE_CALL_FAILED",
+                format!("{f} failed (function_not_found)"),
+            ))
+        });
+    }
+    let a = until(&h, "unsupported", |a| a.chat_unsupported).await;
+    assert!(
+        !a.unreachable,
+        "no chat to read is not a chat that can't be reached"
+    );
+    assert_eq!(a.state, AgentPhase::Working, "the recorded state stays");
+}
+
 /// A chat the harness can't show is never an unreachable one, even when a later read fails another way.
 #[tokio::test]
 async fn failed_reads_never_mark_an_unsupported_chat_unreachable() {
