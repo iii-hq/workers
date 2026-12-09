@@ -2436,6 +2436,7 @@ mod tests {
             env: Default::default(),
             engine_url: "ws://127.0.0.1:49134".to_string(),
             build: None,
+            mounts: Vec::new(),
         }
     }
 
@@ -4176,6 +4177,7 @@ mod tests {
                         direction: ChannelDirection::Write,
                     },
                     base_image: None,
+                    mounts: Vec::new(),
                 },
             )
         };
@@ -4542,6 +4544,7 @@ mod tests {
                         direction: ChannelDirection::Write,
                     },
                     base_image: base_image.map(str::to_string),
+                    mounts: Vec::new(),
                 },
             )
         };

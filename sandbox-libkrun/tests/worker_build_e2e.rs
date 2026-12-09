@@ -149,6 +149,7 @@ fn build_req(state_key: &str, source: WorkerSource, out: &Path) -> WorkerBuildRe
         env: BTreeMap::from([("BUILD_ENV".to_string(), "from-guest-env".to_string())]),
         logs: logs(),
         base_image: None,
+        mounts: Vec::new(),
     }
 }
 
@@ -186,6 +187,7 @@ async fn start(
             build_id: build_id.into(),
             build_dir: dir.display().to_string(),
         }),
+        mounts: Vec::new(),
     })
     .await
 }
@@ -594,6 +596,7 @@ async fn a_scoped_token_builds_and_boots_its_own_build_dir_only() {
                 build_id: build_id.into(),
                 build_dir: dir.display().to_string(),
             }),
+            mounts: Vec::new(),
         })
     };
 
