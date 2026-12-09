@@ -307,6 +307,80 @@ type ReplayHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 // few times more); make it a config key if a host needs another size.
 const CACHE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
 
+/// The live size of a session file: what its loaded state holds, in JSONL
+/// bytes. Superseded revisions and metas do not count.
+#[derive(Debug, Default)]
+struct LiveSizes {
+    /// Size of each live entry's last record, as replayed or written. An
+    /// `append` record counts here without its embedded meta.
+    entries: HashMap<String, u64>,
+    /// Size of the current meta: its last `meta` record, or the meta part
+    /// of its last `append`. A large draft lives here.
+    meta: u64,
+}
+
+impl LiveSizes {
+    fn total(&self) -> u64 {
+        self.entries.values().sum::<u64>() + self.meta
+    }
+
+    /// Account for one record of the file, `len` bytes long. Each entry and
+    /// the meta keep only their latest size.
+    fn record(&mut self, record: &Record, len: u64) {
+        match record {
+            Record::Meta { .. } => self.meta = len,
+            Record::Entry { entry } => {
+                self.entries.insert(entry.id().to_string(), len);
+            }
+            Record::Append { entry, meta } => {
+                let meta_len = json_len(meta);
+                self.meta = meta_len;
+                self.entries
+                    .insert(entry.id().to_string(), len.saturating_sub(meta_len));
+            }
+            Record::Leaf { .. } | Record::Commit { .. } => {}
+        }
+    }
+
+    /// The live sizes of the file [`FsStore::write_snapshot`] writes for
+    /// `session`: what a snapshot rewrite, prune or consolidation leaves.
+    fn of_snapshot(session: &LoadedSession) -> Self {
+        let mut sizes = Self::default();
+        for record in session.snapshot_records() {
+            sizes.record(&record, json_len(&record) + 1);
+        }
+        sizes
+    }
+
+    /// Drop what `session` no longer holds.
+    fn retain_live(&mut self, session: &LoadedSession) {
+        self.entries
+            .retain(|id, _| session.entries.contains_key(id));
+        if session.meta.is_none() {
+            self.meta = 0;
+        }
+    }
+}
+
+/// Serialized JSON length of `value`, without building the string.
+fn json_len(value: &impl Serialize) -> u64 {
+    struct Count(u64);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len() as u64;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    match serde_json::to_writer(&mut count, value) {
+        Ok(()) => count.0,
+        Err(_) => 0,
+    }
+}
+
 /// A session file at least this big is pruned (see [`PRUNE_LIVE_RATIO`]):
 /// when a streamed reply ends (see [`FsStore::consolidate`]), and when a
 /// file an older version wrote is loaded (see [`FsStore::loaded`]).
@@ -319,8 +393,8 @@ const PRUNE_LIVE_RATIO: u64 = 2;
 #[derive(Default)]
 struct Replayed {
     session: LoadedSession,
-    /// Size of each live entry's last record.
-    entry_bytes: HashMap<String, u64>,
+    /// Live sizes: each live entry's last record and the current meta.
+    sizes: LiveSizes,
     file_bytes: u64,
     /// Rewriting the file from `session` keeps everything and saves at least
     /// half of it: big enough, no line skipped, the snapshot replays to the
@@ -331,9 +405,8 @@ struct Replayed {
 /// One cached session, with what the eviction needs.
 struct Slot {
     session: LoadedSession,
-    /// Size of each live entry's last record, as replayed or written.
-    entry_bytes: HashMap<String, u64>,
-    /// Their sum: the session's live size.
+    sizes: LiveSizes,
+    /// `sizes.total()`: the session's live size.
     bytes: u64,
     /// `Cache::clock` at the last touch; the smallest is evicted first.
     used: u64,
@@ -402,21 +475,16 @@ impl Cache {
             .session
     }
 
-    fn insert(
-        &mut self,
-        session_id: &str,
-        session: LoadedSession,
-        entry_bytes: HashMap<String, u64>,
-    ) {
+    fn insert(&mut self, session_id: &str, session: LoadedSession, sizes: LiveSizes) {
         self.clock += 1;
-        let bytes = entry_bytes.values().sum();
+        let bytes = sizes.total();
         self.bytes += bytes;
         let epoch = self.next_epoch();
         self.slots.insert(
             session_id.to_string(),
             Slot {
                 session,
-                entry_bytes,
+                sizes,
                 bytes,
                 used: self.clock,
                 epoch,
@@ -426,32 +494,30 @@ impl Cache {
     }
 
     /// Account for a record just appended to a cached session's file. An
-    /// entry record replaces that entry's size (a revision can grow it);
-    /// other records replace state already counted as small.
+    /// entry record replaces that entry's size (a revision can grow it); a
+    /// meta (or the meta inside an `append`) replaces the meta's size (a
+    /// draft can grow it). Leaf and commit records add nothing.
     fn wrote(&mut self, session_id: &str, record: &Record, written: u64) {
-        let (Record::Entry { entry } | Record::Append { entry, .. }) = record else {
-            return;
-        };
         if let Some(slot) = self.slots.get_mut(session_id) {
-            let old = slot
-                .entry_bytes
-                .insert(entry.id().to_string(), written)
-                .unwrap_or(0);
-            slot.bytes = slot.bytes - old + written;
-            self.bytes = self.bytes - old + written;
+            slot.sizes.record(record, written);
+            let bytes = slot.sizes.total();
+            self.bytes = self.bytes - slot.bytes + bytes;
+            slot.bytes = bytes;
         }
         self.evict_over_budget(session_id);
     }
 
-    /// Account for a snapshot rewrite: entries no longer held stop counting,
-    /// and the file is a new one (a new epoch).
-    fn rewrote(&mut self, session_id: &str) {
+    /// Account for a file replaced by a snapshot rewrite or a
+    /// consolidation: the session's live sizes become `sizes`, those of the
+    /// new file's records (entries and a meta no longer held stop counting;
+    /// the current meta still counts), and the file is a new one (a new
+    /// epoch).
+    fn rewrote(&mut self, session_id: &str, sizes: LiveSizes) {
         let epoch = self.next_epoch();
         if let Some(slot) = self.slots.get_mut(session_id) {
             slot.epoch = epoch;
-            let entries = &slot.session.entries;
-            slot.entry_bytes.retain(|id, _| entries.contains_key(id));
-            let bytes = slot.entry_bytes.values().sum();
+            slot.sizes = sizes;
+            let bytes = slot.sizes.total();
             self.bytes = self.bytes - slot.bytes + bytes;
             slot.bytes = bytes;
         }
@@ -562,8 +628,11 @@ impl FsStore {
     /// doubled the peak. A line that is not valid UTF-8 is skipped like any
     /// other malformed line, rather than failing the whole session.
     ///
-    /// Also measures the live size (the bytes of each entry's last record)
-    /// and decides whether the file may be pruned (see [`Replayed`]).
+    /// Also measures the live size (the bytes of each entry's last record
+    /// and of the current meta: see [`LiveSizes`]) and decides whether the
+    /// file may be pruned (see [`Replayed`]). A file of streamed replies is
+    /// mostly superseded revisions, so the live size can be a small part of
+    /// the file (14 MB of a 3.7 GB one seen live).
     fn replay_file(path: &Path, session_id: &str) -> Result<Replayed, StoreError> {
         Self::replay_prefix(path, session_id, u64::MAX)
     }
@@ -584,6 +653,7 @@ impl FsStore {
 
         let mut reader = std::io::BufReader::new(file.take(limit));
         let mut loaded = LoadedSession::default();
+        let mut sizes = LiveSizes::default();
         // Where each record that can be live was last seen: (offset, len).
         let mut entry_at: HashMap<String, (u64, u64)> = HashMap::new();
         let mut meta_at = None;
@@ -607,6 +677,7 @@ impl FsStore {
             }
             match serde_json::from_slice::<Record>(&line) {
                 Ok(record) => {
+                    sizes.record(&record, read as u64);
                     match &record {
                         Record::Entry { entry } => {
                             entry_at.insert(entry.id().to_string(), at);
@@ -655,11 +726,7 @@ impl FsStore {
             .keys()
             .filter_map(|id| entry_at.get(id).copied())
             .collect();
-        let entry_bytes = loaded
-            .entries
-            .keys()
-            .filter_map(|id| entry_at.get(id).map(|(_, len)| (id.clone(), *len)))
-            .collect();
+        sizes.retain_live(&loaded);
         // The size check counts the whole snapshot (meta, leaf and commits
         // too), so a file that is mostly one large meta is not rewritten
         // to the same size on each load.
@@ -678,7 +745,7 @@ impl FsStore {
             };
         Ok(Replayed {
             session: loaded,
-            entry_bytes,
+            sizes,
             file_bytes,
             prune,
         })
@@ -859,12 +926,14 @@ impl FsStore {
                 let path = path.clone();
                 move || {
                     let replayed = Self::replay_file(&path, &id)?;
-                    // The pruned file is written here, off the cache lock;
-                    // under it, only the rename (see below).
+                    // The pruned file (and its live sizes) are written and
+                    // measured here, off the cache lock; under it, only the
+                    // rename (see below).
                     let pruned = replayed
                         .prune
                         .then(|| Self::write_pruned(&path, &id, &replayed))
-                        .flatten();
+                        .flatten()
+                        .map(|tmp| (tmp, LiveSizes::of_snapshot(&replayed.session)));
                     #[cfg(test)]
                     if let Some(hook) = &after_replay {
                         hook(&id);
@@ -885,20 +954,26 @@ impl FsStore {
             // Nothing wrote the file since it was read: writes go through the
             // cache, the session was not cached, and it was not evicted since.
             // So the replayed state is the file's, and so is the pruned copy.
-            if let Some(tmp) = pruned {
+            // The cache counts the records of the file as it ends up: the
+            // pruned copy's if it was put in place, else the replayed ones.
+            let mut sizes = replayed.sizes;
+            if let Some((tmp, pruned_sizes)) = pruned {
                 match Self::replace_file(&tmp.0, &path) {
-                    Ok(()) => tracing::info!(
-                        session_id,
-                        before = replayed.file_bytes,
-                        after = std::fs::metadata(&path).map_or(0, |m| m.len()),
-                        "pruned superseded revisions from session file"
-                    ),
+                    Ok(()) => {
+                        sizes = pruned_sizes;
+                        tracing::info!(
+                            session_id,
+                            before = replayed.file_bytes,
+                            after = std::fs::metadata(&path).map_or(0, |m| m.len()),
+                            "pruned superseded revisions from session file"
+                        );
+                    }
                     Err(e) => {
                         tracing::warn!(session_id, error = %e, "could not prune session file");
                     }
                 }
             }
-            cache.insert(session_id, replayed.session, replayed.entry_bytes);
+            cache.insert(session_id, replayed.session, sizes);
             return Ok(cache);
         }
     }
@@ -911,13 +986,8 @@ impl FsStore {
     fn consolidation_due(&self, cache: &Cache, session_id: &str) -> Option<(u64, u64)> {
         let slot = cache.slots.get(session_id)?;
         let len = std::fs::metadata(self.file_path(session_id)).ok()?.len();
-        let meta = slot
-            .session
-            .meta
-            .as_ref()
-            .and_then(|meta| serde_json::to_vec(meta).ok())
-            .map_or(0, |bytes| bytes.len() as u64);
-        let live = slot.bytes.saturating_add(meta);
+        // The live size counts the entries and the current meta.
+        let live = slot.bytes;
         (len >= PRUNE_MIN_FILE_BYTES && len > live.saturating_mul(PRUNE_LIVE_RATIO))
             .then_some((slot.epoch, len))
     }
@@ -950,8 +1020,10 @@ impl FsStore {
                 if !replayed.prune {
                     return Ok(None);
                 }
-                let done =
-                    Self::write_pruned(&path, &id, &replayed).map(|tmp| (replayed.session, tmp));
+                let done = Self::write_pruned(&path, &id, &replayed).map(|tmp| {
+                    let sizes = LiveSizes::of_snapshot(&replayed.session);
+                    (replayed.session, sizes, tmp)
+                });
                 #[cfg(test)]
                 if let Some(hook) = &before_swap {
                     hook(&id);
@@ -960,7 +1032,7 @@ impl FsStore {
             }
         })
         .await;
-        let (mut state, tmp) = match work {
+        let (mut state, mut sizes, tmp) = match work {
             Ok(Ok(Some(done))) => done,
             Ok(Ok(None)) => return,
             Ok(Err(e)) => {
@@ -977,16 +1049,18 @@ impl FsStore {
             tracing::debug!(session_id, "session changed under a consolidation; skipped");
             return;
         }
-        let swapped = Self::carry_tail(&path, &tmp.0, limit, &mut state).and_then(|carried| {
-            if carried && state == *cache.session(session_id) {
-                Self::replace_file(&tmp.0, &path).map(|()| true)
-            } else {
-                Ok(false)
-            }
-        });
+        let swapped =
+            Self::carry_tail(&path, &tmp.0, limit, &mut state, &mut sizes).and_then(|carried| {
+                if carried && state == *cache.session(session_id) {
+                    Self::replace_file(&tmp.0, &path).map(|()| true)
+                } else {
+                    Ok(false)
+                }
+            });
         match swapped {
             Ok(true) => {
-                cache.rewrote(session_id);
+                sizes.retain_live(&state);
+                cache.rewrote(session_id, sizes);
                 tracing::info!(
                     session_id,
                     before = limit,
@@ -1008,7 +1082,8 @@ impl FsStore {
 
     /// Copy the records appended to `path` past `limit` to the end of the
     /// consolidated copy `tmp`, applying them to `state` (the copy's
-    /// replayed state) as they go, then flush `tmp`. Called under the cache
+    /// replayed state) and their sizes to `sizes` (the copy's live sizes)
+    /// as they go, then flush `tmp`. Called under the cache
     /// lock, so nothing appends meanwhile. `false` if the file shrank below
     /// `limit` or holds a line that does not parse (a failed append's
     /// partial tail): the copy is then not used.
@@ -1017,6 +1092,7 @@ impl FsStore {
         tmp: &Path,
         limit: u64,
         state: &mut LoadedSession,
+        sizes: &mut LiveSizes,
     ) -> Result<bool, StoreError> {
         let read_err = |e: std::io::Error| StoreError(format!("read {}: {e}", path.display()));
         let mut file = std::fs::File::open(path).map_err(read_err)?;
@@ -1039,7 +1115,11 @@ impl FsStore {
                 continue;
             }
             match serde_json::from_slice::<Record>(line) {
-                Ok(record) => state.apply(record),
+                Ok(record) => {
+                    // With its newline, as a replay counts it.
+                    sizes.record(&record, line.len() as u64 + 1);
+                    state.apply(record);
+                }
                 Err(_) => return Ok(false),
             }
         }
@@ -1173,8 +1253,9 @@ impl FsStore {
         if let Some(hook) = &self.after_snapshot_write {
             hook(session_id);
         }
+        let sizes = LiveSizes::of_snapshot(&next);
         *cache.session(session_id) = next;
-        cache.rewrote(session_id);
+        cache.rewrote(session_id, sizes);
         Ok(())
     }
 
@@ -2549,11 +2630,7 @@ mod tests {
             .path()
             .join(format!("{}.jsonl", encode_session_id("s_1")));
         assert!(std::fs::metadata(&path).unwrap().len() > 50_000);
-        let live: u64 = FsStore::replay_file(&path, "s_1")
-            .unwrap()
-            .entry_bytes
-            .values()
-            .sum();
+        let live: u64 = FsStore::replay_file(&path, "s_1").unwrap().sizes.total();
         assert!((1_000..2_000).contains(&live), "{live}");
     }
 
@@ -2736,10 +2813,55 @@ mod tests {
         assert!(grown > small + 9_000, "{small} -> {grown}");
         assert_eq!(store.lock().bytes, grown);
 
-        // A delete that drops the entry stops counting it.
+        // A delete that drops the entry stops counting it; the meta stays.
+        let meta_bytes = store.lock().slots["s_1"].sizes.meta;
+        assert!(meta_bytes > 0);
         store.delete_entries("s_1").await.unwrap();
-        assert_eq!(store.lock().slots["s_1"].bytes, 0);
+        assert_eq!(store.lock().slots["s_1"].bytes, meta_bytes);
+        assert_eq!(store.lock().bytes, meta_bytes);
+        store.delete_meta("s_1").await.unwrap();
         assert_eq!(store.lock().bytes, 0);
+    }
+
+    /// The current meta counts toward the budget, replacing its previous
+    /// size: sessions holding only a large draft still trigger eviction,
+    /// both as written and as replayed.
+    #[tokio::test]
+    async fn draft_only_sessions_count_toward_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let drafted = |id: &str, size: usize| SessionMeta {
+            draft: Some("d".repeat(size)),
+            ..meta(id, "session")
+        };
+        {
+            let store = FsStore::new(dir.path()).unwrap();
+            store.lock().budget = 15_000;
+            store.put_meta(&meta("s_old", "session")).await.unwrap();
+            store.put_meta(&meta("s_new", "session")).await.unwrap();
+            // Rewriting the draft replaces its size; it does not add up.
+            for _ in 0..5 {
+                store.put_meta(&drafted("s_old", 6_000)).await.unwrap();
+            }
+            let old = store.lock().slots["s_old"].bytes;
+            assert!((6_000..7_000).contains(&old), "{old}");
+            assert!(store.lock().slots.contains_key("s_old"));
+            store.put_meta(&drafted("s_new", 10_000)).await.unwrap();
+            let cache = store.lock();
+            assert!(cache.slots.contains_key("s_new"));
+            assert!(
+                !cache.slots.contains_key("s_old"),
+                "the older draft-only session is evicted"
+            );
+            assert!(cache.bytes <= cache.budget, "{}", cache.bytes);
+        }
+        // Reloaded sessions count their meta too.
+        let store = FsStore::new(dir.path()).unwrap();
+        store.lock().budget = 15_000;
+        store.get_meta("s_old").await.unwrap();
+        store.get_meta("s_new").await.unwrap();
+        let cache = store.lock();
+        assert!(cache.slots.contains_key("s_new"));
+        assert!(!cache.slots.contains_key("s_old"));
     }
 
     /// The backward scan accepts only what replay accepts: an `append`
@@ -3077,6 +3199,86 @@ mod tests {
         assert!(file_len(&path) < 25_000);
         assert_eq!(entry_lines(&path, "e_2"), 1);
         assert_eq!(cached(&store), before.session);
+    }
+
+    /// A consolidation or a load-time prune replaces the file, and the
+    /// cache then counts the compact file's records: the current meta (here
+    /// a large draft) still counts, so a second draft-heavy session evicts
+    /// the first.
+    #[tokio::test]
+    async fn a_consolidated_or_pruned_session_still_counts_its_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let draft = |id: &str| SessionMeta {
+            draft: Some("d".repeat(40_000)),
+            ..meta(id, "session")
+        };
+        let live = |store: &FsStore, id: &str| {
+            let cache = store.lock();
+            let slot = &cache.slots[id];
+            (slot.bytes, slot.sizes.meta)
+        };
+        let path = {
+            let store = FsStore::new(dir.path()).unwrap();
+            let path = stream_a_reply(&store, 120).await;
+            store.put_meta(&draft("s_1")).await.unwrap();
+            let text = "r".repeat(20_000);
+            store
+                .put_entry("s_1", &reply("e_2", "e_1", &text, 121, false))
+                .await
+                .unwrap();
+            assert_eq!(entry_lines(&path, "e_2"), 1, "not consolidated");
+
+            // The counted size is the compact file's, meta included.
+            let (bytes, meta_bytes) = live(&store, "s_1");
+            let on_disk = FsStore::replay_file(&path, "s_1").unwrap().sizes;
+            assert_eq!(bytes, on_disk.total());
+            assert_eq!(meta_bytes, on_disk.meta);
+            assert!(meta_bytes > 40_000, "{meta_bytes}");
+            assert_eq!(store.lock().bytes, bytes);
+
+            // A second draft-heavy session over the budget evicts it.
+            store.lock().budget = bytes + 30_000;
+            store.put_meta(&draft("s_2")).await.unwrap();
+            let cache = store.lock();
+            assert!(cache.slots.contains_key("s_2"));
+            assert!(!cache.slots.contains_key("s_1"), "s_1 is not evicted");
+            assert!(cache.bytes <= cache.budget, "{}", cache.bytes);
+            path
+        };
+
+        // The same through a load-time prune of a file an older version
+        // wrote: every revision, then the final write, appended.
+        std::fs::remove_file(&path).unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        stream_a_reply(&store, 120).await;
+        store.put_meta(&draft("s_1")).await.unwrap();
+        drop(store);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let line = serde_json::to_string(&Record::Entry {
+            entry: reply("e_2", "e_1", &"r".repeat(20_000), 121, false),
+        })
+        .unwrap();
+        writeln!(file, "{line}").unwrap();
+        drop(file);
+        assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
+
+        let store = FsStore::new(dir.path()).unwrap();
+        store.get_meta("s_1").await.unwrap();
+        assert_eq!(entry_lines(&path, "e_2"), 1, "not pruned");
+        let (bytes, meta_bytes) = live(&store, "s_1");
+        let on_disk = FsStore::replay_file(&path, "s_1").unwrap().sizes;
+        assert_eq!(bytes, on_disk.total());
+        assert_eq!(meta_bytes, on_disk.meta);
+        assert!(meta_bytes > 40_000, "{meta_bytes}");
+
+        store.lock().budget = bytes + 30_000;
+        store.get_meta("s_2").await.unwrap();
+        let cache = store.lock();
+        assert!(cache.slots.contains_key("s_2"));
+        assert!(!cache.slots.contains_key("s_1"), "s_1 is not evicted");
     }
 
     /// Records appended while the consolidated copy is written off the lock
