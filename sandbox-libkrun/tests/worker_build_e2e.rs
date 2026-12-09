@@ -23,7 +23,8 @@ use iii_sdk::protocol::{ChannelDirection, StreamChannelRef};
 use sandbox_libkrun::sandbox_daemon::SandboxError;
 use sandbox_libkrun::wire::{
     LogRecord, WorkerBuildRef, WorkerBuildRequest, WorkerBuildResponse, WorkerDestroyRequest,
-    WorkerSource, WorkerStartRequest, WorkerStartResponse, WorkerStopRequest, scoped_auth_token,
+    WorkerMount, WorkerSource, WorkerStartRequest, WorkerStartResponse, WorkerStopRequest,
+    scoped_auth_token,
 };
 use sandbox_libkrun::worker_vm::{WorkerVms, vm_id};
 use serial_test::serial;
@@ -32,6 +33,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
 const PYTHON: &str = "docker.io/iiidev/python:latest";
+const NODE: &str = "docker.io/iiidev/node:latest";
 
 /// False, with a note, when this host cannot boot a VM.
 fn kvm() -> bool {
@@ -1225,4 +1227,139 @@ exec sleep 600
         std::fs::remove_file(project.join("old.txt")).ok();
     }
     destroy(&vms, "keep");
+}
+
+/// What the build of the `worker.mounts` test installs, from `/workspace`.
+const CLIENTS_INSTALL: &str = "echo BUILD-SEES=$(cat /worker-clients/README.txt); \
+     echo BUILD-WRITE=$(touch /worker-clients/new 2>&1); \
+     npm install ../../worker-clients/javascript --no-audit --no-fund; echo BUILD-NPM=$?";
+
+/// What its run prints, once.
+const CLIENTS_RUN: &str = r#"echo "READS=$(cat /worker-clients/README.txt)"
+echo "WRITE=$( (echo x > /worker-clients/new.txt) 2>&1)"
+echo "MKDIR=$(mkdir /worker-clients/d 2>&1)"
+echo "REQUIRE=$(node -e "console.log(require('@acme/orders-client').hello())" 2>&1)"
+echo "LINK=$(readlink node_modules/@acme/orders-client)"
+echo from-guest > /data/out.txt && echo DATA=written
+echo READY
+while sleep 1; do :; done
+"#;
+
+/// `worker.mounts`, as Compose sends it: `<project>/worker-clients` read-only at
+/// `/worker-clients`, in the build VM, where `npm install
+/// ../../worker-clients/javascript` from `/workspace` installs the client, and
+/// in the VM that boots the build, where the client loads and every write is
+/// EROFS. A writable mount at `/data` takes the guest's writes. The image keeps
+/// nothing of either folder.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn worker_clients_are_mounted_read_only_in_the_build_and_the_run() {
+    if !kvm() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let t = t.path();
+    let project = t.join("project");
+    let worker = project.join("workers/orders");
+    let clients = project.join("worker-clients");
+    let data = project.join("data");
+    let marker = format!("clients-{}", uuid::Uuid::new_v4().simple());
+    write(&clients.join("README.txt"), &format!("{marker}\n"));
+    write(
+        &clients.join("javascript/package.json"),
+        r#"{"name":"@acme/orders-client","version":"1.0.0","main":"index.js"}"#,
+    );
+    write(
+        &clients.join("javascript/index.js"),
+        "exports.hello = () => 'hello-from-client';\n",
+    );
+    std::fs::create_dir_all(&data).unwrap();
+    write(
+        &worker.join("package.json"),
+        r#"{"name":"orders","version":"1.0.0","private":true}"#,
+    );
+    write(
+        &worker.join("iii.worker.yaml"),
+        &format!(
+            "name: orders\nruntime:\n  base_image: {NODE}\nscripts:\n  install: {}\n  start: sh run.sh\n",
+            serde_json::to_string(CLIENTS_INSTALL).unwrap()
+        ),
+    );
+    write(&worker.join("run.sh"), CLIENTS_RUN);
+    let mounts = vec![
+        WorkerMount {
+            host_path: clients.display().to_string(),
+            guest_path: "/worker-clients".into(),
+            read_only: true,
+        },
+        WorkerMount {
+            host_path: data.display().to_string(),
+            guest_path: "/data".into(),
+            read_only: false,
+        },
+    ];
+    let out = project.join(".iii/build/orders");
+    let vms = WorkerVms::new(t.join("workers"), Some("t".into()), vec![project.clone()]);
+    let (iii, mut frames, _) = channel_engine().await;
+
+    let mut req = build_req("clients", local(&worker), &out);
+    req.mounts = mounts.clone();
+    let started_at = Instant::now();
+    let built = vms.build(&iii, req).await.unwrap();
+    eprintln!("[build] {} in {:?}", built.build_id, started_at.elapsed());
+    let (records, binary) = drain(&mut frames);
+    assert_binary_frames_are_keepalives(&binary);
+    let log = lines(&records);
+    eprintln!("[build log]\n{log}");
+    assert!(log.contains(&format!("BUILD-SEES={marker}")), "{log}");
+    let write_line = log.lines().find(|l| l.contains("BUILD-WRITE=")).unwrap();
+    assert!(write_line.contains("Read-only file system"), "{write_line}");
+    assert!(log.contains("BUILD-NPM=0"), "{log}");
+    // The export stays on the root filesystem: no file of a share is in the image.
+    let found = std::process::Command::new("grep")
+        .arg("-qF")
+        .arg(&marker)
+        .arg(out.join("image.erofs"))
+        .status()
+        .unwrap();
+    assert_eq!(found.code(), Some(1), "the image holds worker-clients/");
+
+    let started_at = Instant::now();
+    let started = vms
+        .start(WorkerStartRequest {
+            auth: "t".into(),
+            state_key: "clients".into(),
+            worker_name: "orders".into(),
+            source: local(&worker),
+            env: Default::default(),
+            engine_url: "ws://127.0.0.1:49134".into(),
+            build: Some(WorkerBuildRef {
+                build_id: built.build_id.clone(),
+                build_dir: out.display().to_string(),
+            }),
+            mounts,
+        })
+        .await
+        .unwrap();
+    let log = wait_for(&console(t, "clients"), "READY", 120).await;
+    eprintln!("[run] ready in {:?}\n{log}", started_at.elapsed());
+    assert!(log.contains(&format!("READS={marker}")), "{log}");
+    for op in ["WRITE=", "MKDIR="] {
+        let line = log.lines().find(|l| l.starts_with(op)).unwrap();
+        assert!(line.contains("Read-only file system"), "{line}");
+    }
+    assert!(log.contains("REQUIRE=hello-from-client"), "{log}");
+    assert!(log.contains("DATA=written"), "{log}");
+    assert_eq!(
+        std::fs::read_to_string(data.join("out.txt")).unwrap(),
+        "from-guest\n"
+    );
+    // Nothing reached the read-only folder on the host.
+    assert_eq!(names(&clients), ["README.txt", "javascript"]);
+    assert_eq!(
+        names(&clients.join("javascript")),
+        ["index.js", "package.json"]
+    );
+    stop(&vms, &started).await;
+    destroy(&vms, "clients");
 }
