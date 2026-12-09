@@ -1118,10 +1118,11 @@ impl WorkerVms {
     }
 
     /// Whether the canonical `dir` is a package directory Compose writes,
-    /// `<root>/.iii/workers/<c>`: `<root>` a host root not itself in Compose's
-    /// state, `.iii` that root's own (by identity, so a symlinked one counts),
-    /// `<c>` one name that is not hidden, and neither `workers` nor `<c>` a root's
-    /// `.iii` under another name. Nothing above it: not `workers`, not `.iii`.
+    /// `<root>/.iii/workers/<c>`: its `.iii` is, by identity, the `.iii` of a
+    /// host root that is not itself in Compose's state (so a `.iii` that is a
+    /// symlink, wherever it points, counts), `<c>` is one name that is not
+    /// hidden, and neither `workers` nor `<c>` is a root's `.iii` under another
+    /// name. Nothing above it: not `workers`, not `.iii`.
     fn is_package_dir(&self, dir: &Path, states: &[(u64, u64)]) -> bool {
         use std::os::unix::fs::MetadataExt;
         let (Some(name), Some(workers)) = (dir.file_name(), dir.parent()) else {
@@ -1130,29 +1131,27 @@ impl WorkerVms {
         let Some(iii) = workers.parent() else {
             return false;
         };
-        let Some(root) = iii.parent() else {
-            return false;
+        let iii = dir_identity(iii);
+        let root_state = |root: &PathBuf| {
+            let own = std::fs::metadata(root.join(".iii"))
+                .ok()
+                .filter(|m| m.is_dir())
+                .map(|m| (m.dev(), m.ino()));
+            own == iii
+                && root
+                    .canonicalize()
+                    .is_ok_and(|r| !in_compose_state(&r, states))
         };
-        let own = std::fs::metadata(root.join(".iii"))
-            .ok()
-            .filter(|m| m.is_dir())
-            .map(|m| (m.dev(), m.ino()));
+        let protected = |d: &Path| dir_identity(d).is_some_and(|id| states.contains(&id));
         let name = name.as_encoded_bytes();
         !name.starts_with(b".")
             && !name.contains(&b'\\')
             && workers
                 .file_name()
                 .is_some_and(|n| n.as_encoded_bytes() == b"workers")
-            && dir_identity(iii) == own
-            && self
-                .roots
-                .iter()
-                .filter_map(|r| r.canonicalize().ok())
-                .any(|r| r == root)
-            && !in_compose_state(root, states)
-            && [workers, dir]
-                .iter()
-                .all(|d| !dir_identity(d).is_some_and(|id| states.contains(&id)))
+            && self.roots.iter().any(root_state)
+            && !protected(workers)
+            && !protected(dir)
     }
 
     /// The `mounts` of a build or a start, each `host_path` made canonical
@@ -4494,6 +4493,39 @@ mod tests {
         for alias in [&package, &iii.join("workers")] {
             let states = [states.clone(), vec![dir_identity(alias).unwrap()]].concat();
             assert!(!vms.is_package_dir(&package, &states), "{alias:?}");
+        }
+    }
+
+    /// `.iii` a symlink into the project, `storage/state`: the package
+    /// directory passes, matched by the identity of its root's `.iii`, and
+    /// nothing at or under the state does.
+    #[test]
+    fn a_package_dir_behind_a_symlinked_iii_passes() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        let p = t.join("p");
+        let state = p.join("storage/state");
+        std::fs::create_dir_all(state.join("compose/default")).unwrap();
+        binary_package(&state.join("workers/pkg"));
+        std::os::unix::fs::symlink(&state, p.join(".iii")).unwrap();
+        let vms = vms(&t, Some("t"), vec![p.clone()]);
+        let source = |host: &Path| vms.admit_source(&host.display().to_string());
+
+        for host in [p.join(".iii/workers/pkg"), state.join("workers/pkg")] {
+            assert_eq!(
+                source(&host).unwrap(),
+                state.join("workers/pkg"),
+                "{host:?}"
+            );
+        }
+        for host in [
+            state.clone(),
+            state.join("workers"),
+            state.join("compose/default"),
+        ] {
+            let err = source(&host).unwrap_err();
+            assert_eq!(err.code().as_str(), "S501", "{host:?}: {err}");
+            assert!(err.to_string().contains("at or under"), "{err}");
         }
     }
 

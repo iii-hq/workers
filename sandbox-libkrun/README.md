@@ -113,7 +113,8 @@ environment, two guards apply:
   `.iii` in any case, or a folder that is a host root's `.iii` by device and
   inode. The one exception is a package directory Compose writes,
   `<host root>/.iii/workers/<container>` with a container name that is not
-  hidden, also through a `.iii` that is a symlink. Nothing above it passes
+  hidden, also through a `.iii` that is a symlink, wherever it points (its
+  `.iii` is matched by identity). Nothing above it passes
   (`.iii/workers`, `.iii`, `.iii/compose`), and nothing below it. Nor does a
   folder of the default package cache, `~/.iii/compose/packages`: Compose
   copies a package into `.iii/workers/<container>` and sends that.
