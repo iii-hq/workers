@@ -1061,8 +1061,9 @@ fn caller_holds_target_session_lock(
 ///
 /// Unlike [`start`], this never creates a session. It errors if the session has
 /// no prior turn to inherit options from — in practice a session always has a
-/// turn before it subscribes. A deterministic `entry_id` makes a redelivered
-/// identical fire idempotent.
+/// turn before it subscribes. A session another harness runs gets the message
+/// as a turn there ([`super::ext_turn::inject`]). A deterministic `entry_id`
+/// makes a redelivered identical fire idempotent.
 pub async fn inject(
     deps: &Deps,
     session_id: &str,
@@ -1072,7 +1073,11 @@ pub async fn inject(
 ) -> Result<StartOutcome, HarnessError> {
     if let Some(stored) = deps.session().await.stored(session_id).await? {
         ensure_writable(&stored.metadata, session_id)?;
-        super::harnesses::refuse_iii_turn(session_id, stored.harness.as_deref())?;
+        if super::harnesses::wanted_harness(None, Some(session_id), Some(&stored))?
+            != super::harnesses::III
+        {
+            return super::ext_turn::inject(deps, session_id, message, entry_id, origin).await;
+        }
     }
     let cfg = deps.cfg().await;
 

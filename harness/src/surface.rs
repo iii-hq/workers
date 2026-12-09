@@ -21,7 +21,7 @@ use crate::functions::{
     link_card::{LinkCardRequest, LinkCardResponse},
     metrics::{SessionMetricsRequestV1, SessionMetricsResponseV1},
     observe::{
-        OBSERVE_ID, ObserveRequest, ObserveResponse, UNOBSERVE_ID, UnobserveRequest,
+        DirectObserveRequest, DirectUnobserveRequest, OBSERVE_ID, ObserveResponse, UNOBSERVE_ID,
         UnobserveResponse,
     },
     observers_list::{
@@ -90,8 +90,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::ask_store::LIST_ID,
         ),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
-        spec::<ObserveRequest, ObserveResponse>(OBSERVE_ID),
-        spec::<UnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
+        spec::<DirectObserveRequest, ObserveResponse>(OBSERVE_ID),
+        spec::<DirectUnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
         spec::<TurnStepPayload, TurnStepResult>(TURN_ID),
         spec::<FunctionCallRequest, FunctionCallResponse>(FUNCTION_CALL_ID),
         spec::<FunctionResolveRequest, FunctionResolveResponse>(FUNCTION_RESOLVE_ID),
