@@ -13,8 +13,8 @@
 
 use super::source_watcher::is_compose_state;
 use iii_filesystem::{
-    Context, DirEntry, DynFileSystem, Entry, FsOptions, OpenOptions, ZeroCopyWriter, stat64,
-    statvfs64,
+    Context, DirEntry, DynFileSystem, Entry, Extensions, FsOptions, OpenOptions, SetattrValid,
+    ZeroCopyReader, ZeroCopyWriter, stat64, statvfs64,
 };
 use msb_krun::backends::fs::{AddDirEntry, AddDirEntryPlus};
 use std::{ffi::CStr, io, time::Duration};
@@ -73,6 +73,12 @@ pub struct VmBootArgs {
     /// Volume mounts (host_path:guest_path)
     #[arg(long)]
     pub mount: Vec<String>,
+
+    /// Volume mounts served read-only (host_path:guest_path), as the
+    /// `--source-readonly` dir is: Compose's state hidden, every change EROFS.
+    /// A worker's `mounts` with `read_only` (`worker.mounts`).
+    #[arg(long)]
+    pub mount_readonly: Vec<String>,
 
     /// Environment variables (KEY=VALUE). Visible to every local user in
     /// `ps`; launchers pass the worker env with `--env-stdin` instead.
@@ -193,27 +199,38 @@ pub struct VirtiofsMountEntry {
     pub tag: String,
     pub host_path: String,
     pub guest_path: String,
+    /// From `--mount-readonly`: served by [`ReadOnlyShareFs`].
+    pub read_only: bool,
 }
 
 /// Output of [`build_virtiofs_mount_plan`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtiofsMountPlan {
-    /// Virtio-fs attach entries, in CLI arg order. Each gets a `virtiofs_N` tag.
+    /// Virtio-fs attach entries: the `--mount` args in order, then the
+    /// `--mount-readonly` ones. Each gets a `virtiofs_N` tag.
     pub entries: Vec<VirtiofsMountEntry>,
     /// Value of `III_VIRTIOFS_MOUNTS` to pass into the guest env:
     /// `tag1=/guest/path1;tag2=/guest/path2`.
     pub env_var: String,
 }
 
-/// Parse `--mount host:guest` CLI args into a virtiofs attach plan and the
-/// matching `III_VIRTIOFS_MOUNTS` env string the guest (iii-init) will consume.
+/// Parse `--mount host:guest` and `--mount-readonly host:guest` CLI args into a
+/// virtiofs attach plan and the matching `III_VIRTIOFS_MOUNTS` env string the
+/// guest (iii-init) will consume.
 ///
 /// Returns `Err` on the first malformed entry so a bad CLI arg fails the VM
 /// boot instead of producing a partial attach plan.
-pub fn build_virtiofs_mount_plan(mounts: &[String]) -> Result<VirtiofsMountPlan, String> {
-    let mut entries = Vec::with_capacity(mounts.len());
+pub fn build_virtiofs_mount_plan(
+    mounts: &[String],
+    read_only: &[String],
+) -> Result<VirtiofsMountPlan, String> {
+    let mut entries = Vec::with_capacity(mounts.len() + read_only.len());
     let mut env_var = String::new();
-    for (i, mount_str) in mounts.iter().enumerate() {
+    let all = mounts
+        .iter()
+        .map(|m| (m, false))
+        .chain(read_only.iter().map(|m| (m, true)));
+    for (i, (mount_str, read_only)) in all.enumerate() {
         let (host_path, guest_path) = match mount_str.split_once(':') {
             Some((h, g)) if !h.is_empty() && !g.is_empty() => (h.to_string(), g.to_string()),
             _ => {
@@ -234,6 +251,7 @@ pub fn build_virtiofs_mount_plan(mounts: &[String]) -> Result<VirtiofsMountPlan,
             tag,
             host_path,
             guest_path,
+            read_only,
         });
     }
     Ok(VirtiofsMountPlan { entries, env_var })
@@ -285,35 +303,43 @@ fn passthrough_share(dir: &str, read_only: bool) -> Result<iii_filesystem::Passt
         .map_err(|e| format!("PassthroughFs failed for '{}': {}", dir, e))
 }
 
-/// The read-only backend for a `--mount` entry that shares the
-/// `--source-sync` or `--source-readonly` dir, `None` for any other mount. The
-/// guest unmounts that share after its copy-in, but guest root can mount the
-/// tag again, so only the backend can keep it from writing the host project
-/// (`.git/hooks`).
-fn source_share(
+/// The read-only backend for a `--mount-readonly` entry, or a `--mount` entry
+/// that shares the `--source-sync` or `--source-readonly` dir; `None` for any
+/// other mount. The guest unmounts the source share after its copy-in, but
+/// guest root can mount a tag again, or remount it writable, so only the
+/// backend can keep it from writing the host (the project's `.git/hooks`).
+fn read_only_share(
     entry: &VirtiofsMountEntry,
     source_sync: Option<&str>,
     source_readonly: Option<&str>,
-) -> Result<Option<SourceShareFs>, String> {
+) -> Result<Option<ReadOnlyShareFs>, String> {
     let host = Some(entry.host_path.as_str());
-    if source_sync != host && source_readonly != host {
+    if !entry.read_only && source_sync != host && source_readonly != host {
         return Ok(None);
     }
-    passthrough_share(&entry.host_path, true).map(|fs| Some(SourceShareFs(fs)))
+    passthrough_share(&entry.host_path, true).map(|fs| Some(ReadOnlyShareFs(fs)))
 }
 
-/// The source share: the read-only PassthroughFs without Compose's state, and
-/// without the virtual `init.krun` it lists at every share root, which
-/// dev-run.sh's `tar -cf - .` would copy into `/workspace` (msb_krun's `fs.path`
-/// only answered lookups for it). Only the read path is passed on; every op that
-/// could change the host keeps the trait's ENOSYS.
-struct SourceShareFs(iii_filesystem::PassthroughFs);
+/// A read-only share (the source, or a read-only mount): the read-only
+/// PassthroughFs without Compose's state, and without the virtual `init.krun` it
+/// lists at every share root, which dev-run.sh's `tar -cf - .` would copy into
+/// `/workspace` (msb_krun's `fs.path` only answered lookups for it). Only the
+/// read path is passed on; every op that could change the host answers EROFS
+/// here, before the backend, and any other op keeps the trait's ENOSYS.
+struct ReadOnlyShareFs(iii_filesystem::PassthroughFs);
 
 fn is_listed_init(dir: u64, name: &[u8]) -> bool {
     dir == 1 && iii_filesystem::init::has_init() && name == b"init.krun"
 }
 
-impl DynFileSystem for SourceShareFs {
+/// The guest's errno, whatever the host's numbering.
+const LINUX_EROFS: i32 = 30;
+
+fn read_only_fs<T>() -> io::Result<T> {
+    Err(io::Error::from_raw_os_error(LINUX_EROFS))
+}
+
+impl DynFileSystem for ReadOnlyShareFs {
     fn init(&self, capable: FsOptions) -> io::Result<FsOptions> {
         self.0.init(capable)
     }
@@ -466,6 +492,125 @@ impl DynFileSystem for SourceShareFs {
 
     fn releasedir(&self, ctx: Context, ino: u64, flags: u32, handle: u64) -> io::Result<()> {
         self.0.releasedir(ctx, ino, flags, handle)
+    }
+
+    // Every change: EROFS, so the guest sees a read-only filesystem.
+
+    fn setattr(
+        &self,
+        _: Context,
+        _: u64,
+        _: stat64,
+        _: Option<u64>,
+        _: SetattrValid,
+    ) -> io::Result<(stat64, Duration)> {
+        read_only_fs()
+    }
+
+    fn symlink(&self, _: Context, _: &CStr, _: u64, _: &CStr, _: Extensions) -> io::Result<Entry> {
+        read_only_fs()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mknod(
+        &self,
+        _: Context,
+        _: u64,
+        _: &CStr,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: Extensions,
+    ) -> io::Result<Entry> {
+        read_only_fs()
+    }
+
+    fn mkdir(
+        &self,
+        _: Context,
+        _: u64,
+        _: &CStr,
+        _: u32,
+        _: u32,
+        _: Extensions,
+    ) -> io::Result<Entry> {
+        read_only_fs()
+    }
+
+    fn unlink(&self, _: Context, _: u64, _: &CStr) -> io::Result<()> {
+        read_only_fs()
+    }
+
+    fn rmdir(&self, _: Context, _: u64, _: &CStr) -> io::Result<()> {
+        read_only_fs()
+    }
+
+    fn rename(&self, _: Context, _: u64, _: &CStr, _: u64, _: &CStr, _: u32) -> io::Result<()> {
+        read_only_fs()
+    }
+
+    fn link(&self, _: Context, _: u64, _: u64, _: &CStr) -> io::Result<Entry> {
+        read_only_fs()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create(
+        &self,
+        _: Context,
+        _: u64,
+        _: &CStr,
+        _: u32,
+        _: bool,
+        _: u32,
+        _: u32,
+        _: Extensions,
+    ) -> io::Result<(Entry, Option<u64>, OpenOptions)> {
+        read_only_fs()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write(
+        &self,
+        _: Context,
+        _: u64,
+        _: u64,
+        _: &mut dyn ZeroCopyReader,
+        _: u32,
+        _: u64,
+        _: Option<u64>,
+        _: bool,
+        _: bool,
+        _: u32,
+    ) -> io::Result<usize> {
+        read_only_fs()
+    }
+
+    fn fallocate(&self, _: Context, _: u64, _: u64, _: u32, _: u64, _: u64) -> io::Result<()> {
+        read_only_fs()
+    }
+
+    fn setxattr(&self, _: Context, _: u64, _: &CStr, _: &[u8], _: u32) -> io::Result<()> {
+        read_only_fs()
+    }
+
+    fn removexattr(&self, _: Context, _: u64, _: &CStr) -> io::Result<()> {
+        read_only_fs()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn copyfilerange(
+        &self,
+        _: Context,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+    ) -> io::Result<usize> {
+        read_only_fs()
     }
 }
 
@@ -833,7 +978,7 @@ fn boot_vm(
         })
         .fs(move |fs| fs.tag("/dev/root").custom(Box::new(passthrough_fs)));
 
-    let mount_plan = build_virtiofs_mount_plan(&args.mount)?;
+    let mount_plan = build_virtiofs_mount_plan(&args.mount, &args.mount_readonly)?;
     let virtiofs_mount_env = mount_plan.env_var.clone();
     // Per-mount DAX window. 0 (the CLI default) skips the call so
     // msb_krun's built-in default applies; any positive value is
@@ -841,7 +986,7 @@ fn boot_vm(
     let shm_bytes_per_mount: usize =
         (args.virtiofs_shm_size_mib as usize).saturating_mul(1024 * 1024);
     for entry in mount_plan.entries {
-        let ro_share = source_share(
+        let ro_share = read_only_share(
             &entry,
             args.source_sync.as_deref(),
             args.source_readonly.as_deref(),
@@ -1393,14 +1538,14 @@ mod tests {
 
     #[test]
     fn build_virtiofs_mount_plan_empty() {
-        let plan = build_virtiofs_mount_plan(&[]).unwrap();
+        let plan = build_virtiofs_mount_plan(&[], &[]).unwrap();
         assert!(plan.entries.is_empty());
         assert!(plan.env_var.is_empty());
     }
 
     #[test]
     fn build_virtiofs_mount_plan_single() {
-        let plan = build_virtiofs_mount_plan(&["/host/proj:/workspace".to_string()]).unwrap();
+        let plan = build_virtiofs_mount_plan(&["/host/proj:/workspace".to_string()], &[]).unwrap();
         assert_eq!(plan.entries.len(), 1);
         assert_eq!(plan.entries[0].tag, "virtiofs_0");
         assert_eq!(plan.entries[0].host_path, "/host/proj");
@@ -1410,8 +1555,9 @@ mod tests {
 
     #[test]
     fn build_virtiofs_mount_plan_multiple_preserves_order_and_indexes_tags() {
-        let plan = build_virtiofs_mount_plan(&["/host/a:/b".to_string(), "/host/c:/d".to_string()])
-            .unwrap();
+        let plan =
+            build_virtiofs_mount_plan(&["/host/a:/b".to_string(), "/host/c:/d".to_string()], &[])
+                .unwrap();
         assert_eq!(plan.entries.len(), 2);
         assert_eq!(plan.entries[0].tag, "virtiofs_0");
         assert_eq!(plan.entries[0].host_path, "/host/a");
@@ -1424,19 +1570,19 @@ mod tests {
 
     #[test]
     fn build_virtiofs_mount_plan_rejects_missing_colon() {
-        let err = build_virtiofs_mount_plan(&["/host/noguest".to_string()]).unwrap_err();
+        let err = build_virtiofs_mount_plan(&["/host/noguest".to_string()], &[]).unwrap_err();
         assert!(err.contains("Invalid mount format"));
     }
 
     #[test]
     fn build_virtiofs_mount_plan_rejects_empty_host() {
-        let err = build_virtiofs_mount_plan(&[":/guest".to_string()]).unwrap_err();
+        let err = build_virtiofs_mount_plan(&[":/guest".to_string()], &[]).unwrap_err();
         assert!(err.contains("Invalid mount format"));
     }
 
     #[test]
     fn build_virtiofs_mount_plan_rejects_empty_guest() {
-        let err = build_virtiofs_mount_plan(&["/host:".to_string()]).unwrap_err();
+        let err = build_virtiofs_mount_plan(&["/host:".to_string()], &[]).unwrap_err();
         assert!(err.contains("Invalid mount format"));
     }
 
@@ -1449,29 +1595,32 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join("a"), b"src").unwrap();
         let host = project.path().to_str().unwrap();
-        let plan = build_virtiofs_mount_plan(&[
-            format!("{host}:/mnt/host-src"),
-            "/elsewhere:/opt/iii".to_string(),
-        ])
+        let plan = build_virtiofs_mount_plan(
+            &[
+                format!("{host}:/mnt/host-src"),
+                "/elsewhere:/opt/iii".to_string(),
+            ],
+            &[],
+        )
         .unwrap();
 
         assert!(
-            source_share(&plan.entries[1], Some(host), None)
+            read_only_share(&plan.entries[1], Some(host), None)
                 .unwrap()
                 .is_none()
         );
         assert!(
-            source_share(&plan.entries[0], None, None)
+            read_only_share(&plan.entries[0], None, None)
                 .unwrap()
                 .is_none()
         );
         // A build VM's read-only copy of the source gets the same backend.
         assert!(
-            source_share(&plan.entries[0], None, Some(host))
+            read_only_share(&plan.entries[0], None, Some(host))
                 .unwrap()
                 .is_some()
         );
-        let fs = source_share(&plan.entries[0], Some(host), None)
+        let fs = read_only_share(&plan.entries[0], Some(host), None)
             .unwrap()
             .expect("the source-sync share gets its own backend");
         fs.init(FsOptions::empty()).unwrap();
@@ -1481,11 +1630,11 @@ mod tests {
             pid: 1,
         };
         let name = std::ffi::CString::new(".git").unwrap();
-        assert!(
-            fs.mkdir(ctx, 1, &name, 0o755, 0, Extensions::default())
-                .is_err(),
-            "mkdir on the source share must fail"
-        );
+        let err = fs
+            .mkdir(ctx, 1, &name, 0o755, 0, Extensions::default())
+            .err()
+            .expect("mkdir on the source share must fail");
+        assert_eq!(err.raw_os_error(), Some(30), "expected EROFS, got {err:?}");
         let a = fs
             .lookup(ctx, 1, &std::ffi::CString::new("a").unwrap())
             .unwrap();
@@ -1531,8 +1680,8 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join("a"), b"src").unwrap();
         let host = project.path().to_str().unwrap();
-        let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")]).unwrap();
-        let fs = source_share(&plan.entries[0], Some(host), None)
+        let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")], &[]).unwrap();
+        let fs = read_only_share(&plan.entries[0], Some(host), None)
             .unwrap()
             .unwrap();
         fs.init(FsOptions::empty()).unwrap();
@@ -1567,8 +1716,8 @@ mod tests {
         symlink(".iii", root.join("link")).unwrap();
 
         let host = root.to_str().unwrap();
-        let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")]).unwrap();
-        let fs = source_share(&plan.entries[0], Some(host), None)
+        let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")], &[]).unwrap();
+        let fs = read_only_share(&plan.entries[0], Some(host), None)
             .unwrap()
             .unwrap();
         fs.init(FsOptions::empty()).unwrap();
@@ -1631,6 +1780,118 @@ mod tests {
         assert_eq!(fs.readlink(ctx, link).unwrap(), b".iii");
         assert!(fs.open(ctx, link, false, libc::O_RDONLY as u32).is_err());
         assert!(fs.opendir(ctx, link, 0).is_err());
+    }
+
+    #[test]
+    fn build_virtiofs_mount_plan_appends_read_only_mounts() {
+        let plan = build_virtiofs_mount_plan(
+            &["/host/a:/b".to_string()],
+            &["/host/clients:/worker-clients".to_string()],
+        )
+        .unwrap();
+        let read_only: Vec<_> = plan.entries.iter().map(|e| e.read_only).collect();
+        assert_eq!(read_only, [false, true]);
+        assert_eq!(plan.entries[1].tag, "virtiofs_1");
+        assert_eq!(plan.entries[1].host_path, "/host/clients");
+        assert_eq!(plan.env_var, "virtiofs_0=/b;virtiofs_1=/worker-clients");
+        let err = build_virtiofs_mount_plan(&[], &["/host:".to_string()]).unwrap_err();
+        assert!(err.contains("Invalid mount format"), "{err}");
+    }
+
+    /// A read-only mount (`worker.mounts`): guest root can remount it writable,
+    /// so the backend refuses every change, with the guest's EROFS, and shows
+    /// neither Compose's state nor the virtual init.krun.
+    #[test]
+    fn a_read_only_mount_refuses_every_change_with_erofs() {
+        use std::ffi::CString;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("javascript")).unwrap();
+        std::fs::write(root.join("javascript/index.js"), b"js").unwrap();
+        std::fs::create_dir(root.join(".iii")).unwrap();
+        let host = root.to_str().unwrap();
+        let plan = build_virtiofs_mount_plan(
+            &[format!("{host}:/data")],
+            &[format!("{host}:/worker-clients")],
+        )
+        .unwrap();
+        // A writable mount gets msb_krun's own backend.
+        assert!(
+            read_only_share(&plan.entries[0], None, None)
+                .unwrap()
+                .is_none()
+        );
+        let fs = read_only_share(&plan.entries[1], None, None)
+            .unwrap()
+            .expect("a read-only mount gets the read-only backend");
+        fs.init(FsOptions::empty()).unwrap();
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 1,
+        };
+        let name = |n: &str| CString::new(n).unwrap();
+        let js = fs.lookup(ctx, 1, &name("javascript")).unwrap().inode;
+        let file = fs.lookup(ctx, js, &name("index.js")).unwrap().inode;
+        fs.open(ctx, file, false, libc::O_RDONLY as u32).unwrap();
+        let erofs = |r: io::Result<()>, op: &str| {
+            assert_eq!(r.err().and_then(|e| e.raw_os_error()), Some(30), "{op}");
+        };
+        let ext = Extensions::default;
+        erofs(
+            fs.mkdir(ctx, 1, &name("d"), 0o755, 0, ext()).map(drop),
+            "mkdir",
+        );
+        erofs(
+            fs.create(ctx, 1, &name("f"), 0o644, false, 0, 0, ext())
+                .map(drop),
+            "create",
+        );
+        erofs(
+            fs.mknod(ctx, 1, &name("f"), 0o644, 0, 0, ext()).map(drop),
+            "mknod",
+        );
+        erofs(fs.unlink(ctx, js, &name("index.js")), "unlink");
+        erofs(fs.rmdir(ctx, 1, &name("javascript")), "rmdir");
+        erofs(
+            fs.rename(ctx, js, &name("index.js"), 1, &name("moved"), 0),
+            "rename",
+        );
+        erofs(
+            fs.symlink(ctx, &name("index.js"), js, &name("l"), ext())
+                .map(drop),
+            "symlink",
+        );
+        erofs(fs.link(ctx, file, 1, &name("hard")).map(drop), "link");
+        let attr: stat64 = unsafe { std::mem::zeroed() };
+        erofs(
+            fs.setattr(ctx, file, attr, None, SetattrValid::empty())
+                .map(drop),
+            "setattr",
+        );
+        erofs(fs.setxattr(ctx, file, &name("user.x"), b"v", 0), "setxattr");
+        erofs(fs.removexattr(ctx, file, &name("user.x")), "removexattr");
+        erofs(fs.fallocate(ctx, file, 0, 0, 0, 1), "fallocate");
+        erofs(
+            fs.open(ctx, file, false, libc::O_WRONLY as u32).map(drop),
+            "open for write",
+        );
+        for plus in [false, true] {
+            let mut names = share_listing(&fs, 1, plus);
+            names.retain(|n| n != b"." && n != b"..");
+            assert_eq!(names, [b"javascript".to_vec()], "readdirplus={plus}");
+        }
+        assert_eq!(
+            std::fs::read(root.join("javascript/index.js")).unwrap(),
+            b"js"
+        );
+        let mut left: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, [".iii", "javascript"]);
     }
 
     // --- 6.1: check_kvm_nonexistent_path (Linux only) ---

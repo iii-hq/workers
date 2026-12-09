@@ -30,8 +30,9 @@ use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
 use crate::cli::local_worker::{
-    BootImage, VmOverride, binary_vm_command, bundle_vm_command, image_build_command,
-    local_vm_command, open_build_export, validate_binary, validate_source, validate_source_with,
+    ADAPTER_GUEST_PATHS, BootImage, VmOverride, binary_vm_command, bundle_vm_command,
+    image_build_command, local_vm_command, open_build_export, validate_binary, validate_source,
+    validate_source_with,
 };
 use crate::cli::worker_manager::oci;
 use crate::daemon_exit::Lifeline;
@@ -39,9 +40,9 @@ use crate::sandbox_daemon::SandboxError;
 use crate::wire::{
     BaseImageRef, LogRecord, LogStream, State, WorkerBuildRef, WorkerBuildRequest,
     WorkerBuildResponse, WorkerDestroyRequest, WorkerDestroyResponse, WorkerLogsRequest,
-    WorkerLogsResponse, WorkerPrepareRequest, WorkerPrepareResponse, WorkerSource,
+    WorkerLogsResponse, WorkerMount, WorkerPrepareRequest, WorkerPrepareResponse, WorkerSource,
     WorkerStartRequest, WorkerStartResponse, WorkerStatus, WorkerStatusRequest, WorkerStopRequest,
-    scoped_auth_matches,
+    is_at_or_under, scoped_auth_matches, validate_mounts,
 };
 
 /// Compose's own worker-log cap: past it `console.log` rotates to `console.log.1`.
@@ -258,6 +259,7 @@ impl WorkerVms {
             ));
         }
         let dir = self.admit(source.host_path)?;
+        let mounts = self.admit_mounts(&req.mounts)?;
         if req.build.is_some() && !crate::cli::overlay::overlay_active() {
             return Err(SandboxError::BootFailed(LEGACY_NO_BUILD.to_string()));
         }
@@ -302,6 +304,7 @@ impl WorkerVms {
             engine_url: &req.engine_url,
             extra_env: req.env.into_iter().collect(),
             image,
+            mounts,
         };
         let built = match (source.package, source.executable) {
             (Some(package), Some(executable)) => {
@@ -395,6 +398,7 @@ impl WorkerVms {
         let source = Source::of(&req.source);
         let base_image = build_base_image(req.base_image.as_deref(), source.executable.is_some())?;
         let dir = self.admit(source.host_path)?;
+        let mounts = self.admit_mounts(&req.mounts)?;
         let planned = self.plan_output(&req.output_dir)?;
         let id = vm_id(&req.state_key);
         // Dropped last of the locals below: the key is free only once the
@@ -440,6 +444,7 @@ impl WorkerVms {
             state: state.clone(),
             image_writer: &image_writer,
             done: &done,
+            mounts: &mounts,
         };
         let mut built = tokio::select! {
             built = job.run(&mut log) => built,
@@ -1088,6 +1093,85 @@ impl WorkerVms {
             host_path.display()
         )))
     }
+
+    /// The `mounts` of a build or a start, each `host_path` made canonical
+    /// (symlinks resolved) before the roots are checked, so no link leads out of
+    /// them. S001 for a list `validate_mounts` refuses, a `guest_path` at, under
+    /// or above a folder the adapter mounts itself, one with a `;` (which ends an
+    /// item of the guest's mount list), or any mount in the legacy rootfs mode,
+    /// which does not advertise `worker.mounts`. S501 for a `host_path` that is
+    /// not a directory under the host roots, or whose canonical form has a `:`
+    /// (which ends the host part of `__vm-boot --mount`) or is not UTF-8.
+    fn admit_mounts(&self, mounts: &[WorkerMount]) -> Result<Vec<WorkerMount>, SandboxError> {
+        self.admit_mounts_in(mounts, crate::cli::overlay::overlay_active())
+    }
+
+    fn admit_mounts_in(
+        &self,
+        mounts: &[WorkerMount],
+        overlay: bool,
+    ) -> Result<Vec<WorkerMount>, SandboxError> {
+        if mounts.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !overlay {
+            return Err(SandboxError::InvalidRequest(
+                "mounts need the overlay rootfs mode; this adapter runs in the legacy mode \
+                 (III_ROOTFS_MODE=legacy, or a build without an embedded iii-init), which does \
+                 not advertise worker.mounts"
+                    .to_string(),
+            ));
+        }
+        validate_mounts(mounts).map_err(SandboxError::InvalidRequest)?;
+        let mut admitted = Vec::with_capacity(mounts.len());
+        for (index, mount) in mounts.iter().enumerate() {
+            let guest = mount.guest_path.as_str();
+            if let Some(own) = ADAPTER_GUEST_PATHS
+                .iter()
+                .find(|own| is_at_or_under(guest, own) || is_at_or_under(own, guest))
+            {
+                return Err(SandboxError::InvalidRequest(format!(
+                    "mounts[{index}].guest_path {guest:?} is at, under or above {own:?}, which \
+                     this adapter mounts itself"
+                )));
+            }
+            if guest.contains(';') {
+                return Err(SandboxError::InvalidRequest(format!(
+                    "mounts[{index}].guest_path {guest:?} has a \";\", which this adapter \
+                     cannot pass to the guest"
+                )));
+            }
+            let refused =
+                |why: String| SandboxError::SourceRejected(format!("mounts[{index}]{why}"));
+            let host = self.admit(&mount.host_path).map_err(|e| match e {
+                SandboxError::SourceRejected(why) => refused(format!(": {why}")),
+                e => e,
+            })?;
+            if !host.is_dir() {
+                return Err(refused(format!(
+                    ".host_path {:?} is not a directory",
+                    mount.host_path
+                )));
+            }
+            let host = match host.to_str() {
+                Some(host) if !host.contains(':') => host.to_string(),
+                _ => {
+                    return Err(refused(format!(
+                        ".host_path {:?} resolves to {}, which this adapter cannot share: it \
+                         must be UTF-8 with no \":\"",
+                        mount.host_path,
+                        host.display()
+                    )));
+                }
+            };
+            admitted.push(WorkerMount {
+                host_path: host,
+                guest_path: mount.guest_path.clone(),
+                read_only: mount.read_only,
+            });
+        }
+        Ok(admitted)
+    }
 }
 
 /// Holds a `vm_id` for one build; frees it when dropped, the build cancelled or not.
@@ -1116,6 +1200,8 @@ struct BuildJob<'a> {
     image_writer: &'a WriterSlot,
     /// What the build did, for a caller that dropped it after the commit.
     done: &'a Mutex<BuildDone>,
+    /// The request's `mounts`, admitted.
+    mounts: &'a [WorkerMount],
 }
 
 /// What a build did before it may have been dropped: its base image once its
@@ -1145,6 +1231,7 @@ impl BuildJob<'_> {
             self.base_image,
             self.scratch,
             self.env,
+            self.mounts,
         )
         .await
         .map_err(SandboxError::BuildFailed)?;
@@ -2963,6 +3050,126 @@ mod tests {
             let path = tmp.path().join("w").display().to_string();
             assert!(vms.admit(&path).is_ok(), "{path}");
         }
+    }
+
+    fn mount(host: &Path, guest: &str) -> WorkerMount {
+        WorkerMount {
+            host_path: host.display().to_string(),
+            guest_path: guest.to_string(),
+            read_only: true,
+        }
+    }
+
+    /// `worker.mounts`: each host path made canonical before the roots are
+    /// checked, so a link cannot lead out of them.
+    #[test]
+    fn mounts_are_admitted_canonical_and_under_the_roots() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let project = t.join("project");
+        let clients = project.join("worker-clients");
+        std::fs::create_dir_all(&clients).unwrap();
+        std::fs::create_dir_all(t.join("outside")).unwrap();
+        std::os::unix::fs::symlink(&clients, project.join("in")).unwrap();
+        std::os::unix::fs::symlink(t.join("outside"), project.join("out")).unwrap();
+        std::fs::write(project.join("file"), "x").unwrap();
+        std::fs::create_dir_all(project.join("a:b")).unwrap();
+        let vms = vms(t, Some("t"), vec![project.clone()]);
+        let admit = |mounts: &[WorkerMount]| vms.admit_mounts_in(mounts, true);
+        let canonical = clients.canonicalize().unwrap().display().to_string();
+
+        assert_eq!(admit(&[]).unwrap(), []);
+        for host in [clients.clone(), project.join("in")] {
+            let admitted = admit(&[mount(&host, "/worker-clients")]).unwrap();
+            assert_eq!(admitted[0].host_path, canonical, "{host:?}");
+            assert_eq!(admitted[0].guest_path, "/worker-clients");
+            assert!(admitted[0].read_only);
+        }
+        let writable = WorkerMount {
+            read_only: false,
+            ..mount(&clients, "/data")
+        };
+        assert!(!admit(&[writable]).unwrap()[0].read_only);
+
+        for (host, why) in [
+            (project.join("out"), "outside the host roots"),
+            (t.join("outside"), "outside the host roots"),
+            (project.join("missing"), "cannot be read"),
+            (project.join("file"), "is not a directory"),
+            (project.join("a:b"), "cannot share"),
+        ] {
+            let err = admit(&[mount(&host, "/worker-clients")]).unwrap_err();
+            assert_eq!(err.code().as_str(), "S501", "{host:?}: {err}");
+            let err = err.to_string();
+            assert!(err.contains("mounts[0]") && err.contains(why), "{err}");
+        }
+    }
+
+    /// S001: the contract's rules, the folders the adapter mounts itself, and
+    /// any mount in the legacy mode. Checked before any host path.
+    #[test]
+    fn mounts_the_adapter_cannot_serve_are_s001() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let missing = t.join("missing");
+        let refused = |mounts: &[WorkerMount], overlay: bool| {
+            let err = vms.admit_mounts_in(mounts, overlay).unwrap_err();
+            assert_eq!(err.code().as_str(), "S001", "{err}");
+            err.to_string()
+        };
+        let err = refused(&[mount(Path::new("/p/../etc"), "/w")], true);
+        assert!(err.contains("mounts[0].host_path"), "{err}");
+        let err = refused(&[mount(&missing, "/etc/x")], true);
+        assert!(err.contains("which a mount may not hide"), "{err}");
+        let err = refused(&[mount(&missing, "/a"), mount(&missing, "/a/b")], true);
+        assert!(err.contains("overlap"), "{err}");
+        for guest in [
+            "/mnt",
+            "/mnt/host-src",
+            "/mnt/host-src/x",
+            "/opt",
+            "/opt/iii",
+            "/opt/iii/x",
+        ] {
+            let err = refused(&[mount(&missing, guest)], true);
+            assert!(err.contains("which this adapter mounts itself"), "{err}");
+        }
+        let err = refused(&[mount(&missing, "/a;b")], true);
+        assert!(err.contains("cannot pass to the guest"), "{err}");
+        let err = refused(&[mount(t, "/worker-clients")], false);
+        assert!(err.contains("legacy mode"), "{err}");
+        assert_eq!(vms.admit_mounts_in(&[], false).unwrap(), []);
+        // Beside the adapter's folders, not at, under or above them.
+        for guest in ["/mnt/data", "/opt/tools", "/optional", "/worker-clients"] {
+            assert!(
+                vms.admit_mounts_in(&[mount(t, guest)], true).is_ok(),
+                "{guest}"
+            );
+        }
+    }
+
+    /// A start with a mount it refuses boots nothing and creates nothing.
+    #[tokio::test]
+    async fn a_start_with_a_refused_mount_creates_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let worker = t.join("w");
+        std::fs::create_dir(&worker).unwrap();
+        let vms = vms(t, Some("t"), vec![worker.clone()]);
+        let req = WorkerStartRequest {
+            mounts: vec![mount(t, "/worker-clients")],
+            ..start_req("t", "k", local(&worker))
+        };
+        let err = vms.start(req).await.unwrap_err();
+        // Outside the roots, or no mount at all in the legacy mode.
+        let want = if crate::cli::overlay::overlay_active() {
+            "S501"
+        } else {
+            "S001"
+        };
+        assert_eq!(err.code().as_str(), want, "{err}");
+        assert!(!t.join("workers").exists());
     }
 
     #[tokio::test]
