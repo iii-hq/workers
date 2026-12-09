@@ -134,7 +134,7 @@ async fn main() -> Result<()> {
                 async move { put_object::handle(&st, req).await.map_err(Error::from) }
             })
             .description(
-                "Upload a small object inline as base64 (10 MiB hard limit). This buffers and inflates the payload; use presignPost or a presignUrl PUT for files and large objects.",
+                "Upload a small object inline as base64 (10 MiB hard limit). This buffers and inflates the payload; use presignPost or a presignUrl PUT for files and large objects. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference: show the person the `uri`; presign only for a browser outside iii.",
             ),
         );
     }
@@ -151,7 +151,7 @@ async fn main() -> Result<()> {
                 }
             })
             .request_format(schema_of::<get_object::GetReq>())
-            .description("Download a small object, or a byte range of any object (offset, length), inline as base64. At most 10 MiB per call; use a presignUrl GET for files when the client can reach the provider, ranged reads when it cannot."),
+            .description("Download a small object, or a byte range of any object (offset, length), inline as base64. At most 10 MiB per call; use a presignUrl GET for files when the client can reach the provider, ranged reads when it cannot. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference to show the person."),
         );
     }
     {
@@ -274,7 +274,7 @@ async fn main() -> Result<()> {
                 async move { list_objects::handle(&st, req).await.map_err(Error::from) }
             })
             .description(
-                "List objects and common prefixes in a bucket with provider-native pagination.",
+                "List objects and common prefixes in a bucket with provider-native pagination. Each object has `uri` (iii://storage/<bucket>/<key>), its reference in the iii apps: show the person the `uri`; presign only for a browser outside iii.",
             ),
         );
     }
@@ -287,7 +287,7 @@ async fn main() -> Result<()> {
                 async move { presign_url::handle(&st, req).await.map_err(Error::from) }
             })
             .description(
-                "Issue a short-lived URL the browser can hit directly to PUT or GET an object.",
+                "Issue a short-lived URL a browser or program outside iii can hit directly to PUT or GET an object. To show an object to the person, give its `uri` (iii://storage/<bucket>/<key>, from listObjects, headObject, putObject or getObject) instead: it opens in the iii apps and never expires; presign only for a browser outside iii.",
             ),
         );
     }
@@ -300,7 +300,7 @@ async fn main() -> Result<()> {
                 async move { head_object::handle(&st, req).await.map_err(Error::from) }
             })
             .description(
-                "Fetch object metadata (size, ETag, content-type, last-modified) without downloading the body.",
+                "Fetch object metadata (size, ETag, content-type, last-modified) and its `uri` (iii://storage/<bucket>/<key>, the reference to show the person) without downloading the body.",
             ),
         );
     }

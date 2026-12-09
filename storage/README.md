@@ -109,13 +109,14 @@ await iii.call({
   },
 })                                  // idempotent: returns { deleted: false } if absent
 
-const { content_type, etag, size, last_modified } = await iii.call({
+const { content_type, etag, size, last_modified, uri } = await iii.call({
   function_id: 'storage::headObject',
   payload: {
     bucket: 'uploads',
     key: 'u/1/profile.jpg',
   },
 })                                  // fetches metadata only — no body download
+// uri: 'iii://storage/uploads/u/1/profile.jpg', what to show the person
 ```
 
 For a multipart upload to a native local bucket, use `presignPost`:
@@ -606,6 +607,24 @@ when a file happens to fit below that cap—prefer direct transfer endpoints:
 - upload: `storage::presignPost` for local multipart POST, or
   `storage::presignUrl` with `method: "PUT"`;
 - download: `storage::presignUrl` with `method: "GET"`.
+
+### `iii://storage/<bucket>/<key>` — the object reference
+
+`listObjects` (each object), `putObject`, `headObject` and `getObject` answer
+`uri: "iii://storage/<bucket>/<key>"`, the engine-wide reference to an object:
+the iii apps and the ADE open it in their own viewer, and it carries no token
+and never expires. Show the person the `uri`; presign only for a browser or a
+program outside iii.
+
+`<bucket>` is the bucket's name in this worker's configuration (the one every
+call takes). The bucket and each `/`-separated segment of the key are
+percent-encoded as UTF-8 except `A-Z a-z 0-9 - . _ ~`, keeping the `/` between
+segments, and the reference's final `.` is written `%2E` so it survives the end
+of a sentence (a `.` ending an inner segment stays): `q4/raw data.csv` in
+`acme-reports` is `iii://storage/acme-reports/q4/raw%20data.csv`, `notes.` is
+`…/notes%2E`. An object whose key has an empty, `.` or `..` segment (a final
+`/` aside) or a control character has no `uri`: no reference can name it, and
+the apps refuse to open one.
 
 ### `storage::getObject` — ranged reads
 

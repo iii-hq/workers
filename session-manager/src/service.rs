@@ -48,7 +48,9 @@ use crate::functions::messages_range::{MessagesRangeRequest, MessagesRangeRespon
 use crate::functions::messages_tail::{MessagesTailRequest, MessagesTailResponse, TailItem};
 use crate::functions::patch_meta::{PatchMetaRequest, PatchMetaResponse};
 use crate::functions::put_attachment::{PutAttachmentRequest, PutAttachmentResponse};
-use crate::functions::search::{MatchedIn, SearchHit, SearchRequest, SearchResponse};
+use crate::functions::search::{
+    self as search_fn, MatchedIn, SearchHit, SearchRequest, SearchResponse,
+};
 use crate::functions::set_active_leaf::{SetActiveLeafRequest, SetActiveLeafResponse};
 use crate::functions::set_draft::{SetDraftRequest, SetDraftResponse};
 use crate::functions::set_meta::{SetMetaRequest, SetMetaResponse};
@@ -362,6 +364,8 @@ impl SessionService {
             });
         }
 
+        let by_id: HashMap<&str, &SessionMeta> =
+            all.iter().map(|m| (m.session_id.as_str(), m)).collect();
         let mut hits: Vec<(Tier, SearchHit)> = Vec::new();
         for meta in metas {
             let doc = self.search_doc(meta).await?;
@@ -377,6 +381,9 @@ impl SessionService {
             } else {
                 MatchedIn::Title
             };
+            let (parent, relation) = search_fn::parent_of(meta);
+            let parent_session_id = parent.map(str::to_string);
+            let root_session_id = search_fn::root_of(meta, |id| by_id.get(id).copied());
             hits.push((
                 found.tier,
                 SearchHit {
@@ -388,6 +395,10 @@ impl SessionService {
                     matched_in,
                     title_ranges: found.title_ranges,
                     snippet: found.snippet,
+                    parent_session_id,
+                    root_session_id,
+                    relation,
+                    match_count: found.match_count,
                 },
             ));
         }
@@ -2463,6 +2474,368 @@ mod tests {
         assert_eq!(none, empty);
         assert_eq!(none.as_array().map(Vec::len), Some(2));
         assert!(!none.to_string().contains("\"origin\""), "{none}");
+    }
+
+    /// A session titled `title` with `metadata`, holding one message per
+    /// text (a person's); returns its id.
+    async fn session_with(
+        service: &SessionService,
+        title: &str,
+        metadata: serde_json::Value,
+        texts: &[&str],
+    ) -> String {
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some(title.into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: metadata.as_object().cloned(),
+            })
+            .await
+            .expect("create");
+        for text in texts {
+            service
+                .append(
+                    AppendRequest {
+                        session_id: created.session_id.clone(),
+                        message: Some(user_text(text)),
+                        custom: None,
+                        parent_id: None,
+                        entry_id: None,
+                        origin: None,
+                    },
+                    false,
+                )
+                .await
+                .expect("append");
+        }
+        created.session_id
+    }
+
+    fn hit<'a>(hits: &'a [SearchHit], id: &str) -> &'a SearchHit {
+        hits.iter()
+            .find(|hit| hit.session_id == id)
+            .unwrap_or_else(|| panic!("no hit for {id}"))
+    }
+
+    #[tokio::test]
+    async fn hit_of_subagent_has_parent_root_relation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let root = session_with(
+            &service,
+            "Lint, TODOs and Node LTS",
+            serde_json::json!({}),
+            &["check the tsconfig target"],
+        )
+        .await;
+        let child = session_with(
+            &service,
+            "Node 26 EOL",
+            serde_json::json!({"parent_session_id": root, "spawned_by": "agent", "depth": 1}),
+            &["Node 26 EOL: your TSCONFIG targets ES2022"],
+        )
+        .await;
+        let grandchild = session_with(
+            &service,
+            "Read the tsconfig",
+            serde_json::json!({"parent_session_id": child, "spawned_by": "agent", "depth": 2}),
+            &["the tsconfig extends a base"],
+        )
+        .await;
+        let hits = search_in(&service, "tsconfig", None, None).await;
+        assert_eq!(hits.len(), 3);
+        let child_hit = hit(&hits, &child);
+        assert_eq!(child_hit.parent_session_id.as_deref(), Some(root.as_str()));
+        assert_eq!(child_hit.root_session_id, root);
+        assert_eq!(child_hit.relation, Some(search_fn::Relation::Subagent));
+        let grandchild_hit = hit(&hits, &grandchild);
+        assert_eq!(
+            grandchild_hit.parent_session_id.as_deref(),
+            Some(child.as_str())
+        );
+        assert_eq!(grandchild_hit.root_session_id, root);
+        let wire = serde_json::to_value(child_hit).expect("serialize");
+        assert_eq!(wire["relation"], "subagent");
+
+        // A parent without `spawned_by` or `side_chat_of`: no relation, the
+        // parent still named; `roots: true` keeps it, as before.
+        let linked = session_with(
+            &service,
+            "Linked notes",
+            serde_json::json!({"parent_session_id": root}),
+            &["the linked tsconfig notes"],
+        )
+        .await;
+        let hits = search_in(&service, "linked tsconfig", None, None).await;
+        let linked_hit = hit(&hits, &linked);
+        assert_eq!(linked_hit.parent_session_id.as_deref(), Some(root.as_str()));
+        assert_eq!(linked_hit.root_session_id, root);
+        assert_eq!(linked_hit.relation, None);
+        let wire = serde_json::to_value(linked_hit).expect("serialize");
+        assert!(wire.get("relation").is_none(), "{wire}");
+
+        // `roots: true` still leaves the subagents out.
+        let roots = service
+            .search(SearchRequest {
+                query: "tsconfig".into(),
+                limit: None,
+                kinds: None,
+                roots: Some(true),
+                origin: None,
+            })
+            .await
+            .expect("search")
+            .results;
+        let ids: Vec<&str> = roots.iter().map(|hit| hit.session_id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.contains(&root.as_str()) && ids.contains(&linked.as_str()));
+    }
+
+    /// A ← B ← C with B deleted: C's walk stops at its unknown parent, so C
+    /// is its own root (A is out of reach) and still names B as its parent.
+    #[tokio::test]
+    async fn middle_ancestor_deleted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let a = session_with(&service, "A", serde_json::json!({}), &["start"]).await;
+        let b = session_with(
+            &service,
+            "B",
+            serde_json::json!({"parent_session_id": a, "spawned_by": "agent"}),
+            &["middle"],
+        )
+        .await;
+        let c = session_with(
+            &service,
+            "C",
+            serde_json::json!({"parent_session_id": b, "spawned_by": "agent"}),
+            &["the walrus at the bottom"],
+        )
+        .await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        assert_eq!(hit(&hits, &c).root_session_id, a);
+        service
+            .delete(DeleteRequest {
+                session_id: b.clone(),
+            })
+            .await
+            .expect("delete");
+        let hits = search_in(&service, "walrus", None, None).await;
+        let c_hit = hit(&hits, &c);
+        assert_eq!(c_hit.root_session_id, c);
+        assert_eq!(c_hit.parent_session_id.as_deref(), Some(b.as_str()));
+        assert_eq!(c_hit.relation, Some(search_fn::Relation::Subagent));
+    }
+
+    #[tokio::test]
+    async fn hit_of_side_chat_has_side_chat_relation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let root = session_with(
+            &service,
+            "Retry policy per hook",
+            serde_json::json!({}),
+            &["hello"],
+        )
+        .await;
+        let side = session_with(
+            &service,
+            "In one sentence",
+            serde_json::json!({"side_chat_of": root}),
+            &["why is the walrus retry linear"],
+        )
+        .await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        let side_hit = hit(&hits, &side);
+        assert_eq!(side_hit.parent_session_id.as_deref(), Some(root.as_str()));
+        assert_eq!(side_hit.root_session_id, root);
+        assert_eq!(side_hit.relation, Some(search_fn::Relation::SideChat));
+        let wire = serde_json::to_value(side_hit).expect("serialize");
+        assert_eq!(wire["relation"], "side_chat");
+    }
+
+    #[tokio::test]
+    async fn hit_of_root_has_null_parent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let root = session_with(
+            &service,
+            "Webhook retries",
+            serde_json::json!({}),
+            &["the walrus webhook"],
+        )
+        .await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        let wire = serde_json::to_value(hit(&hits, &root)).expect("serialize");
+        assert_eq!(wire["parent_session_id"], serde_json::Value::Null);
+        assert_eq!(wire["root_session_id"], root.as_str());
+        assert!(wire.get("relation").is_none(), "{wire}");
+
+        // A subagent whose parent is unknown, or gone, is its own root.
+        let orphan = session_with(
+            &service,
+            "Orphan",
+            serde_json::json!({"spawned_by": "agent"}),
+            &["a walrus alone"],
+        )
+        .await;
+        let gone = session_with(
+            &service,
+            "Gone parent",
+            serde_json::json!({"parent_session_id": "deleted-session", "spawned_by": "agent"}),
+            &["a walrus left behind"],
+        )
+        .await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        let orphan_hit = hit(&hits, &orphan);
+        assert_eq!(orphan_hit.parent_session_id, None);
+        assert_eq!(orphan_hit.root_session_id, orphan);
+        assert_eq!(orphan_hit.relation, Some(search_fn::Relation::Subagent));
+        let gone_hit = hit(&hits, &gone);
+        assert_eq!(
+            gone_hit.parent_session_id.as_deref(),
+            Some("deleted-session")
+        );
+        assert_eq!(gone_hit.root_session_id, gone);
+    }
+
+    #[tokio::test]
+    async fn deep_chain_capped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        // s0 <- s1 <- ... <- s10: the walk stops eight levels up, at s2.
+        let mut chain = vec![session_with(&service, "s0", serde_json::json!({}), &["start"]).await];
+        for level in 1..=10 {
+            let parent = chain.last().cloned().expect("a parent");
+            let text = if level == 10 { "the deep walrus" } else { "x" };
+            chain.push(
+                session_with(
+                    &service,
+                    &format!("s{level}"),
+                    serde_json::json!({"parent_session_id": parent, "spawned_by": "agent"}),
+                    &[text],
+                )
+                .await,
+            );
+        }
+        let hits = search_in(&service, "walrus", None, None).await;
+        assert_eq!(hit(&hits, &chain[10]).root_session_id, chain[2]);
+
+        // A root_session_id in the metadata wins, on the hit or on the way up.
+        let stamped = session_with(
+            &service,
+            "stamped",
+            serde_json::json!({"parent_session_id": chain[9], "root_session_id": chain[0]}),
+            &["a stamped walrus"],
+        )
+        .await;
+        let below = session_with(
+            &service,
+            "below",
+            serde_json::json!({"parent_session_id": stamped, "spawned_by": "agent"}),
+            &["a walrus below"],
+        )
+        .await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        assert_eq!(hit(&hits, &stamped).root_session_id, chain[0]);
+        assert_eq!(hit(&hits, &below).root_session_id, chain[0]);
+
+        // A parent cycle ends the walk instead of spinning.
+        let (a, b) = ("cycle-a", "cycle-b");
+        let meta = |id: &str, parent: &str| -> SessionMeta {
+            serde_json::from_value(serde_json::json!({
+                "session_id": id, "title": id, "description": "", "status": "idle",
+                "metadata": { "parent_session_id": parent },
+                "created_at": 1, "updated_at": 1, "message_count": 0
+            }))
+            .expect("meta")
+        };
+        let (meta_a, meta_b) = (meta(a, b), meta(b, a));
+        let root = search_fn::root_of(&meta_a, |id| match id {
+            "cycle-a" => Some(&meta_a),
+            "cycle-b" => Some(&meta_b),
+            _ => None,
+        });
+        assert_eq!(root, b);
+    }
+
+    #[tokio::test]
+    async fn match_count_counts_messages() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(
+            &service,
+            "notes",
+            serde_json::json!({}),
+            &[
+                "check the tsconfig target",
+                "node is fine",
+                "Node 26: the TSCONFIG target stays",
+                "tsconfig node, once more",
+                "the tsconfg nodes",
+            ],
+        )
+        .await;
+        // Whole words and word starts count ("nodes" for "node"); a typo
+        // ("tsconfg") does not.
+        let hits = search_in(&service, "tsconfig node", None, None).await;
+        assert_eq!(hit(&hits, &id).match_count, Some(2));
+        let hits = search_in(&service, "tsconfig", None, None).await;
+        assert_eq!(hit(&hits, &id).match_count, Some(3));
+        let hits = search_in(&service, "nod", None, None).await;
+        assert_eq!(hit(&hits, &id).match_count, Some(4));
+        // A content hit by typos alone counts none.
+        let typo = session_with(&service, "x", serde_json::json!({}), &["the walrsu plan"]).await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        assert_eq!(hit(&hits, &typo).match_count, Some(0));
+
+        // A title-only hit has none.
+        let titled = session_with(&service, "walrus plans", serde_json::json!({}), &["hi"]).await;
+        let hits = search_in(&service, "walrus", None, None).await;
+        let wire = serde_json::to_value(hit(&hits, &titled)).expect("serialize");
+        assert!(wire.get("match_count").is_none(), "{wire}");
+    }
+
+    #[tokio::test]
+    async fn snippet_has_created_at() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some("notes".into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let mut stamps = Vec::new();
+        for text in ["hello", "the walrus plan"] {
+            let (appended, _) = service
+                .append(
+                    AppendRequest {
+                        session_id: created.session_id.clone(),
+                        message: Some(user_text(text)),
+                        custom: None,
+                        parent_id: None,
+                        entry_id: None,
+                        origin: None,
+                    },
+                    false,
+                )
+                .await
+                .expect("append");
+            stamps.push(appended);
+        }
+        let hits = search_in(&service, "walrus", None, None).await;
+        let snippet = hits[0].snippet.as_ref().expect("snippet");
+        assert_eq!(snippet.entry_id, stamps[1].entry_id);
+        assert_eq!(snippet.created_at, Some(stamps[1].timestamp));
+        let wire = serde_json::to_value(&hits[0]).expect("serialize");
+        assert_eq!(wire["snippet"]["created_at"], stamps[1].timestamp);
     }
 
     #[test]

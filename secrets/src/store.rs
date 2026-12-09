@@ -10,8 +10,8 @@ use tokio::sync::Mutex;
 
 use crate::access::is_authorized;
 use crate::api::{
-    DetectResponse, DetectResult, DetectedSource, KeySourceKind, SecretMeta, StatusResponse,
-    StoreKind,
+    DetectResponse, DetectResult, DetectedSource, KeyHealth, KeySourceKind, SecretMeta,
+    StatusResponse, StoreKind,
 };
 use crate::config::SecretsConfig;
 use crate::crypto::MasterKey;
@@ -129,6 +129,7 @@ impl State {
                 key_check: vault.key_check.as_deref(),
                 create: create && vault.secrets.is_empty(),
                 project_dir: self.paths.project_dir.as_deref(),
+                tighten: true,
             })?;
             if loaded.created
                 && let Some(file) = &file
@@ -571,6 +572,7 @@ impl Store {
             (KeySourceKind::File, state.paths.key_path(&vault_id))
         };
         let env_count = state.vault()?.env.len();
+        let key = self.key_health(state)?;
         Ok(StatusResponse {
             vault_path: state.paths.vault_path().display().to_string(),
             key_source,
@@ -583,6 +585,51 @@ impl Store {
                 .as_ref()
                 .map(|path| path.display().to_string()),
             env_count,
+            key,
+        })
+    }
+
+    /// Whether the master key loads and matches the vault, without creating
+    /// a key file or pinning the key in the vault header: `secrets::status`
+    /// answers whatever state the key is in.
+    fn key_health(&self, state: &mut State) -> Result<KeyHealth, SecretsError> {
+        let (vault_id, key_check) = {
+            let vault = state.vault()?;
+            (vault.vault_id.clone(), vault.key_check.clone())
+        };
+        let file = state.paths.key_path(&vault_id);
+        let outcome = if state.key.is_some() {
+            Ok(())
+        } else {
+            keys::load_master_key(KeyRequest {
+                env: &self.env_key,
+                file: file.as_deref(),
+                key_check: key_check.as_deref(),
+                create: false,
+                project_dir: state.paths.project_dir.as_deref(),
+                tighten: false,
+            })
+            .map(|_| ())
+        };
+        let reason = outcome.err().map(|error| error.key_reason());
+        let key_file = if self.env_key.is_set() {
+            None
+        } else {
+            file.map(|path| path.display().to_string())
+        };
+        Ok(KeyHealth {
+            ok: reason.is_none(),
+            reason: reason.flatten(),
+            key_file,
+            env_var: keys::KEY_ENV.to_owned(),
+            fix: reason.flatten().and_then(|reason| {
+                keys::fix_for(
+                    reason,
+                    key_check.is_some(),
+                    keys::key_file_path(None, state.paths.key_dir.as_deref(), &vault_id).as_deref(),
+                    state.paths.project_dir.as_deref(),
+                )
+            }),
         })
     }
 
@@ -825,6 +872,7 @@ fn forbidden(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::KeyReason;
     use crate::detect::SourceKind;
 
     struct Fixture {
@@ -1160,6 +1208,197 @@ mod tests {
             assert_eq!(mode_of(&key_path).unwrap(), FILE_MODE);
             assert_eq!(mode_of(key_path.parent().unwrap()).unwrap(), DIR_MODE);
         }
+    }
+
+    #[tokio::test]
+    async fn status_reports_key_inside_project() {
+        let fx = fixture();
+        let mut paths = fx.paths.clone();
+        let inside = fx
+            .paths
+            .project_dir
+            .clone()
+            .unwrap()
+            .join(".iii/secrets.key");
+        paths.key_file = Some(inside.clone());
+        let store = Store::new(paths.clone(), EnvKey::default());
+        let key = store.status().await.unwrap().key;
+        // The fix creates the vault's default key file, outside the project,
+        // named literally.
+        let outside = fx.paths.key_path(&vault_id(&fx)).unwrap();
+        let (dir, file) = (
+            outside.parent().unwrap().display().to_string(),
+            outside.display().to_string(),
+        );
+        assert_eq!(
+            serde_json::to_value(&key).unwrap(),
+            serde_json::json!({
+                "ok": false,
+                "reason": "inside_project",
+                "key_file": inside.display().to_string(),
+                "env_var": "III_SECRETS_KEY",
+                "fix": format!(
+                    "(umask 077 && mkdir -p '{dir}' && set -C && openssl rand -base64 32 > '{file}' && chmod 600 '{file}') # then set the secrets worker's key_file to '{file}' and restart the engine"
+                )
+            })
+        );
+        // The same reason ends the error a write gets, and nothing was created.
+        let error = store.set("A", &VALUE.into(), None, None).await.unwrap_err();
+        assert_eq!(error.key_reason(), Some(KeyReason::InsideProject));
+        assert!(!inside.exists());
+        assert!(!outside.exists());
+
+        // What the fix does, then `key_file` pointed at the file: the vault
+        // works with it and keeps it owner-only.
+        #[cfg(unix)]
+        {
+            let status = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(key.fix.as_deref().unwrap())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(crate::fsutil::mode_of(&outside).unwrap(), 0o600);
+            // Run twice, it refuses to replace the key it made.
+            let again = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(key.fix.as_deref().unwrap())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(!again.success());
+            let mut fixed = paths;
+            fixed.key_file = Some(outside.clone());
+            let store = Store::new(fixed, EnvKey::default());
+            assert!(store.status().await.unwrap().key.ok);
+            store.set("A", &VALUE.into(), None, None).await.unwrap();
+        }
+
+        // A home inside the project puts the default file there too: no path
+        // outside it is known, so no fix.
+        let mut paths = fx.paths.clone();
+        paths.key_dir = Some(
+            fx.paths
+                .project_dir
+                .clone()
+                .unwrap()
+                .join(".home/.config/iii/secrets"),
+        );
+        let key = Store::new(paths, EnvKey::default())
+            .status()
+            .await
+            .unwrap()
+            .key;
+        assert_eq!(key.reason, Some(KeyReason::InsideProject));
+        assert_eq!(key.fix, None);
+    }
+
+    /// `secrets::status` changes nothing: a key file others can read stays
+    /// as it is; the first real use narrows it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_never_chmods() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = fixture();
+        let store = Store::new(fx.paths.clone(), EnvKey::default());
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let file = fx.paths.key_path(&vault_id(&fx)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let fresh = Store::new(fx.paths.clone(), EnvKey::default());
+        assert!(fresh.status().await.unwrap().key.ok);
+        assert_eq!(crate::fsutil::mode_of(&file).unwrap(), 0o644);
+        fresh.set("B", &VALUE.into(), None, None).await.unwrap();
+        assert_eq!(crate::fsutil::mode_of(&file).unwrap(), 0o600);
+    }
+
+    #[tokio::test]
+    async fn status_answers_without_key() {
+        // A vault that has never sealed anything: no key file yet, not a fault.
+        let fx = fixture();
+        let fresh = Store::new(fx.paths.clone(), EnvKey::default());
+        let key = fresh.status().await.unwrap().key;
+        assert!(!key.ok);
+        assert_eq!(key.reason, Some(KeyReason::NoMasterKey));
+        assert_eq!(key.fix, None);
+        let expected = fx.paths.key_path(&vault_id(&fx)).unwrap();
+        assert_eq!(key.key_file, Some(expected.display().to_string()));
+        assert!(!expected.exists(), "status never creates the key file");
+
+        // Sealed under a key file that is then lost: missing, and no single
+        // line brings it back.
+        fresh
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        std::fs::remove_file(&expected).unwrap();
+        let lost = Store::new(fx.paths.clone(), EnvKey::default());
+        let status = lost.status().await.unwrap();
+        assert_eq!(status.count, 1);
+        assert!(!status.key.ok);
+        assert_eq!(status.key.reason, Some(KeyReason::Missing));
+        assert_eq!(status.key.fix, None);
+
+        // A malformed key file.
+        std::fs::write(&expected, "not-a-key\n").unwrap();
+        let malformed = Store::new(fx.paths.clone(), EnvKey::default());
+        let key = malformed.status().await.unwrap().key;
+        assert_eq!(key.reason, Some(KeyReason::Malformed));
+        assert_eq!(key.fix, None);
+
+        // Nowhere to keep a key file.
+        let fx = fixture();
+        let mut paths = fx.paths.clone();
+        paths.key_dir = None;
+        let homeless = Store::new(paths, EnvKey::default());
+        let key = homeless.status().await.unwrap().key;
+        assert_eq!(key.reason, Some(KeyReason::NoLocation));
+        assert_eq!(key.key_file, None);
+        assert_eq!(key.fix, None);
+
+        // Another key than the vault's: unusable, with no reason of the five.
+        let fx = fixture();
+        let sealer = MasterKey::generate().unwrap().to_base64().to_string();
+        Store::new(fx.paths.clone(), EnvKey::from_value(Some(sealer)))
+            .set("A", &VALUE.into(), None, None)
+            .await
+            .unwrap();
+        let other = MasterKey::generate().unwrap().to_base64().to_string();
+        let wrong = Store::new(fx.paths.clone(), EnvKey::from_value(Some(other)));
+        let key = wrong.status().await.unwrap().key;
+        assert!(!key.ok);
+        assert_eq!(key.reason, None);
+        assert_eq!(key.fix, None);
+    }
+
+    #[tokio::test]
+    async fn status_key_ok_with_env() {
+        let fx = fixture();
+        let env_key = MasterKey::generate().unwrap().to_base64().to_string();
+        let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(env_key)));
+        let before = store.status().await.unwrap().key;
+        assert_eq!(
+            serde_json::to_value(&before).unwrap(),
+            serde_json::json!({"ok": true, "env_var": "III_SECRETS_KEY"})
+        );
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        assert!(store.status().await.unwrap().key.ok);
+
+        // A malformed III_SECRETS_KEY is reported as such, with no key file.
+        let fx = fixture();
+        let bad = Store::new(
+            fx.paths.clone(),
+            EnvKey::from_value(Some("dG9vIHNob3J0".into())),
+        );
+        let key = bad.status().await.unwrap().key;
+        assert_eq!(key.reason, Some(KeyReason::Malformed));
+        assert_eq!(key.key_file, None);
+    }
+
+    fn vault_id(fx: &Fixture) -> String {
+        crate::vault::Vault::load(&fx.paths.vault_path())
+            .unwrap()
+            .unwrap()
+            .vault_id
     }
 
     #[tokio::test]

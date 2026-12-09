@@ -35,11 +35,12 @@ use crate::store::{
     Activity, Board, BoardStore, Comment, ConfigCell, Pill, Ticket, config_snapshot,
 };
 
-pub const FUNCTION_IDS: [&str; 32] = [
+pub const FUNCTION_IDS: [&str; 33] = [
     "kanban::config::info",
     "kanban::board::get",
     "kanban::ticket::create",
     "kanban::ticket::get",
+    "kanban::ticket::lookup",
     "kanban::ticket::list",
     "kanban::ticket::links",
     "kanban::ticket::update",
@@ -154,6 +155,19 @@ pub struct TicketCreateInput {
 pub struct TicketGetInput {
     /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
     pub id: String,
+}
+
+/// Most keys one `kanban::ticket::lookup` call takes.
+pub const LOOKUP_MAX_KEYS: usize = 100;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TicketLookupInput {
+    /// Ticket keys (KAN-1, case-insensitive), 1 to 100. A ticket uuid works too.
+    #[schemars(length(min = 1, max = 100))]
+    pub keys: Vec<String>,
+    /// Answer soft-deleted tickets too, with their `deleted_at`. Default false: they are `missing`.
+    #[serde(default)]
+    pub include_deleted: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -332,7 +346,15 @@ pub struct SessionLinksInput {
     /// One agent session's tickets.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Several sessions' tickets at once (with `session_id`, if given), at most 50: a conversation and its
+    /// subagents. Each row names its session. An empty list matches nothing.
+    #[serde(default)]
+    #[schemars(length(max = 50))]
+    pub session_ids: Option<Vec<String>>,
 }
+
+/// Most sessions one `kanban::sessions::links` call takes in `session_ids`.
+pub const LINKS_MAX_SESSIONS: usize = 50;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ProjectListInput {
@@ -610,6 +632,40 @@ pub struct ActivityList {
 pub struct SessionLinks {
     pub links: Vec<crate::session_links::SessionLink>,
     pub count: u64,
+}
+
+/// What `kanban::ticket::lookup` answers.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct TicketLookup {
+    /// The tickets found, in the order their keys were first asked for, each once.
+    pub tickets: Vec<LookupTicket>,
+    /// The keys, exactly as asked (a blank one too), that name no ticket (or a deleted one without
+    /// `include_deleted`): each once, its first spelling, keys equal but for case and surrounding
+    /// spaces being one.
+    pub missing: Vec<String>,
+}
+
+/// One ticket a key names.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct LookupTicket {
+    /// The canonical key (KAN-1), whatever case was asked.
+    pub key: String,
+    pub id: String,
+    pub title: String,
+    /// Column id.
+    pub status: String,
+    /// The column's name on the board; absent when the status names no configured column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// Agent profile id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    pub created_at: String,
+    /// Set for a soft-deleted ticket (only with `include_deleted`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<String>,
 }
 
 /* ── plumbing ─────────────────────────────────────────────────────────── */
@@ -1011,6 +1067,91 @@ async fn ticket_get(ctx: Arc<Ctx>, input: TicketGetInput) -> Result<TicketGetVie
         .ok_or_else(|| not_found(&input.id))
 }
 
+/// Why `kanban::ticket::lookup` refuses `input` (`invalid_request`): no keys, or more than
+/// [`LOOKUP_MAX_KEYS`].
+fn check_lookup(input: &TicketLookupInput) -> Result<(), String> {
+    if input.keys.is_empty() || input.keys.len() > LOOKUP_MAX_KEYS {
+        return Err(format!(
+            "keys: between 1 and {LOOKUP_MAX_KEYS} keys per call, got {}",
+            input.keys.len()
+        ));
+    }
+    Ok(())
+}
+
+/// What `kanban::ticket::lookup` answers — pure, so it is testable without an engine. `Err` is the
+/// `invalid_request` message.
+pub fn ticket_lookup_view(
+    board: &Board,
+    config: &KanbanConfig,
+    input: &TicketLookupInput,
+) -> Result<TicketLookup, String> {
+    check_lookup(input)?;
+    let by_key: std::collections::HashMap<String, &Ticket> = board
+        .tickets
+        .values()
+        .rev()
+        .map(|ticket| (ticket.key.to_lowercase(), ticket))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut missed = std::collections::HashSet::new();
+    let mut lookup = TicketLookup {
+        tickets: Vec::new(),
+        missing: Vec::new(),
+    };
+    for asked in &input.keys {
+        let key = asked.trim();
+        let found = by_key
+            .get(&key.to_lowercase())
+            .copied()
+            .or_else(|| board.tickets.get(key))
+            .filter(|ticket| input.include_deleted || ticket.deleted_at.is_none());
+        match found {
+            Some(ticket) => {
+                if seen.insert(ticket.id.as_str()) {
+                    lookup.tickets.push(LookupTicket {
+                        key: ticket.key.clone(),
+                        id: ticket.id.clone(),
+                        title: ticket.title.clone(),
+                        status: ticket.status.clone(),
+                        status_label: config
+                            .columns
+                            .iter()
+                            .find(|column| column.id == ticket.status)
+                            .map(|column| column.label.clone()),
+                        priority: Some(ticket.priority.clone()).filter(|p| !p.is_empty()),
+                        assignee: ticket.assignee.clone().filter(|a| !a.is_empty()),
+                        created_at: ticket.created_at.clone(),
+                        deleted_at: ticket.deleted_at.clone(),
+                    });
+                }
+            }
+            None => {
+                if missed.insert(key.to_lowercase()) {
+                    lookup.missing.push(asked.clone());
+                }
+            }
+        }
+    }
+    Ok(lookup)
+}
+
+async fn ticket_lookup(ctx: Arc<Ctx>, input: TicketLookupInput) -> Result<TicketLookup, Error> {
+    check_lookup(&input).map_err(invalid_request)?;
+    let config = config_snapshot(&ctx.config);
+    let board = read(&ctx).await?;
+    ticket_lookup_view(&board, &config, &input).map_err(invalid_request)
+}
+
+/// A request the function refuses as malformed: code `invalid_request` on the wire.
+fn invalid_request(message: String) -> Error {
+    Error::Remote {
+        code: "invalid_request".to_string(),
+        message,
+        stacktrace: None,
+    }
+}
+
 /// What `kanban::ticket::list` returns — pure, so paging is testable without an engine.
 pub fn ticket_list_view(board: &Board, input: &TicketListInput) -> TicketList {
     let filter = TicketFilter {
@@ -1241,6 +1382,14 @@ async fn activity_list(ctx: Arc<Ctx>, input: ActivityListInput) -> Result<Activi
 }
 
 async fn sessions_links(ctx: Arc<Ctx>, input: SessionLinksInput) -> Result<SessionLinks, Error> {
+    if let Some(ids) = &input.session_ids
+        && ids.len() > LINKS_MAX_SESSIONS
+    {
+        return Err(invalid_request(format!(
+            "session_ids: at most {LINKS_MAX_SESSIONS} sessions per call, got {}",
+            ids.len()
+        )));
+    }
     let board = read(&ctx).await?;
     // A ticket or project that names nothing on the board matches nothing, rather than everything.
     let ticket_id = input
@@ -1263,8 +1412,9 @@ async fn sessions_links(ctx: Arc<Ctx>, input: SessionLinksInput) -> Result<Sessi
         &crate::session_links::LinksFilter {
             project_id,
             ticket_id,
-            session_id: input.session_id.filter(|id| !id.trim().is_empty()),
-        },
+            ..Default::default()
+        }
+        .with_sessions(input.session_id, input.session_ids),
     );
     Ok(SessionLinks {
         count: links.len() as u64,
@@ -1554,6 +1704,12 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     );
     register(
         ctx,
+        "kanban::ticket::lookup",
+        "Confirm many ticket keys in one call: keys (1 to 100, KAN-1, case-insensitive) answer the tickets that exist, each once, with the canonical key, id, title, status (column id) and status_label (its name on the board), priority, assignee and created_at, and missing: the keys, exactly as asked (a blank one too), that name no ticket, each once. A soft-deleted ticket is missing unless include_deleted, which answers it with deleted_at. No keys or more than 100 is invalid_request. kanban::ticket::get reads one ticket in full.",
+        ticket_lookup,
+    );
+    register(
+        ctx,
         "kanban::ticket::list",
         "List tickets in board order, optionally narrowed to a column, an assignee, an updated_since timestamp, a parent (its subtasks), a project or a release (empty string = none); offset and limit page the result and total counts every match; compact rows carry only id, key, title, status, priority, assignee, comment_count and open_questions.",
         ticket_list,
@@ -1627,7 +1783,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::sessions::links",
-        "Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key) or by session. Changes made outside an agent turn (a person in the console) carry no session.",
+        "Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key), by session, or by several sessions at once with session_ids (at most 50, e.g. a conversation and its subagents; each row names its session_id; more is invalid_request). Changes made outside an agent turn (a person in the console) carry no session.",
         sessions_links,
     );
     register(

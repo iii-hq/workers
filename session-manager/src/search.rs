@@ -54,6 +54,8 @@ pub enum SnippetRole {
 struct DocMessage {
     entry_id: String,
     role: SnippetRole,
+    /// The entry's timestamp, milliseconds since epoch.
+    created_at: i64,
     text: String,
     /// The stamp that puts this message in an `origin` filter's scope,
     /// shared with the assistant message it comes from. `None` for a
@@ -84,7 +86,13 @@ impl SearchDoc {
         let stamps = stamps(&sorted);
         let mut doc = SearchDoc::default();
         for entry in sorted {
-            let SessionEntry::Message { id, message, .. } = entry else {
+            let SessionEntry::Message {
+                id,
+                message,
+                timestamp,
+                ..
+            } = entry
+            else {
                 continue;
             };
             let (role, content) = match message.as_ref() {
@@ -111,6 +119,7 @@ impl SearchDoc {
             doc.messages.push(DocMessage {
                 entry_id: id.clone(),
                 role,
+                created_at: *timestamp,
                 text,
                 stamp,
             });
@@ -200,6 +209,9 @@ pub struct Snippet {
     pub text: String,
     /// The matched words in `text`, UTF-16 code units, sorted.
     pub ranges: Vec<Range16>,
+    /// When the message was written, milliseconds since epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
     /// Under an `origin` filter only: the filter's keys with the values of
     /// the stamp that put this message in scope, the proof the filter was
     /// applied.
@@ -215,6 +227,10 @@ pub struct DocMatch {
     pub title_ranges: Vec<Range16>,
     /// Absent when the title alone answered the query.
     pub snippet: Option<Snippet>,
+    /// How many messages hold every query word as a whole word or a word's
+    /// start (typo matches are not counted); absent when the title alone
+    /// answered the query.
+    pub match_count: Option<u32>,
 }
 
 /// A parsed query: its lowercase words and the phrase they make.
@@ -311,6 +327,7 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
             tier,
             title_ranges,
             snippet: None,
+            match_count: None,
         });
     }
 
@@ -325,6 +342,7 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
             .collect()
     };
     let mut best: Option<(u8, usize, usize)> = None; // (rank, covered, index)
+    let mut match_count = 0u32;
     for (index, message) in doc.messages.iter().enumerate() {
         let spans = words(&message.text);
         let per_word: Vec<Vec<Option<Strength>>> = spans
@@ -338,9 +356,13 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
         if count == 0 {
             continue;
         }
+        let strong = covered.iter().all(|s| *s >= Some(Strength::Prefix));
+        if strong {
+            match_count = match_count.saturating_add(1);
+        }
         let rank = if has_phrase(&per_word, query.terms.len()) {
             3
-        } else if covered.iter().all(|s| *s >= Some(Strength::Prefix)) {
+        } else if strong {
             2
         } else if count == query.terms.len() {
             1
@@ -375,6 +397,7 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
             role: message.role,
             text,
             ranges,
+            created_at: Some(message.created_at),
             origin: None,
         }
     });
@@ -382,6 +405,7 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
         tier,
         title_ranges,
         snippet,
+        match_count: Some(match_count),
     })
 }
 
@@ -756,6 +780,7 @@ mod tests {
             doc.messages.push(DocMessage {
                 entry_id: format!("e{index}"),
                 role: *role,
+                created_at: 1_000 + index as i64,
                 text: (*text).to_string(),
                 stamp: None,
             });

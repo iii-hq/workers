@@ -169,3 +169,127 @@ fn an_activity_entry_without_a_session_still_reads_from_an_older_board_file() {
         "no session, no field: the file stays as it was"
     );
 }
+
+/// `session_ids`: a conversation and its subagents in one call, each row naming its session.
+#[tokio::test]
+async fn links_for_many_sessions() {
+    let mut board = Board::default();
+    let ctx = context();
+    for title in ["Warehouse retry policy", "Retry jitter", "Unrelated"] {
+        create_ticket(
+            &mut board,
+            &CreateTicketInput {
+                title: title.into(),
+                ..CreateTicketInput::default()
+            },
+            &ctx,
+            "2026-12-08T10:00:00.000Z",
+        )
+        .unwrap();
+    }
+    // The conversation and its second subagent work KAN-1, the first subagent KAN-2, another session KAN-3.
+    for (session, key, at) in [
+        ("chat-main", "KAN-1", "2026-12-08T10:01:00.000Z"),
+        ("chat-main-sub-1", "KAN-2", "2026-12-08T10:02:00.000Z"),
+        ("someone-else", "KAN-3", "2026-12-08T10:03:00.000Z"),
+        ("chat-main-sub-2", "KAN-1", "2026-12-08T10:04:00.000Z"),
+    ] {
+        iii_sdk::scope(agent_call(session, "t_1"), async {
+            create_comment(
+                &mut board,
+                &CreateCommentInput {
+                    ticket_id: key.into(),
+                    body: "Working on it.".into(),
+                    parent_id: None,
+                    author: Some("backend-engineer".into()),
+                },
+                at,
+            )
+            .unwrap();
+        })
+        .await;
+    }
+
+    let family = |ids: &[&str]| LinksFilter {
+        session_ids: Some(ids.iter().map(|id| id.to_string()).collect()),
+        ..LinksFilter::default()
+    };
+    let rows = links(
+        &board,
+        &family(&["chat-main", "chat-main-sub-1", "chat-main-sub-2"]),
+    );
+    let pairs: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|row| (row.ticket_key.as_str(), row.session_id.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("KAN-1", "chat-main"),
+            ("KAN-1", "chat-main-sub-2"),
+            ("KAN-2", "chat-main-sub-1"),
+        ]
+    );
+
+    // session_id joins the set; an empty set matches nothing rather than everything.
+    let both = links(
+        &board,
+        &LinksFilter {
+            session_id: Some("someone-else".into()),
+            ..family(&["chat-main-sub-1"])
+        },
+    );
+    assert_eq!(both.len(), 2);
+    assert!(links(&board, &family(&[])).is_empty());
+    assert_eq!(links(&board, &LinksFilter::default()).len(), 4);
+
+    // As a request gives them: session_id and session_ids together are the union;
+    // blank entries are dropped, the rest trimmed.
+    let request = |session_id: Option<&str>, session_ids: &[&str]| {
+        LinksFilter::default().with_sessions(
+            session_id.map(String::from),
+            Some(session_ids.iter().map(|id| id.to_string()).collect()),
+        )
+    };
+    let union = links(
+        &board,
+        &request(
+            Some("someone-else"),
+            &["chat-main-sub-1", "", "  ", " chat-main "],
+        ),
+    );
+    let pairs: Vec<(&str, &str)> = union
+        .iter()
+        .map(|row| (row.ticket_key.as_str(), row.session_id.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("KAN-1", "chat-main"),
+            ("KAN-2", "chat-main-sub-1"),
+            ("KAN-3", "someone-else"),
+        ]
+    );
+    // Blanks only match nothing, as an empty list does; with session_id, that one.
+    assert!(links(&board, &request(None, &["", " "])).is_empty());
+    let alone = links(&board, &request(Some("someone-else"), &["", " "]));
+    assert_eq!(alone.len(), 1);
+    assert_eq!(alone[0].session_id, "someone-else");
+    // A blank session_id is no filter at all.
+    assert_eq!(
+        links(
+            &board,
+            &LinksFilter::default().with_sessions(Some(" ".into()), None)
+        )
+        .len(),
+        4
+    );
+
+    // The probe: session_ids is declared in the request schema, capped at 50.
+    let schema = serde_json::to_value(schemars::schema_for!(
+        iii_kanban::functions::SessionLinksInput
+    ))
+    .unwrap();
+    assert_eq!(schema["properties"]["session_ids"]["maxItems"], 50);
+    assert!(schema["properties"]["session_id"].is_object());
+}

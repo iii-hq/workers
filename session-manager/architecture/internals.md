@@ -421,7 +421,8 @@ is one specific composition of those; the BDD world is another.
 - **`tests/bdd.rs`** (cucumber, `harness = false`, scenarios serialized).
   Tags: `@pure` needs nothing; `@engine` soft-skips without a reachable
   engine (connect-or-skip `OnceCell` in `tests/common/engine.rs`,
-  `III_ENGINE_WS_URL` override, default iii's `ws://127.0.0.1:49134`), and
+  only on the engine `III_ENGINE_WS_URL` names, set explicitly: there is
+  no default URL), and
   also on an engine that already runs session-manager (a worker named
   `session-manager` or any `session::*` function registered) or whose
   workers or functions cannot be listed (or list unreadable rows): the
@@ -474,7 +475,7 @@ Verification commands (CI parity):
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-features          # @engine soft-skips without iii
+cargo test --all-features          # @engine skips without III_ENGINE_WS_URL
 III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
                                    # a bare engine, no session-manager
 ./target/debug/session-manager --manifest | jq .

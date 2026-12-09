@@ -4,6 +4,8 @@
 //! (a raw key passed where a name was expected must not be echoed back).
 use std::fmt;
 
+use crate::api::KeyReason;
+
 /// Wire error codes (`Error::Remote.code`).
 pub mod codes {
     /// The payload does not match the function's request schema.
@@ -58,6 +60,26 @@ impl SecretsError {
 
     pub fn key(message: impl Into<String>) -> Self {
         Self::new(codes::KEY_UNAVAILABLE, message)
+    }
+
+    /// `KEY_UNAVAILABLE` whose message ends with `(reason: <reason>)`, the
+    /// same value `secrets::status.key.reason` reports. The wire error has
+    /// only a code and a message, so clients read the reason from this fixed
+    /// suffix.
+    pub fn key_unavailable(reason: KeyReason, message: impl Into<String>) -> Self {
+        Self::new(
+            codes::KEY_UNAVAILABLE,
+            format!("{} (reason: {})", message.into(), reason.as_str()),
+        )
+    }
+
+    /// The reason a `KEY_UNAVAILABLE` error carries in its suffix.
+    pub fn key_reason(&self) -> Option<KeyReason> {
+        if self.code != codes::KEY_UNAVAILABLE {
+            return None;
+        }
+        let (_, reason) = self.message.strip_suffix(')')?.rsplit_once(" (reason: ")?;
+        KeyReason::parse(reason)
     }
 }
 
