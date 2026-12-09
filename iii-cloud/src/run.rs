@@ -1412,10 +1412,7 @@ impl Exec {
     }
 
     fn base_env() -> Vec<(String, String)> {
-        ["PATH", "HOME", "TMPDIR"]
-            .iter()
-            .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
-            .collect()
+        base_env_of(|k| std::env::var(k).ok())
     }
 
     /// `sh -c cmd` with only PATH, HOME, TMPDIR and `extra`; output to `run.log`.
@@ -2853,9 +2850,60 @@ pub fn missing_script(cmd: &str, dir: &Path) -> Option<String> {
     (!has).then(|| script.to_string())
 }
 
+/// The engine's telemetry opt-outs: `III_TELEMETRY_*` and every CI marker it
+/// checks (`CI_ENV_VARS` in the engine's `workers/telemetry/environment.rs`;
+/// the same list as `ide/src/exec/host.rs`). The run's `iii compose --up`
+/// starts a whole engine: without them it would report where this worker's own
+/// environment opted out.
+const TELEMETRY_OPT_OUTS: &[&str] = &[
+    "III_TELEMETRY_ENABLED",
+    "III_TELEMETRY_DEV",
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "CIRCLECI",
+    "JENKINS_URL",
+    "TRAVIS",
+    "BUILDKITE",
+    "TF_BUILD",
+    "CODEBUILD_BUILD_ID",
+    "BITBUCKET_BUILD_NUMBER",
+    "DRONE",
+    "TEAMCITY_VERSION",
+];
+
+/// What every command of a run gets from this worker's environment: `PATH`,
+/// `HOME`, `TMPDIR` and the telemetry opt-outs, the ones `parent` has.
+fn base_env_of(parent: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    ["PATH", "HOME", "TMPDIR"]
+        .iter()
+        .chain(TELEMETRY_OPT_OUTS)
+        .filter_map(|k| parent(k).map(|v| (k.to_string(), v)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::first_error_line;
+    use super::{base_env_of, first_error_line};
+
+    #[test]
+    fn a_runs_commands_get_the_telemetry_opt_outs_and_no_other_name() {
+        let parent = |k: &str| match k {
+            "PATH" => Some("/usr/bin".to_string()),
+            "III_TELEMETRY_ENABLED" => Some("false".to_string()),
+            "GITHUB_ACTIONS" => Some("true".to_string()),
+            "AWS_SECRET_ACCESS_KEY" => Some("leak".to_string()),
+            _ => None,
+        };
+        let got = base_env_of(parent);
+        let want = [
+            ("PATH", "/usr/bin"),
+            ("III_TELEMETRY_ENABLED", "false"),
+            ("GITHUB_ACTIONS", "true"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        assert_eq!(got, want);
+    }
 
     #[test]
     fn the_first_error_line_of_compose_names_the_cause() {
