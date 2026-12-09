@@ -1010,6 +1010,37 @@ async fn semantic_transport_failure_holds_cursor_until_a_supplied_reply_can_be_c
 }
 
 #[tokio::test]
+async fn a_stopped_semantic_tier_reports_every_memory_behind_its_cursor() {
+    // Four memories wait, the cap takes one, and the judge does not answer.
+    let boundary = Boundary::with_rows(vec![
+        row("a", "User prefers tea", 1),
+        row("b", "Tea is the user's preferred drink", 2),
+        row("c", "The deploy runs on Fridays", 3),
+        row("d", "Friday is deploy day", 4),
+    ]);
+    let mut budget = 1;
+    let mut report = consolidate::BankReport::default();
+    semantic::run_semantic_tier(&boundary, "offline", &options(), &mut budget, &mut report).await;
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.starts_with("semantic tier stopped")),
+        "{:?}",
+        report.notes
+    );
+    assert_eq!(report.semantic_pending, 4);
+    // A memory at or before the cursor no longer waits.
+    boundary.0.lock().unwrap().state.insert(
+        "semantic_cursor:offline".into(),
+        json!({"updated_at":2,"id":"b"}),
+    );
+    let mut report = consolidate::BankReport::default();
+    semantic::run_semantic_tier(&boundary, "offline", &options(), &mut budget, &mut report).await;
+    assert_eq!(report.semantic_pending, 2);
+}
+
+#[tokio::test]
 async fn operator_variants_never_reach_the_optional_reorder_tier() {
     let boundary = Boundary::with_rows(vec![row("a", "limit < 5", 1), row("b", "limit > 5", 2)]);
     let cfg = WorkerConfig {

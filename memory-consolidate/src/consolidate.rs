@@ -236,6 +236,11 @@ pub struct BankReport {
     /// reply of the pass parsed (a poison input); skipped past the cursor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub semantic_failed: Vec<String>,
+    /// Live memories after the semantic cursor when the tier started, counted
+    /// before its per-run cap: above the cap, later passes have work left.
+    /// Zero (left out) also when the tier did not read its cursor.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub semantic_pending: usize,
     /// Notes the verify tier found supported by their source transcript.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub verified: usize,
