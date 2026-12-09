@@ -74,11 +74,14 @@ pub struct VmBootArgs {
     #[arg(long)]
     pub mount: Vec<String>,
 
-    /// Volume mounts served read-only (host_path:guest_path), as the
-    /// `--source-readonly` dir is: Compose's state hidden, every change EROFS.
-    /// A worker's `mounts` with `read_only` (`worker.mounts`).
+    /// A worker's writable `mounts` (host_path:guest_path, `worker.mounts`).
     #[arg(long)]
-    pub mount_readonly: Vec<String>,
+    pub worker_mount: Vec<String>,
+
+    /// A worker's `mounts` with `read_only` (host_path:guest_path), served as
+    /// the `--source-readonly` dir is: Compose's state hidden, every change EROFS.
+    #[arg(long)]
+    pub worker_mount_readonly: Vec<String>,
 
     /// Environment variables (KEY=VALUE). Visible to every local user in
     /// `ps`; launchers pass the worker env with `--env-stdin` instead.
@@ -193,13 +196,17 @@ pub struct VmBootArgs {
     pub net_policy_file: Option<String>,
 }
 
-/// One `--mount host:guest` CLI arg, expanded into the virtiofs attach plan.
+/// One `--mount`, `--worker-mount` or `--worker-mount-readonly` CLI arg,
+/// expanded into the virtiofs attach plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtiofsMountEntry {
     pub tag: String,
     pub host_path: String,
     pub guest_path: String,
-    /// From `--mount-readonly`: served by [`ReadOnlyShareFs`].
+    /// A worker's mount (`--worker-mount*`), not one of the VM's own: it
+    /// follows its own `read_only`, never the source dirs' rule.
+    pub worker: bool,
+    /// From `--worker-mount-readonly`: served by [`ReadOnlyShareFs`].
     pub read_only: bool,
 }
 
@@ -207,30 +214,35 @@ pub struct VirtiofsMountEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtiofsMountPlan {
     /// Virtio-fs attach entries: the `--mount` args in order, then the
-    /// `--mount-readonly` ones. Each gets a `virtiofs_N` tag.
+    /// `--worker-mount` ones, then the `--worker-mount-readonly` ones. Each
+    /// gets a `virtiofs_N` tag.
     pub entries: Vec<VirtiofsMountEntry>,
     /// Value of `III_VIRTIOFS_MOUNTS` to pass into the guest env:
     /// `tag1=/guest/path1;tag2=/guest/path2`.
     pub env_var: String,
 }
 
-/// Parse `--mount host:guest` and `--mount-readonly host:guest` CLI args into a
-/// virtiofs attach plan and the matching `III_VIRTIOFS_MOUNTS` env string the
-/// guest (iii-init) will consume.
+/// Parse the VM's own `--mount host:guest` args, then a worker's
+/// `--worker-mount` and `--worker-mount-readonly` ones, into a virtiofs attach
+/// plan and the matching `III_VIRTIOFS_MOUNTS` env string the guest (iii-init)
+/// will consume.
 ///
 /// Returns `Err` on the first malformed entry so a bad CLI arg fails the VM
 /// boot instead of producing a partial attach plan.
 pub fn build_virtiofs_mount_plan(
     mounts: &[String],
-    read_only: &[String],
+    worker_mounts: &[String],
+    worker_read_only: &[String],
 ) -> Result<VirtiofsMountPlan, String> {
-    let mut entries = Vec::with_capacity(mounts.len() + read_only.len());
+    let mut entries =
+        Vec::with_capacity(mounts.len() + worker_mounts.len() + worker_read_only.len());
     let mut env_var = String::new();
     let all = mounts
         .iter()
-        .map(|m| (m, false))
-        .chain(read_only.iter().map(|m| (m, true)));
-    for (i, (mount_str, read_only)) in all.enumerate() {
+        .map(|m| (m, false, false))
+        .chain(worker_mounts.iter().map(|m| (m, true, false)))
+        .chain(worker_read_only.iter().map(|m| (m, true, true)));
+    for (i, (mount_str, worker, read_only)) in all.enumerate() {
         let (host_path, guest_path) = match mount_str.split_once(':') {
             Some((h, g)) if !h.is_empty() && !g.is_empty() => (h.to_string(), g.to_string()),
             _ => {
@@ -251,6 +263,7 @@ pub fn build_virtiofs_mount_plan(
             tag,
             host_path,
             guest_path,
+            worker,
             read_only,
         });
     }
@@ -303,18 +316,20 @@ fn passthrough_share(dir: &str, read_only: bool) -> Result<iii_filesystem::Passt
         .map_err(|e| format!("PassthroughFs failed for '{}': {}", dir, e))
 }
 
-/// The read-only backend for a `--mount-readonly` entry, or a `--mount` entry
-/// that shares the `--source-sync` or `--source-readonly` dir; `None` for any
-/// other mount. The guest unmounts the source share after its copy-in, but
-/// guest root can mount a tag again, or remount it writable, so only the
-/// backend can keep it from writing the host (the project's `.git/hooks`).
+/// The read-only backend for a `--worker-mount-readonly` entry, or a `--mount`
+/// entry (the VM's own) that shares the `--source-sync` or `--source-readonly`
+/// dir; `None` for any other mount, a writable worker mount of the same dir
+/// included. The guest unmounts the source share after its copy-in, but guest
+/// root can mount a tag again, or remount it writable, so only the backend can
+/// keep it from writing the host (the project's `.git/hooks`).
 fn read_only_share(
     entry: &VirtiofsMountEntry,
     source_sync: Option<&str>,
     source_readonly: Option<&str>,
 ) -> Result<Option<ReadOnlyShareFs>, String> {
     let host = Some(entry.host_path.as_str());
-    if !entry.read_only && source_sync != host && source_readonly != host {
+    let source = !entry.worker && (source_sync == host || source_readonly == host);
+    if !entry.read_only && !source {
         return Ok(None);
     }
     passthrough_share(&entry.host_path, true).map(|fs| Some(ReadOnlyShareFs(fs)))
@@ -978,7 +993,8 @@ fn boot_vm(
         })
         .fs(move |fs| fs.tag("/dev/root").custom(Box::new(passthrough_fs)));
 
-    let mount_plan = build_virtiofs_mount_plan(&args.mount, &args.mount_readonly)?;
+    let mount_plan =
+        build_virtiofs_mount_plan(&args.mount, &args.worker_mount, &args.worker_mount_readonly)?;
     let virtiofs_mount_env = mount_plan.env_var.clone();
     // Per-mount DAX window. 0 (the CLI default) skips the call so
     // msb_krun's built-in default applies; any positive value is
@@ -1538,14 +1554,15 @@ mod tests {
 
     #[test]
     fn build_virtiofs_mount_plan_empty() {
-        let plan = build_virtiofs_mount_plan(&[], &[]).unwrap();
+        let plan = build_virtiofs_mount_plan(&[], &[], &[]).unwrap();
         assert!(plan.entries.is_empty());
         assert!(plan.env_var.is_empty());
     }
 
     #[test]
     fn build_virtiofs_mount_plan_single() {
-        let plan = build_virtiofs_mount_plan(&["/host/proj:/workspace".to_string()], &[]).unwrap();
+        let plan =
+            build_virtiofs_mount_plan(&["/host/proj:/workspace".to_string()], &[], &[]).unwrap();
         assert_eq!(plan.entries.len(), 1);
         assert_eq!(plan.entries[0].tag, "virtiofs_0");
         assert_eq!(plan.entries[0].host_path, "/host/proj");
@@ -1555,9 +1572,12 @@ mod tests {
 
     #[test]
     fn build_virtiofs_mount_plan_multiple_preserves_order_and_indexes_tags() {
-        let plan =
-            build_virtiofs_mount_plan(&["/host/a:/b".to_string(), "/host/c:/d".to_string()], &[])
-                .unwrap();
+        let plan = build_virtiofs_mount_plan(
+            &["/host/a:/b".to_string(), "/host/c:/d".to_string()],
+            &[],
+            &[],
+        )
+        .unwrap();
         assert_eq!(plan.entries.len(), 2);
         assert_eq!(plan.entries[0].tag, "virtiofs_0");
         assert_eq!(plan.entries[0].host_path, "/host/a");
@@ -1570,19 +1590,19 @@ mod tests {
 
     #[test]
     fn build_virtiofs_mount_plan_rejects_missing_colon() {
-        let err = build_virtiofs_mount_plan(&["/host/noguest".to_string()], &[]).unwrap_err();
+        let err = build_virtiofs_mount_plan(&["/host/noguest".to_string()], &[], &[]).unwrap_err();
         assert!(err.contains("Invalid mount format"));
     }
 
     #[test]
     fn build_virtiofs_mount_plan_rejects_empty_host() {
-        let err = build_virtiofs_mount_plan(&[":/guest".to_string()], &[]).unwrap_err();
+        let err = build_virtiofs_mount_plan(&[":/guest".to_string()], &[], &[]).unwrap_err();
         assert!(err.contains("Invalid mount format"));
     }
 
     #[test]
     fn build_virtiofs_mount_plan_rejects_empty_guest() {
-        let err = build_virtiofs_mount_plan(&["/host:".to_string()], &[]).unwrap_err();
+        let err = build_virtiofs_mount_plan(&["/host:".to_string()], &[], &[]).unwrap_err();
         assert!(err.contains("Invalid mount format"));
     }
 
@@ -1600,6 +1620,7 @@ mod tests {
                 format!("{host}:/mnt/host-src"),
                 "/elsewhere:/opt/iii".to_string(),
             ],
+            &[],
             &[],
         )
         .unwrap();
@@ -1680,7 +1701,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join("a"), b"src").unwrap();
         let host = project.path().to_str().unwrap();
-        let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")], &[]).unwrap();
+        let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")], &[], &[]).unwrap();
         let fs = read_only_share(&plan.entries[0], Some(host), None)
             .unwrap()
             .unwrap();
@@ -1716,7 +1737,7 @@ mod tests {
         symlink(".iii", root.join("link")).unwrap();
 
         let host = root.to_str().unwrap();
-        let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")], &[]).unwrap();
+        let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")], &[], &[]).unwrap();
         let fs = read_only_share(&plan.entries[0], Some(host), None)
             .unwrap()
             .unwrap();
@@ -1783,19 +1804,52 @@ mod tests {
     }
 
     #[test]
-    fn build_virtiofs_mount_plan_appends_read_only_mounts() {
+    fn build_virtiofs_mount_plan_appends_worker_mounts() {
         let plan = build_virtiofs_mount_plan(
             &["/host/a:/b".to_string()],
+            &["/host/data:/data".to_string()],
             &["/host/clients:/worker-clients".to_string()],
         )
         .unwrap();
-        let read_only: Vec<_> = plan.entries.iter().map(|e| e.read_only).collect();
-        assert_eq!(read_only, [false, true]);
-        assert_eq!(plan.entries[1].tag, "virtiofs_1");
-        assert_eq!(plan.entries[1].host_path, "/host/clients");
-        assert_eq!(plan.env_var, "virtiofs_0=/b;virtiofs_1=/worker-clients");
-        let err = build_virtiofs_mount_plan(&[], &["/host:".to_string()]).unwrap_err();
-        assert!(err.contains("Invalid mount format"), "{err}");
+        let kinds: Vec<_> = plan
+            .entries
+            .iter()
+            .map(|e| (e.worker, e.read_only))
+            .collect();
+        assert_eq!(kinds, [(false, false), (true, false), (true, true)]);
+        assert_eq!(plan.entries[2].tag, "virtiofs_2");
+        assert_eq!(plan.entries[2].host_path, "/host/clients");
+        assert_eq!(
+            plan.env_var,
+            "virtiofs_0=/b;virtiofs_1=/data;virtiofs_2=/worker-clients"
+        );
+        for (rw, ro) in [
+            (vec!["/host:".to_string()], vec![]),
+            (vec![], vec!["/host:".to_string()]),
+        ] {
+            let err = build_virtiofs_mount_plan(&[], &rw, &ro).unwrap_err();
+            assert!(err.contains("Invalid mount format"), "{err}");
+        }
+    }
+
+    /// A worker's writable mount of the source dir stays writable: the source
+    /// dirs' rule is for the VM's own `--mount` of them only.
+    #[test]
+    fn a_writable_worker_mount_of_the_source_dir_stays_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().to_str().unwrap();
+        let plan = build_virtiofs_mount_plan(
+            &[format!("{host}:/mnt/host-src")],
+            &[format!("{host}:/data")],
+            &[format!("{host}:/worker-clients")],
+        )
+        .unwrap();
+        for (sync, readonly) in [(Some(host), None), (None, Some(host))] {
+            let share = |i: usize| read_only_share(&plan.entries[i], sync, readonly).unwrap();
+            assert!(share(0).is_some(), "the VM's own source share");
+            assert!(share(1).is_none(), "a writable worker mount");
+            assert!(share(2).is_some(), "a read-only worker mount");
+        }
     }
 
     /// A read-only mount (`worker.mounts`): guest root can remount it writable,
@@ -1812,6 +1866,7 @@ mod tests {
         std::fs::create_dir(root.join(".iii")).unwrap();
         let host = root.to_str().unwrap();
         let plan = build_virtiofs_mount_plan(
+            &[],
             &[format!("{host}:/data")],
             &[format!("{host}:/worker-clients")],
         )

@@ -277,9 +277,9 @@ fn vm_boot_args_dev(
     }
     for mount in worker_mounts {
         let flag = if mount.read_only {
-            "--mount-readonly"
+            "--worker-mount-readonly"
         } else {
-            "--mount"
+            "--worker-mount"
         };
         out.push(OsString::from(flag));
         out.push(OsString::from(format!(
@@ -373,8 +373,9 @@ mod tests {
         assert_eq!(parsed.source_readonly.as_deref(), Some("/host/src"));
     }
 
-    /// A worker's `mounts` reach `__vm-boot` after the VM's own: a read-only one
-    /// as `--mount-readonly`, a writable one as `--mount`.
+    /// A worker's `mounts` reach `__vm-boot` apart from the VM's own: a
+    /// read-only one as `--worker-mount-readonly`, a writable one as
+    /// `--worker-mount`.
     #[test]
     fn worker_mounts_reach_vm_boot_read_only_or_not() {
         let worker_mounts = [
@@ -403,8 +404,12 @@ mod tests {
             &worker_mounts,
             &[],
         ));
-        assert_eq!(parsed.mount, ["/host/src:/mnt/host-src", "/p/data:/data"]);
-        assert_eq!(parsed.mount_readonly, ["/p/worker-clients:/worker-clients"]);
+        assert_eq!(parsed.mount, ["/host/src:/mnt/host-src"]);
+        assert_eq!(parsed.worker_mount, ["/p/data:/data"]);
+        assert_eq!(
+            parsed.worker_mount_readonly,
+            ["/p/worker-clients:/worker-clients"]
+        );
     }
 
     #[tokio::test]
