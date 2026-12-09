@@ -22,6 +22,7 @@ fn over(tmp: &Path) -> VmOverride<'static> {
         extra_env: std::collections::HashMap::new(),
         image: None,
         mounts: Vec::new(),
+        compose_state: Vec::new(),
     }
 }
 
@@ -124,6 +125,7 @@ async fn a_valid_bundle_builds_a_boot_command() {
             extra_env: env,
             image: None,
             mounts: Vec::new(),
+            compose_state: Vec::new(),
         },
     )
     .await

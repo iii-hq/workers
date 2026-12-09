@@ -110,8 +110,9 @@ environment, two guards apply:
   directory and the Compose package cache. Anything else gets S501 naming the
   two roots. A source whose canonical `host_path` is at or under Compose's
   state is S501 too, for every token and every source kind: a part named
-  `.iii` in any case, or a folder that is a host root's `.iii` by device and
-  inode. The one exception is a package directory Compose writes,
+  `.iii` in any case, or a folder that is a host root's `.iii`, its
+  `compose/` or a namespace folder in that, by device and inode. The one
+  exception is a package directory Compose writes,
   `<host root>/.iii/workers/<container>` with a container name that is not
   hidden, also through a `.iii` that is a symlink, wherever it points (its
   `.iii` is matched by identity). Nothing above it passes
@@ -130,7 +131,14 @@ The project token stays out of the guest, except in the cases under Known limits
 It lives in Compose's state (`.iii`), which the copy into `/workspace` and source
 sync skip in any case, and the source share answers ENOENT for that name at any depth
 and in any case, including to guest root mounting the share again after the copy.
-No source and no mount has its root there (see Host roots and `mounts`).
+No source and no mount has its root there (see Host roots and `mounts`). Under
+another name, the state is refused or hidden by identity: a `.iii` that is a
+symlink to `<project>/real`, or a `compose/` that is a symlink out of `.iii`. A
+source or mount whose folder holds such a state folder is S501 or S001. The
+source share and every read-only mount also hide, by device and inode, each host
+root's `.iii` (resolved), its `compose/` and each namespace folder in it, as the
+VM boots (`__vm-boot --compose-state`): in lookups and both listings, and an
+open of one by inode number is ENOENT. Their other folders are served as before.
 
 `iii sandbox run` presents a token scoped to its VM instead of the project token
 (HMAC-SHA256 keyed by the project token over `iii-sandbox/worker-scope/v1\0`
@@ -261,8 +269,9 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   missing, not a directory, or has a `:` or bytes that are not UTF-8. S001,
   for every token, when that path is at or under Compose's state, which holds
   the project token: a part named `.iii` in any case, or a folder that is a
-  host root's `.iii` by device and inode (a bind mount of it, or a `.iii` that
-  is a symlink). A file in it gets S001 too, not S501. So no folder of `.iii`
+  host root's `.iii`, its `compose/` or a namespace folder in that, by device
+  and inode (a bind mount of one, or a `.iii` that is a symlink), and when it
+  holds such a state folder that no `.iii` name leads to there. A file in it gets S001 too, not S501. So no folder of `.iii`
   is mounted, Compose's package copies and builds among them, nor any folder
   of a root under a `.iii` (the package cache, `~/.iii/compose/packages`). The VM
   opens it with no symlink in any part, so a symlink put in its place since,
@@ -272,8 +281,9 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   VM records, before or after its start (Compose's `worker-clients` mount is
   read-only). A `read_only` folder gets the backend of the source share: the
   host answers every change with EROFS, also after a guest remounts it, and
-  hides `.iii` at any depth. A writable folder gets the same backend,
-  writable, without hiding `.iii`: unlike msb_krun's own share, it answers
+  hides `.iii` at any depth, and Compose's state under any name (see Worker
+  VMs). A writable folder gets the same backend, writable, without hiding
+  either: unlike msb_krun's own share, it answers
   mknod, extended attributes, fallocate and copy_file_range with ENOSYS.
   Neither serves the guest init's virtual `init.krun`: a real file of that
   name in a mounted folder is a plain file. The image a build writes holds nothing of a
@@ -395,13 +405,18 @@ like a valid entry, and the first (`./a`) can remove a file of that name that
 the worker wrote in `/workspace` and the host does not have. GNU tar escapes such
 names, so it never happens with it.
 
-`.iii` is hidden by name, so `III_COMPOSE_STATE_DIR` pointing at another name
-inside a worker's directory puts the token in that guest, and so does a mount of
-that folder or of one above it. A writable mount, which only the project token
-makes, does not hide `.iii`: one of the project shows the token. The name hides
-the whole directory, so a VM also misses anything else a project keeps there:
-`.iii/project.ini`, and Compose's package copies and builds (`.iii/workers/<c>`,
-`.iii/build/<c>`), which no guest needs.
+`.iii` is hidden by name, and the state of each host root by identity, so
+`III_COMPOSE_STATE_DIR` pointing at another folder inside a worker's directory
+puts the token in that guest, and so does a mount of that folder or of one above
+it: the adapter does not know that folder. The identities are taken when the VM
+boots and the checks run when the request comes, so a `.iii` turned into a
+symlink later is hidden from the next boot on, and source sync, which filters by
+name, sends what changes under the new name. A writable mount, which only the
+project token makes, hides neither: one of the project shows the token. Only
+folders are matched: a hard link to `state.json` elsewhere in a share is a plain
+file there. The name hides the whole directory, so a VM also misses anything else
+a project keeps there: `.iii/project.ini`, and Compose's package copies and
+builds (`.iii/workers/<c>`, `.iii/build/<c>`), which no guest needs.
 
 `data/` is not hidden. A managed engine keeps its trace store there, so a VM whose
 directory contains it can read the traced payloads, and the token too when an older

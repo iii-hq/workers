@@ -23,11 +23,16 @@ Sandbox contract 1.6: host folders in worker VMs. `adapter::info` advertises
   that are not UTF-8, it is S501. A canonical `host_path` at or under
   Compose's state, which holds the project token, is S001 for every token: a
   part named `.iii` in any case, or a folder with the device and inode of a
-  host root's `.iii`; a file there is S001 too. A source (`worker::prepare`,
+  host root's `.iii`, its `compose/` or a namespace folder in that; a file
+  there is S001 too. A source (`worker::prepare`,
   `worker::start`, `worker::build`, every kind) at or under Compose's state is
   S501 by the same rule, for every token, except a package directory Compose
-  writes, `<host root>/.iii/workers/<container>`: before, a binary source at
-  `.iii` put `compose/<ns>/state.json` in the image. A writable folder needs the
+  writes, `<host root>/.iii/workers/<container>`, matched through its root's
+  `.iii` by identity, so a `.iii` that is a symlink to any folder counts: before,
+  a binary source at `.iii` put `compose/<ns>/state.json` in the image. A source
+  (S501) or mount (S001) whose folder holds a state folder under a name other
+  than `.iii` (a `.iii` that is a symlink to `<project>/real`) is refused too. A
+  writable folder needs the
   project token: with a scoped token it is S505 (`ScopeRefused`), so no VM
   writes into a build directory another VM records, before or after its start.
 - **No symlink at boot.** The VM opens each folder with no symlink in any
@@ -39,7 +44,11 @@ Sandbox contract 1.6: host folders in worker VMs. `adapter::info` advertises
   every operation.
 - **Read-only on the host.** A `read_only` folder is served by the source
   share's backend: every change gets EROFS from the host, whatever the guest
-  mounts, and `.iii` stays hidden. A writable folder gets the same backend,
+  mounts, and `.iii` stays hidden. The source share and each read-only folder
+  also hide Compose's state under any name, by device and inode: each host
+  root's `.iii` (resolved), its `compose/` and each namespace folder, taken at
+  boot from `__vm-boot --compose-state`, in lookups and both listings, and an
+  open by inode number is ENOENT. A writable folder gets the same backend,
   writable, in place of msb_krun's own share: mknod, extended attributes,
   fallocate and copy_file_range get ENOSYS there. A worker's folder follows
   its own `read_only`, also when it is the worker's source folder.

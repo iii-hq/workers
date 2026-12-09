@@ -34,7 +34,7 @@ use crate::cli::local_worker::{
     image_build_command, local_vm_command, open_build_export, validate_binary, validate_source,
     validate_source_with,
 };
-use crate::cli::source_watcher::is_compose_state;
+use crate::cli::source_watcher::{compose_state_dirs, is_compose_state};
 use crate::cli::vm_boot::{
     CMDLINE_ENV_BUDGET, CMDLINE_PLUMBING_RESERVE, cmdline_carries, worker_mounts_cmdline_bytes,
 };
@@ -309,6 +309,7 @@ impl WorkerVms {
             extra_env: req.env.into_iter().collect(),
             image,
             mounts,
+            compose_state: self.compose_state_roots(),
         };
         let built = match (source.package, source.executable) {
             (Some(package), Some(executable)) => {
@@ -436,6 +437,7 @@ impl WorkerVms {
         let state = Arc::new(AtomicU8::new(BUILD_RUNNING));
         let image_writer = WriterSlot::default();
         let done = Mutex::new(BuildDone::default());
+        let compose_state = self.compose_state_roots();
         let job = BuildJob {
             worker_name: &req.worker_name,
             dir: &dir,
@@ -449,6 +451,7 @@ impl WorkerVms {
             image_writer: &image_writer,
             done: &done,
             mounts: &mounts,
+            compose_state: &compose_state,
         };
         let mut built = tokio::select! {
             built = job.run(&mut log) => built,
@@ -1114,6 +1117,13 @@ impl WorkerVms {
                 dir.display()
             )));
         }
+        if let Some(state) = state_below(&dir, &states) {
+            return Err(SandboxError::SourceRejected(format!(
+                "host_path {host_path} holds Compose's state at {}, which no `.iii` name \
+                 hides there: the guest would see the project token",
+                state.display()
+            )));
+        }
         Ok(dir)
     }
 
@@ -1121,9 +1131,9 @@ impl WorkerVms {
     /// `<root>/.iii/workers/<c>`: its `.iii` is, by identity, the `.iii` of a
     /// host root that is not itself in Compose's state (so a `.iii` that is a
     /// symlink, wherever it points, counts), `<c>` is one name that is not
-    /// hidden, and neither `workers` nor `<c>` is a root's `.iii` under another
+    /// hidden, and neither `workers` nor `<c>` is a state folder under another
     /// name. Nothing above it: not `workers`, not `.iii`.
-    fn is_package_dir(&self, dir: &Path, states: &[(u64, u64)]) -> bool {
+    fn is_package_dir(&self, dir: &Path, states: &[(PathBuf, (u64, u64))]) -> bool {
         use std::os::unix::fs::MetadataExt;
         let (Some(name), Some(workers)) = (dir.file_name(), dir.parent()) else {
             return false;
@@ -1142,7 +1152,8 @@ impl WorkerVms {
                     .canonicalize()
                     .is_ok_and(|r| !in_compose_state(&r, states))
         };
-        let protected = |d: &Path| dir_identity(d).is_some_and(|id| states.contains(&id));
+        let protected =
+            |d: &Path| dir_identity(d).is_some_and(|id| states.iter().any(|(_, s)| *s == id));
         let name = name.as_encoded_bytes();
         !name.starts_with(b".")
             && !name.contains(&b'\\')
@@ -1164,7 +1175,8 @@ impl WorkerVms {
     /// (which ends the host part of `__vm-boot --mount`) or is not UTF-8. S001,
     /// for every token, for one at or under Compose's state, which holds the
     /// project token ([`in_compose_state`]): checked before it must be a
-    /// directory, so `.iii/.../state.json` gets it too. S505
+    /// directory, so `.iii/.../state.json` gets it too; and for one that holds
+    /// a state folder no `.iii` name leads to ([`state_below`]). S505
     /// for a writable mount with a scoped token: only the project token makes
     /// one, so no VM can write into a build directory another VM records,
     /// before or after its start (Compose's own mount is read-only).
@@ -1251,6 +1263,14 @@ impl WorkerVms {
                     host.display()
                 )));
             }
+            if let Some(state) = state_below(&host, &states) {
+                return Err(SandboxError::InvalidRequest(format!(
+                    "mounts[{index}].host_path {:?} holds Compose's state at {}, which no \
+                     `.iii` name hides there: no mount may show it",
+                    mount.host_path,
+                    state.display()
+                )));
+            }
             if !host.is_dir() {
                 return Err(refused(format!(
                     ".host_path {:?} is not a directory",
@@ -1277,27 +1297,44 @@ impl WorkerVms {
         Ok(admitted)
     }
 
-    /// The identity of each host root's `.iii`, through a symlink.
-    fn compose_states(&self) -> Vec<(u64, u64)> {
-        use std::os::unix::fs::MetadataExt;
+    /// Compose's state folders of every host root ([`compose_state_dirs`]).
+    fn compose_states(&self) -> Vec<(PathBuf, (u64, u64))> {
         self.roots
             .iter()
-            .filter_map(|root| std::fs::metadata(root.join(".iii")).ok())
-            .filter(|m| m.is_dir())
-            .map(|m| (m.dev(), m.ino()))
+            .flat_map(|root| compose_state_dirs(&root.join(".iii")))
             .collect()
+    }
+
+    /// Each host root's `.iii`, for the VM's read-only shares to hide by
+    /// identity (`__vm-boot --compose-state`).
+    fn compose_state_roots(&self) -> Vec<PathBuf> {
+        self.roots.iter().map(|root| root.join(".iii")).collect()
     }
 }
 
 /// Whether the canonical `host` is at or under Compose's state: a part named
 /// `.iii` in any case, or a folder with the identity of one of `states` (a
-/// root's `.iii` reached by a bind mount, a symlinked `.iii`, or a name the
-/// filesystem folds to it).
-fn in_compose_state(host: &Path, states: &[(u64, u64)]) -> bool {
+/// root's `.iii` or its state folders reached by a bind mount or a symlink, or
+/// a name the filesystem folds to `.iii`).
+fn in_compose_state(host: &Path, states: &[(PathBuf, (u64, u64))]) -> bool {
     host.ancestors().any(|dir| {
         dir.file_name()
             .is_some_and(|name| is_compose_state(name.as_encoded_bytes()))
-            || dir_identity(dir).is_some_and(|id| states.contains(&id))
+            || dir_identity(dir).is_some_and(|id| states.iter().any(|(_, s)| *s == id))
+    })
+}
+
+/// A state folder in the canonical `dir` that no `.iii` name leads to, so a
+/// share of `dir` would show it under another name (`.iii` a symlink to
+/// `<project>/real`): the share hides `.iii` by name. A `dir` that is a state
+/// folder is refused before, by [`in_compose_state`].
+fn state_below<'a>(dir: &Path, states: &'a [(PathBuf, (u64, u64))]) -> Option<&'a Path> {
+    states.iter().map(|(path, _)| path.as_path()).find(|path| {
+        path.strip_prefix(dir).is_ok_and(|rest| {
+            !rest
+                .components()
+                .any(|part| is_compose_state(part.as_os_str().as_encoded_bytes()))
+        })
     })
 }
 
@@ -1329,6 +1366,8 @@ struct BuildJob<'a> {
     done: &'a Mutex<BuildDone>,
     /// The request's `mounts`, admitted.
     mounts: &'a [WorkerMount],
+    /// Each host root's `.iii` ([`WorkerVms::compose_state_roots`]).
+    compose_state: &'a [PathBuf],
 }
 
 /// What a build did before it may have been dropped: its base image once its
@@ -1359,6 +1398,7 @@ impl BuildJob<'_> {
             self.scratch,
             self.env,
             self.mounts,
+            self.compose_state,
         )
         .await
         .map_err(SandboxError::BuildFailed)?;
@@ -3337,7 +3377,7 @@ mod tests {
                 } else {
                     build_virtiofs_mount_plan(&[], &spec, &[])
                 };
-                worker_share(&plan.unwrap().entries[0]).map(drop)
+                worker_share(&plan.unwrap().entries[0], &Default::default()).map(drop)
             };
             boot().unwrap();
             for (swapped, to) in [
@@ -4491,7 +4531,11 @@ mod tests {
         let states = vms.compose_states();
         assert!(vms.is_package_dir(&package, &states));
         for alias in [&package, &iii.join("workers")] {
-            let states = [states.clone(), vec![dir_identity(alias).unwrap()]].concat();
+            let states = [
+                states.clone(),
+                vec![(alias.clone(), dir_identity(alias).unwrap())],
+            ]
+            .concat();
             assert!(!vms.is_package_dir(&package, &states), "{alias:?}");
         }
     }
@@ -4527,6 +4571,60 @@ mod tests {
             assert_eq!(err.code().as_str(), "S501", "{host:?}: {err}");
             assert!(err.to_string().contains("at or under"), "{err}");
         }
+    }
+
+    /// Compose's state under another name in a folder: `.iii` a symlink into
+    /// the project (`storage/state`), its `compose` a symlink out of `.iii`
+    /// (`cstate`), or a namespace folder one (`nsdata`). No mount or source
+    /// shows it, at, under or above it. A plain project, its `.iii` a folder,
+    /// passes as a whole.
+    #[test]
+    fn state_reached_by_another_name_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        let p = t.join("p");
+        let state = p.join("storage/state");
+        std::fs::create_dir_all(state.join("compose/default")).unwrap();
+        std::fs::write(state.join("compose/default/state.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(&state, p.join(".iii")).unwrap();
+        std::fs::create_dir_all(p.join("worker-clients")).unwrap();
+        let q = t.join("q");
+        std::fs::create_dir_all(q.join(".iii")).unwrap();
+        std::fs::create_dir_all(q.join("cstate/default")).unwrap();
+        std::fs::write(q.join("cstate/default/state.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(q.join("cstate"), q.join(".iii/compose")).unwrap();
+        let n = t.join("n");
+        std::fs::create_dir_all(n.join(".iii/compose")).unwrap();
+        std::fs::create_dir_all(n.join("nsdata")).unwrap();
+        std::fs::write(n.join("nsdata/state.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(n.join("nsdata"), n.join(".iii/compose/default")).unwrap();
+        let plain = t.join("plain");
+        std::fs::create_dir_all(plain.join(".iii/compose/default")).unwrap();
+        std::fs::write(plain.join(".iii/compose/default/state.json"), "{}").unwrap();
+        let roots = vec![p.clone(), q.clone(), n.clone(), plain.clone()];
+        let vms = vms(&t, Some("t"), roots);
+        let scoped = scoped_auth_token("t", "k");
+        let source = |host: &Path| vms.admit_source(&host.display().to_string());
+        let mount = |host: &Path| vms.admit_mounts_in(&scoped, &[mount(host, "/data")], true);
+
+        for host in [p.clone(), p.join("storage"), q.clone(), n.clone()] {
+            let err = source(&host).unwrap_err();
+            assert_eq!(err.code().as_str(), "S501", "{host:?}: {err}");
+            assert!(err.to_string().contains("holds Compose's state"), "{err}");
+            let err = mount(&host).unwrap_err();
+            assert_eq!(err.code().as_str(), "S001", "{host:?}: {err}");
+            assert!(err.to_string().contains("holds Compose's state"), "{err}");
+        }
+        for host in [q.join("cstate"), q.join("cstate/default"), n.join("nsdata")] {
+            let err = source(&host).unwrap_err();
+            assert_eq!(err.code().as_str(), "S501", "{host:?}: {err}");
+            let err = mount(&host).unwrap_err();
+            assert_eq!(err.code().as_str(), "S001", "{host:?}: {err}");
+            assert!(err.to_string().contains("at or under"), "{err}");
+        }
+        mount(&p.join("worker-clients")).unwrap();
+        assert_eq!(source(&plain).unwrap(), plain);
+        mount(&plain).unwrap();
     }
 
     /// The source check holds in `worker::prepare`, `worker::start` and

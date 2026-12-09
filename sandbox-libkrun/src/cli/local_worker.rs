@@ -685,6 +685,9 @@ pub struct VmOverride<'a> {
     /// The request's `mounts`, admitted: each host path canonical and under the
     /// host roots (`worker.mounts`).
     pub mounts: Vec<WorkerMount>,
+    /// Each host root's `.iii`, which the VM's read-only shares hide by
+    /// identity, under any name (`__vm-boot --compose-state`).
+    pub compose_state: Vec<PathBuf>,
 }
 
 /// A build's image a VM boots (`worker::start` with `build`).
@@ -741,6 +744,7 @@ pub(crate) async fn image_build_command(
     scratch: &Path,
     env: HashMap<String, String>,
     worker_mounts: &[WorkerMount],
+    compose_state: &[PathBuf],
 ) -> Result<BuildVm, String> {
     use super::worker_manager::oci;
 
@@ -822,6 +826,7 @@ pub(crate) async fn image_build_command(
         None,
         Some(worker_dir),
         worker_mounts,
+        compose_state,
     )?;
     debug_assert_eq!(script_dir.join("root.tar"), root.join(BUILD_EXPORT_HOST));
     Ok(BuildVm {
@@ -910,6 +915,7 @@ fn image_run_command(
         (!is_bundle).then_some(project_path),
         None,
         &over.mounts,
+        &over.compose_state,
     )
 }
 
@@ -1488,6 +1494,7 @@ pub(crate) async fn start_worker_impl(
         (!is_bundle).then_some(project_path),
         None,
         &over.mounts,
+        &over.compose_state,
     )
 }
 
@@ -2738,6 +2745,7 @@ resources:
             extra_env: HashMap::new(),
             image: None,
             mounts: Vec::new(),
+            compose_state: Vec::new(),
         }
     }
 

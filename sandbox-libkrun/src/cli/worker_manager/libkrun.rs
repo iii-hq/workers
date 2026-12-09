@@ -143,6 +143,7 @@ pub fn build_vm_command(
     source_sync: Option<&Path>,
     source_readonly: Option<&Path>,
     worker_mounts: &[WorkerMount],
+    compose_state: &[PathBuf],
 ) -> Result<VmCommand, String> {
     let env = build_vm_env(env);
 
@@ -176,6 +177,7 @@ pub fn build_vm_command(
         source_readonly,
         mounts,
         worker_mounts,
+        compose_state,
         args,
     ) {
         cmd.arg(boot_arg);
@@ -247,6 +249,7 @@ fn vm_boot_args_dev(
     source_readonly: Option<&Path>,
     mounts: &[(String, String)],
     worker_mounts: &[WorkerMount],
+    compose_state: &[PathBuf],
     exec_args: &[String],
 ) -> Vec<OsString> {
     let mut out: Vec<OsString> = Vec::new();
@@ -286,6 +289,10 @@ fn vm_boot_args_dev(
             "{}:{}",
             mount.host_path, mount.guest_path
         )));
+    }
+    for dir in compose_state {
+        out.push(OsString::from("--compose-state"));
+        out.push(dir.as_os_str().to_owned());
     }
     for arg in exec_args {
         out.push(OsString::from("--arg"));
@@ -334,6 +341,7 @@ mod tests {
             None,
             &mounts,
             &[],
+            &[],
             &exec_args,
         ));
 
@@ -368,6 +376,7 @@ mod tests {
             &[("/host/src".to_string(), "/mnt/host-src".to_string())],
             &[],
             &[],
+            &[],
         ));
         assert_eq!(parsed.source_sync, None);
         assert_eq!(parsed.source_readonly.as_deref(), Some("/host/src"));
@@ -375,7 +384,7 @@ mod tests {
 
     /// A worker's `mounts` reach `__vm-boot` apart from the VM's own: a
     /// read-only one as `--worker-mount-readonly`, a writable one as
-    /// `--worker-mount`.
+    /// `--worker-mount`; each host root's `.iii` as `--compose-state`.
     #[test]
     fn worker_mounts_reach_vm_boot_read_only_or_not() {
         let worker_mounts = [
@@ -402,9 +411,11 @@ mod tests {
             Some(Path::new("/host/src")),
             &[("/host/src".to_string(), "/mnt/host-src".to_string())],
             &worker_mounts,
+            &[PathBuf::from("/p/.iii")],
             &[],
         ));
         assert_eq!(parsed.mount, ["/host/src:/mnt/host-src"]);
+        assert_eq!(parsed.compose_state, ["/p/.iii"]);
         assert_eq!(parsed.worker_mount, ["/p/data:/data"]);
         assert_eq!(
             parsed.worker_mount_readonly,
