@@ -438,9 +438,10 @@ It is resolved at read time against the provider's current catalog slice:
 2. ids with no ranked variant come last: the first id in the declared
    `default_models` the slice holds, else the slice model sharing the
    longest id prefix with the first preference, as long as they share the
-   family (the id up to its first `-`: `claude`, `gpt`, `codex/gpt`). On a
-   tie the highest version wins (`gpt-4.1` over `gpt-4o`), then the plain
-   id over a dated snapshot or a `-mini` variant;
+   family (the id up to the first `-` past its `vendor/` prefix: `claude`,
+   `gpt`, `codex/gpt`, `claude-code/claude`). On a tie the highest version
+   wins (`gpt-4.1` over `gpt-4o`), then the plain id over a dated snapshot
+   or a `-mini` variant;
 3. otherwise absent, and the caller keeps its previous behaviour.
 
 A provider that declares no `default_models` (local model servers, speech
