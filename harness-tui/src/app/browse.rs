@@ -161,7 +161,7 @@ pub(super) fn search_status(loaded: bool, shown: usize, hits: usize) -> &'static
     if !loaded {
         "Loading sessions…"
     } else if shown > 0 {
-        "Enter opens matching message · L/→ subworkers · Esc closes"
+        "Enter opens matching message · L/→ sub-agents · Esc closes"
     } else if hits >= SEARCH_LIMIT {
         "No matching conversations among the 100 best hits; refine the search"
     } else {
@@ -1003,7 +1003,7 @@ mod tests {
             (
                 "No matching conversations among the 100 best hits; refine the search",
                 "No matching conversations",
-                "Enter opens matching message · L/→ subworkers · Esc closes",
+                "Enter opens matching message · L/→ sub-agents · Esc closes",
             )
         );
     }

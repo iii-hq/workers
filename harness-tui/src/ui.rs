@@ -523,7 +523,7 @@ fn draw_hints(frame: &mut Frame<'_>, area: Rect, app: &App, split: bool) {
         (View::Traces, _, _) => {
             "/ filter · e errors · enter open · h/l list and tree · r reload · q back"
         }
-        (_, _, _) if app.can_return_to_workers() => "← worker tree · ctrl-k actions",
+        (_, _, _) if app.can_return_to_sub_agents() => "← sub-agent tree · ctrl-k actions",
         (_, Focus::Transcript, _) => {
             "ctrl-k actions · j/k move · enter expand · s side chat · i back"
         }
@@ -651,13 +651,13 @@ fn draw_sidebar(frame: &mut Frame<'_>, area: Rect, app: &App) {
                 Style::new()
             };
             let mut details = Vec::new();
-            let nodes = app.workers.descendants(&session.session_id);
+            let nodes = app.sub_agents.descendants(&session.session_id);
             if !nodes.is_empty() {
                 let active = nodes
                     .iter()
                     .filter(|n| app.session_working(&n.session_id))
                     .count();
-                details.extend(worker_badge(active, nodes.len(), app.spinner, true));
+                details.extend(sub_agent_badge(active, nodes.len(), app.spinner, true));
                 details.push(Span::raw(" · "));
             }
             details.push(Span::styled(ago(session.updated_at, now), theme::faint()));
@@ -1745,7 +1745,7 @@ const HELP_LEFT: &[HelpSection] = &[
     (
         "Everywhere",
         &[
-            ("Ctrl-S", "search sessions · L/→ opens subworkers"),
+            ("Ctrl-S", "search sessions · L/→ opens sub-agents"),
             ("F3", "switch between main and side chat"),
             ("F2", "conversation artifacts and image previews"),
             ("Ctrl-N  Ctrl-P", "new conversation · switch model"),
@@ -1922,16 +1922,16 @@ fn approvals_scroll(range: Option<(usize, usize)>, view: usize, detail: usize) -
     (start + detail, detail)
 }
 
-fn worker_badge(active: usize, total: usize, tick: usize, compact: bool) -> Vec<Span<'static>> {
+fn sub_agent_badge(active: usize, total: usize, tick: usize, compact: bool) -> Vec<Span<'static>> {
     if total == 0 {
-        return vec![Span::styled("0 subworkers", theme::muted())];
+        return vec![Span::styled("0 sub-agents", theme::muted())];
     }
     let label = if compact {
         format!("/{total}")
     } else if total == 1 {
-        "/1 subworker active".into()
+        "/1 sub-agent active".into()
     } else {
-        format!("/{total} subworkers active")
+        format!("/{total} sub-agents active")
     };
     vec![
         Span::styled(
@@ -2136,12 +2136,12 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
                     let mut details = Vec::new();
                     let mut label = vec![Span::raw(item.label.clone())];
                     if picker.purpose == crate::app::Purpose::Session {
-                        let nodes = app.workers.descendants(&item.value);
+                        let nodes = app.sub_agents.descendants(&item.value);
                         let active = nodes
                             .iter()
                             .filter(|n| app.sessions.status(&n.session_id) == Some("working"))
                             .count();
-                        details = worker_badge(active, nodes.len(), app.spinner, width < 54);
+                        details = sub_agent_badge(active, nodes.len(), app.spinner, width < 54);
                         let waiting = nodes
                             .iter()
                             .filter(|n| app.sessions.awaiting(&n.session_id))
@@ -2157,13 +2157,13 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
                         }
                     }
                     if !two_lines {
-                        let worker = matches!(
+                        let sub_agent = matches!(
                             picker.purpose,
-                            crate::app::Purpose::Tree | crate::app::Purpose::Workers
+                            crate::app::Purpose::Tree | crate::app::Purpose::SubAgents
                         );
-                        let (style, mark) = if worker && item.detail == "working" {
+                        let (style, mark) = if sub_agent && item.detail == "working" {
                             (pulse(app.spinner), pulse_mark(app.spinner))
-                        } else if worker && item.detail == "awaiting answer" {
+                        } else if sub_agent && item.detail == "awaiting answer" {
                             let style = match app
                                 .sessions
                                 .question_age(&item.value)

@@ -178,7 +178,7 @@ pub enum Purpose {
     Effort,
     Agent,
     Tree,
-    Workers,
+    SubAgents,
     Queue,
     Session,
     Artifacts,
@@ -424,7 +424,7 @@ pub struct App {
     drafts: drafts::Drafts,
     direct_meta: Option<SessionMeta>,
     pub should_quit: bool,
-    worker_return: Option<(Option<String>, Picker)>,
+    sub_agent_return: Option<(Option<String>, Picker)>,
     pub view: View,
     pub focus: Focus,
     pub show_sidebar: bool,
@@ -466,7 +466,7 @@ pub struct App {
 
     /// Conversation rows and the live turn status of every session.
     pub sessions: SessionBook,
-    pub(crate) workers: sessions::Workers,
+    pub(crate) sub_agents: sessions::SubAgents,
     pub sessions_loaded: bool,
     pub sidebar_sel: usize,
     sessions_refresh_due: Option<Instant>,
@@ -778,7 +778,7 @@ impl App {
             tx,
             cwd: config.cwd.clone(),
             should_quit: false,
-            worker_return: None,
+            sub_agent_return: None,
             view: View::Chat,
             focus: Focus::Composer,
             show_sidebar: false,
@@ -798,7 +798,7 @@ impl App {
             approval_card: None,
             approval_detail_scroll: 0,
             sessions: SessionBook::default(),
-            workers: sessions::Workers::default(),
+            sub_agents: sessions::SubAgents::default(),
             sessions_loaded: false,
             sidebar_sel: 0,
             sessions_refresh_due: None,
@@ -1445,20 +1445,20 @@ impl App {
             .collect()
     }
 
-    fn workers_picker(&self, back: Picker, root: &str) -> Picker {
-        let nodes = self.workers.descendants(root);
-        let title = format!("Subworkers · {}", self.session_title(root));
-        let mut picker = Picker::new(&title, Purpose::Workers, self.node_items(nodes));
-        picker.status = Self::worker_hint(nodes.is_empty()).into();
+    fn sub_agents_picker(&self, back: Picker, root: &str) -> Picker {
+        let nodes = self.sub_agents.descendants(root);
+        let title = format!("Sub-agents · {}", self.session_title(root));
+        let mut picker = Picker::new(&title, Purpose::SubAgents, self.node_items(nodes));
+        picker.status = Self::sub_agent_hint(nodes.is_empty()).into();
         picker.back = Some(Box::new(back));
         picker
     }
 
-    fn worker_hint(empty: bool) -> &'static str {
+    fn sub_agent_hint(empty: bool) -> &'static str {
         if empty {
-            "No subworkers · ← or Esc returns to sessions"
+            "No sub-agents · ← or Esc returns to sessions"
         } else {
-            "↑↓ select · Enter opens subworker · ← or Esc returns to sessions"
+            "↑↓ select · Enter opens sub-agent · ← or Esc returns to sessions"
         }
     }
 
@@ -1476,14 +1476,14 @@ impl App {
             }
             return;
         }
-        if p.purpose == Purpose::Workers {
+        if p.purpose == Purpose::SubAgents {
             if let Some(root) = p.back.as_ref().and_then(|b| b.chosen()) {
-                let nodes = self.workers.descendants(&root.value);
-                let title = format!("Subworkers · {}", self.session_title(&root.value));
+                let nodes = self.sub_agents.descendants(&root.value);
+                let title = format!("Sub-agents · {}", self.session_title(&root.value));
                 let items = self.node_items(nodes);
                 if let Some(Popup::Picker(p)) = &mut self.popup {
                     p.title = title;
-                    p.status = Self::worker_hint(items.is_empty()).into();
+                    p.status = Self::sub_agent_hint(items.is_empty()).into();
                     p.replace_items(items);
                 }
             }
@@ -1531,7 +1531,7 @@ impl App {
             (
                 self.recent_sessions(),
                 if self.sessions_loaded {
-                    "Type to search · ↑↓ select · L/→ subworkers · Enter opens · Esc closes"
+                    "Type to search · ↑↓ select · L/→ sub-agents · Enter opens · Esc closes"
                 } else {
                     "Loading sessions…"
                 },
@@ -1679,7 +1679,7 @@ impl App {
             );
         }
         self.switch_draft(session_id);
-        self.worker_return = None;
+        self.sub_agent_return = None;
         self.navigation += 1;
         self.browse.tail_generation += 1;
         self.browse.jump = None;
@@ -2632,7 +2632,7 @@ impl App {
         nodes
             .iter()
             .map(|node| {
-                let status = self.sessions.worker_label(&node.session_id);
+                let status = self.sessions.sub_agent_label(&node.session_id);
                 let glyph = match status {
                     "working" => "◐",
                     "awaiting answer" => "?",
@@ -2823,7 +2823,7 @@ impl App {
                     );
                 }
             }
-            Purpose::Tree | Purpose::Workers => self.open_session(value),
+            Purpose::Tree | Purpose::SubAgents => self.open_session(value),
             Purpose::Session => self.choose_session(value),
             Purpose::Artifacts | Purpose::Changes => {}
             Purpose::Queue if value.starts_with(HELD_PREFIX) => {
@@ -3236,7 +3236,7 @@ impl App {
                 if self.sessions.meta_event(&session_id, title, metadata) {
                     self.refresh_sessions_soon();
                 }
-                self.workers = sessions::Workers::from_rows(self.sessions.rows());
+                self.sub_agents = sessions::SubAgents::from_rows(self.sessions.rows());
                 self.refresh_session_picker();
             }
             Topic::SessionStatus => {
@@ -3273,7 +3273,7 @@ impl App {
                         .map(str::to_owned)
                 });
                 self.sessions.remove(&session_id);
-                self.workers = sessions::Workers::from_rows(self.sessions.rows());
+                self.sub_agents = sessions::SubAgents::from_rows(self.sessions.rows());
                 self.refresh_session_picker();
                 self.outbox.forget(&session_id);
                 self.mode_writes.forget(&session_id);
@@ -3485,7 +3485,7 @@ impl App {
                     Ok(sessions) => {
                         self.sessions.list_reply(sessions, epoch);
                         self.sessions_loaded = true;
-                        self.workers = sessions::Workers::from_rows(self.sessions.rows());
+                        self.sub_agents = sessions::SubAgents::from_rows(self.sessions.rows());
                         self.refresh_session_picker();
                         let count = self.sidebar_sessions().len();
                         self.sidebar_sel = self.sidebar_sel.min(count.saturating_sub(1));

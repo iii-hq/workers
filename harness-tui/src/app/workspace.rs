@@ -158,11 +158,11 @@ impl Workspace {
             }
             Some(PaneRequest::Side { parent, id }) => self.attach(parent, id),
             Some(PaneRequest::Main { id, entry }) => {
-                let back = self.side.as_mut().and_then(|s| s.worker_return.take());
+                let back = self.side.as_mut().and_then(|s| s.sub_agent_return.take());
                 self.detach();
                 if let Some(id) = id {
                     self.main.open_session(id);
-                    self.main.worker_return = back;
+                    self.main.sub_agent_return = back;
                     if let Some(entry) = entry {
                         self.main.jump_here(entry);
                     }
@@ -339,7 +339,7 @@ impl Workspace {
 impl App {
     fn copy_sessions(&mut self, main: &App) {
         self.sessions.clone_from(&main.sessions);
-        self.workers.clone_from(&main.workers);
+        self.sub_agents.clone_from(&main.sub_agents);
         self.sessions_loaded = main.sessions_loaded;
         self.refresh_session_picker();
     }

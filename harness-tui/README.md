@@ -67,17 +67,19 @@ The cursor is a block in NORMAL mode and a bar while typing.
 
 ### Find a message and review a turn
 
-Press `Ctrl-S` to see recent conversations. Each count shows active subworkers
-out of all descendants. The active count pulses while a worker runs.
-A question mark counts workers waiting for an answer. A worker that finishes
-while you are elsewhere is marked unread until you visit it. From an open
-worker, press `←` with the composer empty or in NORMAL mode to return to
-the same tree row.
-Highlight a conversation and press
-`L` (Shift-L) or `→` for its worker tree. Press `Enter` to open the selected
-worker or press `←` or `Esc` to return to the same search. Type words from a title or from
-a user or assistant message to search the full history. A match shows its
-excerpt. Press `Enter` to open the conversation at that message. File mentions
+Press `Ctrl-S` to see recent conversations. Each count shows how many of the
+conversation's sub-agents are active. The count pulses while they run. A
+question mark counts those waiting for an answer. A sub-agent that finishes
+while you are elsewhere is marked unread until you visit it.
+
+Highlight a conversation and press `L` (Shift-L) or `→` to open its sub-agent
+tree. Press `Enter` to open the selected sub-agent. Press `←` with the composer
+empty or in NORMAL mode to return to the same tree row. From the tree, press
+`←` or `Esc` to return to the same search.
+
+Type words from a title or from a user or assistant message to search the full
+history. A match shows its excerpt. Press `Enter` to open the conversation at
+that message. File mentions
 in a resumed conversation use its recorded working folder.
 
 Press `F2` to open the artifacts panel. It lists pull requests with available

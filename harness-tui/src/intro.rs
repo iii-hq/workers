@@ -1,4 +1,4 @@
-//! The full-screen III mark shown once when the terminal UI opens.
+//! The lowercase iii mark shown once when the terminal UI opens.
 
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use ratatui::style::{Color, Modifier, Style};
 pub const FRAME_TIME: Duration = Duration::from_millis(33);
 const FADE: Duration = Duration::from_millis(550);
 const HOLD: Duration = Duration::from_millis(1000);
-const CAP_STEP_MS: u32 = 150;
+const DOT_STEP_MS: u32 = 150;
 pub const DURATION: Duration = FADE.saturating_add(HOLD).saturating_add(FADE);
 const BACKGROUND: (u8, u8, u8) = (34, 39, 51);
 const AMBER: (u8, u8, u8) = (239, 172, 115);
@@ -63,71 +63,74 @@ pub fn draw(frame: &mut Frame<'_>, elapsed: Duration) {
         return;
     }
 
-    let height = area.height.div_ceil(3).min(15).min((area.width / 6).max(1));
-    let radius = height.min(area.width.saturating_sub(3) / 6);
-    let pitch = 2 * radius + 1;
-    let width = (3 * pitch).min(area.width);
+    // https://iii.dev/favicon-white.svg uses an 8 × 8 grid. Each i is two
+    // units wide, with a two-unit dot and one unit of space above its stem.
+    // Two terminal columns approximate the physical width of one row.
+    let height = area.height.div_ceil(2).min(16).min(area.width / 2);
+    let compact = height < 4;
+    let (width, height) = if compact {
+        (area.width.min(3), 1)
+    } else {
+        (2 * height, height)
+    };
     let left = area.x + (area.width - width) / 2;
     let top = area.y + (area.height - height) / 2;
     let monochrome = Colored::ansi_color_disabled_memoized();
     let visible_at = if monochrome { 0.16 } else { 0.025 };
-    let cap_height = height.div_ceil(6);
-    let cap_radius = 3 * radius / 4;
-    let stem_radius = radius / 3;
+    let stroke = ((width + 2) / 4).max(1);
+    let dot_height = (height + 2) / 4;
+    let stem_top = ((3 * height + 4) / 8).max(dot_height + 1);
     let elapsed_ms = elapsed.as_millis() as u32;
-    for col in 0..width {
-        let distance = (col % pitch).abs_diff(radius);
-        // Stagger the columns so their letters descend at slightly different speeds.
-        let phase = u32::from(grain(col, 0));
-        let shift = ((elapsed_ms + phase) / (130 + phase / 4)) as u16;
-        // Each I starts its horizontal motion one third of a step apart.
-        let cap_shift =
-            ((elapsed_ms + u32::from(col / pitch) * CAP_STEP_MS / 3) / CAP_STEP_MS) as u16;
-        for row in 0..height {
-            let end_distance = row.min(height - 1 - row);
-            let in_cap = end_distance < cap_height;
-            let row_radius = if in_cap { cap_radius } else { stem_radius };
-            if distance > row_radius {
-                continue;
-            }
-            let outline = end_distance == 0
-                || distance == row_radius
-                || (end_distance + 1 == cap_height && distance > stem_radius);
-            let seed = grain(col, row);
-            let variation = f32::from(seed) / 255.0;
-            let threshold = 0.06 + 0.48 * variation * variation;
-            let glyph = if in_cap {
-                let source_col = if row < cap_height {
-                    col.wrapping_sub(cap_shift)
+    for letter in 0..width.min(3) {
+        let start = if compact {
+            letter
+        } else {
+            letter * (width - stroke) / 2
+        };
+        let dot_shift = ((elapsed_ms + u32::from(letter) * DOT_STEP_MS / 3) / DOT_STEP_MS) as u16;
+        for col in start..start + stroke {
+            let phase = u32::from(grain(col, 0));
+            let shift = ((elapsed_ms + phase) / (130 + phase / 4)) as u16;
+            for row in 0..height {
+                let dot = row < dot_height || compact;
+                if !dot && row < stem_top {
+                    continue;
+                }
+                let outline = col == start
+                    || col + 1 == start + stroke
+                    || row == 0
+                    || row + 1 == dot_height
+                    || row == stem_top
+                    || row + 1 == height;
+                let seed = grain(col, row);
+                let variation = f32::from(seed) / 255.0;
+                let threshold = 0.06 + 0.48 * variation * variation;
+                let glyph = if dot {
+                    grain(col.wrapping_sub(dot_shift), row)
                 } else {
-                    col.wrapping_add(cap_shift)
+                    grain(col, row.wrapping_sub(shift))
                 };
-                grain(source_col, row)
-            } else if outline {
-                seed
-            } else {
-                grain(col, row.wrapping_sub(shift))
-            };
-            let brightness = if outline {
-                0.90 + 0.10 * variation
-            } else {
-                0.44 + 0.34 * f32::from(glyph) / 255.0
-            };
-            let light = (opacity - threshold) / (1.0 - threshold) * brightness;
-            if light < visible_at {
-                continue;
-            }
-            let cell = &mut buf[(left + col, top + row)];
-            let letter = if height == 1 {
-                "i"
-            } else {
-                LETTERS[usize::from(glyph) % LETTERS.len()]
-            };
-            cell.set_symbol(letter);
-            if !monochrome {
-                cell.set_fg(ink(light));
-            } else if light < 0.5 {
-                cell.set_style(paper.add_modifier(Modifier::DIM));
+                let brightness = if outline {
+                    0.90 + 0.10 * variation
+                } else {
+                    0.44 + 0.34 * f32::from(glyph) / 255.0
+                };
+                let light = (opacity - threshold) / (1.0 - threshold) * brightness;
+                if light < visible_at {
+                    continue;
+                }
+                let cell = &mut buf[(left + col, top + row)];
+                let symbol = if compact {
+                    "i"
+                } else {
+                    LETTERS[usize::from(glyph) % LETTERS.len()]
+                };
+                cell.set_symbol(symbol);
+                if !monochrome {
+                    cell.set_fg(ink(light));
+                } else if light < 0.5 {
+                    cell.set_style(paper.add_modifier(Modifier::DIM));
+                }
             }
         }
     }
@@ -173,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn caps_scroll_in_opposite_directions_while_each_i_keeps_its_shape() {
+    fn favicon_proportions_and_gaps_stay_fixed_while_dots_and_stems_move() {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(96, 32)).unwrap();
         let mut frame_at = |elapsed| {
@@ -181,30 +184,32 @@ mod tests {
             terminal.backend().buffer().clone()
         };
         let first = frame_at(FADE);
-        let later = frame_at(FADE + Duration::from_millis(CAP_STEP_MS.into()));
-        for center in [24_u16, 47, 70] {
-            for y in 10..=20 {
-                let cap = !(12..=18).contains(&y);
-                let half_width = if cap { 8 } else { 3 };
-                let mut moved = false;
-                for x in center - 11..=center + 11 {
-                    let distance = center.abs_diff(x);
-                    let occupied = distance <= half_width;
-                    assert_eq!(first[(x, y)].symbol() != " ", occupied);
-                    assert_eq!(later[(x, y)].symbol() != " ", occupied);
-                    if !occupied {
-                        continue;
-                    }
-                    if cap {
-                        let source = if y < 12 { x - 1 } else { x + 1 };
-                        if center.abs_diff(source) <= half_width {
-                            assert_eq!(later[(x, y)].symbol(), first[(source, y)].symbol());
-                        }
-                    }
-                    moved |= first[(x, y)].symbol() != later[(x, y)].symbol();
-                }
-                assert!(moved, "no moving letters at center {center}, row {y}");
+        let later = frame_at(FADE + Duration::from_millis(300));
+        for pos in first.area.positions() {
+            let occupied =
+                matches!(pos.x, 32..=39 | 44..=51 | 56..=63) && matches!(pos.y, 8..=11 | 14..=23);
+            assert_eq!(first[pos].symbol() != " ", occupied);
+            assert_eq!(later[pos].symbol() != " ", occupied);
+        }
+        for left in [32, 44, 56] {
+            for row in (8..12).chain(14..24) {
+                assert!(
+                    (left..left + 8).any(|x| first[(x, row)].symbol() != later[(x, row)].symbol()),
+                    "no moving letters at {left}, {row}"
+                );
             }
+        }
+    }
+
+    #[test]
+    fn tiny_terminals_show_as_many_lowercase_letters_as_fit() {
+        for (width, height) in [(2, 3), (3, 1), (21, 2)] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| draw(frame, FADE)).unwrap();
+            let buf = terminal.backend().buffer();
+            let visible: String = buf.area.positions().map(|p| buf[p].symbol()).collect();
+            assert_eq!(visible.trim(), &"iii"[..usize::from(width.min(3))]);
         }
     }
 }

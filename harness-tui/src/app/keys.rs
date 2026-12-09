@@ -165,8 +165,8 @@ impl App {
         }
     }
 
-    pub(crate) fn can_return_to_workers(&self) -> bool {
-        self.worker_return.is_some()
+    pub(crate) fn can_return_to_sub_agents(&self) -> bool {
+        self.sub_agent_return.is_some()
             && self.view == View::Chat
             && (self.focus != Focus::Composer
                 || self.composer.is_empty()
@@ -203,8 +203,8 @@ impl App {
         }
         if key.code == KeyCode::Left
             && key.modifiers.is_empty()
-            && self.can_return_to_workers()
-            && let Some((parent, picker)) = self.worker_return.take()
+            && self.can_return_to_sub_agents()
+            && let Some((parent, picker)) = self.sub_agent_return.take()
         {
             if let Some(id) = parent {
                 self.open_session(id);
@@ -1547,7 +1547,7 @@ impl App {
                             if picker.purpose == Purpose::Session =>
                         {
                             if let Some(root) = picker.chosen().map(|row| row.value.clone()) {
-                                picker = self.workers_picker(picker, &root);
+                                picker = self.sub_agents_picker(picker, &root);
                             }
                         }
                         KeyCode::Enter => {
@@ -1555,12 +1555,14 @@ impl App {
                                 let value = item.value.clone();
                                 if matches!(picker.purpose, Purpose::Artifacts | Purpose::Changes) {
                                     self.open_row(picker, &value);
-                                } else if matches!(picker.purpose, Purpose::Workers | Purpose::Tree)
-                                {
+                                } else if matches!(
+                                    picker.purpose,
+                                    Purpose::SubAgents | Purpose::Tree
+                                ) {
                                     let origin =
                                         self.aside_parent.clone().or_else(|| self.current.clone());
                                     self.open_session(value);
-                                    self.worker_return = Some((origin, picker));
+                                    self.sub_agent_return = Some((origin, picker));
                                 } else {
                                     self.choose(picker.purpose, value);
                                 }

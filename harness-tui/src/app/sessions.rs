@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::engine::Engine;
 use crate::model::{SessionList, SessionMeta, TreeNode};
 
-/// Use the same durable parent links as harness::session-tree. A worker can
+/// Use the same durable parent links as harness::session-tree. A sub-agent can
 /// be on a later page than its parent or have a different session kind.
 pub(super) async fn read_all(engine: &Engine) -> anyhow::Result<Vec<SessionMeta>> {
     let mut request = serde_json::json!({"limit": 200, "order": "created_desc"});
@@ -43,11 +43,11 @@ pub(super) async fn read_all(engine: &Engine) -> anyhow::Result<Vec<SessionMeta>
 }
 
 #[derive(Debug, Default, Clone)]
-pub(crate) struct Workers {
+pub(crate) struct SubAgents {
     by_root: HashMap<String, Vec<TreeNode>>,
 }
 
-impl Workers {
+impl SubAgents {
     pub(super) fn from_rows(rows: &[SessionMeta]) -> Self {
         let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
         for row in rows.iter().filter(|s| s.side_parent().is_none()) {
@@ -334,7 +334,7 @@ impl SessionBook {
             .map(std::time::Instant::elapsed)
     }
 
-    pub(crate) fn worker_label(&self, id: &str) -> &str {
+    pub(crate) fn sub_agent_label(&self, id: &str) -> &str {
         if self.awaiting(id) {
             return "awaiting answer";
         }
@@ -374,13 +374,13 @@ mod tests {
     }
 
     #[test]
-    fn worker_attention_tracks_status_without_replaying_an_acknowledged_pulse() {
+    fn sub_agent_attention_tracks_status_without_replaying_an_acknowledged_pulse() {
         let mut book = SessionBook::default();
         book.status_event("w", "working", None, 1);
         book.status_event("w", "done", None, 2);
-        assert_eq!(book.worker_label("w"), "finished · unread");
+        assert_eq!(book.sub_agent_label("w"), "finished · unread");
         book.visit("w");
-        assert_eq!(book.worker_label("w"), "done");
+        assert_eq!(book.sub_agent_label("w"), "done");
         book.status_event("w", "done", Some("awaiting answer".into()), 3);
         assert!(book.question_age("w").is_some());
         book.visit("w");
@@ -392,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn workers_follow_parent_links_in_tree_order_and_exclude_side_chats() {
+    fn sub_agents_follow_parent_links_in_tree_order_and_exclude_side_chats() {
         let row = |id: &str, metadata| SessionMeta {
             metadata,
             ..meta(id, "done")
@@ -405,7 +405,7 @@ mod tests {
                 serde_json::json!({"side_chat_of":"root","parent_session_id":"root"}),
             ),
             row(
-                "side-worker",
+                "side-sub-agent",
                 serde_json::json!({"parent_session_id":"side"}),
             ),
             row("second", serde_json::json!({"parent_session_id":"root"})),
@@ -413,14 +413,14 @@ mod tests {
             row("empty", serde_json::json!({})),
         ];
         rows[0].kind = Some("automation".into());
-        let workers = super::Workers::from_rows(&rows);
-        let entries: Vec<_> = workers
+        let sub_agents = super::SubAgents::from_rows(&rows);
+        let entries: Vec<_> = sub_agents
             .descendants("root")
             .iter()
             .map(|node| (node.session_id.as_str(), node.depth))
             .collect();
         assert_eq!(entries, [("first", 1), ("leaf", 2), ("second", 1)]);
-        assert!(workers.descendants("empty").is_empty());
+        assert!(sub_agents.descendants("empty").is_empty());
     }
 
     #[test]
