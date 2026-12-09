@@ -156,7 +156,13 @@ pub fn pick_shell(shell_env: Option<&str>, executable: &dyn Fn(&Path) -> bool) -
 /// kept or logged.
 pub async fn read_shell_path(shell: &Path, timeout: Duration) -> Result<String, String> {
     let command = format!("echo {START_MARKER}; printenv PATH; echo {END_MARKER}");
-    let env = crate::process::child_env(&|k| std::env::var(k).ok(), &BTreeMap::new(), None, &[]);
+    let env = crate::process::child_env(
+        &|k| std::env::var(k).ok(),
+        &BTreeMap::new(),
+        None,
+        &[],
+        None,
+    );
     let cwd = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_dir())

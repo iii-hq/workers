@@ -621,6 +621,12 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
     // The probe's process and the turn's get the same address.
     assert_eq!(iii_url(&s, 0), ENGINE);
     assert_eq!(iii_url(&s, 1), ENGINE);
+    // Only the turn's process serves a session.
+    let envs = s.agent.envs();
+    assert_eq!(envs[0].get("III_SESSION_ID"), None);
+    assert_eq!(envs[0].get("III_HARNESS_ID"), None);
+    assert_eq!(envs[1]["III_SESSION_ID"], "s1");
+    assert_eq!(envs[1]["III_HARNESS_ID"], "acp-fake");
     let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
     assert!(!transcript.contains("Note from iii"), "{transcript}");
     let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap_or_default();
