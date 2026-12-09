@@ -13,7 +13,7 @@ options:
     default_help: "Asks only on choices with consequences: scope, compatibility, security, data loss or cost"
     choices:
       - { value: "on", label: "Ask at each step", help: "A Design card, a Plan card and the whole Finish card" }
-      - { value: "off", label: "Auto mode", help: "Asks nothing before the report: each decision takes the agent's recommendation. Nothing is pushed, merged, spent or lost outside the run without you" }
+      - { value: "off", label: "Auto mode", help: "Asks nothing before the report. Nothing is pushed, merged, spent or lost outside the run without you, and no access is granted: every other decision takes the agent's recommendation" }
   - key: design
     label: "Design"
     default_help: "Sized by the goal: no design, a lean design or the panel"

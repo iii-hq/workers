@@ -1305,8 +1305,10 @@ class ProfileContractTests(unittest.TestCase):
             self.assertEqual(listfile.count(gone), 0, gone)
         # Its reading and its outcome.
         self.assertHasAll(listfile, [
-            "**Timer.** The ticket's chain is ⌈items ÷ K⌉ × (deadline_min + verify_deadline_min + 4) minutes, an estimate; "
-            "the wave's longest chain is the longest of its tickets' chains.",
+            "**Timer.** The ticket's chain is ⌈items ÷ K⌉ × (deadline_min + verify_deadline_min + 4) minutes, an estimate. "
+            "Its copies share the wave's K slots with the other tickets, so the longest chain of a wave that holds a "
+            "list ticket is the sum of its tickets' chains: a list ticket's as above, any other ticket's "
+            "attempts × (deadline_min + verify_deadline_min + 4).",
             "`<k>-work#<i>` and `<k>-check#<i>`", "the ticket is not canceled",
             "- **Not passed:** <item>: <reason>", "Each passed item counts as one item in `done`"])
         self.assertHasAll(listfile.splitlines(), [
@@ -1329,6 +1331,8 @@ class ProfileContractTests(unittest.TestCase):
             "Otherwise it settles: `backlog`, `blocked` when an item left has a `blocked` claim (the first such "
             "question is the ticket's), else `backlog`, `unverified`;",
             "- **Passed earlier:** <names>",
+            "When the run has more copies than the card's `Items` (a longer array, or a `<k>-work#<n>` in `nodes`, "
+            "n the number of Items",
             "read nothing from them: each item left did not pass, with the reason `not read`",
             "(`attempts` bounds this ticket's waves instead: Outcome)",
             "with every result its `**Passed**` comments hold, is one of the `Inputs:`"])
