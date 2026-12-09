@@ -380,6 +380,13 @@ jobs:
           SCCACHE_S3_KEY_PREFIX: sccache/${{ steps.metadata.outputs.toolchain_version }}/${{ inputs.target }}
         run: |
           set -euo pipefail
+          # Git Bash prepends /usr/bin, whose link.exe is the Unix hard-link tool.
+          # Put the initialized compiler's directory first for Cargo and CMake.
+          if [[ "$BUILD_UNIT" == voice-x86_64-pc-windows-msvc ]]; then
+            msvc_bin=$(dirname "$(command -v cl.exe)")
+            test -x "$msvc_bin/link.exe"
+            export PATH="$msvc_bin:$PATH"
+          fi
           python3 .github/scripts/deployment_train.py build \
             --descriptor deployment-input/deployment-descriptor.json \
             --unit "$BUILD_UNIT" \
