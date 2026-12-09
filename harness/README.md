@@ -1883,11 +1883,17 @@ To be woken when another iii session's turn ends (a session you started with
 error, when the session goes from `working` to `done` or `error` (a change of
 reason alone stays `working`); read its reply from
 `harness::status { session_id, verbose: true }`, field `result` (the lean
-report cuts it at 600 characters). It is final only when `status` there is
-`completed`, `failed` or `cancelled` and `expects_wake` is false: a turn that
-waits on a wake of its own, or one a queued message's turn follows at once, is
-not the last. Otherwise arm the wake again, then read it once more. A session
-another harness runs has no `result` in `harness::status`. A call from a turn omits `session_id`:
+report cuts it at 600 characters). A failed turn may have no `result` (a hook
+refused it before it ran, say): its reason is in `result_error` and `failure`.
+It is final only when `status` there is `completed`, `failed` or `cancelled`
+and `expects_wake` is false: a turn that waits on a wake of its own, or one a
+queued message's turn follows at once, is not the last. Otherwise arm the wake
+again, then read it once more. When a read right after arming a wake is final,
+that wake stays armed with nothing to wait for (it counts toward the 64 and
+sends an expiry notice later): remove it with
+`harness::unobserve { session_id, id }`, `id` the `observer_id` that
+`harness::observe` returned. A session another harness runs has no `result` in
+`harness::status`. A call from a turn omits `session_id`:
 
 ```json
 harness::observe {

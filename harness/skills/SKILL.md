@@ -302,11 +302,15 @@ status change from `working` to `done` or `error`, before the send; that
 change is the turn's end, with success or error (a change of reason alone
 stays `working`). Then read the reply with
 `harness::status { "session_id": "<the other session>", "verbose": true }`,
-field `result` (the lean report cuts it at 600 characters). It is final only
-when `status` there is `completed`, `failed` or `cancelled` and `expects_wake`
-is false: a turn that waits on a wake of its own, or one a queued message's
-turn follows at once, is not the last. Otherwise observe again, then read it
-once more. A session
+field `result` (the lean report cuts it at 600 characters). A failed turn may
+have no `result` (a hook refused it before it ran, say): its reason is in
+`result_error` and `failure`. It is final only when `status` there is
+`completed`, `failed` or `cancelled` and `expects_wake` is false: a turn that
+waits on a wake of its own, or one a queued message's turn follows at once, is
+not the last. Otherwise observe again, then read it once more. When a read
+right after arming is final, that observer stays armed with nothing to wait
+for (it counts toward your 64 and sends an expiry notice later): remove it
+with `harness::unobserve { "id": "<its observer_id>" }`. A session
 another harness runs has no `result` there. A direct call (outside a turn)
 adds your `session_id`:
 

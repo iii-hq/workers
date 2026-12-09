@@ -240,13 +240,44 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
     let cfg = deps.cfg().await;
     // A read that observes a terminal or missing record re-derives the
     // session's coarse status in the background (see `session_status`).
-    let Some(record) =
+    let Some(mut record) =
         crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
             .await?
     else {
         crate::session_status::spawn_reconcile(deps, &req.session_id);
         return Ok(None);
     };
+    // `None` (unreadable store) fails closed, same as `session_expects_wake`.
+    let mut armed = crate::bindings::armed_wakes(deps, &record).await;
+    // A fired wake retires only after seeding the next turn, so a newer turn here means the wakes read missed it.
+    let mut rereads = 0;
+    while record.status.is_terminal()
+        && !record.continues
+        && armed.as_ref().is_some_and(Vec::is_empty)
+    {
+        let reread =
+            crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
+                .await;
+        let Some(newer) = (match reread {
+            Ok(newer) => newer.filter(|newer| newer.turn_id != record.turn_id),
+            Err(error) => {
+                // An unconfirmed final answer fails closed instead of failing the read.
+                tracing::warn!(session_id = %req.session_id, %error, "turn re-read failed");
+                armed = None;
+                break;
+            }
+        }) else {
+            break;
+        };
+        record = newer;
+        rereads += 1;
+        // Fail closed on a session that keeps starting turns under the read.
+        armed = if rereads < 3 {
+            crate::bindings::armed_wakes(deps, &record).await
+        } else {
+            None
+        };
+    }
     if record.status.is_terminal() {
         crate::session_status::spawn_project(deps, record.clone());
     }
@@ -278,9 +309,6 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
             turn_id: c.turn_id,
         })
         .collect();
-    // One store read answers both: the flag (fail-closed on an unreadable
-    // store, same as `session_expects_wake`) and the detail rows behind it.
-    let armed = crate::bindings::armed_wakes(deps, &record).await;
     // A finished turn that drained a queued wake is replaced by its reseeded
     // turn moments later; until then it is not the run's outcome either.
     let expects_wake = armed.as_ref().is_none_or(|wakes| !wakes.is_empty())
