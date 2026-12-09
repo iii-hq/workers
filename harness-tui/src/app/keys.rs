@@ -278,6 +278,9 @@ impl App {
                     // A discarded draft takes its retry key along: the same
                     // text typed later is a new message.
                     self.field.discard_draft(&mut self.composer);
+                    if let Some(id) = self.current.clone() {
+                        self.change_pending(|pending| pending.drop_key(&id));
+                    }
                 }
                 self.suggest = None;
                 // The next edit opens its own undo point, and quitting needs

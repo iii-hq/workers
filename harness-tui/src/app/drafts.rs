@@ -1,6 +1,7 @@
 //! The ordinary draft belongs to its session. Draft I/O of every pane runs
 //! in one queue, so an older save cannot overtake a newer one or a read,
 //! whichever pane issued them.
+use super::pending::Pending;
 use super::{
     App, AppEvent, Composer, ImageStore, PastedImage, Reply, SessionMeta, Suggest, SuggestKind,
     Tone, UnboundedSender, err, images, parse, session_init, text,
@@ -9,8 +10,8 @@ use crate::engine::Call;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -105,21 +106,37 @@ struct PaneState {
 
 /// The one queue the draft reads and writes of every pane go through: two
 /// panes can show the same conversation, and its reads and writes must keep
-/// their order whichever pane issued them.
+/// their order whichever pane issued them. It also holds the sends kept at
+/// quit (`Pending`), which both panes read and change.
 #[derive(Clone)]
 pub(super) struct Writer {
     tx: mpsc::UnboundedSender<Job>,
     panes: Arc<AtomicU64>,
+    pending: Arc<Mutex<Pending>>,
 }
 
 impl Writer {
+    /// A queue on `io`; the sends kept at quit last only as long as it.
     pub(super) fn spawn(io: impl Call) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(run(io, rx));
         Self {
             tx,
             panes: Arc::default(),
+            pending: Arc::default(),
         }
+    }
+
+    /// Keep the sends left at quit in `pending` instead.
+    pub(super) fn with_pending(mut self, pending: Pending) -> Self {
+        self.pending = Arc::new(Mutex::new(pending));
+        self
+    }
+
+    /// The sends kept at quit. A pane that panicked holding them left them
+    /// whole: each change is applied at once.
+    pub(super) fn pending(&self) -> MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -444,6 +461,18 @@ fn with_unsent(left: &[(String, String)], draft: impl Fn(&str) -> String) -> Vec
     out
 }
 
+/// The first message left at quit per conversation, with its key: the one
+/// a kept send is for. A conversation's first send comes before the
+/// messages held behind it.
+fn first_sends(
+    left: &[(String, String, Option<String>)],
+) -> Vec<&(String, String, Option<String>)> {
+    let mut seen = HashSet::new();
+    left.iter()
+        .filter(|(id, text, _)| !text.trim().is_empty() && seen.insert(id.as_str()))
+        .collect()
+}
+
 impl App {
     pub(super) fn read_session(&self, id: &str) {
         self.drafts.send(Work::Read {
@@ -588,6 +617,7 @@ impl App {
                     self.direct_meta = Some(saved.meta);
                 }
                 let slot = self.drafts.slots.entry(id.clone()).or_default();
+                let first_load = !slot.loaded;
                 let mut restored = false;
                 if !saved.unchanged
                     && (!slot.loaded || (slot.revision == revision && slot.dirty.is_none()))
@@ -608,6 +638,12 @@ impl App {
                         restored = self.field.on_draft();
                         self.field.set_base(&mut self.composer, &slot.text);
                     }
+                }
+                if first_load
+                    && self.current.as_deref() == Some(&id)
+                    && self.drafts.slots.get(&id).is_some_and(|s| s.loaded)
+                {
+                    self.recover_send(&id);
                 }
                 if active && let Some((_, summary)) = self.drafts.append.take() {
                     self.append_summary(summary);
@@ -710,20 +746,79 @@ impl App {
         create
     }
 
+    /// Apply `change` to the sends kept at quit. A file that cannot be
+    /// written is told; the change still holds for this run.
+    pub(super) fn change_pending(
+        &mut self,
+        change: impl FnOnce(&mut Pending) -> Result<(), String>,
+    ) {
+        let changed = change(&mut self.drafts.writer.pending());
+        if let Err(e) = changed {
+            self.notify(e, Tone::Warn);
+        }
+    }
+
+    /// Opening conversation `id`, whose first message was kept at quit with
+    /// a permission choice not confirmed yet: the choice applies again
+    /// before anything can be submitted, so a first send still writes it
+    /// and waits for its confirmation, or is held. It goes again if the
+    /// draft turns out not to hold that message (`recover_send`).
+    pub(super) fn restore_pending_mode(&mut self, id: &str) {
+        let mode = self
+            .drafts
+            .writer
+            .pending()
+            .get(id)
+            .and_then(|entry| entry.mode.clone());
+        if let Some(mode) = mode
+            && self.mode_writes.chosen(id).is_none()
+        {
+            self.mode_writes.pick(id, &mode);
+        }
+    }
+
+    /// The conversation shown loaded its draft. A send kept at quit for it
+    /// is recovered while the draft still holds its text: its key, so the
+    /// text sent again unchanged is the same message to the engine. A draft
+    /// that no longer holds it makes the entry stale: it goes, and so does
+    /// the choice restored on opening.
+    fn recover_send(&mut self, id: &str) {
+        let Some(entry) = self.drafts.writer.pending().get(id).cloned() else {
+            return;
+        };
+        let draft = self.drafts.slots.get(id).map_or("", |s| s.text.as_str());
+        if entry.matches(draft) {
+            if let Some(message_id) = &entry.message_id {
+                self.field.keep_key(id, &entry.text, message_id);
+            }
+            return;
+        }
+        if let Some(mode) = &entry.mode {
+            self.mode_writes.unpick(id, mode);
+        }
+        self.change_pending(|pending| pending.remove(id));
+    }
+
     /// Quitting: every message that did not go out (unconfirmed, failed
     /// while quitting, or still held) goes back to its conversation's
-    /// draft, after what the draft holds.
-    fn keep_unsent(&mut self) {
-        let mut left: Vec<(String, String)> = self
+    /// draft, after what the draft holds. What the draft cannot hold (a key
+    /// the engine may know, a first send's unconfirmed mode) is kept beside
+    /// it; the error is a file that could not be written.
+    fn keep_unsent(&mut self) -> Result<(), String> {
+        let mut sends: Vec<(String, String, Option<String>)> = self
             .submissions
             .left()
-            .map(|(id, text)| (id.to_owned(), text.to_owned()))
+            .map(|(id, text, key)| (id.to_owned(), text.to_owned(), key.map(str::to_owned)))
             .collect();
         for id in self.outbox.sessions() {
             for held in self.outbox.held(&id) {
-                left.push((id.clone(), held.text.clone()));
+                sends.push((id.clone(), held.text.clone(), held.message_id.clone()));
             }
         }
+        let left: Vec<(String, String)> = sends
+            .iter()
+            .map(|(id, text, _)| (id.clone(), text.clone()))
+            .collect();
         let drafts = with_unsent(&left, |id| {
             if self.current.as_deref() == Some(id) {
                 self.field.base_text(&self.composer)
@@ -752,6 +847,25 @@ impl App {
             slot.revision += 1;
             slot.dirty = Some(Instant::now());
         }
+        let mut kept = Ok(());
+        for (id, text, key) in first_sends(&sends) {
+            if self.sessions.is_deleted(id) {
+                continue;
+            }
+            // The mode belongs with the conversation's first send only.
+            let mode = if self.outbox.is_unsent(id) {
+                self.mode_writes.chosen(id)
+            } else {
+                None
+            };
+            let change = self
+                .drafts
+                .writer
+                .pending()
+                .keep(id, text, key.as_deref(), mode);
+            kept = kept.and(change);
+        }
+        kept
     }
 
     pub async fn flush_drafts(&mut self) -> Result<()> {
@@ -759,11 +873,11 @@ impl App {
             self.park_new_draft();
         }
         self.observe_draft();
-        self.keep_unsent();
+        let kept = self.keep_unsent();
         let ids: Vec<_> = self.drafts.slots.keys().cloned().collect();
         // A draft that cannot be loaded is kept out of the queue, so it is
         // not saved over what its conversation holds; the others still are.
-        let mut failed = None;
+        let mut failed = kept.err().map(anyhow::Error::msg);
         for id in ids {
             if self.sessions.is_deleted(&id) {
                 continue;
@@ -1015,6 +1129,89 @@ mod tests {
         store.set_down(false);
         save_in(&mut side, &mut side_rx, None).await;
         assert_eq!(store.draft("c").as_deref(), Some("typed in the side pane"));
+    }
+
+    #[test]
+    fn the_first_message_left_per_conversation_carries_its_send() {
+        let left: Vec<(String, String, Option<String>)> = [
+            ("a", " ", None),
+            ("a", "first", Some("m1")),
+            ("b", "other", None),
+            ("a", "held behind it", None),
+        ]
+        .iter()
+        .map(|(id, text, key)| (id.to_string(), text.to_string(), key.map(str::to_string)))
+        .collect();
+        let firsts: Vec<_> = first_sends(&left)
+            .into_iter()
+            .map(|(id, text, key)| (id.as_str(), text.as_str(), key.as_deref()))
+            .collect();
+        assert_eq!(
+            firsts,
+            vec![("a", "first", Some("m1")), ("b", "other", None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn quitting_keeps_an_unanswered_sends_key_and_its_unconfirmed_mode() {
+        let writer = Writer::spawn(Store::default());
+        let (mut app, _rx) = pane_app(&writer);
+        app.outbox.created("s");
+        app.mode_writes.pick("s", "manual");
+        app.submissions.submitted("s", "msg-1", "hello");
+        app.submissions.on_wire("msg-1");
+        app.begin_quit();
+        // The mock cannot create the session: only what is kept matters.
+        let _ = app.flush_drafts().await;
+        let kept = writer.pending().get("s").cloned();
+        assert_eq!(
+            kept.map(|e| (e.text, e.message_id, e.mode)),
+            Some((
+                "hello".to_string(),
+                Some("msg-1".to_string()),
+                Some("manual".to_string())
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_kept_mode_holds_the_reopened_conversations_first_send() {
+        let mut pending = Pending::default();
+        pending.keep("s", "hello", None, Some("manual")).unwrap();
+        let writer = Writer::spawn(Store::default()).with_pending(pending);
+        let (mut app, _rx) = pane_app(&writer);
+        app.current = Some("s".into());
+        app.restore_pending_mode("s");
+        app.send_text("hello".into(), None);
+        assert_eq!(app.outbox.held("s").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_reopened_draft_restores_its_kept_key_or_drops_a_stale_entry() {
+        let store = Store::default();
+        for (id, draft) in [("c", "typing\n\nhello"), ("d", "edited elsewhere")] {
+            store.drafts.lock().unwrap().insert(id.into(), draft.into());
+        }
+        let mut pending = Pending::default();
+        pending.keep("c", "hello", Some("msg-1"), None).unwrap();
+        pending
+            .keep("d", "hello", Some("msg-2"), Some("manual"))
+            .unwrap();
+        let writer = Writer::spawn(store).with_pending(pending);
+        let (mut app, mut rx) = pane_app(&writer);
+        for id in ["d", "c"] {
+            app.current = Some(id.into());
+            app.restore_pending_mode(id);
+            app.read_session(id);
+            let answer = next_draft(&mut rx).await;
+            app.draft_reply(answer);
+        }
+        let key = app.field.take_key("c", "hello");
+        let stale = (
+            writer.pending().get("d").is_none(),
+            app.mode_writes.chosen("d").is_none(),
+        );
+        assert_eq!((key.as_deref(), stale), (Some("msg-1"), (true, true)));
     }
 
     #[tokio::test]

@@ -167,6 +167,18 @@ impl ModeWrites {
         self.chosen.insert(session_id.to_string(), mode.to_string());
     }
 
+    /// A choice restored from an earlier run turned out stale (the message
+    /// it was kept for is gone): it goes, unless a write or a first send
+    /// already acts on it.
+    pub(crate) fn unpick(&mut self, session_id: &str, mode: &str) {
+        if self.chosen(session_id) == Some(mode)
+            && !self.busy(session_id)
+            && !self.needed.contains(session_id)
+        {
+            self.chosen.remove(session_id);
+        }
+    }
+
     /// Number a write going on the wire now and mark it in flight.
     fn issue(&mut self, session_id: &str) -> u64 {
         self.seq += 1;

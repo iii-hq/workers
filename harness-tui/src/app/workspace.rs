@@ -1,8 +1,9 @@
 //! Two independent conversations on one engine connection. Each pane owns
 //! its composer, transcript subscriptions and reply channel.
 use super::drafts::Writer;
+use super::pending::{self, Pending};
 use super::preview::Preview;
-use super::{App, Config, Popup};
+use super::{App, Config, Popup, Tone};
 use crate::engine::Engine;
 use crate::event::{AppEvent, Reply, Topic};
 use crate::ui::Highlight;
@@ -51,9 +52,15 @@ impl Workspace {
         side_tx: UnboundedSender<AppEvent>,
         config: &Config,
     ) -> Self {
-        let drafts = Writer::spawn(engine.clone());
+        let drafts =
+            Writer::spawn(engine.clone()).with_pending(Pending::open(pending::default_path()));
+        let mut main = App::new(engine, main_tx, config, &drafts);
+        let warning = drafts.pending().take_warning();
+        if let Some(warning) = warning {
+            main.notify(warning, Tone::Warn);
+        }
         Self {
-            main: App::new(engine, main_tx, config, &drafts),
+            main,
             drafts,
             side: None,
             side_focus: false,

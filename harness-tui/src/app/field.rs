@@ -304,6 +304,19 @@ impl Field {
         retry_key(Some((key.text, key.message_id)), text)
     }
 
+    /// The key of a message kept at quit whose send may have reached the
+    /// engine, for its text in the restored draft: sent again unchanged, it
+    /// is the same message. A key the field already holds stays.
+    pub(crate) fn keep_key(&mut self, session_id: &str, text: &str, message_id: &str) {
+        if self.draft_key.is_none() {
+            self.draft_key = Some(DraftKey {
+                session: session_id.to_string(),
+                text: text.to_string(),
+                message_id: message_id.to_string(),
+            });
+        }
+    }
+
     /// Whether text given back to `same_session`'s conversation (a failed
     /// send, a rejected edit) may go into the field: only into an empty
     /// draft of that conversation on top, never over an edit, an answer, or
