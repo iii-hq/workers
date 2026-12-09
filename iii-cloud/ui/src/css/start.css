@@ -443,7 +443,9 @@
   height: 16px;
 }
 /* Phone: 16 around, one column; Add under the cards, 44 high; rows 48. */
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-start-head {
+/* Home's head grows with its status line: the 56 px of every other narrow page head would hide it under the cards. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-envhead.iii-cloud-start-head {
+  height: auto;
   padding: 20px 16px 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body.iii-cloud-start {
