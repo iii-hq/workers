@@ -8,7 +8,7 @@ import { useState } from 'react'
 import { AddRow, PathField, Where } from './AddParts'
 import { type Listed, ReadFailure, type useAccountProjects, useFolders } from './AddProject'
 import { plainMessage, plural, tilde } from './model'
-import { Mono, Notice, SectionCard, Spinner } from './parts'
+import { Notice, PathMono, SectionCard, Spinner } from './parts'
 import type { Place } from './Start'
 import type { Status } from './types'
 
@@ -44,6 +44,7 @@ export function FolderStep({
   account,
   reading,
   onPick,
+  narrow = false,
 }: {
   host: Host
   places: Place[]
@@ -51,16 +52,23 @@ export function FolderStep({
   /** The folder being read (its row waits, the others cannot be picked meanwhile). */
   reading: string | null
   onPick: (path: string) => void
+  /** A phone: the title names the folder's last segment, so it is never cut at its end. */
+  narrow?: boolean
 }) {
   // `typed` is what the field says; `listed` the folder the list shows (Enter or Browse sends it there).
   const [typed, setTyped] = useState<string | null>(null)
   const [listed, setListed] = useState('')
   const { data, error, loading, refetch } = useFolders(host, listed)
   const where = typed ?? (data ? `${tilde(data.path)}/` : '')
-  const git = (data?.folders.filter((f) => f.git && !f.worktree) ?? [])
+  const inside = data?.folders.filter((f) => f.git && !f.worktree) ?? []
+  // Browse opened AT a repository: it lists no git folders inside, so its parent says what the folder itself is.
+  const up = useFolders(host, data && !inside.length ? data.parent : null)
+  const itself = up.data?.folders.find((f) => f.path === data?.path && f.git && !f.worktree)
+  const git = (inside.length ? inside : itself ? [itself] : [])
     .map((f) => ({ f, ...folderState(f, places, account) }))
     .sort((a, b) => a.rank - b.rank || a.f.name.localeCompare(b.f.name))
   const here = data ? tilde(data.path) : listed || '…'
+  const shown = narrow && here.split('/').length > 2 ? `…/${here.split('/').pop()}` : here
   // The worker's refusal of a path that is not there carries the OS error; the page says it plainly.
   const missing = error && /no such file|not a directory|\bENOENT\b/i.test(error.message)
   return (
@@ -73,6 +81,7 @@ export function FolderStep({
           value={where}
           onChange={setTyped}
           onEnter={(p) => setListed(p.replace(/\/+$/, '') || p)}
+          onUse={onPick}
         />
       </div>
       {error ? (
@@ -87,7 +96,7 @@ export function FolderStep({
         />
       ) : (
         <SectionCard
-          title={`Git folders in ${here}`}
+          title={`Git folders in ${shown}`}
           sub={data ? `${git.length} found` : undefined}
           flush
           end={
@@ -96,7 +105,7 @@ export function FolderStep({
             </IconButton>
           }
         >
-          {loading && !data ? (
+          {(loading && !data) || (data && !inside.length && up.loading) ? (
             <Skeleton className="iii-cloud-add-skel" />
           ) : git.length ? (
             <ul className="iii-cloud-listrows">
@@ -106,9 +115,9 @@ export function FolderStep({
                   name={f.name}
                   sub={
                     <>
-                      <Mono>{tilde(f.path)}</Mono>
+                      <PathMono path={tilde(f.path)} />
                       <span className="iii-cloud-add-repo">
-                        {f.repository ? `${f.repository}${f.branch ? ` · ${f.branch}` : ''}` : 'no remote'}
+                        {f.repository ? `${f.repository}${f.branch ? ` · ${f.branch}` : ''}` : 'needs a GitHub remote'}
                       </span>
                     </>
                   }
@@ -128,7 +137,10 @@ export function FolderStep({
               description="Type another path or Browse. If the path above is the project itself, use it as it is."
               action={
                 data && !reading
-                  ? { label: `Use ${where.replace(/\/+$/, '')}`, onClick: () => onPick(where.replace(/\/+$/, '')) }
+                  ? {
+                      label: `Use ${where.replace(/\/+$/, '') || '/'}`,
+                      onClick: () => onPick(where.replace(/\/+$/, '') || '/'),
+                    }
                   : undefined
               }
             />
@@ -144,7 +156,14 @@ export function FolderStep({
 }
 
 /** The git command that puts a repository in a folder. */
-export const cloneCommand = (repository: string, dir: string) => `git clone https://github.com/${repository} ${dir}`
+export const cloneCommand = (repository: string, dir: string) =>
+  `git clone https://github.com/${repository} ${shellPath(dir)}`
+/** A path as a shell reads it: quoted when it has a space or another special character, `~/` kept outside the quotes. */
+const shellPath = (dir: string) => {
+  if (/^[\w@%+=:,./~-]*$/.test(dir)) return dir
+  const home = dir.startsWith('~/') ? '~/' : ''
+  return `${home}'${dir.slice(home.length).replace(/'/g, "'\\''")}'`
+}
 
 /** A project in iii cloud (Ov15): the teams' projects, and for one the folder it is worked on in. */
 export function CloudStep({
@@ -237,7 +256,7 @@ export function CloudStep({
                   end={
                     place ? (
                       <Where kind="machine">
-                        On this machine · <Mono>{tilde(place.path)}</Mono>
+                        On this machine · <PathMono path={tilde(place.path)} />
                       </Where>
                     ) : p.repository ? (
                       <Button size="sm" variant="secondary" aria-expanded={open === p.id} onClick={() => choose(p)}>

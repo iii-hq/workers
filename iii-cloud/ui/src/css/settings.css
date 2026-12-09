@@ -1,4 +1,4 @@
-/* Secrets and variables (the secrets page), and ConfigImport's dialog. Every rule starts with [data-iii-ui='iii-cloud']. */
+/* Secrets & variables (the secrets page), and ConfigImport's dialog. Every rule starts with [data-iii-ui='iii-cloud']. */
 [data-iii-ui='iii-cloud'] .iii-cloud-set {
   display: flex;
   flex-direction: column;

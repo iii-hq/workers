@@ -65,6 +65,18 @@ describe('Home: an agent hand-off', () => {
     expect(btn('Hand off again')).toBeTruthy()
     expect(text()).not.toContain('asks you one thing')
   })
+
+  it("an agent whose chat can't be read is said so, never shown as a question waiting now", async () => {
+    const s = ask('Keep path:// for http?')
+    const stale: Status = {
+      ...s,
+      agent: { ...s.agent!, unreachable: true, last_activity_at: '2026-12-07T14:48:00Z' },
+    }
+    await mount(stale, ctx({ at: 'start' }), cloudAnswers(boards.home.cloud))
+    await settle()
+    expect(text()).toContain("Can't reach your agent's chat · last heard")
+    expect(text()).not.toContain('Keep path:// for http?')
+  })
 })
 
 describe('Home (boards Ov12, Ov13)', () => {
@@ -79,14 +91,14 @@ describe('Home (boards Ov12, Ov13)', () => {
     expect(bar).not.toContain('ana@example.com')
     // What needs the person, beside the cards: where, what waits, and the action.
     expect(needsYou()?.textContent).toBe(
-      'Needs you1release-control · testThe check needs 3 values only you have. Your agent is fixing 4 problems.Open the check',
+      "Needs you1release-control · test2 values iii cloud doesn't have yet. Your agent is fixing 4 problems.Open the check",
     )
     expect(homeNames()).toEqual(['release-control', 'billing', 'registry-2', 'docs-site'])
     // release-control's test waits on 3 values: its row says so in one line.
     expect(homeRow('release-control', 'test')?.getAttribute('data-tone')).toBe('warn')
     expect(homeCell('release-control', 'test', 'now')).toBe('Needs you')
     expect(homeCell('release-control', 'test', 'last')).toBe(
-      'The check needs 3 values only you have. Your agent is fixing 4 problems.',
+      "2 values iii cloud doesn't have yet. Your agent is fixing 4 problems.",
     )
     // In each project, the row that needs you or deploys comes first.
     expect(
@@ -330,7 +342,7 @@ describe('New environment (board Home3)', () => {
     expect(d.textContent).toContain(
       'staging shows under Environments as Not deployed yet, and the page opens it. Its first deploy goes through the check, like every deploy from this machine.',
     )
-    expect(d.querySelector('a')?.textContent).toBe("Set it up in iii cloud's console instead (opens in a new tab)")
+    expect(d.querySelector('a')?.textContent).toBe("Set it up in iii cloud's website instead (opens in a new tab)")
     expect(d.querySelector('a')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry-2/dev/new-environment')
     expect(btn('Cancel')).toBeTruthy()
     expect(btn('Create staging')).toBeTruthy()
@@ -344,9 +356,10 @@ describe('New environment (board Home3)', () => {
     expect(h.calls.filter((c) => c.id.includes('create'))).toEqual([])
   })
 
-  it('Create makes the environment with create_environment, copying dev, and the page opens it', async () => {
+  it('Create makes the environment with create_environment, copying dev, uses it, and the page opens it', async () => {
     const b = boards['home-new-env']
     const NEW = { id: 'e-stg', name: 'staging', production: false, branch: 'main' }
+    // The worker selects it only on `use`, as it does: create alone leaves the selection as it was.
     let made = false
     const status = (() =>
       made
@@ -361,9 +374,14 @@ describe('New environment (board Home3)', () => {
         : b.status) as unknown as Status
     const h = await mount(status, ctx(b.context), {
       ...cloudAnswers(b.cloud!),
-      'iii-cloud::project::create_environment': () => {
+      'iii-cloud::project::create_environment': () => ({
+        project_id: 'p-reg2',
+        environment_id: 'e-stg',
+        cloud_projects: [],
+      }),
+      'iii-cloud::project::use': () => {
         made = true
-        return { project_id: 'p-reg2', environment_id: 'e-stg', cloud_projects: [] }
+        return {}
       },
     })
     await settle()
@@ -378,17 +396,29 @@ describe('New environment (board Home3)', () => {
         copy_from: 'e-dev',
       },
     ])
+    expect(h.calls.find((c) => c.id === 'iii-cloud::project::use')?.payload).toMatchObject({
+      cloud_project_id: 'p-reg2',
+      environment_id: 'e-stg',
+    })
     expect(dialog()).toBeNull()
     expect(path()).toBe('Home / registry-2 · staging')
     expect(text()).toContain('staging')
   })
 
-  it('a name iii cloud would refuse keeps Create off', async () => {
+  it('a name iii cloud would refuse keeps Create off, and says why; capitals and spaces are typed its way', async () => {
     await board('home-new-env')
     await settle()
-    await type(el.querySelector('#iii-cloud-ne-name'), 'Not valid')
-    expect((btn('Create Not valid') as HTMLButtonElement).disabled).toBe(true)
-    expect(dialog()?.textContent).toContain('Lowercase letters, digits and hyphens, at most 30.')
+    await type(el.querySelector('#iii-cloud-ne-name'), 'Not Valid')
+    expect((el.querySelector('#iii-cloud-ne-name') as HTMLInputElement).value).toBe('not-valid')
+    expect((btn('Create not-valid') as HTMLButtonElement).disabled).toBe(false)
+    await type(el.querySelector('#iii-cloud-ne-name'), 'qa.1')
+    expect((btn('Create qa.1') as HTMLButtonElement).disabled).toBe(true)
+    expect(dialog()?.textContent).toContain(
+      "qa.1 can't be an environment name: use lowercase letters, digits and hyphens, at most 30.",
+    )
+    await type(el.querySelector('#iii-cloud-ne-name'), 'dev')
+    expect((btn('Create dev') as HTMLButtonElement).disabled).toBe(true)
+    expect(dialog()?.textContent).toContain('The project already has an environment named dev. Pick another name.')
   })
 
   it('a Developer never gets the dialog, even from a route that asks for it', async () => {

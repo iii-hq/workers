@@ -1,9 +1,10 @@
 /**
  * The composer's `/` command registry. Built-ins live in `SLASH_COMMANDS`;
  * the palette (`SlashCommandsPlugin`) merges in skills from iii-directory as
- * `/skill:<id>`. Both send paths in `ChatView` expand every palette-known
- * invocation in the text into an attachment block via
- * `expandSlashInvocations`.
+ * `/skill:<id>`, or, in a conversation on another harness, that harness's own
+ * commands (`fetchHarnessCommands`). Both send paths in `ChatView` expand
+ * every palette-known skill invocation in the text into an attachment block
+ * via `expandSlashInvocations`.
  */
 
 import { getSkill, skillBodyWithBaseDir } from '@/lib/backend/directory-prompts'
@@ -12,6 +13,36 @@ import { getIiiClient } from '@/lib/iii-client'
 export interface SlashCommand {
   command: string
   description: string
+  /** Picked as plain text, not a pill: the harness's agent reads it. */
+  text?: boolean
+}
+
+/** A harness's own slash commands, `{ harness, commands: [{ name, description, input_hint? }] }`. */
+export const HARNESS_COMMANDS_FN = 'harness::harnesses::commands'
+
+/**
+ * The `/` entries of a harness's own agent. An engine or harness without the
+ * list answers none.
+ */
+export async function fetchHarnessCommands(
+  harness: string,
+): Promise<SlashCommand[]> {
+  const client = await getIiiClient()
+  const res = await client.call<{ commands?: unknown }>(HARNESS_COMMANDS_FN, {
+    harness,
+  })
+  if (!Array.isArray(res?.commands)) return []
+  return res.commands.flatMap((row: unknown) => {
+    const { name, description } = (row ?? {}) as Record<string, unknown>
+    if (typeof name !== 'string' || !name) return []
+    return [
+      {
+        command: `/${name}`,
+        description: typeof description === 'string' ? description : '',
+        text: true,
+      },
+    ]
+  })
 }
 
 export const COMPACT_COMMAND = '/compact'
@@ -57,9 +88,12 @@ export function fuzzyFilterSlash(
 }
 
 /** Built-ins first; dynamic entries shadowed by a built-in name are dropped. */
-export function mergeSlashEntries(dynamic: SlashCommand[]): SlashCommand[] {
-  const builtins = new Set(SLASH_COMMANDS.map((c) => c.command))
-  return [...SLASH_COMMANDS, ...dynamic.filter((c) => !builtins.has(c.command))]
+export function mergeSlashEntries(
+  dynamic: SlashCommand[],
+  builtins: SlashCommand[] = SLASH_COMMANDS,
+): SlashCommand[] {
+  const names = new Set(builtins.map((c) => c.command))
+  return [...builtins, ...dynamic.filter((c) => !names.has(c.command))]
 }
 
 export type SlashInvocation = { kind: 'skill'; id: string }

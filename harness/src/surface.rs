@@ -181,6 +181,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<harnesses::HarnessModelsRequest, harnesses::HarnessModelsResponse>(
             harnesses::MODELS_ID,
         ),
+        spec::<harnesses::HarnessCommandsRequest, harnesses::HarnessCommandsResponse>(
+            harnesses::COMMANDS_ID,
+        ),
         spec::<ext_turn::TurnReportRequest, ext_turn::TurnReportResponse>(ext_turn::REPORT_ID),
         spec::<ext_turn::AskOpenRequest, AskResponse>(ext_turn::ASK_OPEN_ID),
     ]

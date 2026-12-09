@@ -25,8 +25,15 @@ export function markAsked(checkId: string, at = new Date().toISOString()) {
 }
 
 /** 14:34 in the person's time zone; English (en-GB reads 24 h) whatever the browser's language. */
-export const clock = (iso: string) =>
+export const hhmm = (iso: string) =>
   new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })
+
+/** `hhmm`, and the short date ("7 Dec 14:34") when the instant is not today: a time alone reads as today's. */
+export const clock = (iso: string) => {
+  const at = new Date(iso)
+  const today = at.toDateString() === new Date().toDateString()
+  return today ? hhmm(iso) : `${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${hhmm(iso)}`
+}
 
 /** Forget every remembered hand-off (this tab's memory and the stored keys). */
 export function clearAsked() {

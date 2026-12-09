@@ -9,7 +9,7 @@ import { useCloud, useDeployments } from './api'
 import { between } from './commits'
 import { type Promote, servingOf } from './EnvOverview'
 import { hubOf, useActions, useLocked } from './hub'
-import { ErrorPanel, Mono } from './parts'
+import { ErrorPanel, Mono, type ReadState, readOf } from './parts'
 import type { CloudCommit, CommitFeed, Deploy, Health, LogHistogram, Promoted, Status } from './types'
 
 type Serving = { number: number; sha: string }
@@ -37,7 +37,12 @@ export function useMissing(
  * and whether it ran clean (restarts, errors) since it went live. All pushed or read on a change, never polled.
  * ponytail: the first environment that isn't production; with several, pick one.
  */
-export function usePromote(host: Host, status: Status, envId: string, serving: Serving | null): Promote | null {
+export function usePromote(
+  host: Host,
+  status: Status,
+  envId: string,
+  serving: Serving | null,
+): { promote: Promote | null; read: ReadState; retry: () => void } {
   const envs = status.project?.environments ?? []
   const to = envs.find((e) => e.id === envId)
   const from = to?.production ? envs.find((e) => !e.production) : undefined
@@ -51,12 +56,18 @@ export function usePromote(host: Host, status: Status, envId: string, serving: S
   const health = useCloud<Health>(host, status, fromId, on ? '/health' : null)
   const histogram = useCloud<LogHistogram>(host, status, fromId, on ? '/logs/histogram' : null)
   const target = serving ?? (head.data?.commits[0] ? { number: null, sha: head.data.commits[0].sha } : null)
-  if (!from || !to || !target || !dev || !commits.data) return null
+  // A read that failed or hasn't answered is not "nothing to promote": the card says so instead of "Nothing new".
+  const reads = from && to ? [readOf(feed), ...(on ? [readOf(commits), ...(serving ? [] : [readOf(head)])] : [])] : []
+  const read: ReadState = reads.includes('failed') ? 'failed' : reads.includes('reading') ? 'reading' : 'ok'
+  const retry = () => {
+    for (const c of [feed, commits, head]) if (c.error && !c.data) c.refetch()
+  }
+  if (!from || !to || !target || !dev || !commits.data) return { promote: null, read, retry }
   const ahead = between(commits.data.commits, dev.sha, target.sha)
-  if (!ahead?.length) return null
+  if (!ahead?.length) return { promote: null, read, retry }
   const since = Date.parse(dev.since)
   const step = (histogram.data?.step_seconds ?? 0) * 1000
-  return {
+  const promote: Promote = {
     from: { id: from.id, name: from.name, branch: from.branch },
     to: { id: to.id, name: to.name, branch: to.branch },
     serving: { number: dev.number, sha: dev.sha, since: dev.since },
@@ -67,6 +78,7 @@ export function usePromote(host: Host, status: Status, envId: string, serving: S
       ? histogram.data.buckets.filter((b) => Date.parse(b.start) + step > since).reduce((n, b) => n + b.error, 0)
       : null,
   }
+  return { promote, read, retry }
 }
 
 export { FailedActions } from './FailureCard'

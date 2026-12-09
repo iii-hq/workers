@@ -180,7 +180,7 @@ impl Ctx {
         }
         let response = builder.send().await.map_err(|e| {
             CloudError::new(
-                "CLOUD_ERROR",
+                "CLOUD_UNREACHABLE",
                 format!(
                     "iii cloud is unreachable: {}",
                     cut(&e.without_url().to_string(), 200)
@@ -189,16 +189,22 @@ impl Ctx {
         })?;
         let status = response.status().as_u16();
         let text = response.text().await.unwrap_or_default();
-        let body = serde_json::from_str(&text).unwrap_or_else(|_| {
-            if text.trim().is_empty() {
-                Value::Null
-            } else if status >= 400 {
-                // A proxy's HTML page is not the cloud's message.
-                serde_json::json!({ "message": "iii cloud answered with an error page. Try again in a moment." })
-            } else {
-                serde_json::json!({ "message": cut(text.trim(), 200) })
+        let body = match serde_json::from_str(&text) {
+            Ok(body) => body,
+            Err(_) if text.trim().is_empty() => Value::Null,
+            // A proxy's HTML page is not the cloud's message, and a 2xx that isn't JSON is not an answer.
+            Err(_) if (200..300).contains(&status) => {
+                return Err(CloudError::new(
+                    "CLOUD_ERROR",
+                    "iii cloud answered with something this worker can't read. Try again in a moment.",
+                )
+                .with_status(status));
             }
-        });
+            Err(_) if status >= 400 => serde_json::json!({
+                "message": "iii cloud answered with an error page. Try again in a moment."
+            }),
+            Err(_) => serde_json::json!({ "message": cut(text.trim(), 200) }),
+        };
         Ok((status, body))
     }
 
@@ -224,7 +230,7 @@ impl Ctx {
             return Err(match cred.method {
                 Method::Browser => CloudError::new(
                     "BROWSER_SESSION_ONLY",
-                    "This route needs a browser session; use the console.",
+                    "This route needs a browser session; use iii cloud's website.",
                 ),
                 Method::ApiKey => cloud_error(401, &body),
             }
@@ -286,7 +292,7 @@ impl Ctx {
             .await
             .map_err(|e| {
                 CloudError::new(
-                    "CLOUD_ERROR",
+                    "CLOUD_UNREACHABLE",
                     format!(
                         "iii cloud is unreachable: {}",
                         cut(&e.without_url().to_string(), 200)
@@ -419,7 +425,7 @@ pub fn stale((status, body): &(u16, Value)) -> bool {
 
 fn too_slow() -> CloudError {
     CloudError::new(
-        "CLOUD_ERROR",
+        "CLOUD_UNREACHABLE",
         "iii cloud is unreachable: it took too long to answer.",
     )
 }
@@ -815,7 +821,7 @@ impl Ctx {
                 Ok(Some(Err(_))) if events.is_empty() => {
                     channel.cancel().await;
                     return Some(Err(CloudError::new(
-                        "CLOUD_ERROR",
+                        "CLOUD_UNREACHABLE",
                         "iii cloud is unreachable: the deployment's events could not be read.",
                     )));
                 }

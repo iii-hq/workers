@@ -285,13 +285,10 @@ async fn values_lists_the_files_names_with_their_state_and_where_values_can_come
             preselect: true
         }]
     );
+    // An unbound `DATABASE_URL` is an ordinary secret row, not "the database iii cloud made".
     let db = item(&v, "DATABASE_URL");
-    assert!(db.database);
-    assert_eq!(
-        db.suggestions,
-        vec![file("api/.env.test", false, false)],
-        "iii cloud makes the database: never preselected"
-    );
+    assert!(!db.database);
+    assert_eq!(db.suggestions, vec![file("api/.env.test", true, false)]);
     // Stored as a variable, unset here, set in production; dev can't be read.
     let slack = item(&v, "SLACK_CHANNEL");
     assert_eq!(
@@ -752,9 +749,18 @@ async fn a_refusal_of_the_session_leaves_the_later_chunks_untried() {
         ],
         "a 422 lets the rest run; a 403 stops the chunks after its own"
     );
-    for r in &out.results[1..3] {
-        assert!(!r.error.as_ref().unwrap().message.contains("own text"));
-    }
+    // The cloud's own sentence with its status; a 403 is the role sentence, never the code.
+    let said = |i: usize| out.results[i].error.clone().unwrap();
+    assert_eq!(
+        (said(1).message.as_str(), said(1).status),
+        ("the cloud's own text", Some(422))
+    );
+    assert!(said(2).message.contains("role"), "{}", said(2).message);
+    assert!(!said(1).message.contains("CLOUD_ERROR"));
+    assert_eq!(
+        said(4).message,
+        "Not sent: iii cloud refused an earlier value for your role, so the rest waited."
+    );
     assert_eq!(sent(&w.server, "PUT").await.len(), 4, "FIFTH was not sent");
 
     // A copy refused with a 403 stops the puts after it.
@@ -1087,5 +1093,262 @@ async fn a_value_typed_for_a_name_with_an_empty_default_reaches_the_run_too() {
     assert!(
         !w.checkout.join("api/.env").exists(),
         "never the person's folder"
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_or_failing_cloud_says_it_didnt_answer() {
+    let w = world(false, "developer").await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({"message": "upstream"})))
+        .mount(&w.server)
+        .await;
+    let out = save(
+        &w.h.ctx,
+        request(json!([{"name": "A_ONE", "from": "typed", "type": "variable", "value": "x"}])),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out.results[0].error.as_ref().unwrap().message,
+        "iii cloud didn't answer. Try again."
+    );
+}
+
+#[tokio::test]
+async fn an_unbound_database_url_is_an_editable_secret_and_an_external_one_stays_so() {
+    use iii_cloud::secret::provide;
+    let w = world(false, "developer").await;
+    let v = read(&w).await;
+    assert!(!item(&v, "DATABASE_URL").database);
+    // The person's own database, typed on the page: a secret request marked external.
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&w.server)
+        .await;
+    let done = provide(
+        &w.h.ctx,
+        ProvideRequest {
+            name: Some("DATABASE_URL".into()),
+            value: Some("postgres://mine.example/app".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(done.external && done.state == SecretState::Set, "{done:?}");
+}
+
+#[tokio::test]
+async fn the_page_adds_any_secret_by_name_and_refusals_are_in_person_words() {
+    use iii_cloud::secret::provide;
+    let w = world(false, "developer").await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&w.server)
+        .await;
+    // A name the compose file does not read is fine for the person.
+    let done = provide(
+        &w.h.ctx,
+        ProvideRequest {
+            name: Some("NOT_IN_THE_FILE".into()),
+            value: Some("some-value".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(done.state, SecretState::Set);
+    for (name, needle) in [
+        ("IIICLOUD_THING", "iii cloud's own"),
+        ("III_THING", "iii cloud's own"),
+        ("lower", "capital letters"),
+        (&"A".repeat(129), "128"),
+    ] {
+        let e = provide(
+            &w.h.ctx,
+            ProvideRequest {
+                name: Some(name.into()),
+                value: Some("v-value".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(e.message.contains(needle), "{name}: {}", e.message);
+        assert!(!e.message.contains('`') && !e.message.contains("::"));
+    }
+    // A name the deploy binds is not the person's to type.
+    let compose = "containers:\n  db:\n    worker: package://database\n    config_override:\n      databases:\n        primary: {}\n  api:\n    worker: path://./workers/api\n    environment:\n      D: ${DATABASE_PRIMARY_URL}\n";
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    let e = provide(
+        &w.h.ctx,
+        ProvideRequest {
+            name: Some("DATABASE_PRIMARY_URL".into()),
+            value: Some("v-value".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(e.code, "BOUND_BY_CLOUD");
+}
+
+#[tokio::test]
+async fn values_reads_the_environment_of_a_handoff_like_check_secret_and_watch() {
+    let w = world(false, "developer").await;
+    let e = values(
+        &w.h.ctx,
+        ValuesRequest {
+            handoff_id: Some("nope".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.message, "no such hand-off");
+}
+
+#[tokio::test]
+async fn an_external_database_counts_as_held_and_its_ask_settles_once_the_cloud_has_it() {
+    use iii_cloud::secret::ask;
+    let w = world(false, "developer").await;
+    let mut external = ask_of("DATABASE_URL", None);
+    external.external = Some(true);
+    let open = ask(&w.h.ctx, external).await.unwrap();
+    assert_eq!(open.state, SecretState::Waiting);
+    // The local rules and the run read one list: the cloud's names plus the outside database.
+    let held = iii_cloud::values::cloud_has(&w.h.ctx, ENV, None);
+    assert_eq!(held, vec!["DATABASE_URL".to_string()]);
+    // iii cloud gets the value (the console, say): the waiting ask is settled, not left asking.
+    let sel = w.h.ctx.store.read(|s| s.project.clone()).unwrap();
+    let env = sel.environment.clone().unwrap();
+    let sel = iii_cloud::check::Selected {
+        team_id: TEAM.into(),
+        env,
+        workspace: w.ws.clone(),
+    };
+    iii_cloud::status::put_variables(
+        &w.h.ctx,
+        &sel,
+        vec![VariableRow {
+            name: "DATABASE_URL".into(),
+            kind: "secret".into(),
+            status: "set".into(),
+            required_by: vec![],
+        }],
+    );
+    let after =
+        w.h.ctx
+            .store
+            .read(|s| s.secrets.iter().find(|r| r.id == open.id).cloned())
+            .unwrap();
+    assert_eq!(after.state, SecretState::Set);
+}
+
+#[tokio::test]
+async fn a_provide_by_name_checks_its_input_and_its_environment_before_it_makes_a_request() {
+    use iii_cloud::secret::provide;
+    let w = world(false, "developer").await;
+    let requests = || w.h.ctx.store.read(|s| s.secrets.len());
+    // No value and no leave_empty: refused, and no waiting request is left behind.
+    let e = provide(
+        &w.h.ctx,
+        ProvideRequest {
+            name: Some("STRAY_NAME".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(e.code, "INVALID_REQUEST");
+    assert_eq!(requests(), 0);
+    // The page showed another environment than the selected one.
+    let e = provide(
+        &w.h.ctx,
+        ProvideRequest {
+            name: Some("STRAY_NAME".into()),
+            value: Some("some-value".into()),
+            environment_id: Some(PROD.into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(e.code, "ENVIRONMENT_CHANGED");
+    assert_eq!(requests(), 0);
+}
+
+#[tokio::test]
+async fn a_403_on_a_browser_session_is_the_role_and_a_sign_in_refusal_says_sign_in() {
+    use iii_cloud::error::CloudError;
+    use iii_cloud::secret::provide;
+    let w = world(false, "developer").await;
+    Mock::given(method("PUT"))
+        .respond_with(
+            ResponseTemplate::new(403).set_body_json(json!({"code": "FORBIDDEN", "message": "no"})),
+        )
+        .mount(&w.server)
+        .await;
+    let done = provide(
+        &w.h.ctx,
+        ProvideRequest {
+            name: Some("SOME_NAME".into()),
+            value: Some("some-value".into()),
+            environment_id: Some(ENV.into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let error = done.error.unwrap();
+    // The page words a code, not the message: the code must be the role one too.
+    assert_eq!(error.code, "ROLE_REQUIRED");
+    let message = error.message;
+    assert!(
+        message.contains("role") && !message.contains("API key"),
+        "{message}"
+    );
+    for e in [
+        CloudError::not_connected(),
+        CloudError::new("KEY_REJECTED", "x"),
+    ] {
+        let text = iii_cloud::values::refusal_text(&w.h.ctx, &e);
+        assert!(
+            text.contains("signed in") && !text.contains("didn't answer"),
+            "{text}"
+        );
+    }
+    let down = CloudError::new("CLOUD_UNREACHABLE", "x");
+    assert!(iii_cloud::values::refusal_text(&w.h.ctx, &down).contains("didn't answer"));
+}
+
+#[tokio::test]
+async fn an_external_database_whose_write_failed_is_not_something_iii_cloud_has() {
+    use iii_cloud::secret::provide;
+    let w = world(false, "developer").await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({})))
+        .mount(&w.server)
+        .await;
+    let done = provide(
+        &w.h.ctx,
+        ProvideRequest {
+            name: Some("DATABASE_URL".into()),
+            value: Some("postgres://mine.example/app".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(done.state, SecretState::Failed, "{done:?}");
+    assert!(
+        !iii_cloud::values::cloud_has(&w.h.ctx, ENV, None).contains(&"DATABASE_URL".to_string())
     );
 }

@@ -63,6 +63,7 @@ import {
   looksLikeTest,
   minutesLabel,
   needsAction,
+  plainMessage,
   planCodeWords,
   planHeld,
   plural,
@@ -79,6 +80,7 @@ import {
   usualOf,
   type WentLive,
 } from './model'
+import { openDeploy } from './openDeploy'
 import {
   ActionBar,
   Fresh,
@@ -837,7 +839,7 @@ function Watching({
           </ol>
         </div>
         {live ? null : (
-          <p className="iii-cloud-nx-cardfoot">You can leave this screen: the console tells you when it's done.</p>
+          <p className="iii-cloud-nx-cardfoot">You can leave this screen: this page tells you when it's done.</p>
         )}
       </Panel>
 
@@ -953,7 +955,12 @@ function Watching({
               )
             })
           ) : machines.error ? (
-            <p className="iii-cloud-cs-sub">{machines.error.message}</p>
+            <p className="iii-cloud-cs-sub" role="status">
+              {`${plainMessage(machines.error)} `}
+              <button type="button" className="iii-cloud-linkbtn" onClick={machines.refetch}>
+                Try again
+              </button>
+            </p>
           ) : (
             <Skeleton className="iii-cloud-cs-skel" />
           )}
@@ -1064,6 +1071,7 @@ function Follow({
   const launching = useLaunch()?.kind === 'launching'
   const next = useNext()
   const [confirming, setConfirming] = useState(false)
+  const [confirmFailed, setConfirmFailed] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(!!askCancel)
   // Closing the dialog an agent's card opened drops the proposal from the route.
   const setCanceling = (open: boolean) => {
@@ -1160,11 +1168,21 @@ function Follow({
     ...resources.map((r) => `a shared ${RESOURCE_KIND[r.kind] ?? r.kind} for ${r.binding ?? r.alias}`),
     overrides.length ? `${plural(overrides.length, 'setting')} from the compose file` : null,
   ].filter(Boolean)
-  const deployLock = deployLockReason(status, envId, { stale, sending: act.busy === 'deploy', exceptId: d.id })
+  const deployLock = deployLockReason(status, envId, {
+    stale,
+    sending: act.busy === 'deploy',
+    exceptId: d.id,
+    confirming: true,
+  })
   const confirmPayload = { check_id: c?.id, deployment_id: d.id }
   const confirm = async () => {
     const out = await act.call<Deploy>('deploy', 'iii-cloud::deploy', confirmPayload)
-    if (out) await hubOf(host).refresh(false)
+    if (!out) {
+      setConfirmFailed(true)
+      // The dialog stays open with the refusal and the typed name.
+      return false
+    }
+    await hubOf(host).refresh(false)
   }
   // The dialog stays open and busy until this settles, then closes itself; a refusal shows in it.
   const cancel = async () => {
@@ -1196,9 +1214,18 @@ function Follow({
         ? `${env.name} keeps serving a deployment iii cloud's list does not show.`
         : `Nothing is live on ${env.name}, so nothing changes for your users.`
       : `iii cloud's list of ${env.name} is not read yet.`
-  const action: ReactNode = live ? (
-    <PageAction onClick={() => go({ at: 'env', env: envId })}>{`Back to ${env.name}`}</PageAction>
-  ) : null
+  // A deployment that ended (canceled, replaced, gone) has nothing to follow: it says where to go on.
+  const ended = !running && !held && !live
+  const replacer = d.replaced_by ? status.deploys.find((x) => x.id === d.replaced_by) : null
+  const action: ReactNode =
+    live || ended ? (
+      <>
+        <PageAction onClick={() => go({ at: 'env', env: envId })}>{`Back to ${env.name}`}</PageAction>
+        {ended && replacer ? (
+          <Button variant="secondary" onClick={() => go(openDeploy(replacer))}>{`See #${replacer.number}`}</Button>
+        ) : null}
+      </>
+    ) : null
 
   return (
     <div className="iii-cloud-cs" data-narrow={narrow ? '' : undefined}>
@@ -1259,7 +1286,7 @@ function Follow({
             action={
               <span className="iii-cloud-cs-acts">
                 {bar ? null : agentOn(status) ? (
-                  <OnItButton />
+                  <OnItButton status={status} />
                 ) : next ? (
                   <NextButton next={next} />
                 ) : (
@@ -1309,7 +1336,12 @@ function Follow({
                   size="sm"
                   variant="primary"
                   disabled={!!deployLock}
-                  onClick={() => (env.production ? setConfirming(true) : void confirm())}
+                  onClick={() => {
+                    if (!env.production) return void confirm()
+                    // This dialog shows only its own refusal, never an earlier action's.
+                    setConfirmFailed(false)
+                    setConfirming(true)
+                  }}
                 >
                   Confirm deploy
                 </Button>
@@ -1440,8 +1472,17 @@ function Follow({
       <ActionBar narrow={narrow} action={action} />
       <TypedConfirm
         open={confirming}
-        onOpenChange={setConfirming}
+        onOpenChange={(o) => {
+          if (o) setConfirmFailed(false)
+          setConfirming(o)
+        }}
         name={env.name}
+        busyLabel="Confirming…"
+        error={
+          confirmFailed && act.error ? (
+            <ActionError host={host} status={status} error={act.error} checkAgain={checkAgain} go={go} />
+          ) : null
+        }
         title={`Confirm deployment #${d.number} to ${env.name}?`}
         description={`iii cloud holds deployment #${d.number} until you approve${approves.length ? `: ${approves.join(', ')}` : ' what it creates and changes'}. Confirming lets it go on, and ${env.name} serves it once it is live.`}
         confirmLabel="Confirm deploy"

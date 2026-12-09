@@ -1458,10 +1458,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         .read(|s| s.project.as_ref().map(|p| PathBuf::from(&p.path)))
         .unwrap_or_else(|| sel.workspace.clone());
     // What iii cloud will resolve at deploy: the plan just fetched, so no round trip of its own.
-    let cloud_set = plan_value
-        .as_ref()
-        .map(crate::values::cloud_set_in)
-        .unwrap_or_default();
+    let cloud_set = crate::values::cloud_has(ctx, &sel.env.id, plan_value.as_ref());
     let from_files = crate::values::here_values(
         &checkout,
         &sel.workspace,

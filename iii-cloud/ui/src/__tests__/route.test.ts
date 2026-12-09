@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { boards } from '../fixtures'
 import { base, ENV, signedOut } from '../fixtures/base'
-import { defaultRoute, envState, legacyRoute, pathOf, type Route, routeFromContext } from '../route'
+import { defaultRoute, envState, legacyRoute, PLACE_LABEL, pathOf, type Route, routeFromContext } from '../route'
 import type { RecentProject, Status } from '../types'
 
 const main = base
@@ -113,6 +113,14 @@ describe('pathOf', () => {
   const path = (r: Route, status = s) =>
     pathOf(r, status).map((i) => (i.to ? `${i.label}→${i.to.at}${'env' in i.to ? `:${i.to.env}` : ''}` : i.label))
 
+  it('a place has one label, wide or narrow, and the sidebar reads the same table (SC-18)', () => {
+    for (const at of ['deploy', 'deployments', 'logs', 'secrets'] as const) {
+      const r = { at, env: 'e-dev' } as Route
+      expect(pathOf(r, s, true).at(-1)?.label).toBe(pathOf(r, s, false).at(-1)?.label)
+      expect(pathOf(r, s).at(-1)?.label).toBe(PLACE_LABEL[at])
+    }
+  })
+
   it('every place of the map, its parent last before it', () => {
     expect(path({ at: 'start' })).toEqual(['Home'])
     expect(path({ at: 'env', env: 'e-dev' })).toEqual(['Home→start', 'registry · dev'])
@@ -126,7 +134,7 @@ describe('pathOf', () => {
     expect(path({ at: 'secrets', env: 'e-dev' })).toEqual([
       'Home→start',
       'registry · dev→env:e-dev',
-      'Secrets and variables',
+      'Secrets & variables',
     ])
     // Setup: the first project has no way out; with others known, and adding, back goes to Projects.
     expect(path({ at: 'setup' }, target)).toEqual(['Put this project on iii cloud'])

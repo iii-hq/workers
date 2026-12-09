@@ -1656,6 +1656,15 @@ left out. A harness the catalogue does not list is `unknown_harness`
 `harness/dependency`. `harness::send` takes a row's `id` as `model` and its
 `provider` as `provider`.
 
+`harness::harnesses::commands { harness? }` (internal; `iii` when omitted)
+answers the slash commands of the harness's own agent, for the Chat's `/` menu:
+`{ harness, commands: [{ name, description, input_hint? }] }`, names without the
+`/`. `iii` lists none: its menu is the Chat's own skills and `/compact`. Another
+harness answers `<namespace>::harness::commands {}` with `{ commands }`; one
+whose worker registers no such function lists none. A row without a `name` is
+left out. Errors are those of `harness::harnesses::models`. A message that
+starts with `/<name>` sends the command to the harness's agent.
+
 `harness::harnesses::on-models-changed` announces `{ harness, provider? }`
 when a list changes: read `harness::harnesses::models { harness }` again. For
 `iii` the harness forwards llm-router's `router::models::on-changed` and

@@ -223,7 +223,8 @@ describe('sign in (First1)', () => {
 
   it('signed in, the sign-in is never asked again: the confirmation shows at once', async () => {
     await board('setup-existing', ctx({ at: 'setup', step: 'signin' }))
-    expect(text()).toContain('Put registry on iii cloud')
+    // Its dev is live: the review opens it.
+    expect(text()).toContain('registry is already on iii cloud')
     expect(text()).not.toContain('Sign in to iii cloud')
   })
 })

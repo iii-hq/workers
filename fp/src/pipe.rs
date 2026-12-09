@@ -357,6 +357,7 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::logs::unfollow"
             | "iii-cloud::promote"
             | "iii-cloud::alerts::dismiss"
+            | "iii-cloud::state::reset::dismiss"
             | "iii-cloud::handoff"
             | "iii-cloud::agent::send"
             | "iii-cloud::agent::answer"

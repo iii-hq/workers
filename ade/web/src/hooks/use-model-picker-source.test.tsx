@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   harnessModels: vi.fn(),
   harnessChanges: vi.fn(),
   routerChanges: vi.fn(),
+  functions: vi.fn((): { function_id: string }[] => []),
 }))
 vi.mock(
   '@/lib/models-catalog',
@@ -31,7 +32,9 @@ vi.mock(
 // The engine registry the picker reads beside the lists: it answers nothing,
 // so no provider is hidden on its account.
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => ({ call: async () => ({ functions: [] }) }),
+  getIiiClient: async () => ({
+    call: async () => ({ functions: mocks.functions() }),
+  }),
 }))
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -182,4 +185,32 @@ describe('withoutUnavailableProviders', () => {
       ).map((row) => row.provider),
     ).toEqual(['openrouter'])
   })
+})
+
+it("another harness's models stay listed though no provider worker has its id", async () => {
+  mocks.harnessChanges.mockResolvedValue(() => {})
+  // Some provider worker runs (the directory's embedder), so the registry answers.
+  mocks.functions.mockReturnValue([{ function_id: 'provider::minilm::embed' }])
+  mocks.harnessModels.mockResolvedValue({
+    providers: [{ id: 'acp-codex', display_name: 'Codex' }],
+    rows: [{ id: 'gpt-6-sol', provider: 'acp-codex', display_name: '6 Sol' }],
+  })
+  let source!: ReturnType<typeof useModelPickerSource>
+  function Probe() {
+    source = useModelPickerSource('real', true, {
+      harness: 'acp-codex',
+      viaHarness: true,
+    })
+    return <output>{source.modelOptions.map((o) => o.id).join(',')}</output>
+  }
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(<Probe />))
+    expect(container.textContent).toBe('acp-codex::gpt-6-sol')
+  } finally {
+    mocks.functions.mockReturnValue([])
+    act(() => root.unmount())
+    container.remove()
+  }
 })

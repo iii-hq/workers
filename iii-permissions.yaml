@@ -437,9 +437,11 @@ rules:
   - '!slack::on-turn-completed'
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'
-  # github: internal hot-reload hook — the target of its observer of
-  # configuration::on-updated, never agent-callable.
+  # github: internal hooks — the targets of its observers of
+  # configuration::on-updated (reload) and secrets::on-changed (a rotated
+  # token secret), never agent-callable.
   - '!github::on-config-change'
+  - '!github::on-secret-change'
   # Webhook ingress, queue consumers, and tunnel lifecycle callbacks are
   # trusted engine plumbing, never direct agent calls. Starting/stopping a
   # watch or acquiring/releasing a public tunnel stays approval-gated.
@@ -866,6 +868,7 @@ rules:
   - '!iii-cloud::stream::unfollow'
   # The person's dismissing of the alerts the page draws (iii-cloud::alerts itself only reads).
   - '!iii-cloud::alerts::dismiss'
+  - '!iii-cloud::state::reset::dismiss'
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
   - 'iii-cloud::*'

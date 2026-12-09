@@ -184,7 +184,7 @@ const PLAIN: Record<string, string> = {
   BROWSER_SIGN_IN_UNAVAILABLE: "Browser sign-in isn't available on this iii cloud yet",
   KEY_SIGN_IN_UNAVAILABLE: "This iii cloud can't sign in with an API key yet. Sign in with the browser instead.",
   NOT_SAVED:
-    "Not saved: this API key can't write variables and the .env is tracked by git. Set it in the iii cloud console.",
+    "Not saved: this API key can't write variables and the .env is tracked by git. Set it on iii cloud's website.",
   RUN_PANIC: 'The run stopped unexpectedly. Run it again.',
   PR_HEAD_CHANGED: 'The pull request changed after the check. Check again.',
   PR_NOT_MERGEABLE: "The pull request can't be merged yet. Open it on GitHub to see why, then check again.",
@@ -196,7 +196,7 @@ const PLAIN: Record<string, string> = {
   MERGE_IN_PROGRESS:
     "A merge is still open in your agent's copy of the code: nothing new comes in until it is finished.",
   GIT_IDENTITY_MISSING:
-    'Git here has no name and email, and the worktree needs a merge commit. Set them with git config --global user.name "Your Name" and git config --global user.email you@example.com, then retry.',
+    'Git here has no name and email, and the separate copy needs a merge commit. Set them with git config --global user.name "Your Name" and git config --global user.email you@example.com, then retry.',
   WORKTREE_PATH_TAKEN: 'The folder for the separate copy of your code is already used by something else.',
   NO_ACCESS: "You don't have access to that in iii cloud.",
   PUSH_REFUSED: 'GitHub refused the push.',
@@ -208,8 +208,6 @@ const PLAIN: Record<string, string> = {
   PROJECT_DELETED: 'That project no longer exists in iii cloud.',
   ENVIRONMENT_DELETED: 'That environment no longer exists in iii cloud.',
   NO_COMMITS: 'Commit something first: this folder has no commits yet, so there is nothing to put in iii cloud.',
-  WRONG_WORKTREE:
-    "That folder isn't the separate copy of your code this project made. Open the right folder, or choose Change project.",
   NEEDS_BROWSER_SIGN_IN: "This needs the browser sign-in: an API key can't do it. Sign in with the browser.",
   SIGN_IN_REQUIRED: 'You need to sign in to iii cloud again.',
   ENV_NAME_TAKEN: 'An environment with that name already exists in this project. Pick another name.',
@@ -230,28 +228,59 @@ const PLAIN: Record<string, string> = {
   DEPLOY_BUSY: 'A deployment is already going on in this environment. Wait for it to finish, then try again.',
   GH_NOT_LOGGED_IN: "GitHub isn't signed in on this machine.",
   PROJECT_EXISTS: 'This repository already has a project in that team. Open that one instead.',
+  CLOUD_UNREACHABLE: "Couldn't reach iii cloud from this machine. Check your connection.",
+  VAULT_UNAVAILABLE: "This machine's secret store didn't answer. Try again in a moment.",
+  invocation_stopped: 'The iii cloud worker restarted while this ran. Look at this page before you try again.',
+  TOOL_MISSING: "A program this run needs isn't installed. Install it, then run again.",
+  ENGINE_CALL_FAILED: "Your agent's chat didn't answer. Try again, or open the full chat.",
+  // Written for the agent: the person reads these only when a call of theirs reaches one.
+  PERSON_ONLY: 'Changes to iii cloud are made on this page, not by your agent.',
+  SECRET_VIA_API: 'Secret values are typed on this page, not sent by your agent.',
+  NOT_AUTOMATIC: 'Your agent only does this when you ask it to do it all for you on this page.',
+  HANDOFF_ENDED: 'That hand-off to your agent has ended. Start a new one on this page.',
+  PRODUCTION_IS_THE_PERSONS: 'Production is deployed from this page, by you.',
+  NOT_TEST_MODE: 'Your agent only fills names when you chose to just test the deploy. Add the rest on this page.',
+  NOT_READ_BY_FILE: "The compose file doesn't read that name, so it can't be set.",
+  NOT_FILLED: "That name couldn't be filled in. Set it on this page.",
+  NOT_A_SECRET: "That isn't a name a secret can have.",
+  DATABASE_FROM_CLOUD: 'iii cloud makes the database itself, so there is no database URL to give.',
+  BOUND_BY_CLOUD: 'iii cloud sets that name at each deploy, so there is nothing to give.',
+  NOT_IMPORTED: 'This project is not in iii cloud yet. Add it first.',
+  CHECK_FIRST: 'Check the environment first.',
+  MODE_REQUIRED: 'Choose how far to go (test or production) on this page.',
+  NO_AGENT: 'No agent has a chat for this environment.',
+  NOT_SENT: "Your agent's chat didn't take the message. Try again, or open the full chat.",
+  NOT_OPEN: 'Your agent is not waiting for that answer any more.',
 }
 const PLAIN_DETAIL: Record<string, string> = {
+  WORKTREE_PATH_TAKEN: 'Remove or rename that folder, then try again.',
   GH_NOT_LOGGED_IN: 'Run gh auth login in a terminal, then try again.',
   BROWSER_SIGN_IN_UNAVAILABLE: 'Use an API key below. Browser sign-in arrives with the next iii cloud release.',
-  MERGE_IN_PROGRESS: 'Your agent can finish it in its copy, then check again. Nothing was checked.',
+  MERGE_IN_PROGRESS:
+    'Once a check has run, your agent can finish it in its copy. Until then, finish it in the same copy yourself, then check again. Nothing was checked.',
   MERGE_CONFLICT:
-    'Your agent can merge them in its copy and resolve the conflicts, then check again. Nothing was checked.',
+    'Once a check has run, your agent can merge them in its copy and resolve the conflicts. Until then, merge them in your folder yourself, then check again. Nothing was checked.',
   PUSH_REFUSED: 'Nothing was deployed. Check that you can push to this repository, then try again.',
   PUSH_UNKNOWN: 'See Deployments before you deploy again.',
 }
 const GENERIC = 'Something went wrong. Try again in a moment.'
+const DROPPED =
+  "The connection to this machine's iii cloud worker dropped. It may have finished: look before you try again."
+/** A timeout or a lost connection: the worker may have done it already, so it is not a refusal. */
+const TRANSPORT = /timeout|timed out|abort|network|connection|closed|disconnect/i
+export const isTransportError = (e: { code?: string; message?: string }) => TRANSPORT.test(`${e.code} ${e.message}`)
 /** Codes whose worker message is already the plain sentence ("billing no longer exists in iii cloud."). */
 const OWN_WORDS = new Set([
   'RUN_BUSY',
   'DOCKER_FAILED',
   'PROJECT_DELETED',
   'MERGE_IN_PROGRESS',
-  'WORKTREE_PATH_TAKEN',
   'NO_ACCESS',
   'OWN_BRANCH_TAKEN',
   'BRANCH_NOT_MOVED',
   'INVALID_REQUEST',
+  'PROJECT_EXISTS',
+  'NO_GITHUB_REMOTE',
 ])
 /**
  * `values::save`, per value: what happened to it, after "Not saved." (`LOCAL_NOT_SAVED` comes with a saved one:
@@ -268,7 +297,8 @@ const VALUE_PLAIN: Record<string, string> = {
 }
 /** One value's result in words. The worker's NOT_SAVED ("iii cloud refused it (CODE).") is kept: it is its own. */
 export function valueMessage(e: { code: string; message: string }, row: { env: string; name: string; file?: string }) {
-  if (e.code === 'NOT_SAVED' && /^iii cloud refused it \([A-Z0-9_]+\)\.$/.test(e.message)) return e.message
+  // The worker words these for the person: iii cloud's own sentence, or why the value was not sent.
+  if ((e.code === 'NOT_SAVED' || e.code === 'NOT_TRIED') && e.message.trim()) return e.message
   const t = VALUE_PLAIN[e.code]
   if (!t) return plainMessage(e)
   return t
@@ -282,16 +312,41 @@ export const missingWorker = (message: string) => {
   const ns = message.match(/^\s*Function\s+([\w-]+)(?:::[\w:-]+)?\s+not found in namespace\b/i)?.[1]
   return ns ? `This needs the ${ns} worker. Add it to this project and reload.` : null
 }
+/**
+ * Text that was written for an agent, or that names something internal: a backtick, `::`, "harness", "the person",
+ * a worktree, and (unless `names`) an UPPER_CASE code. Person-facing words never contain it.
+ */
+export const agentSpeak = (t: string, names = false) =>
+  /`|::|harness|\bthe person\b|\bworktrees?\b/i.test(t) || (!names && /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/.test(t))
 /** A plain sentence for people: known codes are worded here; raw tool output never reaches the page. */
-export const plainMessage = (e: { code: string; message: string }) => {
+export const plainMessage = (e: { code: string; message: string; status?: number }) => {
   const missing = missingWorker(e.message)
   if (missing) return missing
-  const m = e.message.replace(new RegExp(`^(?:${e.code}|[A-Z][A-Z0-9_]{3,}):\\s*`), '')
+  const m = e.message
+    .replace(new RegExp(`^(?:${e.code}|[A-Z][A-Z0-9_]{3,}):\\s*`), '')
+    .replace(/\s*\(os error \d+\)/g, '')
   const raw = /\n|stderr|\bgh:|\bfatal:|\bexit (?:status|code)\b|^\s*at\s/i.test(m) || m.length > 200 || !m.trim()
-  if (PLAIN[e.code] && (raw || !OWN_WORDS.has(e.code))) return PLAIN[e.code]
-  if (!raw) return m
+  // iii cloud's own sentence for a refusal (4xx) is what the person should read: without its "(CODE)" tail.
+  if (e.code === 'CLOUD_ERROR' && e.status && e.status >= 400 && e.status < 500 && !raw) {
+    const own = m.replace(/\s*\((?:[A-Z][A-Z0-9_]+|HTTP \d+)\)\s*$/, '').trim()
+    if (own && !agentSpeak(own, true)) return own
+  }
+  if (e.code === 'WORKTREE_PATH_TAKEN') {
+    const path = m.match(/^(\S.*?) exists and is not\b/)?.[1]
+    if (path && !agentSpeak(path, true)) return `${PLAIN.WORKTREE_PATH_TAKEN.replace(/\.$/, '')}: ${path}`
+  }
+  if (PLAIN[e.code] && (raw || !OWN_WORDS.has(e.code) || agentSpeak(m))) return PLAIN[e.code]
+  // A dropped socket or a timeout with no worker code: the call may have gone through. A worker or iii cloud code
+  // (RUN_TIMEOUT, CONFLICT) is a real answer, never a dropped connection.
+  const coded = /^[A-Z][A-Z0-9_]+$/.test(e.code) && !/^(?:ERROR|TIMEOUT)$/.test(e.code)
+  if (!e.status && !coded && (TRANSPORT.test(e.code) || isTransportError({ message: m }))) return DROPPED
+  // iii cloud failing on its side (500, 502, 503) without a code of its own here: its words are not for the person.
+  if (e.status && e.status >= 500 && !PLAIN[e.code]) return PLAIN.CLOUD_ERROR
   // A raw git or gh failure: its first useful line, never git's whole stderr.
-  return /^(?:GIT|GH)_FAILED$/.test(e.code) ? (firstLine(m) ?? GENERIC) : GENERIC
+  const out = !raw ? m : /^(?:GIT|GH)_FAILED$/.test(e.code) ? (firstLine(m) ?? GENERIC) : GENERIC
+  // iii cloud's own sentence (it carries a status) may name a variable: only backticks and `::` are the agent's there.
+  const named = out.replace(/(?:\s*\((?:[A-Z][A-Z0-9_]+|HTTP \d+)\))+\s*$/, '').trim()
+  return agentSpeak(named, !!e.status) || !named ? GENERIC : named
 }
 /** A message's first line (cut at 200), unless it is empty or tool plumbing. */
 const firstLine = (m: string) => {
@@ -306,12 +361,123 @@ const firstLine = (m: string) => {
 export const runWords = (e: { code: string; message: string }) => {
   const w = plainMessage(e)
   if (w !== GENERIC) return w
-  return firstLine(e.message.replace(new RegExp(`^(?:${e.code}|[A-Z][A-Z0-9_]{3,}):\\s*`), '')) ?? w
+  // The run's own first line ("npm ci in workers/api exited 1."), without the agent's backticks; never the agent's words.
+  const line = firstLine(e.message.replace(new RegExp(`^(?:${e.code}|[A-Z][A-Z0-9_]{3,}):\\s*`), ''))?.replace(/`/g, '')
+  return line && !agentSpeak(line, true) && !line.includes(e.code) ? line : w
 }
 /** The files a `MERGE_CONFLICT` lists at the end of its message. */
 export const conflictFiles = (message: string) => message.match(/Conflicting files: (.+?)\.?$/)?.[1].split(', ') ?? []
 /** The faint line under a headline: a known explanation. The worker's `fix` is for the agent, never shown. */
 export const plainDetail = (e: { code: string }) => PLAIN_DETAIL[e.code]
+
+/**
+ * What the person reads under "How to fix it" for a problem code. `Problem.fix` is the agent's table
+ * (skills/plan-codes.md) and is worded for it, so this map is the one owner of the person's words. A code
+ * that is not here falls back to `fixWords`' cleaning of the agent's text, never to the raw text.
+ */
+const PERSON_FIX: Record<string, string> = {
+  MANIFEST_NOT_FOUND:
+    "The compose file isn't in your code at this commit. Add it, or pick another file in the environment's settings.",
+  RUNTIME_UNSUPPORTED: "iii cloud can't build this worker's runtime. Port the worker, or run it somewhere else.",
+  UNGROUPED_WORKER: 'Choose which group this worker joins, then check again.',
+  UNKNOWN_GROUP_WORKER: "A group names a worker the compose file doesn't have. Fix the name, or remove the group.",
+  CRON_GROUP_SCALED: "A group with a scheduled worker must run once. Set its scale to 1 in the environment's settings.",
+  MULTIPLE_HTTP_GROUPS: 'iii cloud allows one group to serve http. Move the other http worker into it, or remove it.',
+  INVALID_BRANCH: "The environment's branch name isn't valid. Set an existing branch in the environment's settings.",
+  INVALID_RELEASE_WORKER: "The release step names a worker that isn't in the file. Name one that is.",
+  WEB_CONTAINER_UNKNOWN: "The web setting names a container that isn't in the file. Name one that is.",
+  WEB_CONTAINER_OUTSIDE_HTTP_GROUP: 'Put the web container in the http group, in the group settings.',
+  WEB_PORT_RESERVED: 'iii cloud reserves that web port. Choose another one.',
+  WEB_CONSOLE_PUBLIC: 'The console must not be public. Set its access to team only.',
+  WEB_API_WITHOUT_HTTP: 'The web API prefix has no http worker behind it. Add the http worker, or remove the prefix.',
+  WEB_DIRECTORY_UNKNOWN: 'Set the web directory to the folder that holds the site, the one with its package.json.',
+  UNKNOWN_SCALE_QUEUE: "A scale rule names a queue the file doesn't have. Fix the queue name in the rule.",
+  INVALID_RESOURCE_REQUEST: "Fix the resource's kind, alias or mode in the compose file.",
+  ROUTE_OUTSIDE_HTTP_GROUP:
+    'A route is served by a worker outside the http group. Move it into the group, or stop it serving routes.',
+  LIMIT_EXCEEDED: "A plan limit is reached. Ask for less in the file, or change the plan on iii cloud's website.",
+  QUEUE_TOPOLOGY_IMMUTABLE:
+    'Restore the queue names and settings the environment already has. A new layout needs a new environment.',
+  LITERAL_CREDENTIAL:
+    'A credential is written in the file. Rotate it if it was real, and set its value on this page instead.',
+  SECRET_MISSING: 'This page asks for the value. Set it under Secrets & variables.',
+  EMPTY_DEFAULT_VARIABLE: 'This is a value you set on this page. Set it under Secrets & variables.',
+  LOCAL_VARIABLE_UNSET:
+    "iii cloud has a value, but the run on this machine doesn't. Add it to an env file in your folder, or skip it to run it empty.",
+  LOCAL_CONFIG_NOT_SET:
+    "A worker setting has no value in iii cloud. Set it in the compose file's config, or on iii cloud's website.",
+  ENV_FILE_MISSING:
+    "The file refers to an .env that your repository doesn't have. Move the values into the compose file's variables, then set them on this page.",
+  ENV_FILE_SHADOWED: "The environment's variables replace the values in the .env file. Nothing to do.",
+  PRE_RUN_REPLICATED: 'A pre-run step runs on every replica. Move it to the release step if it must run once.',
+  CUSTOM_REGISTRY_PACKAGE: 'This package comes from a custom registry. Nothing to do.',
+  SQLITE_DEFAULT_REPLACED: 'iii cloud uses Postgres instead of the SQLite default. Nothing to do.',
+  STORAGE_DEFAULT_REPLACED: 'iii cloud replaces the local storage default. Nothing to do.',
+  QUEUE_SEMANTICS_CHANGED: 'Queues behave differently in iii cloud. Read the note above. Nothing to do.',
+  DATABASE_NOT_MANAGED:
+    "iii cloud makes the database itself. Point the app at the database iii cloud makes, and don't set a database URL by hand.",
+  GH_NOT_LOGGED_IN: 'Run gh auth login in a terminal, then check again.',
+  SIGN_IN_REQUIRED: 'Sign in to iii cloud, then check again.',
+  PROJECT_DELETED: 'This project was removed in iii cloud. Choose another one.',
+  ENVIRONMENT_DELETED: 'This environment was removed in iii cloud. Choose another one.',
+  REPOSITORY_MISMATCH:
+    "This project deploys another repository. Open that repository's folder, or pick a project of this one.",
+  TOOL_MISSING:
+    "A program this run needs isn't installed. Install it, or set the iii binary in this worker's settings, then run again.",
+  DOCKER_MISSING: "Docker isn't installed. Install it, then run again.",
+  DOCKER_NOT_RUNNING: "Docker is installed but isn't running. Start it, then run again.",
+  DOCKER_PERMISSION: "This user can't use Docker. Add it to the docker group, then run again.",
+  DOCKER_FAILED: 'Docker stopped the run. Read what it printed below, then run again.',
+  POSTGRES_NOT_READY: "The local database didn't start in time. Run again.",
+  PORT_IN_USE: 'A port the local database needs is taken on this machine. Run again.',
+  RUN_TIMEOUT_SETUP: 'The first install or image pull is slow on this machine. Run again.',
+  RUN_CANCELLED: "You stopped the local run. Run it again when you're ready.",
+  WORKER_RESTARTED: 'The iii cloud worker restarted during the run, so it counted as failed. Run again.',
+  RUN_PANIC: 'The run stopped unexpectedly. Run it again.',
+  ENGINE_VERSION_NOT_COMPARED:
+    "iii cloud's engine version couldn't be read, so it wasn't compared with yours. Nothing to do.",
+}
+
+/** The faint "iii <cloud version>" the engine-mismatch row names, for the sentence that tells what to install. */
+const localEngineFix = (title: string) => {
+  const cloud = title.match(/cloud runs ([\w.\-+]+)/)?.[1]
+  return `Install iii ${cloud ?? 'the version iii cloud runs'} beside yours and set it in this worker's settings (iii binary).`
+}
+
+const AGENT_SENTENCE =
+  /^(?:verify|never|do not|don't|note only|info only|stage)\b|\byou(?:'ll|'re)?\b|\bthe person\b|\btool input\b|::|harness|\bworktrees?\b|\b(?:log_tail|context\.\w+|run\.\w+|status\.\w+)/i
+/** An UPPER_CASE word that is not a variable's name is a code (`MISSING_WORKER_DIRECTORY`): no person's word. */
+const CODE_WORD = /\b(?!\w*_(?:URL|KEY|SECRET|TOKEN|ID|NAME|PASSWORD|HOST|PORT)\b)[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/
+/** A fix's sentences that a person can read: the agent's instructions, checks and warnings are dropped. */
+const cleanFix = (fix: string) =>
+  fix
+    .split(/(?<=[.!?])\s+/)
+    .map((x) => x.trim().replace(/^(?:Edit|Person decides)(?: [^:.`]*)?:\s*/i, ''))
+    .filter((x) => x && !AGENT_SENTENCE.test(x) && !CODE_WORD.test(x))
+    .map((x) => x[0].toUpperCase() + x.slice(1))
+    .join(' ')
+
+/** A fix that is only a note: nothing to ask the agent to do. */
+export const noteOnlyFix = (fix: string | null | undefined) =>
+  !!fix && /^(?:note only|info only)\b|\bno fix needed\b|\bnothing to (?:fix|do|edit)\b/i.test(fix.trim())
+
+/**
+ * The words under "How to fix it". `who` is whose the row is: a person's row shows the person's own sentence, an
+ * agent's row shows what the agent will do (its instructions to itself, and "tell the person", removed). Null: say nothing.
+ */
+export function fixWords(
+  code: string | null,
+  fix: string | null | undefined,
+  owner: 'agent' | 'person' | 'none',
+  title = '',
+): string | null {
+  if (code === 'LOCAL_ENGINE_VERSION') return localEngineFix(title)
+  if (owner !== 'agent' && code && PERSON_FIX[code]) return PERSON_FIX[code]
+  if (!fix) return null
+  const own = fix.trim().replace(/^in the worktree,\s*(\S)/i, (_, ch: string) => ch.toUpperCase())
+  const clean = cleanFix(own)
+  return clean || null
+}
 
 /** Problem ids the agent is working on, only while it works. */
 export const workingOnIds = (s: Status): Set<string> =>
@@ -612,7 +778,7 @@ export function deployOrigin(
           : from === 'push'
             ? 'a push to GitHub'
             : from === 'console'
-              ? 'the console'
+              ? "iii cloud's website"
               : ''
   const origin = from === 'push' ? (by ? `${what} by ${by}` : what) : `${by ? `${by}, ` : ''}from ${what}`
   const checked = !!local?.checked_ready
@@ -675,7 +841,7 @@ export function runTail(log: string[], max = 6, names: string[] = []): string[] 
  */
 export function agentAsks(s: Status): boolean {
   const a = s.agent
-  if (!a || a.state !== 'waiting_for_you' || chatDidntStart(s)) return false
+  if (!a || a.state !== 'waiting_for_you' || a.unreachable || chatDidntStart(s)) return false
   // The check screen's card shows only a hand-off for the check: no card, no count.
   if ((a.kind ?? s.handoff_brief?.kind ?? 'ready') === 'pull_request') return false
   if (a.question_source) return a.question_source === 'agent'
@@ -1059,10 +1225,14 @@ const FAILURE_WORDS: Record<string, string> = {
   NO_ROUTE: 'serves no route',
   no_route: 'serves no route',
   HEALTHCHECK_FAILED: "the healthcheck doesn't answer",
+  WORKERS_NOT_READY: "didn't connect in time",
+  BUILD_FAILED: "didn't build",
+  RELEASE_FAILED: "couldn't finish its release step",
+  ENV_WRITE_FAILED: "couldn't get its values",
 }
 /** "registry ran out of memory": the worker and what happened to it, in words. */
 export const failureWords = (e: { worker: string | null; code: string }) =>
-  `${e.worker ? `${e.worker} ` : ''}${FAILURE_WORDS[e.code] ?? `failed (${e.code})`}`
+  `${e.worker ? `${e.worker} ` : ''}${FAILURE_WORDS[e.code] ?? (e.worker ? 'failed' : 'something failed')}`
 
 // One label per stage: the five of `STAGE_GROUPS` (Plan, Build, Database and secrets, Workers, Address), whichever screen says it.
 const groupLabel = (stage: string) =>
@@ -1109,12 +1279,11 @@ export function hiddenPerson(s: Status, p: Problem): boolean {
   if (p.owner !== 'person' || p.code !== 'LOCAL_VARIABLE_UNSET') return false
   const name = variableName(p)
   if (!name) return false
-  // (unless the person chose a database outside iii cloud: then the request is flagged `external`)
-  if (isDatabaseVar(name) && !s.secrets.some((r) => r.name === name && r.external)) return true
+  // A database name the worker still lists here is the person's: iii cloud has a value for it, or they keep it outside.
   return s.secrets.some((r) => r.name === name && r.mode === 'not_needed')
 }
 
-/** The codes about a variable or a secret of the environment: set where they are listed (Secrets and variables), never rows of the check. */
+/** The codes about a variable or a secret of the environment: set where they are listed (Secrets & variables), never rows of the check. */
 export const VALUE_CODES = new Set(['EMPTY_DEFAULT_VARIABLE', 'SECRET_MISSING', 'LOCAL_VARIABLE_UNSET'])
 
 /**
@@ -1304,8 +1473,16 @@ export function expiresIn(c: Connection, now = Date.now()): string {
 }
 
 /** A database connection string is never the person's to type: iii cloud provides the database. */
-export const isDatabaseVar = (name: string) =>
-  /(^|_)(DATABASE|POSTGRES|POSTGRESQL|PGHOST|PGDATABASE|DB)(_|$)/i.test(name)
+export const isDatabaseVar = (name: string) => {
+  const n = name.toUpperCase() // the worker's `database_shaped` (src/local.rs)
+  return (
+    n.endsWith('DATABASE_URL') ||
+    n.endsWith('DB_URL') ||
+    (n.startsWith('DATABASE_') && n.endsWith('_URL')) ||
+    (n.startsWith('POSTGRES') && n.includes('URL')) ||
+    (n.startsWith('PG') && n.endsWith('URL'))
+  )
+}
 
 /** The sentence about a Postgres the deploy creates, from the plan; null when the plan has none. */
 export function postgresNote(s: Status): string | null {
@@ -1455,7 +1632,9 @@ export function whatWaits(s: Status): string[] {
   const secrets = s.secrets.filter((r) => r.state === 'waiting').length
   const held = s.deploys.find((d) => d.environment_id === s.project?.environment?.id && needsAction(d))
   return [
-    s.agent?.state === 'waiting_for_you' && !chatDidntStart(s) ? 'your agent has a question' : null,
+    s.agent?.state === 'waiting_for_you' && !s.agent.unreachable && !chatDidntStart(s)
+      ? 'your agent has a question'
+      : null,
     secrets ? `${plural(secrets, 'secret')} ${secrets === 1 ? 'is' : 'are'} waiting` : null,
     held ? `deploy #${held.number} needs your action` : null,
     typed ? 'what you typed is not saved' : null,

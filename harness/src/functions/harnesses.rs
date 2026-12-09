@@ -15,7 +15,9 @@
 //! llm-router's (`router::provider::list` and `router::models::list`); another
 //! harness answers `<namespace>::harness::models`. The Chat's model picker
 //! reads it instead of the router, and `harness::harnesses::on-models-changed`
-//! tells it when to read again.
+//! tells it when to read again. `harness::harnesses::commands { harness }`
+//! forwards the same way to `<namespace>::harness::commands`, for the Chat's
+//! `/` menu.
 //!
 //! `harness::send` runs a conversation in the request's `harness`, else in
 //! the session's stored one, else in `iii` ([`wanted_harness`]); a session
@@ -60,6 +62,13 @@ pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat convers
      `<namespace>::harness::models`. harness::send takes a row's id as `model` and its provider as \
      `provider`. Read it again on harness::harnesses::on-models-changed.";
 
+pub const COMMANDS_ID: &str = "harness::harnesses::commands";
+pub const COMMANDS_DESC: &str = "Internal control-plane: the slash commands a Chat conversation in a \
+     harness can send, { harness, commands: [{ name, description, input_hint? }] }, names without the \
+     `/`. Takes { harness? } (default iii). iii lists none (its `/` menu is the Chat's own skills and \
+     /compact); another harness answers `<namespace>::harness::commands`, and one whose worker registers \
+     no such function lists none. A message that starts with `/<name>` sends the command to the harness.";
+
 pub const ON_MODELS_CHANGED_FN: &str = "harness::harnesses::on-models-changed";
 pub const ON_MODELS_CHANGED_DESC: &str = "A harness's model list changed: { harness, provider? }; read \
      harness::harnesses::models { harness } again. For iii, llm-router's models or providers changed \
@@ -81,6 +90,10 @@ pub const DESCRIBE_SUFFIX: &str = "::harness::describe";
 /// What a described harness with `capabilities.model` registers to list its
 /// models, in the namespace of its describe function.
 pub const MODELS_SUFFIX: &str = "::harness::models";
+
+/// What a harness registers to list its slash commands, in the namespace of
+/// its describe function.
+pub const COMMANDS_SUFFIX: &str = "::harness::commands";
 
 /// What a routable harness registers to start a turn, in the namespace of
 /// its describe function.
@@ -467,6 +480,36 @@ pub struct HarnessModelsResponse {
     pub models: Vec<ModelRow>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct HarnessCommandsRequest {
+    /// The harness whose slash commands to list, an id of
+    /// `harness::harnesses::list`. Omit for `iii`.
+    #[serde(default)]
+    pub harness: Option<String>,
+}
+
+/// A slash command of a harness's own agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SlashCommand {
+    /// What follows the `/`.
+    pub name: String,
+    /// What it does, on one line.
+    #[serde(default)]
+    pub description: String,
+    /// What to type after the name, when it takes input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessCommandsResponse {
+    /// The harness the list is for.
+    pub harness: String,
+    /// The commands, in the harness's order. Empty for `iii` and for a
+    /// harness that lists none.
+    pub commands: Vec<SlashCommand>,
+}
+
 /// What `harness::harnesses::on-models-changed` carries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelsChangedEvent {
@@ -489,15 +532,19 @@ pub struct RouterChangeAck {
     pub ok: bool,
 }
 
+/// The requested harness id, trimmed; `iii` when omitted or blank.
+fn requested_harness(harness: Option<String>) -> String {
+    harness
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| III.to_string())
+}
+
 pub async fn models(
     deps: &Deps,
     request: HarnessModelsRequest,
 ) -> Result<HarnessModelsResponse, HarnessError> {
-    let harness = request
-        .harness
-        .map(|h| h.trim().to_string())
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| III.to_string());
+    let harness = requested_harness(request.harness);
     if harness == III {
         return router_models(deps).await;
     }
@@ -533,6 +580,56 @@ pub async fn models(
         answer.get("models"),
         &models_fn,
     ))
+}
+
+pub async fn commands(
+    deps: &Deps,
+    request: HarnessCommandsRequest,
+) -> Result<HarnessCommandsResponse, HarnessError> {
+    let harness = requested_harness(request.harness);
+    if harness == III {
+        return Ok(command_list(harness, None, III));
+    }
+    if !is_harness_id(&harness) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "harness {harness:?} is not a harness id (a worker name)"
+        )));
+    }
+    let (snapshot, described) = describe_all(deps).await;
+    deps.routes.remember(&snapshot, targets(&described));
+    let Some((function_id, _)) = find_described(&harness, described) else {
+        return Err(HarnessError::rejected(
+            "unknown_harness",
+            format!("no harness {harness:?} on this engine; harness::harnesses::list names them"),
+            json!({ "harness": harness }),
+        ));
+    };
+    let Some(commands_fn) = commands_function(&snapshot, &function_id) else {
+        return Ok(command_list(harness, None, &function_id));
+    };
+    let answer = call_for_models(deps, &commands_fn).await?;
+    Ok(command_list(harness, answer.get("commands"), &commands_fn))
+}
+
+/// `<namespace>::harness::commands` of the describe function `describe_fn`,
+/// when the registry has it.
+fn commands_function(snapshot: &FunctionsSnapshot, describe_fn: &str) -> Option<String> {
+    let id = format!("{}{COMMANDS_SUFFIX}", namespace_of(describe_fn));
+    registered(snapshot, &id).then_some(id)
+}
+
+/// A command list from a harness's answer: the rows that carry a name, in
+/// order; a malformed row is left out and logged.
+pub fn command_list(
+    harness: String,
+    commands: Option<&Value>,
+    source: &str,
+) -> HarnessCommandsResponse {
+    let commands = rows(commands, source)
+        .into_iter()
+        .filter(|c: &SlashCommand| !c.name.trim().is_empty())
+        .collect();
+    HarnessCommandsResponse { harness, commands }
 }
 
 /// `iii`'s models: llm-router's providers and chat models, rows passed
@@ -621,7 +718,7 @@ fn rows<T: DeserializeOwned>(value: Option<&Value>, source: &str) -> Vec<T> {
         .filter_map(|item| match serde_json::from_value::<T>(item.clone()) {
             Ok(row) => Some(row),
             Err(error) => {
-                tracing::warn!(%source, %error, "malformed model list row left out");
+                tracing::warn!(%source, %error, "malformed list row left out");
                 None
             }
         })
@@ -836,9 +933,16 @@ impl Routes {
 /// Whether `namespace` registers its `<namespace>::harness::turn`. Owning
 /// workers register it internal, so the snapshot's internal ids count.
 pub fn turn_registered(snapshot: &FunctionsSnapshot, namespace: &str) -> bool {
-    let turn = format!("{namespace}{TURN_SUFFIX}");
-    snapshot.internal_ids.contains(&turn)
-        || snapshot.functions.iter().any(|f| f.function_id == turn)
+    registered(snapshot, &format!("{namespace}{TURN_SUFFIX}"))
+}
+
+/// Whether the registry has `function_id`, internal or not.
+fn registered(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
+    snapshot.internal_ids.contains(function_id)
+        || snapshot
+            .functions
+            .iter()
+            .any(|f| f.function_id == function_id)
 }
 
 /// Where a send runs ([`wanted_harness`]), with the existing session it
@@ -1101,6 +1205,69 @@ mod tests {
             "test",
         );
         assert!(list.providers.is_empty() && list.models.is_empty());
+    }
+
+    #[test]
+    fn a_command_list_keeps_the_named_rows_in_order() {
+        let commands = json!([
+            { "name": "review", "description": "Review the changes", "input_hint": "focus" },
+            { "name": "", "description": "Nameless" },
+            { "description": "No name" },
+            { "name": "init" },
+            "not a row"
+        ]);
+        let list = command_list("acp-codex".into(), Some(&commands), "test");
+        assert_eq!(
+            serde_json::to_value(&list).unwrap(),
+            json!({ "harness": "acp-codex", "commands": [
+                { "name": "review", "description": "Review the changes", "input_hint": "focus" },
+                { "name": "init", "description": "" },
+            ] })
+        );
+        let none = command_list("acp-codex".into(), Some(&json!({ "not": "rows" })), "test");
+        assert!(none.commands.is_empty());
+    }
+
+    // Prevents: a harness whose worker has no command list failing the
+    // Chat's `/` menu instead of listing nothing.
+    #[test]
+    fn commands_are_asked_only_of_a_namespace_that_registers_them() {
+        let without = snapshot(&[], &["acp-x::harness::describe"]);
+        assert_eq!(
+            commands_function(&without, "acp-x::harness::describe"),
+            None
+        );
+        let with = snapshot(
+            &[],
+            &["acp-x::harness::describe", "acp-x::harness::commands"],
+        );
+        assert_eq!(
+            commands_function(&with, "acp-x::harness::describe").as_deref(),
+            Some("acp-x::harness::commands")
+        );
+        let public = snapshot(&["acp-x::harness::commands"], &[]);
+        assert!(commands_function(&public, "acp-x::harness::describe").is_some());
+        assert_eq!(commands_function(&with, "acp-y::harness::describe"), None);
+    }
+
+    #[tokio::test]
+    async fn iii_lists_no_commands_without_asking_anyone() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        for harness in [None, Some("iii".to_string()), Some("  ".to_string())] {
+            let list = commands(&deps, HarnessCommandsRequest { harness })
+                .await
+                .unwrap();
+            assert_eq!(list.harness, "iii");
+            assert!(list.commands.is_empty());
+        }
+        let bad = commands(
+            &deps,
+            HarnessCommandsRequest {
+                harness: Some("a::b".into()),
+            },
+        )
+        .await;
+        assert!(matches!(bad, Err(HarnessError::InvalidRequest(_))));
     }
 
     #[test]

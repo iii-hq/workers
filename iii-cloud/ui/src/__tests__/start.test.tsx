@@ -43,6 +43,20 @@ const showStart = async (status: Status = startStatus, answers = {}) => {
   return h
 }
 
+describe('Home: records set aside (DJ-01)', () => {
+  it('says where the unreadable records went, and Dismiss tells the worker', async () => {
+    const reset = { at: '2026-12-08T10:00:00Z', sections: ['checks'], file: '/data/state.json.bad-20261208T100000Z' }
+    const h = await showStart({ ...startStatus, reset })
+    expect(text()).toContain('set aside in /data/state.json.bad-20261208T100000Z. Nothing changed in iii cloud.')
+    await click(btn('Dismiss'))
+    expect(h.calls.map((c) => c.id)).toContain('iii-cloud::state::reset::dismiss')
+  })
+  it('shows nothing when no records were set aside', async () => {
+    await showStart()
+    expect(text()).not.toContain('set aside')
+  })
+})
+
 describe('Home (desktop)', () => {
   it('the bar counts and adds; the projects in order (needs you, deploying, the rest), a row per environment', async () => {
     const h = await board('start')
@@ -113,7 +127,7 @@ describe('Home (desktop)', () => {
   it('something waits on the person in the project in use: its row says Needs you, what waits, and the action', async () => {
     await showStart({ ...startStatus, secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')] })
     expect(homeCell('registry', 'production', 'now')).toBe('Needs you')
-    expect(homeCell('registry', 'production', 'last')).toBe('The check needs 1 value only you have.')
+    expect(homeCell('registry', 'production', 'last')).toBe("1 value iii cloud doesn't have yet.")
     expect(homeNames()[0]).toBe('registry')
     await click(homeOpen('registry', 'production'))
     expect(path()).toBe('Home / registry · production / Check')
@@ -128,7 +142,7 @@ describe('Home (desktop)', () => {
       deploys: [going, ...startStatus.deploys],
     })
     expect(homeCell('registry', 'production', 'now')).toBe('Needs you')
-    expect(homeCell('registry', 'production', 'last')).toBe('The check needs 1 value only you have.')
+    expect(homeCell('registry', 'production', 'last')).toBe("1 value iii cloud doesn't have yet.")
   })
 
   it('a project used before is removed from this machine after the person sees what goes; the one in use can be too', async () => {
@@ -219,12 +233,13 @@ describe('Home (desktop)', () => {
     expect(text()).toContain('dev no longer exists; showing production')
   })
 
-  it('deleted, in a team the person is no longer in: no link to the console (never another team’s)', async () => {
+  it('in a team this account is no longer in: not "Deleted" (iii cloud answers 404), and no link to another team’s console', async () => {
     const left = startStatus.recent_projects!.map((r) =>
       r.cloud_project_id === 'p-old' ? { ...r, team_id: 't-left' } : r,
     )
     await showStart({ ...startStatus, recent_projects: left })
-    expect(message('old')).toBe('Deleteddeleted in iii cloud')
+    expect(message('old')).toBe('Not in team iii with this account')
+    expect(homeGroup('old')?.textContent).toContain('Switch account')
     expect(homeGroup('old')?.querySelector('a')).toBeNull()
   })
 
@@ -285,7 +300,7 @@ describe('Home (desktop)', () => {
     expect(el.querySelector('[role=alertdialog]')).not.toBeNull()
     down = true
     await click(btn('Refresh'))
-    expect(text()).toContain("iii cloud isn't answering")
+    expect(text()).toContain("The iii cloud worker on this machine isn't answering")
     await click(btn('Open billing'))
     expect(el.querySelector('[role=alertdialog]')).toBeNull()
     expect(uses(h)).toEqual([])

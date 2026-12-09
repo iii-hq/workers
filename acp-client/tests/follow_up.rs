@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use acp_client::config::RawConfig;
 use acp_client::runtime::RunTimings;
-use acp_client::turn::III_CLI_NOTE;
+use acp_client::turn::iii_cli_note;
 use serde_json::{Value, json};
 use support::{Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
 
@@ -253,7 +253,7 @@ async fn a_reopened_session_carries_no_note() {
     assert_eq!(run_turn(&s, "t2").await["status"], "completed");
     assert_eq!(count(&s, "session/resume"), 1);
     let hi = json!({"type": "text", "text": "hi"});
-    let note = json!({"type": "text", "text": III_CLI_NOTE});
+    let note = json!({"type": "text", "text": iii_cli_note(fast_run().turn_idle.unwrap())});
     let prompts: Vec<Value> = logged(&s, "session/prompt")
         .into_iter()
         .map(|p| p["prompt"].clone())

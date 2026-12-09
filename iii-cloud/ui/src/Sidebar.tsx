@@ -55,7 +55,7 @@ import {
 } from './model'
 import { NewEnvDialog, newEnvironmentWhy } from './NewEnvDialog'
 import { Dot, Fresh, InShell, moving, NewTabHint, Notice, useSwitch, waitingElsewhere } from './parts'
-import type { Route } from './route'
+import { PLACE_LABEL, type Route } from './route'
 import { chipOf, markOf, nameOf, openPayload, type Place, placesOf, usePlaceRead } from './Start'
 import type { DeploymentList, Status } from './types'
 import { useRestarting } from './watched'
@@ -69,11 +69,11 @@ type Feed = Cloud<DeploymentList>
 
 /** The places of an environment, as iii cloud's console lists them: its overview, the check, its logs, its values. */
 const PLACES = [
-  { at: 'env', label: 'Overview', icon: LayoutGrid },
-  { at: 'deploy', label: 'Check', icon: CircleCheck },
-  { at: 'deployments', label: 'Deployments', icon: Rocket },
-  { at: 'logs', label: 'Logs', icon: Logs },
-  { at: 'secrets', label: 'Secrets & variables', icon: KeyRound },
+  { at: 'env', label: PLACE_LABEL.env, icon: LayoutGrid },
+  { at: 'deploy', label: PLACE_LABEL.deploy, icon: CircleCheck },
+  { at: 'deployments', label: PLACE_LABEL.deployments, icon: Rocket },
+  { at: 'logs', label: PLACE_LABEL.logs, icon: Logs },
+  { at: 'secrets', label: PLACE_LABEL.secrets, icon: KeyRound },
 ] as const
 type PlaceItem = (typeof PLACES)[number]
 
@@ -81,7 +81,7 @@ const envNameOf = (p: NonNullable<Status['project']>, id: string) =>
   p.environments.find((e) => e.id === id)?.name ?? 'environment'
 
 /** Reads one environment's `/deployments` and hands it up: the shell reads each once per refresh. */
-function FeedReader({
+export function FeedReader({
   host,
   status,
   envId,
@@ -109,7 +109,9 @@ function stateLine(
   // A push to the environment's branch deploys without this page: the line says so (board Next4).
   if (run)
     return { tone: 'live', text: `Deploying #${run.number}${run.type === 'push' && !run.check_id ? ', a push' : ''}` }
-  const live = liveOf(feed?.data?.deployments, feed?.data?.next_cursor)
+  // No answer yet, or one that failed, is not "Not deployed yet".
+  if (!feed?.data) return { tone: 'ghost', text: feed?.error ? "Couldn't read · try again" : 'Reading…' }
+  const live = liveOf(feed.data.deployments, feed.data.next_cursor)
   const pr = s.project?.environment?.id === env.id && s.pr?.state === 'OPEN' ? s.pr : null
   const label = live?.label === 'Nothing live yet' ? 'Not deployed yet' : live?.label
   // Its first 10 minutes, a worker that keeps restarting (board Next2): "Live, search restarting".
@@ -286,10 +288,18 @@ export function ProjectShell({
   const settings = envPageUrl(status, 'config', envName)
   const c = status.connection
   // Sign out ends the session in the worker; Switch account signs out, then starts the browser sign-in again.
-  const signOut = () => call('signout', 'iii-cloud::disconnect', {})
-  const switchAccount = async () => {
-    if ((await signOut()) !== null) await call('connect', 'iii-cloud::connect', { method: 'browser' })
-  }
+  const disconnect = () => call('signout', 'iii-cloud::disconnect', {})
+  // Both ask first only while something is going on or waits (`useLeave`): a check, a deploy, the agent, a draft.
+  const signOut = () => leave('Sign out', () => void disconnect(), true)
+  const switchAccount = () =>
+    leave(
+      'Switch account',
+      () =>
+        void (async () => {
+          if ((await disconnect()) !== null) await call('connect', 'iii-cloud::connect', { method: 'browser' })
+        })(),
+      true,
+    )
   // The record of a deployment is one of the Deployments place.
   const placeAt = route.at === 'env' && route.deploy ? 'deployments' : route.at
   // A new environment's check waits for the person to start it (canvas Ov18): an amber dot, once its deployments are read.
@@ -353,6 +363,8 @@ export function ProjectShell({
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
+        {/* A note, not a DropdownMenuLabel: a group label outside a group throws when the menu opens. */}
+        <div className="iii-cloud-desc iii-cloud-menunote">A project stays in its team</div>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
           <DropdownMenuItem onSelect={() => go({ at: 'start' })}>
@@ -483,6 +495,7 @@ export function ProjectShell({
             <House aria-hidden />
             {held ? 'All projects: a deployment needs you' : 'All projects'}
           </DropdownMenuItem>
+          <DropdownMenuSeparator />
           <DropdownMenuItem disabled={!!busy} onSelect={() => void signOut()}>
             <LogOut aria-hidden />
             Sign out
@@ -559,7 +572,7 @@ export function ProjectShell({
                     {settings ? (
                       <a className="iii-cloud-side-link" href={settings} target="_blank" rel="noreferrer">
                         <SlidersHorizontal aria-hidden />
-                        <span className="iii-cloud-grow">Settings</span>
+                        <span className="iii-cloud-grow">Settings in iii cloud</span>
                         <ExternalLink aria-hidden />
                         <NewTabHint />
                       </a>
@@ -582,7 +595,12 @@ export function ProjectShell({
                       )}
                       {/* The branch the copy follows, named as every place names it (never the copy's own). */}
                       {project.workspace?.mode === 'worktree' ? (
-                        <span className="iii-cloud-psmall">{`${sourceLabel(status, envName)} · your agent works in a copy`}</span>
+                        <>
+                          <span className="iii-cloud-psmall">{`${sourceLabel(status, envName)} · your agent works in a copy`}</span>
+                          <span className="iii-cloud-psmall iii-cloud-mono" title={project.workspace.path}>
+                            {tilde(project.workspace.path)}
+                          </span>
+                        </>
                       ) : null}
                     </div>
                   </div>

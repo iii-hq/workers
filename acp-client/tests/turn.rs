@@ -7,7 +7,7 @@ mod support;
 
 use acp_client::probe::initialize_params;
 use acp_client::runtime::SESSION_SCOPE;
-use acp_client::turn::III_CLI_NOTE;
+use acp_client::turn::iii_cli_note;
 use serde_json::{Value, json};
 use support::{Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
 
@@ -137,6 +137,41 @@ async fn usage_is_reported_as_progress() {
         s.host.reports("s1")[0],
         json!({"session_id": "s1", "turn_id": "t1", "kind": "progress", "context": {"used": 10, "size": 1000}})
     );
+}
+
+fn commands(names: &[&str]) -> Value {
+    let list: Vec<Value> = names
+        .iter()
+        .map(|n| json!({"name": n, "description": n.to_uppercase()}))
+        .collect();
+    json!({"sessionUpdate": "available_commands_update", "availableCommands": list})
+}
+
+async fn command_names(s: &Started) -> Value {
+    let answer = s.host.invoke("acp-fake::harness::commands", json!({}));
+    let answer = answer.await.unwrap();
+    answer["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_slash_commands_follow_the_agents_updates_in_a_turn_and_between_turns() {
+    let script = json!({"prompts": [
+        {"updates": [commands(&["review"]), msg("ok")], "later_delay_ms": 300, "later": [commands(&["review", "init"])]},
+    ]});
+    let s = boot(script, json!({}), fast_run()).await;
+    assert_eq!(command_names(&s).await, json!([]));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert_eq!(command_names(&s).await, json!(["review"]));
+    eventually("the update between turns is cached", || async {
+        command_names(&s).await == json!(["review", "init"])
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -532,7 +567,7 @@ fn hi() -> Value {
 }
 
 fn note() -> Value {
-    json!({"type": "text", "text": III_CLI_NOTE})
+    json!({"type": "text", "text": iii_cli_note(fast_run().turn_idle.unwrap())})
 }
 
 fn prompts(s: &Started) -> Vec<Value> {
@@ -563,21 +598,25 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
     s.turn("s1", "t1", json!({})).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     assert_eq!(prompts(&s), [json!([note(), hi()])]);
-    assert!(III_CLI_NOTE.starts_with("[Note from iii, the workspace"));
+    // An `iii observe` stays under the turn's 10 s quiet limit.
+    let bound =
+        "This turn ends when you send nothing for 10000 ms, so keep `--timeout-ms` at most 5000";
+    assert!(prompts(&s)[0][0]["text"].as_str().unwrap().contains(bound));
+    let note = iii_cli_note(fast_run().turn_idle.unwrap());
+    assert!(note.starts_with("[Note from iii, the workspace"));
     let sandbox = "this workspace's engine.\nIt connects to the engine over the local network: if your shell runs in a sandbox, run `iii` with network access.\n- Call a function";
-    assert!(III_CLI_NOTE.contains(sandbox), "{III_CLI_NOTE}");
-    // The agent is told how to add, remove and restart a worker, and that
-    // the first two finish in the background.
+    assert!(note.contains(sandbox), "{note}");
+    // The agent is told how to add, remove and restart a worker, that the
+    // first two finish in the background, and how to wait for a call.
     for call in [
         "iii call compose::add worker=<name>",
         "iii call compose::remove worker=<name>",
         "iii call compose::restart container=<name>",
         "iii call compose::operation operation_id=<id>",
+        "iii observe <function::id> --once --timeout-ms <ms>",
+        "If your `iii` has no `observe` command, poll with a pause instead.",
     ] {
-        assert!(
-            III_CLI_NOTE.contains(call),
-            "{call} is missing from the note"
-        );
+        assert!(note.contains(call), "{call} is missing from the note");
     }
     // The probe's process and the turn's get the same address.
     assert_eq!(iii_url(&s, 0), ENGINE);

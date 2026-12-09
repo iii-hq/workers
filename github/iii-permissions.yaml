@@ -6,7 +6,8 @@
 # close/rerun/cancel/workflow run/release create) and both escape hatches
 # (github::exec runs arbitrary gh commands; github::api reaches any REST
 # endpoint including writes) deliberately stay at the needs_approval default.
-# github::on-config-change is the internal hot-reload hook and is denied.
+# github::on-config-change and github::on-secret-change are internal hooks
+# (configuration reload, a rotated token secret) and are denied.
 # github::on-called and github::pr::on-event are private (only this worker
 # calls them) and observed, never called by agents.
 #
@@ -24,6 +25,7 @@ rules:
   - github::setup::webhooks-status
   # watch, unwatch and recover intentionally retain needs_approval.
   - '!github::on-config-change'
+  - '!github::on-secret-change'
   - '!github::on-called'
   - '!github::pr::on-event'
   - github::pr::list

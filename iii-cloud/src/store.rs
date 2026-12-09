@@ -150,6 +150,9 @@ pub struct State {
     /// The alerts the person dismissed, oldest first, at most `MAX_DISMISSED`: one does not come back for its event.
     #[serde(default)]
     pub dismissed_alerts: Vec<String>,
+    /// Set when the file was opened and some records could not be read (kept in `file`).
+    /// Optional, so older builds still parse a file that has it.
+    pub reset: Option<StateReset>,
 }
 
 const MAX_CHECKS: usize = 20;
@@ -172,7 +175,49 @@ fn handoff_going(h: &Handoff) -> bool {
         || chrono::Utc::now().timestamp_millis() - quiet <= 30 * 60 * 1000
 }
 
+/// `state.json.bad-<UTC time>`, with a counter if that name is taken: a backup is never overwritten.
+fn backup_name(path: &Path) -> PathBuf {
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let mut n = 1;
+    loop {
+        let suffix = if n == 1 {
+            String::new()
+        } else {
+            format!("-{n}")
+        };
+        let file = path.with_extension(format!("json.bad-{stamp}{suffix}"));
+        if !file.exists() {
+            return file;
+        }
+        n += 1;
+    }
+}
+
 impl State {
+    /// Parse a state file. A section (top-level key) that does not parse is dropped alone and
+    /// named in the second part; the rest is kept. Unknown keys are ignored (a newer build's).
+    /// Fails only when the file is not a JSON object.
+    pub fn load(bytes: &[u8]) -> Result<(State, Vec<String>), serde_json::Error> {
+        let value: serde_json::Value = serde_json::from_slice(bytes)?;
+        if let Ok(state) = serde_json::from_value::<State>(value.clone()) {
+            return Ok((state, vec![]));
+        }
+        let serde_json::Value::Object(mut map) = value else {
+            return serde_json::from_value::<State>(serde_json::Value::Null).map(|s| (s, vec![]));
+        };
+        let bad: Vec<String> = map
+            .iter()
+            .filter(|(k, v)| {
+                serde_json::from_value::<State>(serde_json::json!({ (*k): v })).is_err()
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in &bad {
+            map.remove(k);
+        }
+        serde_json::from_value(serde_json::Value::Object(map)).map(|s| (s, bad))
+    }
+
     pub fn find_check(&self, id: &str) -> Option<&Check> {
         self.check
             .iter()
@@ -339,33 +384,70 @@ impl State {
 pub struct Store {
     path: PathBuf,
     state: Mutex<State>,
+    /// The unreadable `state.json` could not be set aside: never write over it.
+    keep_original: bool,
 }
 
 impl Store {
-    /// Open `<dir>/state.json`; a missing or unreadable file starts empty.
+    /// Open `<dir>/state.json`. A missing file starts empty. A file that does not parse whole is
+    /// loaded section by section: only the sections that do not parse fall back to empty, the
+    /// original is kept whole under a dated name, and the reset is recorded in `State::reset`.
     pub fn open(dir: &Path) -> Self {
         let path = dir.join("state.json");
-        let state = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                // Never replace it silently: it holds the merges not yet turned into deployments.
-                let bad = path.with_extension("json.bad");
-                tracing::error!(error = %e, file = %bad.display(), "state.json does not parse; kept as state.json.bad");
-                let _ = std::fs::rename(&path, &bad);
-                State::default()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
+        let (mut state, dropped) = match std::fs::read(&path) {
+            Ok(bytes) => match State::load(&bytes) {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    tracing::error!(error = %e, "state.json does not parse at all");
+                    (State::default(), vec!["everything".to_string()])
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (State::default(), vec![]),
             Err(e) => {
-                // Unreadable: do not start over on top of it.
-                let bad = path.with_extension("json.bad");
-                tracing::error!(error = %e, file = %bad.display(), "state.json is unreadable; kept as state.json.bad");
-                let _ = std::fs::rename(&path, &bad);
-                State::default()
+                tracing::error!(error = %e, "state.json is unreadable");
+                (State::default(), vec!["everything".to_string()])
             }
         };
-        Self {
-            path,
-            state: Mutex::new(state),
+        let mut store = Self {
+            path: path.clone(),
+            state: Mutex::new(State::default()),
+            keep_original: false,
+        };
+        if !dropped.is_empty() {
+            let file = backup_name(&path);
+            // Rename first: it needs no read access and no free space. Copy only when it fails.
+            let renamed = std::fs::rename(&path, &file).is_ok();
+            let kept = renamed || std::fs::copy(&path, &file).is_ok();
+            if kept {
+                tracing::error!(file = %file.display(), sections = ?dropped, "records set aside");
+            } else {
+                // Nothing may be written over what could not be kept: this run stays in memory.
+                tracing::error!(sections = ?dropped, "could not keep the unreadable state.json; it is left as it is");
+                store.keep_original = true;
+            }
+            state.reset = Some(StateReset {
+                at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                sections: dropped,
+                file: if kept {
+                    file.display().to_string()
+                } else {
+                    String::new()
+                },
+            });
+            // Written now, so the next start does not find the same file and keep it again.
+            if let Err(e) = store.persist(&state) {
+                tracing::warn!(error = %e, "could not write state.json");
+                // No state.json left would make the next start begin empty with no word: put the original back.
+                if renamed && std::fs::rename(&file, &path).is_ok() {
+                    store.keep_original = true;
+                    if let Some(r) = state.reset.as_mut() {
+                        r.file = String::new();
+                    }
+                }
+            }
         }
+        *store.state.lock().unwrap() = state;
+        store
     }
 
     pub fn dir(&self) -> &Path {
@@ -387,6 +469,9 @@ impl Store {
     }
 
     fn persist(&self, state: &State) -> std::io::Result<()> {
+        if self.keep_original {
+            return Err(std::io::Error::other("state.json is left as it is"));
+        }
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }

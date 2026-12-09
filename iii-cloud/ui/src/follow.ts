@@ -4,6 +4,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { plainMessage } from './model'
 import type { Machines } from './types'
 
 export type LogLine = {
@@ -26,6 +27,8 @@ export type LogEvent = {
   line?: LogLine
   missed?: number
   reason?: string
+  /** With `reason: "refused"`: the refusal's own sentence. */
+  message?: string
 }
 
 export type DeploymentEvent = {
@@ -57,6 +60,8 @@ export type StreamEvent<E> = {
   type: 'event' | 'end'
   event?: E
   reason?: string
+  /** With `reason: "refused"`: the refusal's own sentence. */
+  message?: string
 }
 
 export type FollowSpec =
@@ -68,7 +73,13 @@ export type FollowSpec =
  * Open a follow: listen first (the page picks the `follow_id`, so no event can arrive before it listens), then ask
  * the worker to open it. The returned function closes it. `onEvent` gets each `on-log` / `on-stream` payload.
  */
-export function follow<E>(host: Host, spec: FollowSpec, onEvent: (e: E) => void): () => void {
+export function follow<E>(
+  host: Host,
+  spec: FollowSpec,
+  onEvent: (e: E) => void,
+  /** The worker answered the open: from here the follow is live. */
+  onOpened?: () => void,
+): () => void {
   const id = crypto.randomUUID()
   const on = spec.fn === 'logs' ? 'iii-cloud::on-log' : 'iii-cloud::on-stream'
   const handler = `iii::iii-cloud-ui::${spec.fn}::${id}`
@@ -80,9 +91,17 @@ export function follow<E>(host: Host, spec: FollowSpec, onEvent: (e: E) => void)
   )
   let open = true
   // A refusal (not signed in, no project) is an end like any other: the page falls back to what it read once.
-  host.iii.call(`iii-cloud::${spec.fn}::follow`, { ...request, follow_id: id }).catch(() => {
-    if (open) onEvent({ follow_id: id, type: 'end', reason: 'refused' } as E)
-  })
+  // The refusal's own sentence rides on the end, so the page says why (signed out, not allowed...) and not only "refused".
+  host.iii
+    .call(`iii-cloud::${spec.fn}::follow`, { ...request, follow_id: id })
+    .then(() => {
+      if (open) onOpened?.()
+    })
+    .catch((err: unknown) => {
+      const e = err as { code?: string; message?: string } | null
+      const message = e?.message ? plainMessage({ code: e.code ?? '', message: e.message }) : undefined
+      if (open) onEvent({ follow_id: id, type: 'end', reason: 'refused', ...(message ? { message } : {}) } as E)
+    })
   return () => {
     open = false
     unobserve()

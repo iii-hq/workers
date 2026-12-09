@@ -344,6 +344,7 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
         command: "fake-cli",
         args: &[],
         fallback: None,
+        iii_cli_env: &[],
     }];
     let found = Scripted::new(json!({}));
     let (shell_path, worker, shell_dir) = (

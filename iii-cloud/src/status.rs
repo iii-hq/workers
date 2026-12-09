@@ -124,6 +124,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 .collect(),
             secrets: open,
             variables: s.variables.clone(),
+            reset: s.reset.clone(),
             pr: s.pr.clone(),
             pr_error: s.pr_error.clone(),
             problems: [
@@ -362,11 +363,28 @@ pub async fn refresh_variables(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
 
 /// `store.variables` is the selected environment's: rows of another one are dropped.
 pub fn put_variables(ctx: &Ctx, sel: &crate::check::Selected, rows: Vec<VariableRow>) {
-    ctx.store.update(|s| {
+    // A waiting ask for the person's own database ends once iii cloud has the value.
+    let settled: Vec<SecretRequest> = ctx.store.update(|s| {
+        let mut out = vec![];
         if s.environment_id() == Some(sel.env.id.as_str()) {
+            for r in s.secrets.iter_mut().filter(|r| {
+                r.environment_id == sel.env.id && r.external && r.state == SecretState::Waiting
+            }) {
+                if rows.iter().any(|v| v.name == r.name && v.status == "set") {
+                    r.state = SecretState::Set;
+                    r.cloud = Some(CloudOutcome::Set);
+                    r.local = Some(LocalOutcome::Skipped);
+                    r.resolved_at = Some(now());
+                    out.push(r.clone());
+                }
+            }
             s.variables = rows;
         }
+        out
     });
+    for r in &settled {
+        crate::secret::emit(ctx, r);
+    }
 }
 
 /// The variables the cloud lists, plus every one the plan or the manifest

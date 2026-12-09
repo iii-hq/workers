@@ -67,7 +67,11 @@ async fn connects_lists_and_registers_tools() {
 
     let init = &mock.requests("initialize").await[0]["params"];
     assert_eq!(init["protocolVersion"], "2025-11-25");
-    assert_eq!(init["capabilities"], json!({}));
+    // MCP Apps announced: a server may leave its views out for a client that does not.
+    assert_eq!(
+        init["capabilities"],
+        json!({"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}})
+    );
     assert_eq!(init["clientInfo"]["name"], "iii-mcp-client");
     assert_eq!(mock.requests("notifications/initialized").await.len(), 1);
     let listed = &mock.headers_of("tools/list").await[0];
@@ -496,4 +500,47 @@ async fn a_url_secret_is_scrubbed_in_its_normalized_form() {
     assert!(!error.contains("SENTINEL-KEY"), "{error}");
     let listed = serde_json::to_string(&manager.list().await).unwrap();
     assert!(!listed.contains("SENTINEL-KEY"), "{listed}");
+}
+
+#[tokio::test]
+async fn a_server_s_view_is_kept_and_read_whole_through_ui_read() {
+    let mock = McpMock::start().await;
+    mock.tools(json!([
+        {"name": "draw", "inputSchema": {"type": "object"}, "_meta": {"ui": {"resourceUri": "ui://mock/app.html"}}},
+        {"name": "save", "inputSchema": {"type": "object"}, "_meta": {"ui": {"visibility": ["app"]}}}
+    ]))
+    .await;
+    let html = format!("<!doctype html>{}", "x".repeat(300_000));
+    mock.on_read(
+        "ui://mock/app.html",
+        json!({"contents": [{"uri": "ui://mock/app.html", "mimeType": "text/html;profile=mcp-app", "text": html, "_meta": {"ui": {"prefersBorder": true}}}]}),
+    )
+    .await;
+    mock.on_call(
+        "draw",
+        json!({"content": [{"type": "text", "text": "drawn"}], "structuredContent": {"id": "c-1"}}),
+    )
+    .await;
+    let (host, _manager) = ready(&mock).await;
+
+    assert_eq!(
+        host.def("mcp::mock::draw").unwrap().metadata["ui_read"],
+        json!("mcp::mock::ui::read")
+    );
+    let view = host
+        .call("mcp::mock::ui::read", json!({"uri": "ui://mock/app.html"}))
+        .await
+        .unwrap();
+    assert_eq!(view["text"].as_str().unwrap().len(), html.len());
+    assert_eq!(view["_meta"], json!({"ui": {"prefersBorder": true}}));
+    let refused = host
+        .call(
+            "mcp::mock::ui::read",
+            json!({"uri": "https://example.com/x"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("ui://"), "{refused}");
+    let drawn = host.call("mcp::mock::draw", json!({})).await.unwrap();
+    assert_eq!(drawn["structuredContent"], json!({"id": "c-1"}));
 }

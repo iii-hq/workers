@@ -972,9 +972,9 @@ pub fn lint_style(content: &str) -> Vec<String> {
         match ch {
             '{' => {
                 if depth == 0 {
-                    let sel = selector.trim().to_string();
+                    let sel = selector.trim();
                     if !sel.is_empty() && !sel.starts_with('@') {
-                        for part in sel.split(',') {
+                        for part in selector_list_members(sel) {
                             if let Some(w) = lint_selector(part.trim()) {
                                 warnings.push(w);
                             }
@@ -996,6 +996,27 @@ pub fn lint_style(content: &str) -> Vec<String> {
         }
     }
     warnings
+}
+
+/// A comma separates selectors only outside functions, attributes and strings.
+fn selector_list_members(list: &str) -> impl Iterator<Item = &str> {
+    let mut depth: usize = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    list.split(move |ch| {
+        match ch {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            _ if quote == Some(ch) => quote = None,
+            _ if quote.is_some() => {}
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ',' => return depth == 0,
+            _ => {}
+        }
+        false
+    })
 }
 
 fn lint_selector(sel: &str) -> Option<String> {
@@ -1500,6 +1521,14 @@ mod tests {
 
         // Class selectors and comments don't trip it.
         assert!(lint_style("/* body { } */ .a { color: red }").is_empty());
+    }
+
+    #[test]
+    fn selector_list_keeps_nested_and_escaped_commas() {
+        let scoped =
+            r#"[data-iii-ui="test"] :where(:not(pre, pre *), [title="), button"]), .a\,input"#;
+        let css = format!("{scoped}, h1, body {{ color: red }}");
+        assert_eq!(lint_style(&css), lint_style("h1, body { color: red }"));
     }
 
     #[test]

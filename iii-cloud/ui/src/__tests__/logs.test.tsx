@@ -22,6 +22,7 @@ import {
 } from '../loglines'
 import { type LogsFilter, pathOf, routeFromContext } from '../route'
 import type { Status } from '../types'
+import { copyFlash } from './hooks-mock'
 import { push } from './host'
 import {
   board,
@@ -236,6 +237,39 @@ describe('the page', () => {
     expect(rows().filter((r) => r.includes('cache-http'))).toHaveLength(2)
   })
 
+  it('keeps an older page under a relative window while the clock moves (the window stays where its cursor is)', async () => {
+    at('2026-11-29T03:20:00Z')
+    const b = boards['env-logs']
+    const api = cloudAnswers(b.cloud ?? {})['iii-cloud::api'] as (p: Record<string, unknown>) => unknown
+    const olderLines = Array.from({ length: 5 }, (_, i) => ({
+      worker: 'http',
+      source: 'worker',
+      level: 'warn',
+      message: `OLDER-LINE-${i}`,
+      deployment_id: 'dep-17',
+      time: new Date(Date.parse('2026-11-26T10:00:00Z') - i * 1000).toISOString(),
+    }))
+    const h = await mount(b.status as Status, ctx({ ...b.context, period: '24h' }), {
+      ...cloudAnswers(b.cloud ?? {}),
+      'iii-cloud::api': (p: Record<string, unknown>) =>
+        (p.query as Record<string, string> | undefined)?.cursor && String(p.path).endsWith('/logs')
+          ? { status: 200, body: { lines: olderLines, next_cursor: null } }
+          : api(p),
+    })
+    await flush()
+    const before = reads(h, '/logs').length
+    at('2026-11-29T03:20:07Z')
+    await click(btn('Show older'))
+    for (let i = 0; i < 4; i++) await flush()
+    expect(el.textContent?.match(/OLDER-LINE-/g) ?? []).toHaveLength(5)
+    // One read for the cursor, no new first page for a moved window.
+    expect(
+      reads(h, '/logs')
+        .slice(before)
+        .map((q) => q.cursor ?? 'first'),
+    ).toEqual(['c1'])
+  })
+
   it('shows a hundred lines and adds a hundred more with Show older, reading the next page only when it runs out', async () => {
     at('2026-11-29T03:20:00Z')
     const many = Array.from({ length: 130 }, (_, i) => ({
@@ -414,8 +448,137 @@ describe('the phone bar while iii cloud does not answer', () => {
     down = true
     await act(async () => void (await hubOf(h.host).refresh(true)))
     const bar = el.querySelector('.iii-cloud-logs-bar')?.textContent ?? ''
-    expect(bar).toContain("iii cloud isn't answering")
+    // The page's own banner says it, once: Logs doesn't repeat it.
+    expect(text().match(/The iii cloud worker on this machine isn't answering/g)).toHaveLength(1)
     expect(bar).not.toContain('live from iii cloud')
+    expect(bar).not.toContain("isn't answering")
+  })
+
+  it('the desktop Follow button does not say "Following live" while iii cloud does not answer (GP-07)', async () => {
+    const b = boards['env-logs']
+    let down = false
+    const status = () => {
+      if (down) throw new Error('worker gone')
+      return b.status
+    }
+    const h = await mount(status as unknown as Status, ctx(b.context), cloudAnswers(b.cloud ?? {}))
+    await click(btn('Follow'))
+    expect(btn('Following live')).toBeTruthy()
+    down = true
+    await act(async () => void (await hubOf(h.host).refresh(true)))
+    expect(btn('Following live')).toBeNull()
+    expect(btn('Following, not live')).toBeTruthy()
+  })
+})
+
+describe('Follow, the edges (GP-07, GP-13, GP-20)', () => {
+  it('stops following when a past window is picked, because it has nothing new to follow', async () => {
+    at('2026-11-29T03:20:00Z')
+    const h = await board('env-logs')
+    await click(btn('Follow'))
+    expect(btn('Following live')).toBeTruthy()
+    await click(el.querySelector('button[aria-label^="27 Nov 07:00–08:00"]'))
+    expect(btn('Following live')).toBeNull()
+    expect(unfollows(h)).toHaveLength(1)
+    expect(btn('Follow')?.hasAttribute('disabled')).toBe(true)
+    // It says why, on the desktop and on the phone.
+    expect(text()).toContain('a past window has nothing new to follow')
+  })
+
+  it('on the phone, says why Follow is off for a past window, and names the time zone', async () => {
+    ui.narrow = true
+    at('2026-11-29T03:20:00Z')
+    await board('env-logs-phone')
+    expect(text()).toContain('times in UTC−3')
+    expect(text()).not.toContain('a past window has nothing new to follow')
+    await click(el.querySelector('button[aria-label^="27 Nov 07:00–08:00"]') ?? btn('Follow'))
+  })
+
+  it('says "Starting…" until the worker has opened the follow, then "Following live"', async () => {
+    let open: () => void = () => undefined
+    await board('env-logs', {}, { 'iii-cloud::logs::follow': () => new Promise<void>((r) => void (open = r)) })
+    await click(btn('Follow'))
+    expect(btn('Starting…')).toBeTruthy()
+    expect(btn('Following live')).toBeNull()
+    await act(async () => open())
+    expect(btn('Following live')).toBeTruthy()
+  })
+
+  it('keeps the list while a relative window moves on with a status read, until the moved window answers', async () => {
+    at('2026-11-29T03:20:00Z')
+    const b = boards['env-logs']
+    let stamp = 1
+    const status = () => ({ ...b.status, refreshed_at: `2026-11-29T03:20:0${stamp}Z` }) as Status
+    const api = cloudAnswers(b.cloud ?? {})['iii-cloud::api'] as (p: Record<string, unknown>) => unknown
+    let held = false
+    const h = await mount(status, ctx({ ...b.context, period: '24h' }), {
+      ...cloudAnswers(b.cloud ?? {}),
+      'iii-cloud::api': (p: Record<string, unknown>) =>
+        held && String(p.path).endsWith('/logs') ? new Promise(() => undefined) : api(p),
+    })
+    await flush()
+    const before = rows().length
+    expect(before).toBeGreaterThan(0)
+    held = true
+    stamp = 2
+    at('2026-11-29T03:25:00Z')
+    await act(async () => void (await hubOf(h.host).refresh(true)))
+    await flush()
+    expect(logsRead(h)?.since).toBeDefined()
+    expect(rows()).toHaveLength(before)
+  })
+
+  it("says the refusal's own words when the follow is refused", async () => {
+    const refusal = Object.assign(new Error('Your team has no access to these logs.'), { code: 'NO_ACCESS_LOGS' })
+    await board('env-logs', {}, { 'iii-cloud::logs::follow': refusal })
+    await click(btn('Follow'))
+    expect(text()).toContain('Following stopped')
+    expect(text()).toContain('Your team has no access to these logs.')
+  })
+
+  it('names the time zone in the Time column and says when the followed lines were cut', async () => {
+    at('2026-11-29T03:20:00Z')
+    const h = await board('env-logs')
+    expect(el.querySelector('.iii-cloud-lhead span')?.textContent).toBe('Time (UTC−3)')
+    await click(btn('Follow'))
+    await act(async () => {
+      for (let i = 0; i < 500; i++)
+        push(
+          h,
+          'logs',
+          {},
+          {
+            type: 'line',
+            line: {
+              deployment_id: 'dep-17',
+              source: 'worker',
+              worker: 'http',
+              level: 'warn',
+              message: `m${i}`,
+              time: new Date(Date.now() + i).toISOString(),
+            },
+          },
+        )
+    })
+    expect(text()).toContain('only the newest 500 followed lines are kept')
+  })
+
+  it('"Last hour" moves on with each read of the status', async () => {
+    at('2026-11-29T03:20:00Z')
+    const b = boards['env-logs']
+    let refreshed = '2026-11-29T03:20:00Z'
+    const status = () => ({ ...b.status, refreshed_at: refreshed }) as Status
+    const h = await mount(
+      status as unknown as Status,
+      ctx({ ...b.context, period: '1h' } as never),
+      cloudAnswers(b.cloud ?? {}),
+    )
+    const since = () => reads(h, '/logs').at(-1)?.since
+    const first = since()
+    at('2026-11-29T04:20:00Z')
+    refreshed = '2026-11-29T04:20:00Z'
+    await act(async () => void (await hubOf(h.host).refresh(true)))
+    expect(since()).not.toBe(first)
   })
 })
 
@@ -442,13 +605,22 @@ describe('a trace', () => {
     expect(el.querySelector('button[aria-label="Remove the trace filter"]')).toBeTruthy()
   })
 
+  it('says when the trace id could not be copied (GP-20)', async () => {
+    copyFlash.state = 'failed'
+    await board('env-logs-trace')
+    copyFlash.state = 'idle'
+    expect(btn("Couldn't copy")).toBeTruthy()
+  })
+
   it('goes back to every line, and copies the id', async () => {
-    const writeText = vi.fn(async () => undefined)
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    // The copy goes through the console's useCopyFlash (GP-20): it says Copied, and says when the copy failed.
+    copyFlash.state = 'copied'
+    copyFlash.copied = []
     const h = await board('env-logs-trace')
-    await click(btn('Copy the trace id'))
-    expect(writeText).toHaveBeenCalledWith(TRACE)
     expect(text()).toContain('Copied')
+    await click(btn('Copied'))
+    expect(copyFlash.copied).toEqual([TRACE])
+    copyFlash.state = 'idle'
     await click(btn('Back to every line'))
     expect(logsRead(h)?.trace_id).toBeUndefined()
     expect(text()).not.toContain('Trace 4f1c9a2e')
@@ -677,7 +849,8 @@ describe('the search and the filters', () => {
     expect(text()).toContain('Paused: new lines are not added.')
     await click(btn('Filters'))
     const workers = [...el.querySelectorAll('select[aria-label="Worker"] option')].map((o) => o.textContent)
-    expect(workers).toEqual(['All', 'build', 'database', 'engine', 'http', 'secrets'])
+    // The lines read, and the workers health says run now (GP-14: registry and storage wrote none in this window).
+    expect(workers).toEqual(['All', 'build', 'database', 'engine', 'http', 'registry', 'secrets', 'storage'])
     await click(btn('Follow'))
     expect(text()).not.toContain('Paused: new lines are not added.')
   })

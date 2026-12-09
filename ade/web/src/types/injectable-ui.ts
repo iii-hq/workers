@@ -339,6 +339,12 @@ export interface FunctionCallRowSummary {
   title: string
   /** Replaces the line under the title, including a failed call's error digest. */
   subtitle?: string
+  /**
+   * The settled call failed though its output is no `{ error }` envelope (a
+   * command that exited nonzero): the row shows the error status. Ignored
+   * while the call is pending or running.
+   */
+  failed?: boolean
 }
 
 /**
