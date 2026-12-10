@@ -7,11 +7,16 @@
 //!   hook's `toolResponse`, which carries the task id (`backgroundTaskId` of
 //!   a Bash call, `taskId` of a Monitor, `task_id` of a TaskStop). It comes
 //!   just before the call's result;
-//! - the result's text, as a fallback, which also names the task's `.output`
-//!   file;
+//! - the result's text, as a fallback for a call that asked for the
+//!   background, which also names the task's `.output` file;
 //! - that file, which Claude Code writes the task's output to on this host
 //!   and ends with a blank line and `[exited with code N]` (`unknown` when
 //!   there is no code) or `[killed]`. A monitor's stdout lines are its events.
+//!
+//! A file is read only inside the agent's own tasks folder,
+//! `<claude tmp>/<folder>/<ACP session>/tasks/`, and only when it is a
+//! regular file: a path named in a result's text is checked against that
+//! folder first. Files are read off the async runtime and with no lock held.
 //!
 //! One `Background` per conversation keeps the items of every agent process
 //! the conversation ran. The process a turn starts attaches to it; the
@@ -21,13 +26,14 @@
 //! running turn, or a short turn of its own when none runs.
 //!
 //! Each change calls `acp-client::background::on-changed`; the items, without
-//! their output, are kept in state scope `acp-client::background` (the last 50
-//! per conversation), so a chip reads its outcome after a restart.
+//! their output, are kept in state scope `acp-client::background` (what runs,
+//! then the newest ended, 50 per conversation), so a chip reads its outcome
+//! after a restart.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::File;
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -81,16 +87,29 @@ const FIND_AFTER: Duration = Duration::from_secs(2);
 const KEEP_BYTES: usize = 256 * 1024;
 const READ_DEFAULT: u64 = 64 * 1024;
 const READ_MAX: u64 = 256 * 1024;
-/// At most this much is read from a file in one poll; an older backlog is skipped.
+/// At most this much is read from a file in one pass; an older backlog is skipped.
 const BACKLOG: u64 = 1024 * 1024;
+/// A line longer than this is taken as output in parts: no ending is that long.
+const LINE_CAP: usize = 64 * 1024;
+/// The bytes before the read offset that must still be there: else the file
+/// was rewritten in place.
+const CHECK_BYTES: usize = 16;
+/// The end of a line `last_line` is decoded from.
+const LAST_LINE_BYTES: usize = 1024;
 const EVENTS_KEPT: usize = 500;
 const EVENT_CHARS: usize = 500;
 const EVENTS_PER_NOTICE: usize = 20;
 const STORED_ITEMS: usize = 50;
+/// Items followed at once per conversation; a newer one is not followed.
+pub const MAX_LIVE: usize = 64;
 /// Ended items kept in memory per conversation.
 const KEPT_ITEMS: usize = 200;
+/// A command, description or URL is cut to this many bytes.
+pub const TEXT_CAP: usize = 2048;
 const LINE_CHARS: usize = 200;
 const LABEL_CHARS: usize = 120;
+const STOP_ERROR_CHARS: usize = 300;
+const TASK_ID_MAX: usize = 64;
 /// Tool calls remembered per conversation, for their input.
 const CALLS_KEPT: usize = 256;
 
@@ -169,27 +188,26 @@ pub fn ending(line: &[u8]) -> Option<Ending> {
     Some(Ending::Exited(Some(code)))
 }
 
-/// Whether `rest`, a line not ended yet, may still become an ending.
-fn may_end(rest: &[u8]) -> bool {
-    const KILLED: &[u8] = b"[killed]";
-    const EXITED: &[u8] = b"[exited with code ";
-    if KILLED.starts_with(rest) {
-        return true;
-    }
-    if rest.len() <= EXITED.len() {
-        return EXITED.starts_with(rest);
-    }
-    let Some(code) = rest.strip_prefix(EXITED) else {
-        return false;
-    };
-    let code = code.strip_suffix(b"]").unwrap_or(code);
-    b"unknown".starts_with(code) || code.iter().all(|b| b.is_ascii_digit() || *b == b'-')
+/// Claude Code's task ids are a letter and base-36 characters; since an id
+/// names a file, only ASCII letters and digits are taken.
+pub fn valid_task_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= TASK_ID_MAX && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// An ACP session id that can name a folder: no separator, no `..`.
+pub fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id != "."
+        && !id.contains("..")
+        && !id.contains(['/', '\\', '\0'])
 }
 
 /// The task id and `.output` path of Claude Code's notice that a Bash call
 /// runs in the background: `Command running in background with ID: <id>.
 /// Output is being written to: <path>. …`, or one of the notices of a command
 /// moved there later (`… (ID: <id>) …`). The text may sit in a code fence.
+/// The path is only a candidate: it is followed once it checks out.
 pub fn shell_notice(text: &str) -> Option<(String, Option<PathBuf>)> {
     let body = text.trim_start();
     let body = match body.strip_prefix("```") {
@@ -248,7 +266,7 @@ pub fn project_dir_name(cwd: &str) -> String {
 
 /// Where Claude Code keeps its temporary files for this user: the agent's
 /// `CLAUDE_CODE_TMPDIR`, else its `TMPDIR`, else `/tmp`, then `claude-<uid>`.
-/// `None` off unix, where only the result's notice names the folder.
+/// `None` off unix, where no output is read.
 pub fn claude_tmp_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     #[cfg(unix)]
     {
@@ -267,6 +285,217 @@ pub fn claude_tmp_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     }
 }
 
+/// Where an agent process's task files may be:
+/// `<claude dir>/<folder>/<session>/tasks/`.
+#[derive(Debug)]
+pub struct Roots {
+    claude_dir: PathBuf,
+    session: String,
+    /// The folder by Claude Code's formula, for a task no path was named for.
+    formula: PathBuf,
+}
+
+impl Roots {
+    /// `None` when the session id cannot name a folder.
+    pub fn new(claude_dir: PathBuf, cwd: &str, session: &str) -> Option<Roots> {
+        if !valid_session_id(session) {
+            return None;
+        }
+        let formula = claude_dir
+            .join(project_dir_name(cwd))
+            .join(session)
+            .join("tasks");
+        Some(Roots {
+            claude_dir,
+            session: session.to_string(),
+            formula,
+        })
+    }
+}
+
+/// `path`, canonical, when it is `<id>.output` in a tasks folder of this
+/// session under the Claude Code folder: `<claude dir>/<one folder>/<session>/tasks/`,
+/// with no `..` and no link leading out of it. The file itself is checked
+/// when it is opened.
+pub fn checked_path(path: &Path, roots: &Roots, id: &str) -> Option<PathBuf> {
+    if !valid_task_id(id) || !path.is_absolute() {
+        return None;
+    }
+    let lexical = path
+        .components()
+        .all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
+    let name = format!("{id}.output");
+    if !lexical || path.file_name()? != name.as_str() {
+        return None;
+    }
+    let tasks = path.parent()?;
+    let session = tasks.parent()?;
+    let folder = session.parent()?.file_name()?;
+    if tasks.file_name()? != "tasks" || session.file_name()? != roots.session.as_str() {
+        return None;
+    }
+    let root = std::fs::canonicalize(&roots.claude_dir).ok()?;
+    let real = std::fs::canonicalize(tasks).ok()?;
+    let expected = root.join(folder).join(&roots.session).join("tasks");
+    (real == expected).then(|| real.join(name))
+}
+
+/// `<claude dir>/*/<session>/tasks/<id>.output`, for a working folder whose
+/// name the formula did not get right.
+fn find_output(roots: &Roots, id: &str) -> Option<PathBuf> {
+    std::fs::read_dir(&roots.claude_dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry
+                .path()
+                .join(&roots.session)
+                .join("tasks")
+                .join(format!("{id}.output"));
+            checked_path(&path, roots, id)
+        })
+        .find(|path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()))
+}
+
+/// A file's identity: a file replaced at the same path is another one.
+type FileId = (u64, u64);
+
+fn file_id(meta: &Metadata) -> Option<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+/// Opens `path` only when it is a regular file, never through a link, and
+/// without blocking: a FIFO or a device by that name is not read.
+fn open_regular(path: &Path) -> Option<(File, Metadata)> {
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    meta.is_file().then_some((file, meta))
+}
+
+/// What a file held past an offset.
+#[derive(Debug)]
+struct Chunk {
+    /// Where `data` starts: the offset asked for, else where reading began
+    /// again (the file was replaced or rewritten, or a backlog was skipped).
+    start: u64,
+    data: Vec<u8>,
+    /// The file's length when it was read.
+    len: u64,
+    file_id: Option<FileId>,
+}
+
+/// Reads `path` from `offset`. `known` is the file read so far and `check`
+/// the bytes it held just before `offset`: another file, or other bytes
+/// there, start the read over from the beginning.
+fn read_chunk(path: &Path, offset: u64, known: Option<FileId>, check: &[u8]) -> Option<Chunk> {
+    let (mut file, meta) = open_regular(path)?;
+    let id = file_id(&meta);
+    let len = meta.len();
+    let same = known.is_none_or(|k| Some(k) == id) && len >= offset;
+    let mut start = if same { offset } else { 0 };
+    if same && !check.is_empty() && check.len() as u64 <= offset {
+        let mut seen = vec![0; check.len()];
+        file.seek(SeekFrom::Start(offset - check.len() as u64))
+            .ok()?;
+        if file.read_exact(&mut seen).is_err() || seen != check {
+            start = 0;
+        }
+    }
+    if len - start > BACKLOG {
+        start = len - BACKLOG;
+    }
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut data = Vec::with_capacity((len - start) as usize);
+    file.take(len - start).read_to_end(&mut data).ok()?;
+    Some(Chunk {
+        start,
+        data,
+        len,
+        file_id: id,
+    })
+}
+
+/// One item's read, done off the lock.
+struct Job {
+    id: String,
+    roots: Arc<Roots>,
+    path: Option<PathBuf>,
+    /// A path a result's text named, to check.
+    candidate: Option<PathBuf>,
+    /// The path is the formula's and missing for a while: look elsewhere.
+    search: bool,
+    offset: u64,
+    file_id: Option<FileId>,
+    check: Vec<u8>,
+}
+
+/// What a job found.
+struct Done {
+    id: String,
+    /// The job's path and offset: a change meanwhile drops its result.
+    path: Option<PathBuf>,
+    offset: u64,
+    candidate: Option<PathBuf>,
+    /// The checked path that was read, when one was.
+    target: Option<PathBuf>,
+    chunk: Option<Chunk>,
+}
+
+fn work(job: Job) -> Done {
+    let named = job.candidate.as_deref().and_then(|path| {
+        let checked = checked_path(path, &job.roots, &job.id);
+        if checked.is_none() {
+            tracing::debug!(id = %job.id, "a result named an output file outside the session's tasks folder; it is not read");
+        }
+        checked
+    });
+    let target = named
+        .or_else(|| {
+            job.path
+                .as_deref()
+                .and_then(|p| checked_path(p, &job.roots, &job.id))
+        })
+        .or_else(|| {
+            job.search
+                .then(|| find_output(&job.roots, &job.id))
+                .flatten()
+        });
+    let chunk = target.as_deref().and_then(|target| {
+        if job.path.as_deref() == Some(target) {
+            read_chunk(target, job.offset, job.file_id, &job.check)
+        } else {
+            read_chunk(target, 0, None, &[])
+        }
+    });
+    Done {
+        id: job.id,
+        path: job.path,
+        offset: job.offset,
+        candidate: job.candidate,
+        target,
+        chunk,
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -275,6 +504,18 @@ fn now_ms() -> u64 {
 
 fn millis(d: Duration) -> u64 {
     d.as_millis() as u64
+}
+
+/// `text` cut to at most `max` bytes, at a character, with `…` when cut.
+fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut cut = max.saturating_sub('…'.len_utf8());
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}…", &text[..cut])
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -315,18 +556,30 @@ struct Item {
     event_count: u64,
     /// The agent process that runs it.
     generation: u64,
+    /// The agent process's tasks folders; `None`: no file is read.
+    roots: Option<Arc<Roots>>,
     path: Option<PathBuf>,
-    /// The path came from the formula, not from the agent.
+    /// The path is the formula's, not one that checked out yet.
     guessed: bool,
+    /// A path a result's text named, not checked yet.
+    candidate: Option<PathBuf>,
+    /// The file read so far.
+    file_id: Option<FileId>,
     /// How far the file was read.
     offset: u64,
+    /// The last bytes read, up to `CHECK_BYTES`.
+    seen: Vec<u8>,
     /// Where the output read so far ends, as a file offset: what `read` serves.
     complete: u64,
-    /// The line not ended yet.
+    /// The line not ended yet, at most `LINE_CAP` bytes.
     line: Vec<u8>,
+    /// The line not ended yet began before `line`: part of it was taken as
+    /// output already, so it is no ending and no blank line.
+    continued: bool,
     /// A blank line not taken as output yet: it may be the ending's.
     blank: bool,
-    tail: String,
+    /// A shell's last output bytes, up to `complete`.
+    tail: Vec<u8>,
     events: VecDeque<Event>,
     next_seq: u64,
     /// Events not in a notice yet.
@@ -337,8 +590,7 @@ struct Item {
     deadline: Option<Instant>,
     ended: Option<Instant>,
     stop_asked: Option<Instant>,
-    /// The worker asked for the stop; the agent's own TaskStop failing does
-    /// not give it back.
+    /// The worker asked for the stop, so a second stop waits for it.
     stop_by_worker: bool,
     /// The file's ending was read, or nothing more will be.
     file_done: bool,
@@ -390,10 +642,10 @@ impl Item {
         v
     }
 
-    /// The output `read` may serve: up to the line not ended yet, unless it
-    /// may still be the ending, or follows a blank line held back.
+    /// The output `read` may serve: up to the line not ended yet, unless a
+    /// blank line is held, since what follows it may be the ending.
     fn bytes(&self) -> u64 {
-        if self.blank || may_end(&self.line) {
+        if self.blank {
             self.complete
         } else {
             self.complete + self.line.len() as u64
@@ -410,15 +662,86 @@ impl Item {
         single_line(text, LABEL_CHARS)
     }
 
+    /// Its file is still worth a read.
+    fn wants_file(&self, now: Instant) -> bool {
+        !self.file_done && (self.state.is_live() || self.ended.is_some_and(|at| now < at + DRAIN))
+    }
+
     fn needs_reading(&self, now: Instant) -> bool {
-        if self.dirty || self.state.is_live() {
-            return true;
+        self.dirty || self.state.is_live() || self.wants_file(now)
+    }
+
+    fn job(&self, now: Instant) -> Option<Job> {
+        if !self.wants_file(now) || (self.path.is_none() && self.candidate.is_none()) {
+            return None;
         }
-        self.path.is_some() && !self.file_done && self.ended.is_some_and(|at| now < at + DRAIN)
+        Some(Job {
+            id: self.id.clone(),
+            roots: self.roots.clone()?,
+            path: self.path.clone(),
+            candidate: self.candidate.clone(),
+            search: self.guessed && now >= self.started + FIND_AFTER,
+            offset: self.offset,
+            file_id: self.file_id,
+            check: self.seen.clone(),
+        })
+    }
+
+    /// What follows does not continue what was read: read from `start` on,
+    /// with nothing of before kept but the events.
+    fn restart_at(&mut self, start: u64) {
+        self.offset = start;
+        self.complete = start;
+        self.seen.clear();
+        self.line.clear();
+        self.continued = false;
+        self.blank = false;
+        self.tail.clear();
+    }
+
+    /// Takes a job's result; `state` when the file's ending was read now.
+    fn apply(&mut self, done: Done, now: Instant) -> Option<&'static str> {
+        if self.path != done.path || self.offset != done.offset {
+            return None;
+        }
+        if done.candidate.is_some() && self.candidate == done.candidate {
+            self.candidate = None;
+        }
+        let target = done.target?;
+        if self.path.as_ref() != Some(&target) {
+            self.path = Some(target);
+            self.file_id = None;
+            self.restart_at(0);
+        }
+        self.guessed = false;
+        let chunk = done.chunk?;
+        if chunk.start != self.offset || self.file_id.is_some_and(|k| Some(k) != chunk.file_id) {
+            self.restart_at(chunk.start);
+        }
+        self.file_id = chunk.file_id;
+        if chunk.data.is_empty() {
+            return None;
+        }
+        self.grew = now;
+        let mut seen = std::mem::take(&mut self.seen);
+        seen.extend_from_slice(&chunk.data[chunk.data.len().saturating_sub(CHECK_BYTES)..]);
+        self.seen = seen[seen.len().saturating_sub(CHECK_BYTES)..].to_vec();
+        let eof = chunk.start + chunk.data.len() as u64 >= chunk.len;
+        let ending = self.take(&chunk.data, eof)?;
+        // An item TaskStop's result ended already only gets its last output.
+        if !self.state.is_live() {
+            return None;
+        }
+        match ending {
+            Ending::Exited(code) => self.end(State::Exited, code),
+            Ending::Killed => self.end(State::Stopped, None),
+        }
+        Some("state")
     }
 
     /// Takes `data`, read from the file at `self.offset`; `eof` when it
-    /// reached the file's end. Returns the ending when it was read.
+    /// reached the file's end. Returns the ending when it was read: the
+    /// file's last line, after a blank line.
     fn take(&mut self, data: &[u8], eof: bool) -> Option<Ending> {
         self.offset += data.len() as u64;
         let mut rest = data;
@@ -426,7 +749,12 @@ impl Item {
             let mut line = std::mem::take(&mut self.line);
             line.extend_from_slice(&rest[..at]);
             rest = &rest[at + 1..];
-            if eof
+            if std::mem::take(&mut self.continued) {
+                self.finish_long(&line);
+                continue;
+            }
+            if self.blank
+                && eof
                 && rest.is_empty()
                 && let Some(end) = ending(&line)
             {
@@ -445,10 +773,18 @@ impl Item {
             }
         }
         self.line.extend_from_slice(rest);
-        if self.kind == Kind::Shell && !self.blank && !may_end(&self.line) && !self.line.is_empty()
-        {
-            let text = String::from_utf8_lossy(&self.line).into_owned();
-            self.set_last_line(text.trim_end_matches('\u{FFFD}'));
+        if self.line.len() > LINE_CAP {
+            // No ending is this long: what came so far is output.
+            if std::mem::take(&mut self.blank) {
+                self.commit(b"");
+            }
+            let part = std::mem::take(&mut self.line);
+            self.long_part(&part);
+            self.continued = true;
+        }
+        if self.kind == Kind::Shell && !self.blank && !self.line.is_empty() {
+            let text = last_text(&self.line);
+            self.set_last_line(&text);
         }
         None
     }
@@ -457,50 +793,83 @@ impl Item {
     fn commit(&mut self, line: &[u8]) {
         self.complete += line.len() as u64 + 1;
         self.dirty = true;
-        let text = String::from_utf8_lossy(line);
         match self.kind {
             Kind::Shell => {
-                self.tail.push_str(&text);
-                self.tail.push('\n');
-                if self.tail.len() > KEEP_BYTES {
-                    let mut cut = self.tail.len() - KEEP_BYTES;
-                    while !self.tail.is_char_boundary(cut) {
-                        cut += 1;
-                    }
-                    self.tail.drain(..cut);
-                }
-                if !text.trim().is_empty() {
+                self.keep(line);
+                self.keep(b"\n");
+                if line.iter().any(|b| !b.is_ascii_whitespace()) {
+                    let text = last_text(line);
                     self.set_last_line(&text);
                 }
             }
-            Kind::Monitor => {
-                if text.trim().is_empty() {
-                    return;
-                }
-                let (line, stderr) = match text.strip_prefix(STDERR_PREFIX) {
-                    Some(line) => (line, true),
-                    None => (text.as_ref(), false),
-                };
-                let line: String = line.chars().take(EVENT_CHARS).collect();
-                self.set_last_line(&line);
-                self.next_seq += 1;
-                self.event_count += 1;
-                let event = Event {
-                    seq: self.next_seq,
-                    at_ms: now_ms(),
-                    line,
-                    stderr,
-                };
-                if self.events.len() == EVENTS_KEPT {
-                    self.events.pop_front();
-                }
-                self.events.push_back(event.clone());
-                if self.unsent.len() == EVENTS_KEPT {
-                    self.unsent.remove(0);
-                }
-                self.unsent.push(event);
-            }
+            Kind::Monitor => self.event(line),
         }
+    }
+
+    /// The first part of a line longer than `LINE_CAP`.
+    fn long_part(&mut self, part: &[u8]) {
+        let first = !self.continued;
+        self.complete += part.len() as u64;
+        self.dirty = true;
+        match self.kind {
+            Kind::Shell => {
+                self.keep(part);
+                let text = last_text(part);
+                self.set_last_line(&text);
+            }
+            // A monitor's event is the line's start, as Claude Code cuts it.
+            Kind::Monitor if first => self.event(part),
+            Kind::Monitor => {}
+        }
+    }
+
+    /// The end of a line whose start was taken already, without its newline.
+    fn finish_long(&mut self, rest: &[u8]) {
+        self.complete += rest.len() as u64 + 1;
+        self.dirty = true;
+        if self.kind == Kind::Shell {
+            self.keep(rest);
+            self.keep(b"\n");
+        }
+    }
+
+    /// Output bytes kept for `read` once the file is gone.
+    fn keep(&mut self, bytes: &[u8]) {
+        self.tail.extend_from_slice(bytes);
+        if self.tail.len() > KEEP_BYTES {
+            let cut = self.tail.len() - KEEP_BYTES;
+            self.tail.drain(..cut);
+        }
+    }
+
+    fn event(&mut self, line: &[u8]) {
+        let head = &line[..line.len().min(EVENT_CHARS * 4)];
+        let (_, _, text) = whole_chars(head);
+        if text.trim().is_empty() {
+            return;
+        }
+        let (text, stderr) = match text.strip_prefix(STDERR_PREFIX) {
+            Some(text) => (text, true),
+            None => (text.as_str(), false),
+        };
+        let text: String = text.chars().take(EVENT_CHARS).collect();
+        self.set_last_line(&text);
+        self.next_seq += 1;
+        self.event_count += 1;
+        let event = Event {
+            seq: self.next_seq,
+            at_ms: now_ms(),
+            line: text,
+            stderr,
+        };
+        if self.events.len() == EVENTS_KEPT {
+            self.events.pop_front();
+        }
+        self.events.push_back(event.clone());
+        if self.unsent.len() == EVENTS_KEPT {
+            self.unsent.remove(0);
+        }
+        self.unsent.push(event);
     }
 
     /// The last segment of a progress line that redraws itself with `\r`.
@@ -518,6 +887,23 @@ impl Item {
         self.ended = Some(Instant::now());
         self.ended_at_ms = Some(now_ms());
         self.stop_asked = None;
+    }
+
+    /// Running again after a stop that ended nothing.
+    fn resume(&mut self) {
+        self.state = State::Running;
+        self.stop_asked = None;
+        self.stop_requested_at_ms = None;
+        self.stop_by_worker = false;
+    }
+
+    /// The output or events notice owed, once the last is old enough.
+    fn notice_due(&self, now: Instant) -> Option<&'static str> {
+        let due = self.last_notice.is_none_or(|at| now >= at + NOTICE_EVERY);
+        (self.dirty && due).then_some(match self.kind {
+            Kind::Shell => "output",
+            Kind::Monitor => "events",
+        })
     }
 
     /// The notice of a change: the item, and for a monitor its new events.
@@ -538,6 +924,12 @@ impl Item {
     }
 }
 
+/// The text of a line's last bytes, for `last_line`.
+fn last_text(line: &[u8]) -> String {
+    let from = line.len().saturating_sub(LAST_LINE_BYTES);
+    whole_chars(&line[from..]).2
+}
+
 /// A tool call of the agent's, as far as it was seen.
 #[derive(Default)]
 struct Seen {
@@ -552,12 +944,7 @@ struct Process {
     rpc: RpcClient,
     acp_session_id: String,
     generation: u64,
-    /// The folder of the last `.output` path the agent named.
-    tasks_dir: Option<PathBuf>,
-    /// `<tmp>/claude-<uid>`, for the formula and the search.
-    claude_dir: Option<PathBuf>,
-    /// `<claude dir>/<cwd>/<session>/tasks`.
-    formula: Option<PathBuf>,
+    roots: Option<Arc<Roots>>,
 }
 
 #[derive(Default)]
@@ -612,6 +999,12 @@ impl Attached {
     pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
         self.background.changes.subscribe()
     }
+
+    /// The turn ended: a tool call it left with no final status gets none,
+    /// so a stop no longer waits for it.
+    pub(crate) fn turn_ended(&self) {
+        self.background.lock().open.clear();
+    }
 }
 
 impl Drop for Attached {
@@ -639,7 +1032,8 @@ impl Background {
         self.changes.send_modify(|n| *n += 1);
     }
 
-    /// Notices and store writes go out in order, from one task.
+    /// Notices and store writes go out in order, from one task. With no
+    /// runtime (a drop at shutdown) they are dropped.
     fn send(&self, out: Vec<Out>) {
         if out.is_empty() {
             return;
@@ -648,20 +1042,22 @@ impl Background {
             let (tx, mut rx) = mpsc::unbounded_channel();
             let host = self.host.clone();
             let session_id = self.session_id.clone();
-            tokio::spawn(async move {
-                while let Some(out) = rx.recv().await {
-                    match out {
-                        Out::Notice(payload) => host.emit(ON_CHANGED_FN, payload).await,
-                        Out::Persist(value) => {
-                            if let Err(error) =
-                                state_set(host.as_ref(), SCOPE, &session_id, value).await
-                            {
-                                tracing::warn!(%session_id, %error, "could not keep the background items");
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    while let Some(out) = rx.recv().await {
+                        match out {
+                            Out::Notice(payload) => host.emit(ON_CHANGED_FN, payload).await,
+                            Out::Persist(value) => {
+                                if let Err(error) =
+                                    state_set(host.as_ref(), SCOPE, &session_id, value).await
+                                {
+                                    tracing::warn!(%session_id, %error, "could not keep the background items");
+                                }
                             }
                         }
                     }
-                }
-            });
+                });
+            }
             tx
         });
         for out in out {
@@ -669,13 +1065,11 @@ impl Background {
         }
     }
 
-    /// The store's value: the newest items, without their output.
+    /// The store's value: every item that runs, then the newest ended.
     fn snapshot(&self, inner: &Inner) -> Out {
         let mut items: Vec<Value> = inner.stored.clone();
         items.extend(inner.items.iter().map(Item::json));
-        items.sort_by_key(|v| v["started_at_ms"].as_u64().unwrap_or(0));
-        let from = items.len().saturating_sub(STORED_ITEMS);
-        Out::Persist(json!({"session_id": self.session_id, "items": items[from..]}))
+        Out::Persist(json!({"session_id": self.session_id, "items": kept(items)}))
     }
 
     /// Reads the store once: items an earlier worker kept, and the numbers
@@ -713,7 +1107,8 @@ impl Background {
     }
 
     /// A new agent process of this conversation: its items follow it until
-    /// the returned guard is dropped.
+    /// the returned guard is dropped. `claude_dir` is where Claude Code keeps
+    /// its temporary files for this process; `None` reads no file.
     pub(crate) async fn attach(
         self: &Arc<Self>,
         rpc: RpcClient,
@@ -722,21 +1117,20 @@ impl Background {
         claude_dir: Option<PathBuf>,
     ) -> Attached {
         self.load().await;
+        let roots = claude_dir
+            .and_then(|dir| Roots::new(dir, cwd, acp_session_id))
+            .map(Arc::new);
+        if roots.is_none() {
+            tracing::debug!(session_id = %self.session_id, "no tasks folder to read for this agent process");
+        }
         let mut inner = self.lock();
         inner.generation += 1;
         let generation = inner.generation;
-        let formula = claude_dir.as_ref().map(|dir| {
-            dir.join(project_dir_name(cwd))
-                .join(acp_session_id)
-                .join("tasks")
-        });
         inner.process = Some(Process {
             rpc,
             acp_session_id: acp_session_id.to_string(),
             generation,
-            tasks_dir: None,
-            claude_dir,
-            formula,
+            roots,
         });
         inner.calls.clear();
         inner.order.clear();
@@ -749,34 +1143,50 @@ impl Background {
 
     /// The process `generation` is gone: a last read of what it ran, then
     /// what still runs is lost.
-    fn detach(&self, generation: u64) {
+    fn detach(self: &Arc<Self>, generation: u64) {
+        let live = {
+            let mut inner = self.lock();
+            if inner
+                .process
+                .as_ref()
+                .is_some_and(|p| p.generation == generation)
+            {
+                inner.process = None;
+                inner.open.clear();
+            }
+            inner
+                .items
+                .iter()
+                .any(|i| i.generation == generation && i.state.is_live())
+        };
+        if !live {
+            return;
+        }
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                let background = self.clone();
+                runtime.spawn(async move {
+                    background.pass(Some(generation)).await;
+                    background.lose(generation);
+                });
+            }
+            Err(_) => self.lose(generation),
+        }
+    }
+
+    /// What `generation` still runs is lost.
+    fn lose(&self, generation: u64) {
         let mut out = Vec::new();
         let mut inner = self.lock();
-        if inner
-            .process
-            .as_ref()
-            .is_some_and(|p| p.generation == generation)
-        {
-            inner.process = None;
-            inner.open.clear();
-        }
         let mut changed = false;
         for item in inner
             .items
             .iter_mut()
-            .filter(|i| i.generation == generation)
+            .filter(|i| i.generation == generation && i.state.is_live())
         {
-            if !item.state.is_live() {
-                continue;
-            }
-            if let Some(change) = read_item(item, Instant::now()) {
-                out.push(Out::Notice(item.notice(&self.session_id, change)));
-            }
-            if item.state.is_live() {
-                item.end(State::Lost, None);
-                item.file_done = true;
-                out.push(Out::Notice(item.notice(&self.session_id, "state")));
-            }
+            item.end(State::Lost, None);
+            item.file_done = true;
+            out.push(Out::Notice(item.notice(&self.session_id, "state")));
             changed = true;
         }
         if changed {
@@ -854,26 +1264,48 @@ impl Background {
             input: &input,
             child: child.as_deref(),
         };
+        let completed = status == Some("completed");
         let changed = match tool {
             Some(Tool::Shell) => {
-                let task = response
+                let hook = response
                     .and_then(|r| r.get("backgroundTaskId"))
-                    .and_then(Value::as_str)
-                    .map(|id| (id.to_string(), None));
-                let notice = (status == Some("completed"))
-                    .then(|| text.as_deref().and_then(shell_notice))
-                    .flatten();
+                    .and_then(Value::as_str);
                 let mut changed = false;
-                for (task, path) in task.into_iter().chain(notice) {
+                if let Some(task) = hook {
                     changed |= self.add(
                         &mut inner,
                         &mut out,
                         Kind::Shell,
-                        &task,
-                        path,
+                        task,
+                        None,
                         &call,
                         response,
                     );
+                }
+                // The text alone makes an item only for a call that asked
+                // for the background: a foreground command's output may read
+                // like the notice. The hook's item takes the path it names.
+                let notice = completed
+                    .then(|| text.as_deref().and_then(shell_notice))
+                    .flatten();
+                if let Some((task, named)) = notice {
+                    let asked =
+                        input.get("run_in_background").and_then(Value::as_bool) == Some(true);
+                    let known = inner
+                        .items
+                        .iter()
+                        .any(|i| i.id == task && i.tool_call_id == call_id);
+                    if asked || known {
+                        changed |= self.add(
+                            &mut inner,
+                            &mut out,
+                            Kind::Shell,
+                            &task,
+                            named,
+                            &call,
+                            response,
+                        );
+                    }
                 }
                 changed
             }
@@ -882,7 +1314,7 @@ impl Background {
                     .and_then(|r| r.get("taskId"))
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                let notice = (status == Some("completed"))
+                let notice = completed
                     .then(|| text.as_deref().and_then(monitor_notice))
                     .flatten();
                 let mut changed = false;
@@ -910,14 +1342,18 @@ impl Background {
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .or_else(|| {
-                        (status == Some("completed"))
+                        completed
                             .then(|| text.as_deref().and_then(stopped_notice))
                             .flatten()
                     });
                 if let Some(task) = stopped {
                     self.stopped(&mut inner, &mut out, &task)
                 } else if status == Some("failed") {
-                    target.is_some_and(|t| self.stop_failed(&mut inner, &mut out, &t))
+                    if let Some(task) = target {
+                        let why = text.as_deref().unwrap_or_default();
+                        self.stop_failed(&mut inner, &mut out, &task, why);
+                    }
+                    false
                 } else if !done && let Some(task) = target {
                     self.stopping(&mut inner, &mut out, &task, false);
                     false
@@ -929,21 +1365,23 @@ impl Background {
         };
         if changed {
             out.push(self.snapshot(&inner));
-            if !inner.polling && inner.items.iter().any(|i| i.state.is_live()) {
-                inner.polling = true;
-                let weak = Arc::downgrade(self);
-                tokio::spawn(async move {
-                    loop {
-                        sleep(POLL).await;
-                        let Some(background) = weak.upgrade() else {
-                            return;
-                        };
-                        if !background.poll() {
-                            return;
-                        }
+        }
+        let now = Instant::now();
+        let reading = inner.items.iter().any(|i| i.needs_reading(now));
+        if !inner.polling && reading {
+            inner.polling = true;
+            let weak = Arc::downgrade(self);
+            tokio::spawn(async move {
+                loop {
+                    sleep(POLL).await;
+                    let Some(background) = weak.upgrade() else {
+                        return;
+                    };
+                    if !background.pass(None).await {
+                        return;
                     }
-                });
-            }
+                }
+            });
         }
         drop(inner);
         if changed {
@@ -952,7 +1390,7 @@ impl Background {
         self.send(out);
     }
 
-    /// A new item, or a better path for a known one. True when an item was added.
+    /// A new item, or a path named for a known one. True when an item was added.
     #[allow(clippy::too_many_arguments)]
     fn add(
         &self,
@@ -960,45 +1398,35 @@ impl Background {
         out: &mut Vec<Out>,
         kind: Kind,
         task: &str,
-        path: Option<PathBuf>,
+        named: Option<PathBuf>,
         call: &Call,
         response: Option<&Value>,
     ) -> bool {
-        let Some(process) = inner.process.as_mut() else {
+        if !valid_task_id(task) {
+            tracing::debug!(session_id = %self.session_id, "ignored a background task id that is not letters and digits");
+            return false;
+        }
+        let Some(process) = inner.process.as_ref() else {
             return false;
         };
-        if let Some(path) = &path {
-            process.tasks_dir = path.parent().map(Path::to_path_buf);
-        }
-        let generation = process.generation;
-        let guess = process
-            .tasks_dir
-            .clone()
-            .or_else(|| process.formula.clone())
-            .map(|dir| dir.join(format!("{task}.output")));
+        let (generation, roots) = (process.generation, process.roots.clone());
         if let Some(item) = inner.items.iter_mut().find(|i| i.id == task) {
-            let Some(path) = path else { return false };
-            if item.path.as_ref() != Some(&path) {
-                if item.path.is_some() && !item.guessed {
-                    return false;
-                }
-                // Read again from the start, at the path the agent named.
-                item.path = Some(path);
-                item.offset = 0;
-                item.complete = 0;
-                item.line.clear();
-                item.blank = false;
+            if named.is_some() && item.guessed && item.wants_file(Instant::now()) {
+                item.candidate = named;
             }
-            item.guessed = false;
+            return false;
+        }
+        let live = inner.items.iter().filter(|i| i.state.is_live()).count();
+        if live >= MAX_LIVE {
+            tracing::warn!(session_id = %self.session_id, %task, "{MAX_LIVE} background tasks already run in this conversation; this one is not followed");
             return false;
         }
         let input = call.input;
-        let text = |key: &str| {
-            input
-                .get(key)
+        let text = |value: Option<&Value>| {
+            value
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-                .map(str::to_string)
+                .map(|s| clip(s, TEXT_CAP))
         };
         let ms = |v: Option<&Value>| v.and_then(Value::as_u64).map(Duration::from_millis);
         let deadline = match kind {
@@ -1031,7 +1459,9 @@ impl Background {
         };
         let now = Instant::now();
         let started_at_ms = now_ms();
-        let guessed = path.is_none();
+        let path = roots
+            .as_ref()
+            .map(|roots| roots.formula.join(format!("{task}.output")));
         let mut item = Item {
             id: task.to_string(),
             kind,
@@ -1040,12 +1470,9 @@ impl Background {
             subagent_session_id: call
                 .child
                 .map(|child| child_session_id(&self.session_id, child)),
-            command: text("command"),
-            ws_url: input
-                .pointer("/ws/url")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            description: text("description"),
+            command: text(input.get("command")),
+            ws_url: text(input.pointer("/ws/url")),
+            description: text(input.get("description")),
             state: State::Running,
             exit_code: None,
             started_at_ms,
@@ -1055,13 +1482,18 @@ impl Background {
             last_line: None,
             event_count: 0,
             generation,
-            path: path.or(guess),
-            guessed,
+            roots,
+            path,
+            guessed: true,
+            candidate: named,
+            file_id: None,
             offset: 0,
+            seen: Vec::new(),
             complete: 0,
             line: Vec::new(),
+            continued: false,
             blank: false,
-            tail: String::new(),
+            tail: Vec::new(),
             events: VecDeque::new(),
             next_seq: 0,
             unsent: Vec::new(),
@@ -1117,68 +1549,85 @@ impl Background {
         true
     }
 
-    /// The agent's own TaskStop failed: its stop no longer stands.
-    fn stop_failed(&self, inner: &mut Inner, out: &mut Vec<Out>, task: &str) -> bool {
+    /// A TaskStop for `task` failed, whoever asked for it: the item runs on,
+    /// and the notice says why.
+    fn stop_failed(&self, inner: &mut Inner, out: &mut Vec<Out>, task: &str, why: &str) {
         let Some(item) = inner.items.iter_mut().find(|i| i.id == task) else {
-            return false;
+            return;
         };
-        if item.state != State::Stopping || item.stop_by_worker {
-            return false;
+        if item.state != State::Stopping {
+            return;
         }
-        item.state = State::Running;
-        item.stop_asked = None;
-        item.stop_requested_at_ms = None;
-        out.push(Out::Notice(item.notice(&self.session_id, "state")));
-        false
+        item.resume();
+        let why = single_line(why, STOP_ERROR_CHARS);
+        let mut notice = item.notice(&self.session_id, "state");
+        notice["stop_error"] = json!(format!("TaskStop failed: {why}"));
+        out.push(Out::Notice(notice));
     }
 
-    /// Reads what the running items' files added; false once nothing needs
-    /// reading, which ends the poller.
-    fn poll(&self) -> bool {
+    /// Reads what the items' files added, off the lock, then applies it. A
+    /// pass for `only` (a process that went away) reads that process's
+    /// items and checks nothing else. Returns whether a poller still has
+    /// work, and ends the poller's run when not.
+    async fn pass(&self, only: Option<u64>) -> bool {
+        let of = |item: &Item| only.is_none_or(|g| item.generation == g);
+        let jobs: Vec<Job> = {
+            let now = Instant::now();
+            let inner = self.lock();
+            inner
+                .items
+                .iter()
+                .filter(|i| of(i))
+                .filter_map(|i| i.job(now))
+                .collect()
+        };
+        let done: Vec<Done> = match jobs.is_empty() {
+            true => Vec::new(),
+            false => tokio::task::spawn_blocking(move || jobs.into_iter().map(work).collect())
+                .await
+                .unwrap_or_default(),
+        };
+        let mut done: HashMap<String, Done> = done.into_iter().map(|d| (d.id.clone(), d)).collect();
         let now = Instant::now();
         let mut out = Vec::new();
         let mut inner = self.lock();
-        let search = inner
-            .process
-            .as_ref()
-            .and_then(|p| Some((p.claude_dir.clone()?, p.acp_session_id.clone())));
         let mut ended = false;
-        for item in inner.items.iter_mut().filter(|i| i.needs_reading(now)) {
+        for item in inner
+            .items
+            .iter_mut()
+            .filter(|i| of(i) && i.needs_reading(now))
+        {
             let was_live = item.state.is_live();
-            if item.guessed
-                && now >= item.started + FIND_AFTER
-                && item.path.as_ref().is_some_and(|p| !p.exists())
-                && let Some((dir, session)) = &search
-                && let Some(found) = find_output(dir, session, &item.id)
-            {
-                item.path = Some(found);
-                item.guessed = false;
-            }
-            if let Some(change) = read_item(item, now) {
+            let change = done.remove(&item.id).and_then(|d| item.apply(d, now));
+            if let Some(change) = change.or_else(|| item.notice_due(now)) {
                 out.push(Out::Notice(item.notice(&self.session_id, change)));
             }
-            if item.state == State::Stopping
-                && item.stop_asked.is_some_and(|at| now >= at + STOP_WAIT)
-            {
-                item.state = State::Running;
-                item.stop_asked = None;
-                item.stop_requested_at_ms = None;
-                item.stop_by_worker = false;
-                out.push(Out::Notice(item.notice(&self.session_id, "state")));
-            }
-            if item.state.is_live()
-                && item
-                    .deadline
-                    .is_some_and(|d| now >= d + LOST_GRACE && item.grew < d)
-            {
-                item.end(State::Lost, None);
-                item.file_done = true;
-                out.push(Out::Notice(item.notice(&self.session_id, "state")));
+            if only.is_none() {
+                if item.state == State::Stopping
+                    && item.stop_asked.is_some_and(|at| now >= at + STOP_WAIT)
+                {
+                    item.resume();
+                    let mut notice = item.notice(&self.session_id, "state");
+                    notice["stop_error"] = json!(format!(
+                        "Nothing ended it within {} s of the stop.",
+                        STOP_WAIT.as_secs()
+                    ));
+                    out.push(Out::Notice(notice));
+                }
+                if item.state.is_live()
+                    && item
+                        .deadline
+                        .is_some_and(|d| now >= d + LOST_GRACE && item.grew < d)
+                {
+                    item.end(State::Lost, None);
+                    item.file_done = true;
+                    out.push(Out::Notice(item.notice(&self.session_id, "state")));
+                }
             }
             ended |= was_live && !item.state.is_live();
         }
         let more = inner.items.iter().any(|i| i.needs_reading(now));
-        if !more {
+        if only.is_none() && !more {
             inner.polling = false;
         }
         if ended {
@@ -1219,12 +1668,50 @@ impl Background {
     }
 
     /// Part of an item's output: bytes of a shell, events of a monitor.
-    pub(crate) fn read(
+    pub(crate) async fn read(
         &self,
         id: &str,
         after: Option<u64>,
         limit: Option<u64>,
     ) -> Result<Value, String> {
+        let (mut answer, plan) = self.plan_read(id, after, limit)?;
+        let Some(plan) = plan else {
+            return Ok(answer);
+        };
+        let ShellRead {
+            file,
+            tail,
+            complete,
+            end,
+            asked,
+            limit,
+        } = plan;
+        let to = (asked + limit).min(end);
+        let from_file = match file {
+            Some((path, known)) => {
+                tokio::task::spawn_blocking(move || read_range(&path, known, asked, to))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
+        let part = from_file.unwrap_or_else(|| from_tail(&tail, complete, asked, limit));
+        answer["from"] = json!(part.from);
+        answer["next"] = json!(part.next);
+        answer["text"] = json!(part.text);
+        answer["more"] = json!(part.next < end);
+        answer["truncated"] = json!(part.cut || (after.is_none() && part.from > 0));
+        Ok(answer)
+    }
+
+    /// Under the lock: a monitor's whole answer, or what a shell's read needs.
+    fn plan_read(
+        &self,
+        id: &str,
+        after: Option<u64>,
+        limit: Option<u64>,
+    ) -> Result<(Value, Option<ShellRead>), String> {
         let inner = self.lock();
         let Some(item) = inner.items.iter().find(|i| i.id == id) else {
             return Err(no_item(id, inner.stored.iter().any(|v| v["id"] == id)));
@@ -1251,34 +1738,26 @@ impl Background {
             answer["next"] = json!(next);
             answer["more"] = json!(more);
             answer["truncated"] = json!(first > after + 1);
-            return Ok(answer);
+            return Ok((answer, None));
         }
         let end = item.bytes();
         let limit = limit.unwrap_or(READ_DEFAULT).clamp(1, READ_MAX);
-        let asked = after.unwrap_or_else(|| end.saturating_sub(limit)).min(end);
-        let path = item
-            .path
-            .clone()
-            .filter(|_| !item.guessed || item.offset > 0);
-        let tail = (item.tail.clone(), item.complete);
-        drop(inner);
-        let (from, text) = match path.and_then(|p| read_range(&p, asked, (asked + limit).min(end)))
-        {
-            Some(read) => read,
-            None => from_tail(&tail.0, tail.1, asked, limit),
+        let plan = ShellRead {
+            // Only the file this worker read, as it read it.
+            file: item.path.clone().zip(item.file_id),
+            tail: item.tail.clone(),
+            complete: item.complete,
+            end,
+            asked: after.unwrap_or_else(|| end.saturating_sub(limit)).min(end),
+            limit,
         };
-        let next = from + text.len() as u64;
-        answer["from"] = json!(from);
-        answer["next"] = json!(next);
-        answer["text"] = json!(text);
-        answer["more"] = json!(next < end);
-        answer["truncated"] = json!(from > asked || (after.is_none() && from > 0));
-        Ok(answer)
+        Ok((answer, Some(plan)))
     }
 
     /// Asks the agent to stop `id` with TaskStop (D7). The item reads
-    /// `stopping` until its file ends or TaskStop's result says so, and goes
-    /// back to `running` when neither came in 2 min.
+    /// `stopping` until its file ends or TaskStop's result says so; a failed
+    /// TaskStop or a steer the agent refuses gives it back as `running` with
+    /// `stop_error`, and so does no end in 2 min.
     pub(crate) async fn stop(self: &Arc<Self>, id: &str) -> Result<Value, String> {
         let mut out = Vec::new();
         let (rpc, acp_session_id, generation, text) = {
@@ -1293,9 +1772,12 @@ impl Background {
             };
             match item.state {
                 State::Running => {}
-                State::Stopping => {
+                // The worker's own stop is on its way.
+                State::Stopping if item.stop_by_worker => {
                     return Ok(json!({"id": id, "state": "stopping", "via": "pending"}));
                 }
+                // A TaskStop the agent began by itself: the person's stop is sent too.
+                State::Stopping => {}
                 state => {
                     return Err(format!(
                         "The background task {id} already ended ({}).",
@@ -1371,12 +1853,9 @@ impl Background {
         if item.state != State::Stopping {
             return;
         }
-        item.state = State::Running;
-        item.stop_asked = None;
-        item.stop_requested_at_ms = None;
-        item.stop_by_worker = false;
+        item.resume();
         let mut notice = item.notice(&self.session_id, "state");
-        notice["stop_error"] = json!(error);
+        notice["stop_error"] = json!(single_line(error, STOP_ERROR_CHARS));
         drop(inner);
         self.send(vec![Out::Notice(notice)]);
     }
@@ -1449,6 +1928,7 @@ pub fn stop_text(id: &str, label: &str) -> String {
 }
 
 fn no_item(id: &str, stored: bool) -> String {
+    let id = single_line(id, TASK_ID_MAX);
     match stored {
         true => format!(
             "The background task {id} ended before acp-client last started; only list knows it."
@@ -1457,117 +1937,94 @@ fn no_item(id: &str, stored: bool) -> String {
     }
 }
 
-/// Reads what `item`'s file added; the change to tell, if any.
-fn read_item(item: &mut Item, now: Instant) -> Option<&'static str> {
-    let ended = read_file(item, now);
-    if ended.is_some() {
-        return ended;
-    }
-    let due = item.last_notice.is_none_or(|at| now >= at + NOTICE_EVERY);
-    (item.dirty && due).then_some(match item.kind {
-        Kind::Shell => "output",
-        Kind::Monitor => "events",
-    })
+/// What a shell's `read` needs, taken under the lock.
+struct ShellRead {
+    file: Option<(PathBuf, FileId)>,
+    tail: Vec<u8>,
+    complete: u64,
+    /// What `read` may serve ends here.
+    end: u64,
+    asked: u64,
+    limit: u64,
 }
 
-/// `state` when the file's ending was read now.
-fn read_file(item: &mut Item, now: Instant) -> Option<&'static str> {
-    let path = item.path.clone()?;
-    let mut file = File::open(&path).ok()?;
-    let len = file.metadata().ok()?.len();
-    if len < item.offset {
-        // Not the file it was: read it again from the start.
-        item.offset = 0;
-        item.complete = 0;
-        item.line.clear();
-        item.blank = false;
-    }
-    if len == item.offset {
-        return None;
-    }
-    if len - item.offset > BACKLOG {
-        item.offset = len - BACKLOG;
-        item.complete = item.offset;
-        item.line.clear();
-        item.blank = false;
-    }
-    file.seek(SeekFrom::Start(item.offset)).ok()?;
-    let mut data = Vec::with_capacity((len - item.offset) as usize);
-    file.take(len - item.offset).read_to_end(&mut data).ok()?;
-    item.grew = now;
-    let ending = item.take(&data, item.offset + data.len() as u64 >= len)?;
-    // An item TaskStop's result ended already only gets its last output.
-    if !item.state.is_live() {
-        return None;
-    }
-    match ending {
-        Ending::Exited(code) => item.end(State::Exited, code),
-        Ending::Killed => item.end(State::Stopped, None),
-    }
-    Some("state")
+/// Part of a shell's output.
+#[derive(Debug, PartialEq)]
+struct Part {
+    from: u64,
+    /// `from` plus the bytes the text came from.
+    next: u64,
+    text: String,
+    /// Bytes before `from` that were asked for are not served any more.
+    cut: bool,
 }
 
-/// `[from, to)` of a file, cut to whole characters: from the first character
-/// that starts at or after `from`, to the last that ends by `to`.
-fn read_range(path: &Path, from: u64, to: u64) -> Option<(u64, String)> {
-    let mut file = File::open(path).ok()?;
-    if file.metadata().ok()?.len() < to {
+/// `[from, to)` of the file this worker read, cut to whole characters;
+/// `None` when it is gone, replaced or shorter.
+fn read_range(path: &Path, known: FileId, from: u64, to: u64) -> Option<Part> {
+    let (mut file, meta) = open_regular(path)?;
+    if file_id(&meta) != Some(known) || meta.len() < to {
         return None;
     }
     file.seek(SeekFrom::Start(from)).ok()?;
     let mut data = Vec::with_capacity((to - from) as usize);
     file.take(to - from).read_to_end(&mut data).ok()?;
-    let (skip, text) = whole_chars(&data);
-    Some((from + skip as u64, text))
+    let (skip, used, text) = whole_chars(&data);
+    let from = from + skip as u64;
+    Some(Part {
+        from,
+        next: from + used as u64,
+        text,
+        cut: false,
+    })
 }
 
-/// `data` without a broken character at either end: how many bytes were
-/// dropped at the start, and the text.
-fn whole_chars(data: &[u8]) -> (usize, String) {
+/// What the kept bytes hold of `[asked, asked + limit)`; they end at `end`.
+fn from_tail(tail: &[u8], end: u64, asked: u64, limit: u64) -> Part {
+    let start = end.saturating_sub(tail.len() as u64);
+    let from = asked.max(start).min(end);
+    let to = from.saturating_add(limit).min(end);
+    let bytes = &tail[(from - start) as usize..(to - start) as usize];
+    let (skip, used, text) = whole_chars(bytes);
+    let from = from + skip as u64;
+    Part {
+        from,
+        next: from + used as u64,
+        text,
+        cut: asked < start,
+    }
+}
+
+/// `data` without a broken character at either end: the bytes dropped at the
+/// start, the bytes the text comes from, and the text (an invalid byte
+/// inside reads as U+FFFD).
+fn whole_chars(data: &[u8]) -> (usize, usize, String) {
     let skip = data
         .iter()
         .take(3)
         .take_while(|b| (**b & 0xC0) == 0x80)
         .count();
-    let data = &data[skip..];
-    let end = match std::str::from_utf8(data) {
-        Ok(_) => data.len(),
-        Err(e) if e.error_len().is_none() => e.valid_up_to(),
-        Err(_) => data.len(),
-    };
-    (skip, String::from_utf8_lossy(&data[..end]).into_owned())
+    let body = &data[skip..];
+    let body = &body[..body.len() - unfinished(body)];
+    (skip, body.len(), String::from_utf8_lossy(body).into_owned())
 }
 
-/// What the memory tail holds of `[asked, asked + limit)`; the tail ends at `end`.
-fn from_tail(tail: &str, end: u64, asked: u64, limit: u64) -> (u64, String) {
-    let start = end.saturating_sub(tail.len() as u64);
-    let from = asked.max(start).min(end);
-    let to = (from + limit).min(end);
-    let mut a = (from - start) as usize;
-    let mut b = (to - start) as usize;
-    while a < tail.len() && !tail.is_char_boundary(a) {
-        a += 1;
+/// How many bytes at the end of `data` start a character that is not complete.
+fn unfinished(data: &[u8]) -> usize {
+    for back in 1..=data.len().min(3) {
+        let b = data[data.len() - back];
+        if (b & 0xC0) == 0x80 {
+            continue;
+        }
+        let needs = match b {
+            0xF0..=0xF7 => 4,
+            0xE0..=0xEF => 3,
+            0xC0..=0xDF => 2,
+            _ => 1,
+        };
+        return if needs > back { back } else { 0 };
     }
-    while b > a && !tail.is_char_boundary(b) {
-        b -= 1;
-    }
-    (start + a as u64, tail[a..b].to_string())
-}
-
-/// `<claude dir>/*/<session>/tasks/<id>.output`, for a working folder whose
-/// name the formula did not get right.
-fn find_output(claude_dir: &Path, session: &str, id: &str) -> Option<PathBuf> {
-    std::fs::read_dir(claude_dir)
-        .ok()?
-        .flatten()
-        .map(|entry| {
-            entry
-                .path()
-                .join(session)
-                .join("tasks")
-                .join(format!("{id}.output"))
-        })
-        .find(|path| path.is_file())
+    0
 }
 
 fn stored_items(stored: Option<Value>) -> Vec<Value> {
@@ -1579,12 +2036,32 @@ fn stored_items(stored: Option<Value>) -> Vec<Value> {
         .collect()
 }
 
+fn is_live(item: &Value) -> bool {
+    matches!(item["state"].as_str(), Some("running" | "stopping"))
+}
+
+fn started_at(item: &Value) -> u64 {
+    item["started_at_ms"].as_u64().unwrap_or(0)
+}
+
+/// The items the store keeps: every one that runs, so none is left
+/// `running` there for good, then the newest ended, up to 50 in all;
+/// oldest first.
+fn kept(items: Vec<Value>) -> Vec<Value> {
+    let (mut live, mut ended): (Vec<Value>, Vec<Value>) = items.into_iter().partition(is_live);
+    ended.sort_by_key(started_at);
+    let room = STORED_ITEMS.saturating_sub(live.len());
+    live.extend(ended.split_off(ended.len().saturating_sub(room)));
+    live.sort_by_key(started_at);
+    live
+}
+
 /// The stored items that were running when their worker stopped are lost.
 /// True when one changed.
 fn lose_stored(items: &mut [Value], now: u64) -> bool {
     let mut changed = false;
     for item in items.iter_mut() {
-        if matches!(item["state"].as_str(), Some("running" | "stopping")) {
+        if is_live(item) {
             item["state"] = json!("lost");
             item["ended_at_ms"] = json!(now);
             if let Some(o) = item.as_object_mut() {
@@ -1600,14 +2077,14 @@ fn lose_stored(items: &mut [Value], now: u64) -> bool {
 /// `all`; oldest first.
 fn listed(mut items: Vec<Value>, all: bool, now: u64) -> Vec<Value> {
     if !all {
-        items.retain(|v| match v["state"].as_str() {
-            Some("running" | "stopping") => true,
-            _ => v["ended_at_ms"]
-                .as_u64()
-                .is_some_and(|at| at + ENDED_LISTED_MS >= now),
+        items.retain(|v| {
+            is_live(v)
+                || v["ended_at_ms"]
+                    .as_u64()
+                    .is_some_and(|at| at + ENDED_LISTED_MS >= now)
         });
     }
-    items.sort_by_key(|v| v["started_at_ms"].as_u64().unwrap_or(0));
+    items.sort_by_key(started_at);
     items
 }
 
@@ -1683,7 +2160,7 @@ impl Manager {
 
     pub async fn background_read(&self, req: ReadRequest) -> Result<Value, String> {
         match self.runs.background(&req.session_id) {
-            Some(background) => background.read(&req.id, req.after, req.limit),
+            Some(background) => background.read(&req.id, req.after, req.limit).await,
             None => Err(no_item(&req.id, false)),
         }
     }
@@ -1697,14 +2174,14 @@ impl Manager {
 }
 
 /// The description of `acp-client::background::on-changed`.
-pub const ON_CHANGED_DESC: &str = "A background shell or monitor of an ACP agent's conversation (Claude Code's run_in_background Bash calls and Monitor tool) changed: added, new output, new monitor events, or a new state. Observers filter on input.session_id. The payload is the item as acp-client::background::list answers it, plus session_id, change (added | output | events | state) and, for a monitor, its new events (at most 20) and next, the last event seq; stop_error when a stop failed. At most 4 calls a second per item.";
+pub const ON_CHANGED_DESC: &str = "A background shell or monitor of an ACP agent's conversation (Claude Code's run_in_background Bash calls and Monitor tool) changed: added, new output, new monitor events, or a new state. Observers filter on input.session_id. The payload is the item as acp-client::background::list answers it, plus session_id, change (added | output | events | state) and, for a monitor, its new events (at most 20) and next, the last event seq; stop_error when a stop failed and the item runs again. Output and events notices come at most 4 times a second per item.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn endings_are_read_and_their_prefixes_held() {
+    fn endings_are_read() {
         assert_eq!(ending(b"[killed]"), Some(Ending::Killed));
         assert_eq!(
             ending(b"[exited with code 0]"),
@@ -1720,22 +2197,6 @@ mod tests {
         );
         assert_eq!(ending(b"[exited with code x]"), None);
         assert_eq!(ending(b"killed"), None);
-        for prefix in [
-            "",
-            "[",
-            "[kil",
-            "[killed]",
-            "[exited",
-            "[exited with code ",
-            "[exited with code 1",
-            "[exited with code 12]",
-            "[exited with code unk",
-        ] {
-            assert!(may_end(prefix.as_bytes()), "{prefix}");
-        }
-        for not in ["tick 1", "[killedx", "[exited with code 1x", "[stderr] x"] {
-            assert!(!may_end(not.as_bytes()), "{not}");
-        }
     }
 
     // The notices of Claude Code 2.1.333, as the W1 run (and W0, from the CLI) saw them.
@@ -1801,6 +2262,29 @@ mod tests {
     }
 
     #[test]
+    fn ids_that_name_files_are_letters_and_digits() {
+        assert!(valid_task_id("bpn6s5zzb"));
+        assert!(valid_task_id("s1ab2"));
+        for bad in [
+            "",
+            "../x",
+            "b1/..",
+            "b1.output",
+            "b 1",
+            "b1\n",
+            &"b".repeat(65),
+        ] {
+            assert!(!valid_task_id(bad), "{bad:?}");
+        }
+        assert!(valid_session_id("da168a5f-fa60-492a-a204-bd11614f5972"));
+        assert!(valid_session_id("fake-1"));
+        for bad in ["", ".", "..", "../x", "a/b", "a\\b", "x..y", "a\0b"] {
+            assert!(!valid_session_id(bad), "{bad:?}");
+        }
+        assert!(Roots::new("/tmp/claude-1".into(), "/w", "../../etc").is_none());
+    }
+
+    #[test]
     fn the_tasks_folder_follows_claude_codes_names() {
         assert_eq!(
             project_dir_name("/var/tmp/iii-acp-w1/home/work/demo"),
@@ -1839,6 +2323,126 @@ mod tests {
         }
     }
 
+    /// A Claude Code folder in a temp dir with the session's tasks folder.
+    #[cfg(unix)]
+    fn claude_folder() -> (tempfile::TempDir, Roots, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude-1");
+        let roots = Roots::new(claude.clone(), "/work/demo", "sess-1").unwrap();
+        std::fs::create_dir_all(&roots.formula).unwrap();
+        let tasks = std::fs::canonicalize(&roots.formula).unwrap();
+        (dir, roots, tasks)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_path_is_read_only_in_the_sessions_tasks_folder() {
+        let (dir, roots, tasks) = claude_folder();
+        let good = roots.formula.join("b1.output");
+        assert_eq!(
+            checked_path(&good, &roots, "b1"),
+            Some(tasks.join("b1.output"))
+        );
+        // Another working folder of the same session is fine.
+        let other = roots
+            .claude_dir
+            .join("-elsewhere")
+            .join("sess-1")
+            .join("tasks");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(checked_path(&other.join("b1.output"), &roots, "b1").is_some());
+        // Not its id, not its session, `..`, or outside the Claude Code folder.
+        assert_eq!(checked_path(&good, &roots, "b2"), None);
+        let session = roots
+            .claude_dir
+            .join("-work-demo")
+            .join("sess-2")
+            .join("tasks");
+        std::fs::create_dir_all(&session).unwrap();
+        assert_eq!(checked_path(&session.join("b1.output"), &roots, "b1"), None);
+        let dots = roots.formula.join("..").join("tasks").join("b1.output");
+        assert_eq!(checked_path(&dots, &roots, "b1"), None);
+        let outside = dir.path().join("x").join("sess-1").join("tasks");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert_eq!(checked_path(&outside.join("b1.output"), &roots, "b1"), None);
+        // A link that leads out of the Claude Code folder.
+        let link = roots.claude_dir.join("-linked");
+        std::os::unix::fs::symlink(dir.path().join("x"), &link).unwrap();
+        let escaped = link.join("sess-1").join("tasks").join("b1.output");
+        assert_eq!(checked_path(&escaped, &roots, "b1"), None);
+        assert_eq!(
+            checked_path(Path::new("rel/sess-1/tasks/b1.output"), &roots, "b1"),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_or_a_link_by_the_tasks_name_is_never_opened() {
+        let (_dir, roots, tasks) = claude_folder();
+        let fifo = tasks.join("b1.output");
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid path, a plain mode.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = roots.formula.join("b1.output");
+        std::thread::spawn(move || {
+            let _ = tx.send(read_chunk(&path, 0, None, &[]).is_none());
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok(true),
+            "the read did not block"
+        );
+        let target = tasks.join("real");
+        std::fs::write(&target, "x\n").unwrap();
+        let link = tasks.join("b2.output");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(read_chunk(&link, 0, None, &[]).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_or_rewritten_file_is_read_again_from_its_start() {
+        let (_dir, _roots, tasks) = claude_folder();
+        let path = tasks.join("b1.output");
+        std::fs::write(&path, "first line\n").unwrap();
+        let chunk = read_chunk(&path, 0, None, &[]).unwrap();
+        assert_eq!((chunk.start, chunk.data.len()), (0, 11));
+        let known = chunk.file_id;
+        let check = chunk.data[11 - CHECK_BYTES.min(11)..].to_vec();
+        // Unchanged: nothing new from 11.
+        let same = read_chunk(&path, 11, known, &check).unwrap();
+        assert_eq!((same.start, same.data.len()), (11, 0));
+        // Rewritten in place, longer than before.
+        std::fs::write(&path, "another, longer text\n").unwrap();
+        let rewritten = read_chunk(&path, 11, known, &check).unwrap();
+        assert_eq!(rewritten.start, 0);
+        // Replaced by another file with the same start: made before the old
+        // one goes, so it cannot get the old one's inode.
+        let new = tasks.join("new");
+        std::fs::write(&new, "first line\nmore\n").unwrap();
+        std::fs::rename(&new, &path).unwrap();
+        let replaced = read_chunk(&path, 11, known, &check).unwrap();
+        assert_eq!(replaced.start, 0);
+        // The item drops what it kept of the old file.
+        let mut shell = item(Kind::Shell);
+        shell.path = Some(path.clone());
+        assert_eq!(shell.take(b"old\n", false), None);
+        shell.file_id = known;
+        let done = Done {
+            id: "b1".into(),
+            path: Some(path.clone()),
+            offset: shell.offset,
+            candidate: None,
+            target: Some(path.clone()),
+            chunk: Some(replaced),
+        };
+        assert_eq!(shell.apply(done, Instant::now()), None);
+        assert_eq!(shell.tail, b"first line\nmore\n");
+        assert_eq!(shell.complete, 16);
+    }
+
     fn item(kind: Kind) -> Item {
         let now = Instant::now();
         Item {
@@ -1859,13 +2463,18 @@ mod tests {
             last_line: None,
             event_count: 0,
             generation: 1,
+            roots: None,
             path: None,
             guessed: false,
+            candidate: None,
+            file_id: None,
             offset: 0,
+            seen: Vec::new(),
             complete: 0,
             line: Vec::new(),
+            continued: false,
             blank: false,
-            tail: String::new(),
+            tail: Vec::new(),
             events: VecDeque::new(),
             next_seq: 0,
             unsent: Vec::new(),
@@ -1893,8 +2502,10 @@ mod tests {
         // "tick 3\n" ends with a blank line held: it may be the ending's.
         assert_eq!(shell.take(&file[22..23], false), None);
         assert_eq!(shell.bytes(), 21);
-        assert_eq!(shell.take(&file[23..], true), Some(Ending::Killed));
-        assert_eq!(shell.tail, "tick 1\ntick 2\ntick 3\n");
+        // The ending split across reads.
+        assert_eq!(shell.take(&file[23..27], false), None);
+        assert_eq!(shell.take(&file[27..], true), Some(Ending::Killed));
+        assert_eq!(shell.tail, b"tick 1\ntick 2\ntick 3\n");
         assert_eq!(shell.bytes(), 21);
         assert_eq!(shell.last_line.as_deref(), Some("tick 3"));
         // No output at all.
@@ -1903,21 +2514,51 @@ mod tests {
             empty.take(b"\n[exited with code 0]\n", true),
             Some(Ending::Exited(Some(0)))
         );
-        assert_eq!((empty.bytes(), empty.tail.as_str()), (0, ""));
-        // Output with no last newline: the ending's newline ends the line.
-        let mut partial = item(Kind::Shell);
-        assert_eq!(
-            partial.take(b"50%\n[exited with code 2]\n", true),
-            Some(Ending::Exited(Some(2)))
-        );
-        assert_eq!(partial.tail, "50%\n");
-        // Blank lines inside the output stay; an ending-like line followed by more is output.
+        assert_eq!((empty.bytes(), empty.tail.as_slice()), (0, &b""[..]));
+        // Blank lines inside the output stay; an ending followed by more is output.
         let mut blanks = item(Kind::Shell);
         assert_eq!(blanks.take(b"a\n\n[killed]\nb\n", true), None);
-        assert_eq!(blanks.tail, "a\n\n[killed]\nb\n");
+        assert_eq!(blanks.tail, b"a\n\n[killed]\nb\n");
         // The ending counts only at the file's end.
         let mut early = item(Kind::Shell);
         assert_eq!(early.take(b"x\n\n[exited with code 0]\n", false), None);
+    }
+
+    #[test]
+    fn an_ending_needs_the_blank_line_before_it() {
+        // `sh -c 'echo "[killed]"; sleep 600'`: output, not the end.
+        let mut shell = item(Kind::Shell);
+        assert_eq!(shell.take(b"[killed]\n", true), None);
+        assert_eq!(shell.take(b"working\n[exited with code 0]\n", true), None);
+        assert_eq!(shell.state, State::Running);
+        assert_eq!(shell.tail, b"[killed]\nworking\n[exited with code 0]\n");
+        // The blank line and the ending in separate reads still end it.
+        assert_eq!(shell.take(b"\n", true), None);
+        assert_eq!(
+            shell.take(b"[exited with code 2]\n", true),
+            Some(Ending::Exited(Some(2)))
+        );
+    }
+
+    #[test]
+    fn a_long_line_is_output_in_parts_and_the_ending_still_counts() {
+        let mut shell = item(Kind::Shell);
+        let long = vec![b'x'; LINE_CAP + 10];
+        assert_eq!(shell.take(&long, false), None);
+        assert!(shell.line.is_empty(), "the line is not held whole");
+        assert!(shell.continued);
+        assert_eq!(shell.complete, long.len() as u64);
+        assert_eq!(shell.last_line.as_deref().map(str::len), Some(LINE_CHARS));
+        assert_eq!(shell.take(b"yz\n\n[killed]\n", true), Some(Ending::Killed));
+        assert_eq!(shell.tail.len(), long.len() + 3);
+        assert!(shell.tail.ends_with(b"xyz\n"));
+        // A monitor's long line is one event, its start.
+        let mut monitor = item(Kind::Monitor);
+        monitor.take(&long, false);
+        monitor.take(b"more\nnext\n", false);
+        let lines: Vec<usize> = monitor.events.iter().map(|e| e.line.len()).collect();
+        assert_eq!(lines, [EVENT_CHARS, 4]);
+        assert_eq!(monitor.complete, long.len() as u64 + 10);
     }
 
     #[test]
@@ -1966,24 +2607,64 @@ mod tests {
     }
 
     #[test]
-    fn reads_cut_to_whole_characters() {
+    fn reads_count_bytes_and_cut_to_whole_characters() {
         let text = "aé€😀";
         let bytes = text.as_bytes();
-        assert_eq!(whole_chars(bytes), (0, text.to_string()));
-        assert_eq!(whole_chars(&bytes[2..]), (1, "€😀".to_string()));
+        assert_eq!(whole_chars(bytes), (0, bytes.len(), text.to_string()));
+        assert_eq!(whole_chars(&bytes[2..]), (1, 7, "€😀".to_string()));
         assert_eq!(
             whole_chars(&bytes[..bytes.len() - 1]),
-            (0, "aé€".to_string())
+            (0, 6, "aé€".to_string())
         );
+        // An invalid byte reads as U+FFFD (3 bytes of text) but counts as 1.
+        assert_eq!(whole_chars(b"a\xffb"), (0, 3, "a\u{FFFD}b".to_string()));
+        let part = from_tail(b"a\xffb\n", 4, 0, 10);
+        assert_eq!((part.from, part.next), (0, 4));
+        // Inside a character: no panic, nothing served (`after: 1, limit: 1` over "€").
+        let euro = "€".as_bytes();
+        let part = from_tail(euro, 3, 1, 1);
+        assert_eq!((part.text.as_str(), part.next >= part.from), ("", true));
+        for after in 0..3 {
+            for limit in 1..4 {
+                let part = from_tail(euro, 3, after, limit);
+                assert!(part.next <= 3 && part.from <= part.next);
+            }
+        }
+        let tail = b"tick 1\ntick 2\n";
+        let part = from_tail(tail, 100, 0, 7);
         assert_eq!(
-            from_tail("tick 1\ntick 2\n", 100, 0, 7),
-            (86, "tick 1\n".to_string())
+            (part.from, part.next, part.text.as_str(), part.cut),
+            (86, 93, "tick 1\n", true)
         );
+        let part = from_tail(tail, 100, 93, 100);
         assert_eq!(
-            from_tail("tick 1\ntick 2\n", 100, 93, 100),
-            (93, "tick 2\n".to_string())
+            (part.from, part.next, part.text.as_str(), part.cut),
+            (93, 100, "tick 2\n", false)
         );
-        assert_eq!(from_tail("é", 2, 1, 1), (2, String::new()));
+        // The kept bytes count exactly what the file held.
+        let mut shell = item(Kind::Shell);
+        shell.take(b"ok \xff\xfe\n", false);
+        assert_eq!((shell.complete, shell.tail.len()), (6, 6));
+    }
+
+    #[test]
+    fn the_store_keeps_every_running_item_then_the_newest_ended() {
+        let item = |n: u64, state: &str| json!({"id": format!("b{n}"), "state": state, "started_at_ms": n});
+        // The oldest runs on while 60 newer ones ended.
+        let mut items = vec![item(0, "running")];
+        items.extend((1..=60).map(|n| item(n, "exited")));
+        let kept = kept(items);
+        assert_eq!(kept.len(), STORED_ITEMS);
+        assert_eq!(kept[0]["id"], "b0");
+        assert_eq!(kept[1]["id"], "b12");
+        assert_eq!(kept.last().unwrap()["id"], "b60");
+        // More running than room: all of them, nothing ended.
+        let running: Vec<Value> = (0..60).map(|n| item(n, "running")).collect();
+        assert_eq!(kept_len(running), 60);
+    }
+
+    fn kept_len(items: Vec<Value>) -> usize {
+        kept(items).len()
     }
 
     #[test]
@@ -2005,6 +2686,14 @@ mod tests {
         assert_eq!(stored[0]["state"], "lost");
         assert_eq!(stored[0]["ended_at_ms"], 7);
         assert!(!lose_stored(&mut stored, 8));
+    }
+
+    #[test]
+    fn long_texts_are_cut_at_a_character() {
+        assert_eq!(clip("short", 10), "short");
+        let long = "é".repeat(2000);
+        let cut = clip(&long, TEXT_CAP);
+        assert!(cut.len() <= TEXT_CAP && cut.ends_with('…'));
     }
 
     #[test]

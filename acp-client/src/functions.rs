@@ -242,7 +242,7 @@ fn register_background(iii: &IIIClient, manager: &Arc<Manager>) {
             async move { m.background_stop(request).await.map_err(Error::Handler) }
         })
         .description(
-            "Asks the agent to stop a background shell or monitor with its TaskStop tool: added to the running turn, or a short turn of its own when none runs. Answers { id, state: stopping, via: steering | turn | after_call | pending } at once; the item reads stopping until it ends (on-changed tells), and running again if nothing ended it in 2 minutes.",
+            "Asks the agent to stop a background shell or monitor with its TaskStop tool: added to the running turn, or a short turn of its own when none runs. Answers { id, state: stopping, via: steering | turn | after_call | pending } at once; the item reads stopping until it ends (on-changed tells), and running again, with stop_error in the notice, when TaskStop fails, the agent refuses, or nothing ended it in 2 minutes.",
         )
         .metadata(internal()),
     );

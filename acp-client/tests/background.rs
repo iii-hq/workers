@@ -1,17 +1,19 @@
-#![cfg(feature = "test-fixtures")]
+#![cfg(all(unix, feature = "test-fixtures"))]
 //! Claude Code's background shells and monitors, tracked: the tool-call
 //! updates of a real Claude Code 2.1.333 conversation (recorded through
 //! acp-client, `tests/fixtures/background`) replayed by the fake agent, and
 //! the `.output` files that conversation left, written as Claude Code writes
-//! them.
+//! them, in the tasks folder Claude Code would use for the fake agent's
+//! session.
 
 mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use acp_client::background::{
-    self, ListRequest, ON_CHANGED_FN, ReadRequest, SCOPE, STEER_METHOD, StopRequest,
+    self, ListRequest, MAX_LIVE, ON_CHANGED_FN, ReadRequest, SCOPE, STEER_METHOD, StopRequest,
+    TEXT_CAP,
 };
 use acp_client::config::RawConfig;
 use acp_client::runtime::RunTimings;
@@ -46,6 +48,79 @@ fn append(path: &Path, data: &[u8]) {
         .open(path)
         .unwrap();
     file.write_all(data).unwrap();
+}
+
+/// The fake agent with its `TMPDIR` in a temp folder, and the tasks folder
+/// Claude Code would write its files to for the turn's session (`fake-1`).
+struct Bed {
+    s: Started,
+    tasks: PathBuf,
+    _tmp: tempfile::TempDir,
+}
+
+impl Bed {
+    fn file(&self, id: &str) -> PathBuf {
+        self.tasks.join(format!("{id}.output"))
+    }
+}
+
+/// `script` is given the tasks folder; the turn's process reads it.
+async fn bed(run: RunTimings, script: impl FnOnce(&Path) -> Value) -> Bed {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = json!({"env": {"TMPDIR": tmp.path().to_str().unwrap()}});
+    let s = boot(json!({}), env, run).await;
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let folder = s.folder.path().to_str().unwrap();
+    let tasks = tmp
+        .path()
+        .join(format!("claude-{uid}"))
+        .join(background::project_dir_name(folder))
+        .join("fake-1")
+        .join("tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    s.agent.rewrite(script(&tasks));
+    Bed {
+        s,
+        tasks,
+        _tmp: tmp,
+    }
+}
+
+/// A turn that replays `updates`.
+fn turn_of(updates: Vec<Value>) -> Value {
+    json!({"prompts": [{"updates": updates}]})
+}
+
+/// A Bash call's updates as Claude Code sends them: opened, its input, the
+/// hook's `toolResponse` when given, and its result.
+fn bash(call: &str, input: Value, hook: Option<Value>, output: &str) -> Vec<Value> {
+    let meta = json!({"claudeCode": {"toolName": "Bash"}});
+    let mut updates = vec![
+        json!({"sessionUpdate": "tool_call", "toolCallId": call, "status": "pending", "title": "Terminal", "kind": "execute", "rawInput": {}, "_meta": meta}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "rawInput": input, "_meta": meta}),
+    ];
+    if let Some(response) = hook {
+        updates.push(json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "_meta": {"claudeCode": {"toolName": "Bash", "toolResponse": response}}}));
+    }
+    updates.push(json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed", "rawOutput": output, "_meta": meta}));
+    updates
+}
+
+/// A TaskStop call for `task`: opened with its input, then `result` when
+/// given (`Err` is a failed call).
+fn task_stop(call: &str, task: &str, result: Option<Result<&str, &str>>) -> Vec<Value> {
+    let meta = json!({"claudeCode": {"toolName": "TaskStop"}});
+    let mut updates = vec![
+        json!({"sessionUpdate": "tool_call", "toolCallId": call, "status": "pending", "title": "TaskStop", "kind": "other", "rawInput": {}, "_meta": meta}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "rawInput": {"task_id": task}, "_meta": meta}),
+    ];
+    match result {
+        Some(Ok(text)) => updates.push(json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed", "rawOutput": text, "_meta": meta})),
+        Some(Err(text)) => updates.push(json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "failed", "rawOutput": text, "_meta": meta})),
+        None => {}
+    }
+    updates
 }
 
 async fn list(s: &Started, all: bool) -> Vec<Value> {
@@ -95,6 +170,12 @@ fn notices(s: &Started) -> Vec<Value> {
         .collect()
 }
 
+fn last_state_notice(s: &Started, id: &str) -> Option<Value> {
+    notices(s)
+        .into_iter()
+        .rfind(|n| n["id"] == id && n["change"] == "state")
+}
+
 fn steers(s: &Started) -> Vec<Value> {
     s.log()
         .into_iter()
@@ -117,17 +198,14 @@ async fn until_state(s: &Started, id: &str, state: &str) {
 
 #[tokio::test]
 async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
-    let tasks = tempfile::tempdir().unwrap();
-    let updates = scenes(&["t1_shell", "t2_monitor"], tasks.path());
-    let s = boot(
-        json!({"prompts": [{"updates": updates}]}),
-        json!({}),
-        fast_run(),
-    )
+    let b = bed(fast_run(), |tasks| {
+        turn_of(scenes(&["t1_shell", "t2_monitor"], tasks))
+    })
     .await;
-    run_turn(&s, "t1").await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
 
-    let items = list(&s, false).await;
+    let items = list(s, false).await;
     assert_eq!(items.len(), 2, "{items:?}");
     let (shell, monitor) = (&items[0], &items[1]);
     assert_eq!(shell["id"], TICK);
@@ -155,24 +233,23 @@ async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
 
     // The tick loop's file, as the real conversation wrote it, in two parts.
     let tick = recorded_output(TICK);
-    let shell_file = tasks.path().join(format!("{TICK}.output"));
-    append(&shell_file, &tick[..14]);
+    append(&b.file(TICK), &tick[..14]);
     eventually("the first ticks are read", || async {
-        item(&s, TICK)
+        item(s, TICK)
             .await
             .is_some_and(|i| i["last_line"] == "tick 2")
     })
     .await;
-    assert_eq!(item(&s, TICK).await.unwrap()["bytes"], 14);
-    append(&shell_file, &tick[14..]);
-    until_state(&s, TICK, "stopped").await;
-    let shell = item(&s, TICK).await.unwrap();
+    assert_eq!(item(s, TICK).await.unwrap()["bytes"], 14);
+    append(&b.file(TICK), &tick[14..]);
+    until_state(s, TICK, "stopped").await;
+    let shell = item(s, TICK).await.unwrap();
     assert_eq!(shell["last_line"], "tick 10");
     assert!(shell.get("exit_code").is_none(), "{shell}");
     assert!(shell["ended_at_ms"].as_u64().is_some());
     let text: String = (1..=10).map(|i| format!("tick {i}\n")).collect();
     assert_eq!(shell["bytes"], text.len());
-    let out = read(&s, TICK, None).await.unwrap();
+    let out = read(s, TICK, None).await.unwrap();
     assert_eq!(out["text"], text);
     assert_eq!(
         (out["from"].as_u64(), out["next"].as_u64()),
@@ -182,20 +259,17 @@ async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
         (out["more"].as_bool(), out["truncated"].as_bool()),
         (Some(false), Some(false))
     );
-    let out = read(&s, TICK, Some(7)).await.unwrap();
+    let out = read(s, TICK, Some(7)).await.unwrap();
     assert_eq!(out["text"], &text[7..]);
 
     // The monitor's file: its lines are events, then it exits 0.
-    append(
-        &tasks.path().join(format!("{MONITOR}.output")),
-        &recorded_output(MONITOR),
-    );
-    until_state(&s, MONITOR, "exited").await;
-    let monitor = item(&s, MONITOR).await.unwrap();
+    append(&b.file(MONITOR), &recorded_output(MONITOR));
+    until_state(s, MONITOR, "exited").await;
+    let monitor = item(s, MONITOR).await.unwrap();
     assert_eq!(monitor["exit_code"], 0);
     assert_eq!(monitor["event_count"], 3);
     assert_eq!(monitor["last_line"], "event 3");
-    let out = read(&s, MONITOR, Some(1)).await.unwrap();
+    let out = read(s, MONITOR, Some(1)).await.unwrap();
     let lines: Vec<&str> = out["events"]
         .as_array()
         .unwrap()
@@ -206,7 +280,7 @@ async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
     assert_eq!(out["next"], 3);
 
     // The notices: each item added, the output, the events and the endings.
-    let notices = notices(&s);
+    let notices = notices(s);
     let of = |id: &str, change: &str| {
         notices
             .iter()
@@ -241,17 +315,14 @@ async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
 
 #[tokio::test]
 async fn shells_a_steer_moved_and_a_taskstop_ended_are_read_as_the_real_run_left_them() {
-    let tasks = tempfile::tempdir().unwrap();
-    let updates = scenes(&["t3_shell_and_foreground", "t4_steered"], tasks.path());
-    let s = boot(
-        json!({"prompts": [{"updates": updates}]}),
-        json!({}),
-        fast_run(),
-    )
+    let b = bed(fast_run(), |tasks| {
+        turn_of(scenes(&["t3_shell_and_foreground", "t4_steered"], tasks))
+    })
     .await;
-    run_turn(&s, "t1").await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
 
-    let items = list(&s, true).await;
+    let items = list(s, true).await;
     let rows: Vec<(&str, u64, &str)> = items
         .iter()
         .map(|i| {
@@ -283,46 +354,44 @@ async fn shells_a_steer_moved_and_a_taskstop_ended_are_read_as_the_real_run_left
     );
 
     for id in ["b7i3yk0v8", "bkwix5n7o", "bf7ub5vs7"] {
-        append(
-            &tasks.path().join(format!("{id}.output")),
-            &recorded_output(id),
-        );
+        append(&b.file(id), &recorded_output(id));
     }
-    until_state(&s, "bkwix5n7o", "exited").await;
-    until_state(&s, "b7i3yk0v8", "exited").await;
-    let out = read(&s, "bkwix5n7o", None).await.unwrap();
+    until_state(s, "bkwix5n7o", "exited").await;
+    until_state(s, "b7i3yk0v8", "exited").await;
+    let out = read(s, "bkwix5n7o", None).await.unwrap();
     assert_eq!(out["text"], "slept\n");
     assert_eq!(out["exit_code"], 0);
-    let out = read(&s, "b7i3yk0v8", None).await.unwrap();
+    let out = read(s, "b7i3yk0v8", None).await.unwrap();
     assert_eq!(
         (out["text"].as_str(), out["next"].as_u64()),
         (Some(""), Some(0))
     );
     // TaskStop ended it first; its `[killed]` changes nothing.
     tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(state_of(&s, "bf7ub5vs7").await.as_deref(), Some("stopped"));
-    assert_eq!(state_of(&s, "b6v21932z").await.as_deref(), Some("running"));
+    assert_eq!(state_of(s, "bf7ub5vs7").await.as_deref(), Some("stopped"));
+    assert_eq!(state_of(s, "b6v21932z").await.as_deref(), Some("running"));
 }
 
 #[tokio::test]
 async fn stop_with_no_turn_running_asks_for_a_short_turn() {
-    let tasks = tempfile::tempdir().unwrap();
-    let script = json!({
-        "prompts": [{"updates": scenes(&["t1_shell"], tasks.path())}],
-        "answers": {STEER_METHOD: {"result": {"outcome": "startedNewTurn"}}},
-        "after": {STEER_METHOD: scenes(&["s1_stop_idle"], tasks.path())},
-    });
-    let s = boot(script, json!({}), fast_run()).await;
-    run_turn(&s, "t1").await;
-    let shell_file = tasks.path().join(format!("{TICK}.output"));
-    append(&shell_file, b"tick 1\n");
+    let b = bed(fast_run(), |tasks| {
+        json!({
+            "prompts": [{"updates": scenes(&["t1_shell"], tasks)}],
+            "answers": {STEER_METHOD: {"result": {"outcome": "startedNewTurn"}}},
+            "after": {STEER_METHOD: scenes(&["s1_stop_idle"], tasks)},
+        })
+    })
+    .await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    append(&b.file(TICK), b"tick 1\n");
 
-    let answer = stop(&s, TICK).await.unwrap();
+    let answer = stop(s, TICK).await.unwrap();
     assert_eq!(
         answer,
         json!({"id": TICK, "state": "stopping", "via": "turn"})
     );
-    let steer = steers(&s);
+    let steer = steers(s);
     assert_eq!(steer.len(), 1);
     assert_eq!(steer[0]["sessionId"], "fake-1");
     let text = background::stop_text(TICK, "Executa contagem em segundo plano");
@@ -332,8 +401,8 @@ async fn stop_with_no_turn_running_asks_for_a_short_turn() {
         "no opt-in: an idle agent starts a turn"
     );
     // TaskStop's hook, sent after the answer, ends it.
-    until_state(&s, TICK, "stopped").await;
-    let notices = notices(&s);
+    until_state(s, TICK, "stopped").await;
+    let notices = notices(s);
     let states: Vec<&str> = notices
         .iter()
         .filter(|n| n["id"] == TICK && n["change"] == "state")
@@ -344,77 +413,80 @@ async fn stop_with_no_turn_running_asks_for_a_short_turn() {
     assert!(stopping["stop_requested_at_ms"].as_u64().is_some());
 
     // An ended item, and an unknown one, cannot be stopped.
-    let error = stop(&s, TICK).await.unwrap_err();
+    let error = stop(s, TICK).await.unwrap_err();
     assert!(error.contains("already ended (stopped)"), "{error}");
-    let error = stop(&s, "b00000000").await.unwrap_err();
+    let error = stop(s, "b00000000").await.unwrap_err();
     assert!(error.contains("no background task b00000000"), "{error}");
-    assert_eq!(steers(&s).len(), 1);
+    assert_eq!(steers(s).len(), 1);
 }
 
 #[tokio::test]
 async fn stop_while_a_tool_call_runs_waits_for_it_to_end() {
-    let tasks = tempfile::tempdir().unwrap();
-    // A foreground call opens first and ends after the shell started, as a
-    // steer would move it to the background (W1-P2).
-    let foreground = json!({
-        "sessionUpdate": "tool_call", "toolCallId": "toolu_fg", "status": "pending",
-        "title": "Terminal", "kind": "execute", "rawInput": {},
-        "_meta": {"claudeCode": {"toolName": "Bash"}},
-    });
-    let ended = json!({
-        "sessionUpdate": "tool_call_update", "toolCallId": "toolu_fg", "status": "completed",
-        "rawOutput": "slept", "_meta": {"claudeCode": {"toolName": "Bash"}},
-    });
-    let mut updates = vec![foreground];
-    updates.extend(scenes(&["t1_shell"], tasks.path()));
-    updates.push(
-        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "."}}),
-    );
-    updates.push(ended);
-    let script = json!({
-        "prompts": [{"updates": updates, "delay_ms": 250}],
-        "answers": {STEER_METHOD: {"result": {"outcome": "injected"}}},
-        "after": {STEER_METHOD: scenes(&["s1_stop_idle"], tasks.path())},
-    });
-    let s = boot(script, json!({}), fast_run()).await;
+    let b = bed(fast_run(), |tasks| {
+        // A foreground call opens first and ends after the shell started, as a
+        // steer would move it to the background (W1-P2).
+        let foreground = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "toolu_fg", "status": "pending",
+            "title": "Terminal", "kind": "execute", "rawInput": {},
+            "_meta": {"claudeCode": {"toolName": "Bash"}},
+        });
+        let ended = json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "toolu_fg", "status": "completed",
+            "rawOutput": "slept", "_meta": {"claudeCode": {"toolName": "Bash"}},
+        });
+        let mut updates = vec![foreground];
+        updates.extend(scenes(&["t1_shell"], tasks));
+        updates.push(
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "."}}),
+        );
+        updates.push(ended);
+        json!({
+            "prompts": [{"updates": updates, "delay_ms": 250}],
+            "answers": {STEER_METHOD: {"result": {"outcome": "injected"}}},
+            "after": {STEER_METHOD: scenes(&["s1_stop_idle"], tasks)},
+        })
+    })
+    .await;
+    let s = &b.s;
     s.turn("s1", "t1", json!({})).await.unwrap();
     eventually("the shell is listed", || async {
-        item(&s, TICK).await.is_some()
+        item(s, TICK).await.is_some()
     })
     .await;
-    let answer = stop(&s, TICK).await.unwrap();
+    let answer = stop(s, TICK).await.unwrap();
     assert_eq!(answer["via"], "after_call");
-    assert_eq!(state_of(&s, TICK).await.as_deref(), Some("stopping"));
-    assert!(steers(&s).is_empty(), "no steer while the call runs");
-    // A second stop while it is stopping changes nothing.
-    assert_eq!(stop(&s, TICK).await.unwrap()["via"], "pending");
+    assert_eq!(state_of(s, TICK).await.as_deref(), Some("stopping"));
+    assert!(steers(s).is_empty(), "no steer while the call runs");
+    // A second stop while the first is on its way changes nothing.
+    assert_eq!(stop(s, TICK).await.unwrap()["via"], "pending");
     eventually("the steer goes once the call ended", || async {
-        !steers(&s).is_empty()
+        !steers(s).is_empty()
     })
     .await;
-    until_state(&s, TICK, "stopped").await;
+    until_state(s, TICK, "stopped").await;
     s.completed("s1", "t1").await;
-    assert_eq!(steers(&s).len(), 1);
+    assert_eq!(steers(s).len(), 1);
 }
 
 #[tokio::test]
 async fn a_failed_steer_gives_the_item_back_as_running() {
-    let tasks = tempfile::tempdir().unwrap();
-    let script = json!({
-        "prompts": [{"updates": scenes(&["t1_shell"], tasks.path())}],
-        "answers": {STEER_METHOD: {"error": {"code": -32601, "message": "Method not found"}}},
-    });
-    let s = boot(script, json!({}), fast_run()).await;
-    run_turn(&s, "t1").await;
-    let error = stop(&s, TICK).await.unwrap_err();
-    assert!(error.contains("Method not found"), "{error}");
-    assert_eq!(state_of(&s, TICK).await.as_deref(), Some("running"));
-    let back = || notices(&s).into_iter().rfind(|n| n["change"] == "state");
-    eventually("the notice says it runs again", || async {
-        back().is_some_and(|n| n["state"] == "running")
+    let b = bed(fast_run(), |tasks| {
+        json!({
+            "prompts": [{"updates": scenes(&["t1_shell"], tasks)}],
+            "answers": {STEER_METHOD: {"error": {"code": -32601, "message": "Method not found"}}},
+        })
     })
     .await;
-    let back = back().unwrap();
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    let error = stop(s, TICK).await.unwrap_err();
+    assert!(error.contains("Method not found"), "{error}");
+    assert_eq!(state_of(s, TICK).await.as_deref(), Some("running"));
+    eventually("the notice says it runs again", || async {
+        last_state_notice(s, TICK).is_some_and(|n| n["state"] == "running")
+    })
+    .await;
+    let back = last_state_notice(s, TICK).unwrap();
     assert!(
         back["stop_error"]
             .as_str()
@@ -424,25 +496,75 @@ async fn a_failed_steer_gives_the_item_back_as_running() {
 }
 
 #[tokio::test]
+async fn a_taskstop_that_fails_gives_the_item_back_with_the_reason() {
+    // The worker's stop reaches the agent, whose TaskStop then fails.
+    let b = bed(fast_run(), |tasks| {
+        let failed = task_stop(
+            "toolu_stop",
+            TICK,
+            Some(Err("No task found with ID: bpn6s5zzb")),
+        );
+        json!({
+            "prompts": [{"updates": scenes(&["t1_shell"], tasks)}],
+            "answers": {STEER_METHOD: {"result": {"outcome": "startedNewTurn"}}},
+            "after": {STEER_METHOD: failed},
+        })
+    })
+    .await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    assert_eq!(stop(s, TICK).await.unwrap()["via"], "turn");
+    eventually("the item runs again", || async {
+        last_state_notice(s, TICK).is_some_and(|n| n["state"] == "running")
+    })
+    .await;
+    let back = last_state_notice(s, TICK).unwrap();
+    assert_eq!(
+        back["stop_error"],
+        "TaskStop failed: No task found with ID: bpn6s5zzb"
+    );
+    assert_eq!(state_of(s, TICK).await.as_deref(), Some("running"));
+    // A new stop is sent again, not answered `pending`.
+    assert_eq!(stop(s, TICK).await.unwrap()["via"], "turn");
+    assert_eq!(steers(s).len(), 2);
+}
+
+#[tokio::test]
+async fn a_stop_while_the_agents_own_taskstop_runs_is_sent_too() {
+    // The agent began a TaskStop by itself, with no result yet.
+    let b = bed(fast_run(), |tasks| {
+        let mut updates = scenes(&["t1_shell"], tasks);
+        updates.extend(task_stop("toolu_own", TICK, None));
+        json!({
+            "prompts": [{"updates": updates}],
+            "answers": {STEER_METHOD: {"result": {"outcome": "startedNewTurn"}}},
+        })
+    })
+    .await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    assert_eq!(state_of(s, TICK).await.as_deref(), Some("stopping"));
+    let answer = stop(s, TICK).await.unwrap();
+    assert_eq!(answer["via"], "turn");
+    assert_eq!(steers(s).len(), 1);
+}
+
+#[tokio::test]
 async fn a_running_shell_holds_off_the_idle_stop_until_it_ends() {
-    let tasks = tempfile::tempdir().unwrap();
     let run = RunTimings {
         idle: Some(Duration::from_millis(300)),
         ..fast_run()
     };
-    let script = json!({"prompts": [{"updates": scenes(&["t1_shell"], tasks.path())}]});
-    let s = boot(script, json!({}), run).await;
-    run_turn(&s, "t1").await;
+    let b = bed(run, |tasks| turn_of(scenes(&["t1_shell"], tasks))).await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
     tokio::time::sleep(Duration::from_millis(1200)).await;
     assert_eq!(s.manager.list().await.agents[0].live_sessions, 1);
     assert!(!s.methods().contains(&"session/close".to_string()));
 
-    append(
-        &tasks.path().join(format!("{TICK}.output")),
-        b"done\n\n[exited with code 3]\n",
-    );
-    until_state(&s, TICK, "exited").await;
-    assert_eq!(item(&s, TICK).await.unwrap()["exit_code"], 3);
+    append(&b.file(TICK), b"done\n\n[exited with code 3]\n");
+    until_state(s, TICK, "exited").await;
+    assert_eq!(item(s, TICK).await.unwrap()["exit_code"], 3);
     eventually("the idle stop comes once the shell ended", || async {
         s.manager.list().await.agents[0].live_sessions == 0
     })
@@ -450,17 +572,164 @@ async fn a_running_shell_holds_off_the_idle_stop_until_it_ends() {
 }
 
 #[tokio::test]
-async fn items_still_running_are_lost_when_their_agent_process_goes() {
-    let tasks = tempfile::tempdir().unwrap();
-    let script =
-        json!({"prompts": [{"updates": scenes(&["t1_shell", "t2_monitor"], tasks.path())}]});
-    let s = boot(script, json!({}), fast_run()).await;
-    run_turn(&s, "t1").await;
-    append(&tasks.path().join(format!("{TICK}.output")), b"tick 1\n");
-    append(
-        &tasks.path().join(format!("{MONITOR}.output")),
-        b"event 1\n",
+async fn an_ending_written_by_the_command_itself_does_not_end_it() {
+    let run = RunTimings {
+        idle: Some(Duration::from_millis(300)),
+        ..fast_run()
+    };
+    let b = bed(run, |tasks| turn_of(scenes(&["t1_shell"], tasks))).await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    // `sh -c 'echo "[killed]"; sleep 600'`
+    append(&b.file(TICK), b"[killed]\n");
+    eventually("the line is read", || async {
+        item(s, TICK)
+            .await
+            .is_some_and(|i| i["last_line"] == "[killed]")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(state_of(s, TICK).await.as_deref(), Some("running"));
+    assert_eq!(s.manager.list().await.agents[0].live_sessions, 1);
+}
+
+#[tokio::test]
+async fn a_fifo_by_the_outputs_name_blocks_nothing() {
+    let b = bed(fast_run(), |tasks| {
+        turn_of(scenes(&["t1_shell", "t2_monitor"], tasks))
+    })
+    .await;
+    let s = &b.s;
+    let name = std::ffi::CString::new(b.file(TICK).to_str().unwrap()).unwrap();
+    // SAFETY: a valid path, a plain mode.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    run_turn(s, "t1").await;
+    // The monitor next to it is still read, and the shell is not.
+    append(&b.file(MONITOR), &recorded_output(MONITOR));
+    until_state(s, MONITOR, "exited").await;
+    let out = tokio::time::timeout(Duration::from_secs(2), read(s, TICK, None))
+        .await
+        .expect("read does not block")
+        .unwrap();
+    assert_eq!(
+        (out["text"].as_str(), out["next"].as_u64()),
+        (Some(""), Some(0))
     );
+    assert_eq!(state_of(s, TICK).await.as_deref(), Some("running"));
+}
+
+#[tokio::test]
+async fn a_path_outside_the_sessions_tasks_folder_is_not_read() {
+    let outside = tempfile::tempdir().unwrap();
+    let elsewhere = outside.path().join("fake-1").join("tasks");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let named = elsewhere.clone();
+    let b = bed(fast_run(), move |_| turn_of(scenes(&["t1_shell"], &named))).await;
+    let s = &b.s;
+    append(&elsewhere.join(format!("{TICK}.output")), b"secret\n");
+    run_turn(s, "t1").await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let shell = item(s, TICK).await.unwrap();
+    assert_eq!(
+        (shell["bytes"].as_u64(), shell.get("last_line")),
+        (Some(0), None)
+    );
+    // The session's own folder is read.
+    append(&b.file(TICK), b"tick 1\n");
+    eventually("the tasks folder's file is read", || async {
+        item(s, TICK)
+            .await
+            .is_some_and(|i| i["last_line"] == "tick 1")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_foreground_commands_output_that_reads_like_the_notice_is_no_item() {
+    let b = bed(fast_run(), |tasks| {
+        let text = format!(
+            "Command running in background with ID: b99999999. Output is being written to: {}/b99999999.output.",
+            tasks.display()
+        );
+        let input = json!({"command": "cat notes.txt", "description": "Show notes"});
+        turn_of(bash("toolu_cat", input, None, &text))
+    })
+    .await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    assert!(list(s, true).await.is_empty());
+    assert!(notices(s).is_empty());
+}
+
+#[tokio::test]
+async fn task_ids_that_are_no_file_names_are_ignored() {
+    let b = bed(fast_run(), |_| {
+        let input = json!({"command": "sleep 9", "run_in_background": true});
+        let hook = json!({"stdout": "", "backgroundTaskId": "../../../etc/passwd"});
+        turn_of(bash(
+            "toolu_bad",
+            input,
+            Some(hook),
+            "Command running in background with ID: b1/x.",
+        ))
+    })
+    .await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    let items = list(s, true).await;
+    // The hook's id is refused; the text's id stops at the `/`.
+    let ids: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["b1"]);
+}
+
+#[tokio::test]
+async fn at_most_64_tasks_are_followed_at_once_and_long_texts_are_cut() {
+    let b = bed(fast_run(), |_| {
+        let long = "x".repeat(5000);
+        let updates: Vec<Value> = (0..MAX_LIVE + 2)
+            .flat_map(|n| {
+                let id = format!("b{n:08}");
+                let input =
+                    json!({"command": long, "description": long, "run_in_background": true});
+                let hook = json!({"stdout": "", "backgroundTaskId": id});
+                bash(&format!("toolu_{n}"), input, Some(hook), "")
+            })
+            .collect();
+        turn_of(updates)
+    })
+    .await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    let items = list(s, false).await;
+    assert_eq!(items.len(), MAX_LIVE);
+    assert_eq!(items[0]["id"], "b00000000");
+    assert_eq!(items.last().unwrap()["id"], format!("b{:08}", MAX_LIVE - 1));
+    let command = items[0]["command"].as_str().unwrap();
+    assert!(
+        command.len() <= TEXT_CAP && command.ends_with('…'),
+        "{}",
+        command.len()
+    );
+    let description = items[0]["description"].as_str().unwrap();
+    assert!(description.len() <= TEXT_CAP);
+    // Notices carry the cut texts too.
+    let added = notices(s)
+        .into_iter()
+        .find(|n| n["change"] == "added")
+        .unwrap();
+    assert!(added["command"].as_str().unwrap().len() <= TEXT_CAP);
+}
+
+#[tokio::test]
+async fn items_still_running_are_lost_when_their_agent_process_goes() {
+    let b = bed(fast_run(), |tasks| {
+        turn_of(scenes(&["t1_shell", "t2_monitor"], tasks))
+    })
+    .await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    append(&b.file(TICK), b"tick 1\n");
+    append(&b.file(MONITOR), b"event 1\n");
 
     // The agent is removed: its process stops, and what it ran is lost.
     let raw = RawConfig::from_value(&json!({"agents": {}, "auto_allow": false}));
@@ -476,7 +745,7 @@ async fn items_still_running_are_lost_when_their_agent_process_goes() {
     })
     .await;
     // The worker forgot the conversation: list answers from the store.
-    let items = list(&s, true).await;
+    let items = list(s, true).await;
     assert_eq!(items.len(), 2);
     assert!(
         items
@@ -484,47 +753,30 @@ async fn items_still_running_are_lost_when_their_agent_process_goes() {
             .all(|i| i["state"] == "lost" && i["ended_at_ms"].is_u64())
     );
     // The last read before the end got what the files held.
-    let lost: Vec<Value> = notices(&s)
+    let lost: Vec<Value> = notices(s)
         .into_iter()
         .filter(|n| n["change"] == "state" && n["state"] == "lost")
         .collect();
     assert_eq!(lost.len(), 2);
     let tick = lost.iter().find(|n| n["id"] == TICK).unwrap();
     assert_eq!(tick["last_line"], "tick 1");
-    let error = read(&s, TICK, None).await.unwrap_err();
+    let error = read(s, TICK, None).await.unwrap_err();
     assert!(error.contains("no background task"), "{error}");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_monitor_with_no_path_named_is_found_by_claude_codes_formula() {
-    let tasks = tempfile::tempdir().unwrap();
-    let tmp = tempfile::tempdir().unwrap();
-    let script = json!({"prompts": [{"updates": scenes(&["t2_monitor"], tasks.path())}]});
-    let env = json!({"env": {"TMPDIR": tmp.path().to_str().unwrap()}});
-    let s = boot(script, env, fast_run()).await;
-    run_turn(&s, "t1").await;
-    // SAFETY: getuid has no preconditions.
-    let uid = unsafe { libc::getuid() };
-    let folder = s.folder.path().to_str().unwrap();
-    let dir = tmp
-        .path()
-        .join(format!("claude-{uid}"))
-        .join(background::project_dir_name(folder))
-        .join("fake-1")
-        .join("tasks");
-    std::fs::create_dir_all(&dir).unwrap();
-    append(
-        &dir.join(format!("{MONITOR}.output")),
-        b"event 1\n[stderr] warn\n",
-    );
+    let b = bed(fast_run(), |tasks| turn_of(scenes(&["t2_monitor"], tasks))).await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    append(&b.file(MONITOR), b"event 1\n[stderr] warn\n");
     eventually("the events are read", || async {
-        item(&s, MONITOR)
+        item(s, MONITOR)
             .await
             .is_some_and(|i| i["event_count"] == 2)
     })
     .await;
-    let out = read(&s, MONITOR, None).await.unwrap();
+    let out = read(s, MONITOR, None).await.unwrap();
     assert_eq!(
         out["events"],
         json!([
