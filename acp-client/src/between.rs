@@ -207,6 +207,7 @@ pub(crate) async fn park(
     turn_id: &str,
 ) {
     let Some(live) = slot.as_mut() else { return };
+    live.background.turn_ended();
     live.between.close().await;
     // A call still running keeps the mapper that wrote its card.
     if !live.between.mapper.has_running() {
