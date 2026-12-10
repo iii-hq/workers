@@ -341,6 +341,26 @@ fn session_set_harness_is_denied() {
     ));
 }
 
+/// Moving a chat to another harness, its hand-off text and the old agent's
+/// release are the person's, never an agent's.
+#[test]
+fn switching_a_chat_its_handoff_and_an_agents_release_are_denied() {
+    let permissions = repository_permissions();
+    for id in [
+        "harness::switch",
+        "harness::handoff::render",
+        "acp-codex::harness::release",
+    ] {
+        assert!(
+            matches!(
+                permissions.check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
+        );
+    }
+}
+
 #[test]
 fn configuration_register_is_denied() {
     assert!(matches!(

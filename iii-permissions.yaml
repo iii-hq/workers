@@ -243,6 +243,12 @@ rules:
   - '!harness::function::call'
   - '!harness::function::resolve'
   - '!harness::stop'
+  # Moving a chat to another harness is the person's call from the harness
+  # selector; the hand-off text is read by the worker that opens the new
+  # agent session. The old agent's <namespace>::harness::release is denied
+  # by '!acp-*::harness::*' above.
+  - '!harness::switch'
+  - '!harness::handoff::*'
   - '!harness::on-config-change'
   - '!harness::sweep-pending'
   - '!harness::on-session-deleted'
