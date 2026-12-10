@@ -5614,7 +5614,6 @@ fn runtime_change_notice(frozen: &str, current: &str, latest: Option<&str>) -> O
 /// dutifully follows that doctrine into a denied `engine::functions::list` on
 /// its very first step; telling it the exact surface makes discovery moot.
 fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
-    const MAX_LISTED: usize = 30;
     let denied_all = "Function dispatch is entirely disabled this turn — do not call any function.";
     let Some(p) = policy else {
         return Some(denied_all.to_string());
@@ -5628,9 +5627,7 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
     let mut allow: Vec<&str> = p.allow.iter().map(String::as_str).collect();
     allow.sort_unstable();
     allow.dedup();
-    let over = allow.len() > MAX_LISTED;
-    let shown = allow[..allow.len().min(MAX_LISTED)].join(", ");
-    let ellipsis = if over { ", …" } else { "" };
+    let shown = allow.join(", ");
     let deny = if p.deny.is_empty() {
         String::new()
     } else {
@@ -5647,7 +5644,7 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
          it inside your allowed calls before you end the turn."
     };
     Some(format!(
-        "Your dispatch policy allows ONLY these functions: {shown}{ellipsis}.{deny} This \
+        "Your dispatch policy allows ONLY these functions: {shown}.{deny} This \
          narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: \
          call the listed target ids directly when the task already supplies their arguments. \
          Anything else — including discovery (engine::functions::list / ::info) unless listed \
@@ -8561,15 +8558,25 @@ mod tests {
                 .unwrap()
                 .contains(observe_note)
         );
-        // Long allow-lists are capped, not dumped.
-        let long = FunctionPolicy {
-            allow: (0..40).map(|i| format!("w{i:02}::fn")).collect(),
+    }
+
+    #[test]
+    fn policy_aid_lists_every_allowed_entry_even_when_discovery_sorts_last() {
+        use crate::types::turn::FunctionPolicy;
+
+        let mut allow: Vec<_> = (1..=31)
+            .map(|i| format!("default/a::capability::f{i:02}"))
+            .collect();
+        allow.push("engine::functions::info".into());
+        let expected = allow.join(", ");
+        allow.reverse();
+        let policy = FunctionPolicy {
+            allow,
             ..Default::default()
         };
-        let aid = super::policy_aid(Some(&long)).unwrap();
-        assert!(aid.contains("w00::fn"));
-        assert!(!aid.contains("w39::fn"));
-        assert!(aid.contains("…"));
+
+        let aid = super::policy_aid(Some(&policy)).unwrap();
+        assert!(aid.contains(&format!("ONLY these functions: {expected}.")));
     }
 
     /// Prevents: a turn whose policy denies harness::observe following the
