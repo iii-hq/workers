@@ -258,14 +258,14 @@ describe('the tray', () => {
     ).toBe('Ended · 34 events · 12 min')
   })
 
-  it('tones: live, stopping, ok, alert, ended, lost', () => {
+  it('tones (W2-P22): green only while it runs, red for a nonzero exit or lost, the rest neutral', () => {
     expect(itemTone(item())).toBe('live')
     expect(itemTone(item({ state: 'stopping' }))).toBe('stopping')
-    expect(itemTone(item({ state: 'exited', exitCode: 0 }))).toBe('ok')
+    expect(itemTone(item({ state: 'exited', exitCode: 0 }))).toBe('ended')
     expect(itemTone(item({ state: 'exited', exitCode: 2 }))).toBe('alert')
     expect(itemTone(item({ state: 'exited', exitCode: null }))).toBe('ended')
     expect(itemTone(item({ state: 'stopped' }))).toBe('ended')
-    expect(itemTone(item({ state: 'lost' }))).toBe('lost')
+    expect(itemTone(item({ state: 'lost' }))).toBe('alert')
   })
 
   it('labels the chip on the call (§3.4)', () => {

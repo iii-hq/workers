@@ -7,16 +7,14 @@ import {
 
 const DOT: Record<
   ItemTone,
-  { tone: 'warn' | 'ok' | 'alert' | 'ghost'; pulse?: boolean }
+  { tone: 'ok' | 'alert' | 'ghost'; pulse?: boolean }
 > = {
-  // Live is the green of the header's online dot, pulsing while it runs
-  // (acp-agents §4.1: "the green live dot").
+  // Green only while it runs: the header's online dot, pulsing (acp-agents
+  // §4.1, W2-P22). Stopping is muted and still pulses: it is under way.
   live: { tone: 'ok', pulse: true },
-  stopping: { tone: 'warn', pulse: true },
-  ok: { tone: 'ok' },
-  alert: { tone: 'alert' },
+  stopping: { tone: 'ghost', pulse: true },
   ended: { tone: 'ghost' },
-  lost: { tone: 'warn' },
+  alert: { tone: 'alert' },
 }
 
 /** A background item's status: live, stopping, how it ended. */

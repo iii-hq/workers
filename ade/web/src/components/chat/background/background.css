@@ -1,6 +1,7 @@
 /* The background tray, its chips and the monitor card (acp-agents §3, §4).
-   Tones are the theme's status tokens, never raw hex: live is the green of
-   the header's online dot (pulsing), the rest keep the status palette. */
+   Tones are the theme's status tokens, never raw hex: green only while it
+   runs (the header's online dot), red for a nonzero exit or lost, the rest
+   (stopping, exited 0, stopped) the muted ink (W2-P22). */
 
 /* Under the call row that started an item, aligned with the row's title:
    the row's left padding, its activity mark and the gap after it. */
@@ -27,14 +28,6 @@
 }
 
 .background-chip[data-tone="live"] {
-  --background-chip-tone: var(--color-ok);
-}
-
-.background-chip[data-tone="stopping"] {
-  --background-chip-tone: var(--color-warn);
-}
-
-.background-chip[data-tone="ok"] {
   --background-chip-tone: var(--color-ok);
 }
 

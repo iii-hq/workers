@@ -434,9 +434,14 @@ export function monitorOutcome(item: BackgroundItem): string | null {
   return parts.join(' · ')
 }
 
-export type ItemTone = 'live' | 'stopping' | 'ok' | 'alert' | 'ended' | 'lost'
+export type ItemTone = 'live' | 'stopping' | 'ended' | 'alert'
 
-/** The status dot's tone: live is the online green (pulsing); status keeps its palette. */
+/**
+ * The status tone (acp-agents W2-P22): green only while it runs (the
+ * header's online green, pulsing); red for what went wrong (a nonzero exit,
+ * lost); everything else neutral: "Stopping…" (muted, pulsing), a finished
+ * "Exited 0", stopped, an unknown exit code.
+ */
 export function itemTone(item: BackgroundItem): ItemTone {
   switch (item.state) {
     case 'running':
@@ -444,12 +449,13 @@ export function itemTone(item: BackgroundItem): ItemTone {
     case 'stopping':
       return 'stopping'
     case 'exited':
-      if (item.exitCode === 0) return 'ok'
-      return typeof item.exitCode === 'number' ? 'alert' : 'ended'
+      return typeof item.exitCode === 'number' && item.exitCode !== 0
+        ? 'alert'
+        : 'ended'
     case 'stopped':
       return 'ended'
     case 'lost':
-      return 'lost'
+      return 'alert'
   }
 }
 
