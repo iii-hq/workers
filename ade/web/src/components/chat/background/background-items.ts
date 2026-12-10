@@ -1,0 +1,490 @@
+/**
+ * The background shells and monitors of a conversation run by an ACP agent
+ * (acp-agents §3, §4): Claude Code's `run_in_background` Bash calls and its
+ * Monitor tool, as `acp-client::background::*` reports them (acp-client's
+ * README, "Background shells and monitors"). The wire is snake_case and
+ * comes from another worker, so every reader here is defensive: a field of
+ * the wrong type is dropped, an item without its identity is skipped.
+ */
+
+export const BACKGROUND_LIST_FN = 'acp-client::background::list'
+export const BACKGROUND_READ_FN = 'acp-client::background::read'
+export const BACKGROUND_STOP_FN = 'acp-client::background::stop'
+export const BACKGROUND_ON_CHANGED_FN = 'acp-client::background::on-changed'
+
+/** An ended item stays in the tray this long (§3.2; `list`'s own window). */
+export const TRAY_LINGER_MS = 60_000
+/** A monitor card keeps at most this many events in memory (acp-client keeps 500). */
+export const MONITOR_EVENTS_KEPT = 500
+
+export type BackgroundKind = 'shell' | 'monitor'
+export type BackgroundState =
+  | 'running'
+  | 'stopping'
+  | 'exited'
+  | 'stopped'
+  | 'lost'
+
+export interface BackgroundItem {
+  /** Claude Code's task id (`b…`, `s…` for a WebSocket monitor). */
+  id: string
+  kind: BackgroundKind
+  /** Shell 1, shell 2…, monitor 1: numbered apart per conversation. */
+  n: number
+  /** The call that started it: the transcript's `function_call` id. */
+  toolCallId: string
+  subagentSessionId?: string
+  command?: string
+  wsUrl?: string
+  description?: string
+  state: BackgroundState
+  /** `exited` only; `null` when Claude Code wrote `unknown`. */
+  exitCode?: number | null
+  startedAtMs: number
+  endedAtMs?: number
+  deadlineMs?: number
+  stopRequestedAtMs?: number
+  lastLine?: string
+  /** How much output `read` can serve (a shell). */
+  bytes: number
+  /** A monitor's events so far. */
+  eventCount?: number
+}
+
+export interface MonitorEvent {
+  seq: number
+  atMs: number
+  line: string
+  stderr?: boolean
+}
+
+export type BackgroundChange = 'added' | 'output' | 'events' | 'state'
+
+/** One `acp-client::background::on-changed` call. */
+export interface BackgroundNotice {
+  sessionId: string
+  change: BackgroundChange
+  item: BackgroundItem
+  /** A monitor's new events (at most 20). */
+  events?: MonitorEvent[]
+  /** The last event `seq` of a monitor. */
+  next?: number
+  /** A stop the agent refused: the item runs again. */
+  stopError?: string
+}
+
+export interface ShellRead {
+  from: number
+  next: number
+  text: string
+  more: boolean
+  truncated: boolean
+}
+
+export interface MonitorRead {
+  events: MonitorEvent[]
+  next: number
+  more: boolean
+  truncated: boolean
+}
+
+const STATES = new Set<BackgroundState>([
+  'running',
+  'stopping',
+  'exited',
+  'stopped',
+  'lost',
+])
+const CHANGES = new Set<BackgroundChange>([
+  'added',
+  'output',
+  'events',
+  'state',
+])
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined
+}
+
+function count(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined
+}
+
+/** One item as `list` and the notices carry it, or `null`. */
+export function parseBackgroundItem(raw: unknown): BackgroundItem | null {
+  const o = record(raw)
+  if (!o) return null
+  const id = text(o.id)
+  const toolCallId = text(o.tool_call_id)
+  const kind = o.kind === 'shell' || o.kind === 'monitor' ? o.kind : null
+  const state = STATES.has(o.state as BackgroundState)
+    ? (o.state as BackgroundState)
+    : null
+  const startedAtMs = count(o.started_at_ms)
+  if (!id || !toolCallId || !kind || !state || startedAtMs === undefined)
+    return null
+  const item: BackgroundItem = {
+    id,
+    kind,
+    n: count(o.n) ?? 0,
+    toolCallId,
+    state,
+    startedAtMs,
+    bytes: count(o.bytes) ?? 0,
+  }
+  const subagent = text(o.subagent_session_id)
+  if (subagent) item.subagentSessionId = subagent
+  const command = text(o.command)
+  if (command) item.command = command
+  const wsUrl = text(o.ws_url)
+  if (wsUrl) item.wsUrl = wsUrl
+  const description = text(o.description)
+  if (description) item.description = description
+  if (state === 'exited') {
+    item.exitCode =
+      typeof o.exit_code === 'number' && Number.isInteger(o.exit_code)
+        ? o.exit_code
+        : null
+  }
+  const endedAtMs = count(o.ended_at_ms)
+  if (endedAtMs !== undefined) item.endedAtMs = endedAtMs
+  const deadlineMs = count(o.deadline_ms)
+  if (deadlineMs !== undefined) item.deadlineMs = deadlineMs
+  const stopAt = count(o.stop_requested_at_ms)
+  if (stopAt !== undefined) item.stopRequestedAtMs = stopAt
+  if (typeof o.last_line === 'string' && o.last_line.trim())
+    item.lastLine = o.last_line
+  const events = count(o.event_count)
+  if (kind === 'monitor') item.eventCount = events ?? 0
+  return item
+}
+
+/** `list`'s answer, oldest first. */
+export function parseBackgroundList(raw: unknown): BackgroundItem[] {
+  const items = record(raw)?.items
+  if (!Array.isArray(items)) return []
+  return items
+    .map(parseBackgroundItem)
+    .filter((item): item is BackgroundItem => item !== null)
+}
+
+export function parseMonitorEvent(raw: unknown): MonitorEvent | null {
+  const o = record(raw)
+  const seq = count(o?.seq)
+  const atMs = count(o?.at_ms)
+  if (!o || seq === undefined || atMs === undefined) return null
+  if (typeof o.line !== 'string') return null
+  return o.stderr === true
+    ? { seq, atMs, line: o.line, stderr: true }
+    : { seq, atMs, line: o.line }
+}
+
+function parseEvents(raw: unknown): MonitorEvent[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map(parseMonitorEvent)
+    .filter((event): event is MonitorEvent => event !== null)
+}
+
+/** One `on-changed` payload, or `null` for anything else. */
+export function parseBackgroundNotice(raw: unknown): BackgroundNotice | null {
+  const o = record(raw)
+  const sessionId = text(o?.session_id)
+  const item = parseBackgroundItem(raw)
+  if (!o || !sessionId || !item) return null
+  const change = CHANGES.has(o.change as BackgroundChange)
+    ? (o.change as BackgroundChange)
+    : 'state'
+  const notice: BackgroundNotice = { sessionId, change, item }
+  const events = parseEvents(o.events)
+  if (events.length > 0) notice.events = events
+  const next = count(o.next)
+  if (next !== undefined) notice.next = next
+  const stopError = text(o.stop_error)
+  if (stopError) notice.stopError = stopError
+  return notice
+}
+
+export function parseShellRead(raw: unknown): ShellRead | null {
+  const o = record(raw)
+  const from = count(o?.from)
+  const next = count(o?.next)
+  if (!o || from === undefined || next === undefined) return null
+  return {
+    from,
+    next,
+    text: typeof o.text === 'string' ? o.text : '',
+    more: o.more === true,
+    truncated: o.truncated === true,
+  }
+}
+
+export function parseMonitorRead(raw: unknown): MonitorRead | null {
+  const o = record(raw)
+  const next = count(o?.next)
+  if (!o || next === undefined) return null
+  return {
+    events: parseEvents(o.events),
+    next,
+    more: o.more === true,
+    truncated: o.truncated === true,
+  }
+}
+
+/* ── the model ───────────────────────────────────────────────────────── */
+
+export function isLive(item: Pick<BackgroundItem, 'state'>): boolean {
+  return item.state === 'running' || item.state === 'stopping'
+}
+
+/**
+ * What the tray lists (§3.2): what runs, and what ended in the last minute,
+ * oldest first. `now` is the browser's clock against the worker's
+ * `ended_at_ms`: the two run on one host in the usual set-up.
+ */
+export function trayItems(
+  items: readonly BackgroundItem[],
+  now: number,
+): BackgroundItem[] {
+  return items
+    .filter(
+      (item) =>
+        isLive(item) ||
+        (item.endedAtMs !== undefined && now - item.endedAtMs < TRAY_LINGER_MS),
+    )
+    .sort((a, b) => a.startedAtMs - b.startedAtMs || a.n - b.n)
+}
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`
+}
+
+/** The pill's words: "2 shells · 1 monitor", from what runs. */
+export function traySummary(items: readonly BackgroundItem[]): string {
+  const live = items.filter(isLive)
+  const shells = live.filter((item) => item.kind === 'shell').length
+  const monitors = live.length - shells
+  const parts: string[] = []
+  if (shells > 0) parts.push(plural(shells, 'shell'))
+  if (monitors > 0) parts.push(plural(monitors, 'monitor'))
+  return parts.join(' · ')
+}
+
+/** When the oldest running item started, for the pill's clock. */
+export function oldestLiveStart(
+  items: readonly BackgroundItem[],
+): number | undefined {
+  let oldest: number | undefined
+  for (const item of items) {
+    if (!isLive(item)) continue
+    if (oldest === undefined || item.startedAtMs < oldest)
+      oldest = item.startedAtMs
+  }
+  return oldest
+}
+
+/** A running clock: `0:04`, `4:12`, `1:02:03`. */
+export function formatClock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const ss = String(s).padStart(2, '0')
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}
+
+/** How long something lasted, in words: `34 s`, `4 min`, `1 h 5 min`. */
+export function formatSpan(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000))
+  if (total < 60) return `${total} s`
+  const minutes = Math.round(total / 60)
+  if (minutes < 60) return `${minutes} min`
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  return m > 0 ? `${h} h ${m} min` : `${h} h`
+}
+
+/** "shell 2", "monitor 1". */
+export function itemName(item: Pick<BackgroundItem, 'kind' | 'n'>): string {
+  return item.n > 0 ? `${item.kind} ${item.n}` : item.kind
+}
+
+/** The row's title: the description, else the command (§3.2). */
+export function itemTitle(item: BackgroundItem): string {
+  return item.description ?? item.command ?? item.wsUrl ?? itemName(item)
+}
+
+/** What it runs: the command, or a WebSocket monitor's address. */
+export function itemSource(item: BackgroundItem): string | undefined {
+  return item.command ?? item.wsUrl
+}
+
+function lasted(item: BackgroundItem): string | null {
+  return item.endedAtMs === undefined
+    ? null
+    : formatSpan(item.endedAtMs - item.startedAtMs)
+}
+
+/**
+ * How an ended item ended: "Exited 0 · 4 min", "Exited 1", "Stopped · 4 min",
+ * "Lost". `null` while it runs.
+ */
+export function itemOutcome(item: BackgroundItem): string | null {
+  const span = lasted(item)
+  const withSpan = (words: string) => (span ? `${words} · ${span}` : words)
+  switch (item.state) {
+    case 'running':
+    case 'stopping':
+      return null
+    case 'exited':
+      return withSpan(
+        item.exitCode === null || item.exitCode === undefined
+          ? 'Exited'
+          : `Exited ${item.exitCode}`,
+      )
+    case 'stopped':
+      return withSpan('Stopped')
+    case 'lost':
+      return 'Lost'
+  }
+}
+
+/** A monitor that ended, folded (§4.3): "Ended · 34 events · 12 min". */
+export function monitorOutcome(item: BackgroundItem): string | null {
+  if (isLive(item)) return null
+  const parts = [
+    item.state === 'stopped'
+      ? 'Stopped'
+      : item.state === 'lost'
+        ? 'Lost'
+        : 'Ended',
+    plural(item.eventCount ?? 0, 'event'),
+  ]
+  const span = lasted(item)
+  if (span) parts.push(span)
+  return parts.join(' · ')
+}
+
+export type ItemTone = 'live' | 'stopping' | 'ok' | 'alert' | 'ended' | 'lost'
+
+/** The status dot's tone: live is the accent; status keeps its palette. */
+export function itemTone(item: BackgroundItem): ItemTone {
+  switch (item.state) {
+    case 'running':
+      return 'live'
+    case 'stopping':
+      return 'stopping'
+    case 'exited':
+      if (item.exitCode === 0) return 'ok'
+      return typeof item.exitCode === 'number' ? 'alert' : 'ended'
+    case 'stopped':
+      return 'ended'
+    case 'lost':
+      return 'lost'
+  }
+}
+
+/**
+ * The chip on the call that started it (§3.4): "Running in background ·
+ * shell 2" while it runs, then how it ended.
+ */
+export function chipLabel(item: BackgroundItem): string {
+  if (item.state === 'stopping') return `Stopping… · ${itemName(item)}`
+  if (item.state === 'running') {
+    return item.kind === 'monitor'
+      ? `Monitoring · ${plural(item.eventCount ?? 0, 'event')}`
+      : `Running in background · ${itemName(item)}`
+  }
+  return item.kind === 'monitor'
+    ? (monitorOutcome(item) ?? '')
+    : (itemOutcome(item) ?? '')
+}
+
+/** A row's second line: the command (or how many events) and the clock or outcome. */
+export function itemMeta(item: BackgroundItem, now: number): string {
+  const head =
+    item.kind === 'monitor'
+      ? plural(item.eventCount ?? 0, 'event')
+      : (itemSource(item) ?? itemName(item))
+  const tail =
+    item.state === 'stopping'
+      ? 'Stopping…'
+      : isLive(item)
+        ? formatClock(now - item.startedAtMs)
+        : itemOutcome(item)
+  return tail ? `${head} · ${tail}` : head
+}
+
+/* ── merging ─────────────────────────────────────────────────────────── */
+
+/** `items` with `item` in place of the one with its id (or appended). */
+export function upsertItem(
+  items: readonly BackgroundItem[],
+  item: BackgroundItem,
+): BackgroundItem[] {
+  const index = items.findIndex((existing) => existing.id === item.id)
+  if (index < 0) return [...items, item]
+  const next = items.slice()
+  next[index] = item
+  return next
+}
+
+/**
+ * A fresh `list` over what this tab already holds: the listed version wins,
+ * except for an id a notice updated after the list was asked for, and an
+ * item the list no longer has (it left `list`'s window) stays as it was.
+ */
+export function mergeListed(
+  current: readonly BackgroundItem[],
+  listed: readonly BackgroundItem[],
+  noticedSince: ReadonlySet<string>,
+): BackgroundItem[] {
+  let next = current.slice()
+  for (const item of listed) {
+    if (noticedSince.has(item.id) && next.some((i) => i.id === item.id))
+      continue
+    next = upsertItem(next, item)
+  }
+  return next.sort((a, b) => a.startedAtMs - b.startedAtMs || a.n - b.n)
+}
+
+/**
+ * A monitor's events with `incoming` merged in, in `seq` order, each once,
+ * the last `MONITOR_EVENTS_KEPT`. A gap's read can land after the newer
+ * notice it was asked for, so this is a merge, not an append.
+ */
+export function appendEvents(
+  events: readonly MonitorEvent[],
+  incoming: readonly MonitorEvent[],
+): MonitorEvent[] {
+  const known = new Set(events.map((event) => event.seq))
+  const fresh = incoming.filter((event) => !known.has(event.seq))
+  if (fresh.length === 0) return events as MonitorEvent[]
+  const last = events.length > 0 ? events[events.length - 1].seq : 0
+  const merged = fresh.every((event) => event.seq > last)
+    ? [...events, ...fresh]
+    : [...events, ...fresh].sort((a, b) => a.seq - b.seq)
+  return merged.length > MONITOR_EVENTS_KEPT
+    ? merged.slice(merged.length - MONITOR_EVENTS_KEPT)
+    : merged
+}
+
+/** An event's time of day, in the reader's clock: `21:04:12`. */
+export function formatEventTime(atMs: number): string {
+  const d = new Date(atMs)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+}
+
+/** Whether the harness is one of acp-client's agents (`acp-<key>`). */
+export function isAcpHarness(harnessId: string | undefined | null): boolean {
+  return typeof harnessId === 'string' && harnessId.startsWith('acp-')
+}

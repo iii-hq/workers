@@ -1,0 +1,347 @@
+import { describe, expect, it } from 'vitest'
+import {
+  appendEvents,
+  type BackgroundItem,
+  chipLabel,
+  formatClock,
+  formatSpan,
+  isAcpHarness,
+  itemMeta,
+  itemOutcome,
+  itemTitle,
+  itemTone,
+  MONITOR_EVENTS_KEPT,
+  mergeListed,
+  monitorOutcome,
+  oldestLiveStart,
+  parseBackgroundItem,
+  parseBackgroundList,
+  parseBackgroundNotice,
+  parseMonitorRead,
+  parseShellRead,
+  trayItems,
+  traySummary,
+} from './background-items'
+
+const T0 = 1_765_357_200_000
+
+/** acp-client's wire shape (README "Background shells and monitors"). */
+function wire(extra: Record<string, unknown> = {}) {
+  return {
+    id: 'bpn6s5zzb',
+    kind: 'shell',
+    n: 1,
+    tool_call_id: 'toolu_01Dev',
+    command: 'npm run dev',
+    description: 'Start the dev server',
+    state: 'running',
+    started_at_ms: T0,
+    deadline_ms: T0 + 1_800_000,
+    last_line: 'POST /webhooks/deliver 202 38 ms',
+    bytes: 412,
+    ...extra,
+  }
+}
+
+function item(extra: Partial<BackgroundItem> = {}): BackgroundItem {
+  return {
+    id: 'b1',
+    kind: 'shell',
+    n: 1,
+    toolCallId: 'toolu_1',
+    command: 'npm run dev',
+    state: 'running',
+    startedAtMs: T0,
+    bytes: 0,
+    ...extra,
+  }
+}
+
+describe('parsing the wire', () => {
+  it('reads an item, camel-cased, without the fields it lacks', () => {
+    expect(parseBackgroundItem(wire())).toEqual({
+      id: 'bpn6s5zzb',
+      kind: 'shell',
+      n: 1,
+      toolCallId: 'toolu_01Dev',
+      command: 'npm run dev',
+      description: 'Start the dev server',
+      state: 'running',
+      startedAtMs: T0,
+      deadlineMs: T0 + 1_800_000,
+      lastLine: 'POST /webhooks/deliver 202 38 ms',
+      bytes: 412,
+    })
+  })
+
+  it('keeps exit_code for exited only, null when Claude Code wrote unknown', () => {
+    expect(
+      parseBackgroundItem(wire({ state: 'exited', exit_code: 1 }))?.exitCode,
+    ).toBe(1)
+    expect(
+      parseBackgroundItem(wire({ state: 'exited', exit_code: null }))?.exitCode,
+    ).toBeNull()
+    expect(
+      parseBackgroundItem(wire({ state: 'stopped', exit_code: 0 })),
+    ).not.toHaveProperty('exitCode')
+  })
+
+  it('gives a monitor its event count, zero when absent', () => {
+    expect(
+      parseBackgroundItem(wire({ kind: 'monitor', event_count: 34 }))
+        ?.eventCount,
+    ).toBe(34)
+    expect(parseBackgroundItem(wire({ kind: 'monitor' }))?.eventCount).toBe(0)
+  })
+
+  it('skips an item without its identity, kind, state or start', () => {
+    for (const broken of [
+      wire({ id: '' }),
+      wire({ tool_call_id: 7 }),
+      wire({ kind: 'daemon' }),
+      wire({ state: 'paused' }),
+      wire({ started_at_ms: 'yesterday' }),
+      null,
+      [],
+      'item',
+    ]) {
+      expect(parseBackgroundItem(broken)).toBeNull()
+    }
+    expect(
+      parseBackgroundList({ items: [wire(), wire({ kind: 'x' })] }),
+    ).toHaveLength(1)
+    expect(parseBackgroundList({})).toEqual([])
+  })
+
+  it('reads a notice: the item, its change, a monitor events and stop_error', () => {
+    const notice = parseBackgroundNotice({
+      ...wire({ kind: 'monitor', event_count: 2 }),
+      session_id: 's_1',
+      change: 'events',
+      events: [
+        { seq: 1, at_ms: T0, line: 'event 1' },
+        { seq: 2, at_ms: T0 + 1, line: 'oops', stderr: true },
+        { seq: 'x', at_ms: T0, line: 'bad' },
+      ],
+      next: 2,
+      stop_error: 'the agent refused',
+    })
+    expect(notice?.sessionId).toBe('s_1')
+    expect(notice?.change).toBe('events')
+    expect(notice?.events).toEqual([
+      { seq: 1, atMs: T0, line: 'event 1' },
+      { seq: 2, atMs: T0 + 1, line: 'oops', stderr: true },
+    ])
+    expect(notice?.next).toBe(2)
+    expect(notice?.stopError).toBe('the agent refused')
+    expect(parseBackgroundNotice(wire())).toBeNull()
+  })
+
+  it('reads a shell read and a monitor read', () => {
+    expect(
+      parseShellRead({
+        id: 'b',
+        kind: 'shell',
+        state: 'exited',
+        exit_code: 0,
+        from: 0,
+        next: 6,
+        text: 'slept\n',
+        more: false,
+        truncated: false,
+      }),
+    ).toEqual({
+      from: 0,
+      next: 6,
+      text: 'slept\n',
+      more: false,
+      truncated: false,
+    })
+    expect(parseShellRead({ next: 1 })).toBeNull()
+    expect(
+      parseMonitorRead({
+        events: [{ seq: 3, at_ms: T0, line: 'event 3' }],
+        next: 3,
+        more: true,
+        truncated: true,
+      }),
+    ).toEqual({
+      events: [{ seq: 3, atMs: T0, line: 'event 3' }],
+      next: 3,
+      more: true,
+      truncated: true,
+    })
+  })
+})
+
+describe('the tray', () => {
+  it('lists what runs and what ended in the last minute, oldest first', () => {
+    const now = T0 + 600_000
+    const items = [
+      item({ id: 'late', startedAtMs: T0 + 5 }),
+      item({ id: 'early', startedAtMs: T0 }),
+      item({
+        id: 'recent',
+        state: 'exited',
+        exitCode: 0,
+        endedAtMs: now - 59_000,
+      }),
+      item({
+        id: 'old',
+        state: 'stopped',
+        endedAtMs: now - 61_000,
+      }),
+      item({ id: 'stopping', state: 'stopping', startedAtMs: T0 + 9 }),
+    ]
+    expect(trayItems(items, now).map((i) => i.id)).toEqual([
+      'early',
+      'recent',
+      'late',
+      'stopping',
+    ])
+  })
+
+  it('counts what runs: "2 shells · 1 monitor", and the oldest clock', () => {
+    const items = [
+      item({ id: 'a', startedAtMs: T0 + 10 }),
+      item({ id: 'b', state: 'stopping', startedAtMs: T0 + 5 }),
+      item({ id: 'c', kind: 'monitor', startedAtMs: T0 + 20 }),
+      item({ id: 'd', state: 'exited', exitCode: 0, startedAtMs: T0 }),
+    ]
+    expect(traySummary(items)).toBe('2 shells · 1 monitor')
+    expect(traySummary([item()])).toBe('1 shell')
+    expect(traySummary([item({ kind: 'monitor', state: 'lost' })])).toBe('')
+    expect(oldestLiveStart(items)).toBe(T0 + 5)
+    expect(oldestLiveStart([])).toBeUndefined()
+  })
+
+  it('formats a clock and a span', () => {
+    expect(formatClock(4_000)).toBe('0:04')
+    expect(formatClock(252_000)).toBe('4:12')
+    expect(formatClock(3_723_000)).toBe('1:02:03')
+    expect(formatClock(-5)).toBe('0:00')
+    expect(formatSpan(34_000)).toBe('34 s')
+    expect(formatSpan(240_000)).toBe('4 min')
+    expect(formatSpan(3_900_000)).toBe('1 h 5 min')
+    expect(formatSpan(7_200_000)).toBe('2 h')
+  })
+
+  it('says how it ended', () => {
+    const ended = { startedAtMs: T0, endedAtMs: T0 + 240_000 }
+    expect(itemOutcome(item())).toBeNull()
+    expect(itemOutcome(item({ ...ended, state: 'exited', exitCode: 0 }))).toBe(
+      'Exited 0 · 4 min',
+    )
+    expect(itemOutcome(item({ ...ended, state: 'exited', exitCode: 1 }))).toBe(
+      'Exited 1 · 4 min',
+    )
+    expect(
+      itemOutcome(item({ ...ended, state: 'exited', exitCode: null })),
+    ).toBe('Exited · 4 min')
+    expect(itemOutcome(item({ ...ended, state: 'stopped' }))).toBe(
+      'Stopped · 4 min',
+    )
+    expect(itemOutcome(item({ state: 'lost' }))).toBe('Lost')
+    expect(
+      monitorOutcome(
+        item({
+          kind: 'monitor',
+          state: 'exited',
+          exitCode: 0,
+          eventCount: 34,
+          startedAtMs: T0,
+          endedAtMs: T0 + 720_000,
+        }),
+      ),
+    ).toBe('Ended · 34 events · 12 min')
+  })
+
+  it('tones: live, stopping, ok, alert, ended, lost', () => {
+    expect(itemTone(item())).toBe('live')
+    expect(itemTone(item({ state: 'stopping' }))).toBe('stopping')
+    expect(itemTone(item({ state: 'exited', exitCode: 0 }))).toBe('ok')
+    expect(itemTone(item({ state: 'exited', exitCode: 2 }))).toBe('alert')
+    expect(itemTone(item({ state: 'exited', exitCode: null }))).toBe('ended')
+    expect(itemTone(item({ state: 'stopped' }))).toBe('ended')
+    expect(itemTone(item({ state: 'lost' }))).toBe('lost')
+  })
+
+  it('labels the chip on the call (§3.4)', () => {
+    expect(chipLabel(item({ n: 2 }))).toBe('Running in background · shell 2')
+    expect(chipLabel(item({ state: 'stopping' }))).toBe('Stopping… · shell 1')
+    expect(chipLabel(item({ kind: 'monitor', eventCount: 34 }))).toBe(
+      'Monitoring · 34 events',
+    )
+    expect(
+      chipLabel(
+        item({
+          state: 'exited',
+          exitCode: 0,
+          startedAtMs: T0,
+          endedAtMs: T0 + 240_000,
+        }),
+      ),
+    ).toBe('Exited 0 · 4 min')
+  })
+
+  it('titles a row by its description, else its command', () => {
+    expect(itemTitle(item({ description: 'Start the dev server' }))).toBe(
+      'Start the dev server',
+    )
+    expect(itemTitle(item())).toBe('npm run dev')
+    expect(itemTitle(item({ command: undefined, wsUrl: 'wss://x' }))).toBe(
+      'wss://x',
+    )
+    expect(itemTitle(item({ command: undefined, n: 3 }))).toBe('shell 3')
+  })
+
+  it("gives a row its command and clock, or a monitor's events", () => {
+    expect(itemMeta(item(), T0 + 252_000)).toBe('npm run dev · 4:12')
+    expect(itemMeta(item({ state: 'stopping' }), T0)).toBe(
+      'npm run dev · Stopping…',
+    )
+    expect(itemMeta(item({ kind: 'monitor', eventCount: 1 }), T0 + 5_000)).toBe(
+      '1 event · 0:05',
+    )
+  })
+
+  it('knows acp-client harnesses', () => {
+    expect(isAcpHarness('acp-claude')).toBe(true)
+    expect(isAcpHarness('iii')).toBe(false)
+    expect(isAcpHarness(undefined)).toBe(false)
+  })
+})
+
+describe('merging', () => {
+  it('lets a notice newer than the list win, and keeps what left the list', () => {
+    const current = [
+      item({ id: 'a', state: 'stopping' }),
+      item({ id: 'gone', startedAtMs: T0 - 1, state: 'exited', exitCode: 0 }),
+    ]
+    const listed = [item({ id: 'a' }), item({ id: 'new', startedAtMs: T0 + 1 })]
+    const merged = mergeListed(current, listed, new Set(['a']))
+    expect(merged.map((i) => [i.id, i.state])).toEqual([
+      ['gone', 'exited'],
+      ['a', 'stopping'],
+      ['new', 'running'],
+    ])
+    expect(
+      mergeListed(current, listed, new Set()).find((i) => i.id === 'a')?.state,
+    ).toBe('running')
+  })
+
+  it("merges a monitor's events by seq, a gap's read landing late", () => {
+    const ev = (seq: number) => ({ seq, atMs: T0 + seq, line: `event ${seq}` })
+    const later = appendEvents([ev(1), ev(2)], [ev(5), ev(6)])
+    const filled = appendEvents(later, [ev(3), ev(4), ev(5)])
+    expect(filled.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6])
+    const same = appendEvents(filled, [ev(6)])
+    expect(same).toBe(filled)
+    const many = appendEvents(
+      [],
+      Array.from({ length: MONITOR_EVENTS_KEPT + 3 }, (_, i) => ev(i + 1)),
+    )
+    expect(many).toHaveLength(MONITOR_EVENTS_KEPT)
+    expect(many[0].seq).toBe(4)
+  })
+})
