@@ -208,6 +208,34 @@ describe('applyCatalogModelFallback', () => {
     expect(next).toBe(sessions)
   })
 
+  it('never fills an iii model into a chat on another harness', () => {
+    const fallback = 'provider::current-model'
+    const foreign = [
+      conversation({ id: 'switched', harness: 'claude-code', model: null }),
+      conversation({ id: 'acp', harness: 'codex', model: 'codex::gpt-5.5' }),
+      conversation({
+        id: 'acp-draft',
+        harness: 'codex',
+        model: null,
+        draft: true,
+      }),
+    ]
+    expect(
+      applyCatalogModelFallback(
+        foreign,
+        new Set([fallback]),
+        fallback,
+        null,
+        fallback,
+      ),
+    ).toBe(foreign)
+    // An iii chat still moves off a model the catalogue lost.
+    const iii = [conversation({ id: 'iii', harness: 'iii' })]
+    expect(
+      applyCatalogModelFallback(iii, new Set([fallback]), fallback)[0].model,
+    ).toBe(fallback)
+  })
+
   it('never replaces an agent profile model that left the live catalog', () => {
     const profileModel = 'openai-codex::codex/gpt-retired'
     const sessions = [

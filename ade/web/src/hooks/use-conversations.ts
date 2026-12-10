@@ -70,7 +70,11 @@ import {
   formatLineRange,
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
-import { getHarnessCatalog, sessionHarnessId } from '@/lib/harnesses'
+import {
+  DEFAULT_HARNESS_ID,
+  getHarnessCatalog,
+  sessionHarnessId,
+} from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
@@ -1109,6 +1113,9 @@ export function applyCatalogModelFallback(
 ): Conversation[] {
   let changed = false
   const next = conversations.map((c) => {
+    // The list is iii's, and another harness's models are never in it.
+    // Foreign drafts get their model from ChatView's starting-model effect.
+    if (c.harness && c.harness !== DEFAULT_HARNESS_ID) return c
     if (
       draftModel &&
       validModels.has(draftModel) &&
