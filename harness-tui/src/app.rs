@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 pub(crate) use self::field::ComposerOwner;
 use self::field::Field;
-use self::modes::{AfterWrite, Discovery, Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
+use self::modes::{AfterWrite, Discovery, Gate, GateDiscovery, ModeGate, ModeWrites, PICK_NOTICE};
 use self::outbox::{HELD_PREFIX, Held, Outbox, Submissions};
 use self::sessions::SessionBook;
 use crate::composer::Composer;
@@ -1775,6 +1775,7 @@ impl App {
         // A mode picked for a new conversation never applies to an existing
         // one: it keeps its own settings.
         self.pending_mode = None;
+        self.await_first_choice(&session_id);
         self.view = View::Chat;
         self.focus = Focus::Composer;
         self.load_tail(false);
@@ -1782,6 +1783,26 @@ impl App {
         self.load_tree();
         self.load_observers();
         self.load_settings();
+    }
+
+    /// A conversation was opened: if it may have no message yet, its first
+    /// message waits for a permission mode chosen in this run (see
+    /// `ModeWrites::await_pick`), until its read says it has messages.
+    /// Conversations this run created keep their own rules, and a side
+    /// chat's tool policy belongs to the engine.
+    fn await_first_choice(&mut self, session_id: &str) {
+        let has_messages = self
+            .sessions
+            .row(session_id)
+            .and_then(|meta| meta.message_count)
+            .is_some_and(|count| count > 0);
+        if !has_messages
+            && self.aside_parent.is_none()
+            && !self.sessions.created_here(session_id)
+            && !self.outbox.is_unsent(session_id)
+        {
+            self.mode_writes.await_pick(session_id);
+        }
     }
 
     pub fn new_chat(&mut self) {
@@ -1962,8 +1983,8 @@ impl App {
         // that is pending it waits here, in order, behind the first one. A
         // recorded choice also holds it while approval-gate is not known to
         // run (discovery pending, or not installed).
-        let gate = mode_gate(self.mode_writes.needs_mode(&session_id), self.gate.gate());
-        if gate == ModeGate::Hold
+        let gate = self.mode_writes.gate_for(&session_id, self.gate.gate());
+        if matches!(gate, ModeGate::Hold | ModeGate::Pick)
             || self
                 .outbox
                 .must_hold(&session_id, self.mode_writes.busy(&session_id))
@@ -1975,6 +1996,10 @@ impl App {
             let waiting = self.outbox.held(&session_id).len();
             if waiting > 0 {
                 let notice = match (gate, self.gate.gate()) {
+                    (ModeGate::Pick, Gate::Pending) => format!(
+                        "Held until approval-gate is found: the first message needs a permission mode ({waiting} waiting)"
+                    ),
+                    (ModeGate::Pick, _) => PICK_NOTICE.to_string(),
                     (ModeGate::Hold, Gate::Pending) => format!(
                         "Held until approval-gate is found: the chosen mode needs it ({waiting} waiting)"
                     ),
@@ -2077,7 +2102,10 @@ impl App {
     /// Send the session's next held message when nothing holds it back.
     fn drain(&mut self, session_id: &str) {
         // A recorded choice that cannot be applied yet keeps them all held.
-        if mode_gate(self.mode_writes.needs_mode(session_id), self.gate.gate()) == ModeGate::Hold {
+        if matches!(
+            self.mode_writes.gate_for(session_id, self.gate.gate()),
+            ModeGate::Hold | ModeGate::Pick
+        ) {
             return;
         }
         if let Some(held) = self
@@ -2093,7 +2121,8 @@ impl App {
     /// with a notice, when it does not.
     fn gate_answered(&mut self) {
         for session_id in self.outbox.sessions() {
-            match mode_gate(self.mode_writes.needs_mode(&session_id), self.gate.gate()) {
+            match self.mode_writes.gate_for(&session_id, self.gate.gate()) {
+                ModeGate::Pick => self.notify(PICK_NOTICE, Tone::Info),
                 ModeGate::Hold => {
                     let mode = self
                         .mode_writes
@@ -2121,7 +2150,7 @@ impl App {
             self.notify("Permission choice cleared", Tone::Info);
             return;
         };
-        if !self.mode_writes.needs_mode(&session_id) {
+        if !self.mode_writes.needs_mode(&session_id) && !self.mode_writes.awaits_pick(&session_id) {
             self.notify("No permission choice to clear", Tone::Info);
             return;
         }
@@ -2138,8 +2167,8 @@ impl App {
     /// conversation sets its chosen mode first. With `gate`, or when it sets
     /// that mode, later messages of the session wait for its answer.
     fn dispatch(&mut self, session_id: String, text: String, gate: bool, key: Option<String>) {
-        let mode = mode_gate(self.mode_writes.needs_mode(&session_id), self.gate.gate());
-        if mode == ModeGate::Hold {
+        let mode = self.mode_writes.gate_for(&session_id, self.gate.gate());
+        if matches!(mode, ModeGate::Hold | ModeGate::Pick) {
             // Never sent under another mode than the one chosen: back to
             // the head of the held messages.
             self.outbox.requeue_front(&session_id, text, key);
@@ -4252,6 +4281,135 @@ mod tests {
         assert_eq!(
             (while_reading, picker_rows(&app)),
             ((3, Some("d".to_string())), (3, Some("d".to_string())))
+        );
+    }
+
+    /// An app on conversation "s", opened from an earlier run with nothing
+    /// in it, once approval-gate discovery answered `gate` (`None`: not yet).
+    fn reopened_empty(gate: Option<bool>) -> (App, tokio::sync::mpsc::UnboundedReceiver<AppEvent>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let config = Config {
+            cwd: "/work".into(),
+            session: None,
+            model: None,
+            agent: "default".into(),
+            vim: true,
+        };
+        let engine = Engine::offline(tx.clone());
+        let writer = drafts::Writer::spawn(engine.clone());
+        let mut app = App::new(engine, tx, &config, &writer);
+        if let Some(present) = gate {
+            let generation = app.gate.request();
+            app.gate.answer(generation, Ok(present));
+        }
+        app.enter_session("s".to_string());
+        (app, rx)
+    }
+
+    fn notice_text(app: &App) -> Option<&str> {
+        app.notice.as_ref().map(|notice| notice.text.as_str())
+    }
+
+    #[tokio::test]
+    async fn a_reopened_empty_conversation_holds_its_first_message_until_a_mode_is_chosen() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        app.send_text("hello".into(), None);
+        let held = app.outbox.held("s").len();
+        let notice = notice_text(&app).map(str::to_owned);
+        // Shift-Tab writes the choice; once confirmed the message goes out.
+        app.set_permission("manual");
+        app.on_reply(Reply::ModeSet {
+            session_id: "s".into(),
+            write: ModeWrite {
+                seq: 1,
+                result: Ok("manual".into()),
+            },
+        });
+        assert_eq!(
+            (
+                held,
+                notice.as_deref(),
+                app.outbox.held("s").len(),
+                app.submissions.in_flight()
+            ),
+            (1, Some(PICK_NOTICE), 0, true)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reopened_empty_conversation_does_not_hold_without_approval_gate() {
+        let (mut app, _rx) = reopened_empty(Some(false));
+        app.send_text("hello".into(), None);
+        assert_eq!(
+            (app.outbox.held("s").len(), app.submissions.in_flight()),
+            (0, true)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reopened_empty_conversation_holds_until_discovery_answers() {
+        let (mut app, _rx) = reopened_empty(None);
+        app.send_text("hello".into(), None);
+        let held = app.outbox.held("s").len();
+        // Discovery finds no gate: the held message goes out.
+        let generation = app.gate.request();
+        app.gate.answer(generation, Ok(false));
+        app.gate_answered();
+        assert_eq!(
+            (
+                held,
+                app.outbox.held("s").len(),
+                app.submissions.in_flight()
+            ),
+            (1, 0, true)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_conversation_does_not_wait_for_a_choice() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        app.new_chat();
+        app.send_text("hello".into(), None);
+        let id = app.current.clone().unwrap_or_default();
+        assert_eq!(
+            (app.outbox.held(&id).len(), app.submissions.in_flight()),
+            (0, true)
+        );
+    }
+
+    #[tokio::test]
+    async fn perm_off_releases_a_reopened_conversations_first_message() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        app.send_text("hello".into(), None);
+        let held = app.outbox.held("s").len();
+        app.clear_permission_choice();
+        assert_eq!(
+            (
+                held,
+                app.outbox.held("s").len(),
+                app.submissions.in_flight()
+            ),
+            (1, 0, true)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_conversation_known_to_have_messages_does_not_wait_for_a_choice() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        let known = SessionMeta {
+            session_id: "t".into(),
+            message_count: Some(3),
+            ..SessionMeta::default()
+        };
+        let epoch = app.sessions.epoch();
+        app.sessions.list_reply(vec![known], epoch);
+        app.enter_session("t".to_string());
+        assert_eq!(
+            (
+                app.mode_writes.awaits_pick("s"),
+                app.mode_writes.awaits_pick("t")
+            ),
+            (true, false)
         );
     }
 }

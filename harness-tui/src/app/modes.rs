@@ -101,7 +101,15 @@ pub(crate) enum ModeGate {
     /// The choice cannot be applied yet (discovery pending) or at all (no
     /// gate): the message stays held, never sent under another mode.
     Hold,
+    /// A conversation opened with no message in it and no choice made in
+    /// this run: its first message stays held until one is (or the gate is
+    /// known to be absent), so it never goes out under a weaker mode by
+    /// default.
+    Pick,
 }
+
+/// The notice for a message held in the `Pick` state.
+pub(crate) const PICK_NOTICE: &str = "Pick a permission mode (Shift-Tab or :perm <mode>) before the first message of this conversation";
 
 pub(crate) fn mode_gate(chosen: bool, gate: Gate) -> ModeGate {
     match (chosen, gate) {
@@ -133,6 +141,9 @@ pub(crate) struct ModeWrites {
     confirmed: HashSet<String>,
     /// Deleted sessions: a late answer for one changes nothing.
     forgotten: HashSet<String>,
+    /// Conversations opened with no message in them (see `await_pick`),
+    /// whose first message waits for an explicit choice.
+    awaiting: HashSet<String>,
     /// Sessions whose choice was cleared with `:perm off`, and no new one
     /// made since: their messages go out without a write.
     cleared: HashSet<String>,
@@ -160,6 +171,38 @@ impl ModeWrites {
     /// Whether the session's next message must wait for its chosen mode.
     pub(crate) fn needs_mode(&self, session_id: &str) -> bool {
         self.chosen.contains_key(session_id) || self.needed.contains(session_id)
+    }
+
+    /// Whether the session's first message waits for an explicit choice.
+    pub(crate) fn awaits_pick(&self, session_id: &str) -> bool {
+        self.awaiting.contains(session_id)
+    }
+
+    /// A conversation was opened that this run did not create, and it may
+    /// have no message yet: its first message waits for a mode chosen in
+    /// this run (Shift-Tab, `:perm <mode>`) or for `:perm off`. A session
+    /// that already had a choice or a write in this run keeps it.
+    pub(crate) fn await_pick(&mut self, session_id: &str) {
+        if !self.needs_mode(session_id)
+            && !self.cleared.contains(session_id)
+            && !self.latest.contains_key(session_id)
+        {
+            self.awaiting.insert(session_id.to_string());
+        }
+    }
+
+    /// The conversation turned out to have messages: nothing waits.
+    pub(crate) fn release_pick(&mut self, session_id: &str) {
+        self.awaiting.remove(session_id);
+    }
+
+    /// What a message to the session does about its mode, given what is
+    /// known of the gate: `mode_gate`, plus the wait for a first choice.
+    pub(crate) fn gate_for(&self, session_id: &str, gate: Gate) -> ModeGate {
+        if self.awaits_pick(session_id) && !self.needs_mode(session_id) && gate != Gate::Absent {
+            return ModeGate::Pick;
+        }
+        mode_gate(self.needs_mode(session_id), gate)
     }
 
     /// The mode picked before the conversation had an id is now its own.
@@ -220,7 +263,10 @@ impl ModeWrites {
     pub(crate) fn choose(&mut self, session_id: &str, mode: &str, unsent: bool) -> Option<u64> {
         // A new choice after `:perm off` needs its own confirmation.
         self.cleared.remove(session_id);
-        if unsent || self.needs_mode(session_id) {
+        // The first choice of a reopened conversation is the one its first
+        // message waits for: it is confirmed like a new conversation's.
+        let waited = self.awaiting.remove(session_id);
+        if unsent || waited || self.needs_mode(session_id) {
             self.pick(session_id, mode);
         }
         if self.busy(session_id) {
@@ -310,6 +356,7 @@ impl ModeWrites {
     /// messages no longer wait for a mode.
     pub(crate) fn clear_choice(&mut self, session_id: &str) {
         self.chosen.remove(session_id);
+        self.awaiting.remove(session_id);
         self.needed.remove(session_id);
         self.queued.remove(session_id);
         // The release decision knows it: what was prepared or held goes out
@@ -329,6 +376,7 @@ impl ModeWrites {
         self.needed.remove(session_id);
         self.confirmed.remove(session_id);
         self.cleared.remove(session_id);
+        self.awaiting.remove(session_id);
         self.forgotten.insert(session_id.to_string());
     }
 }
@@ -447,6 +495,57 @@ mod tests {
                 [ModeGate::Hold, ModeGate::Write, ModeGate::Hold],
                 [ModeGate::Send, ModeGate::Send, ModeGate::Send]
             )
+        );
+    }
+
+    #[test]
+    fn a_reopened_empty_conversation_waits_for_its_first_choice() {
+        let mut writes = ModeWrites::default();
+        writes.await_pick("s");
+        let waiting = [Gate::Pending, Gate::Present, Gate::Absent].map(|g| writes.gate_for("s", g));
+        // The first choice is recorded, so its write is confirmed first.
+        let seq = writes.choose("s", "manual", false);
+        let chosen = writes.gate_for("s", Gate::Present);
+        writes.settle("s", true);
+        assert_eq!(
+            (waiting, seq, chosen, writes.gate_for("s", Gate::Present)),
+            (
+                [ModeGate::Pick, ModeGate::Pick, ModeGate::Send],
+                Some(1),
+                ModeGate::Write,
+                ModeGate::Send
+            )
+        );
+    }
+
+    #[test]
+    fn a_session_that_chose_or_cleared_or_has_messages_does_not_wait() {
+        let mut writes = ModeWrites::default();
+        writes.choose("chose", "auto", false);
+        writes.await_pick("chose");
+        writes.pick("picked", "auto");
+        writes.await_pick("picked");
+        writes.clear_choice("cleared");
+        writes.await_pick("cleared");
+        writes.await_pick("full");
+        writes.release_pick("full");
+        let waits = ["chose", "picked", "cleared", "full"].map(|id| writes.awaits_pick(id));
+        assert_eq!(waits, [false; 4]);
+    }
+
+    #[test]
+    fn perm_off_releases_a_reopened_conversation() {
+        let mut writes = ModeWrites::default();
+        writes.await_pick("s");
+        let before = writes.gate_for("s", Gate::Present);
+        writes.clear_choice("s");
+        assert_eq!(
+            (
+                before,
+                writes.gate_for("s", Gate::Present),
+                writes.ready("s")
+            ),
+            (ModeGate::Pick, ModeGate::Send, Some(true))
         );
     }
 

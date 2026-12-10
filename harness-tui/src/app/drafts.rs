@@ -585,6 +585,12 @@ impl App {
                     }
                 };
                 if active {
+                    // Messages in it already: its first message has no mode
+                    // to wait for.
+                    if saved.meta.message_count != Some(0) && self.mode_writes.awaits_pick(&id) {
+                        self.mode_writes.release_pick(&id);
+                        self.drain(&id);
+                    }
                     self.direct_meta = Some(saved.meta);
                 }
                 let slot = self.drafts.slots.entry(id.clone()).or_default();
@@ -807,6 +813,8 @@ mod tests {
     struct Store {
         drafts: Arc<std::sync::Mutex<HashMap<String, String>>>,
         down: Arc<std::sync::atomic::AtomicBool>,
+        /// The number of messages each conversation holds, when it is told.
+        counts: Arc<std::sync::Mutex<HashMap<String, u64>>>,
     }
 
     impl Store {
@@ -833,7 +841,10 @@ mod tests {
                     "session::get" => {
                         anyhow::ensure!(id != "broken", "session::get failed");
                         let draft = store.draft(&id).unwrap_or_default();
-                        Ok(json!({"meta": {"session_id": id, "draft": draft}}))
+                        let count = store.counts.lock().unwrap().get(&id).copied();
+                        Ok(
+                            json!({"meta": {"session_id": id, "draft": draft, "message_count": count}}),
+                        )
                     }
                     "session::set-draft" => {
                         anyhow::ensure!(
@@ -1015,6 +1026,28 @@ mod tests {
         store.set_down(false);
         save_in(&mut side, &mut side_rx, None).await;
         assert_eq!(store.draft("c").as_deref(), Some("typed in the side pane"));
+    }
+
+    #[tokio::test]
+    async fn a_read_that_finds_messages_ends_the_wait_for_a_first_choice() {
+        let store = Store::default();
+        store.counts.lock().unwrap().insert("full".into(), 4);
+        store.counts.lock().unwrap().insert("empty".into(), 0);
+        let (mut app, mut rx) = pane_app(&Writer::spawn(store));
+        for id in ["full", "empty"] {
+            app.current = Some(id.into());
+            app.mode_writes.await_pick(id);
+            app.read_session(id);
+            let answer = next_draft(&mut rx).await;
+            app.draft_reply(answer);
+        }
+        assert_eq!(
+            (
+                app.mode_writes.awaits_pick("full"),
+                app.mode_writes.awaits_pick("empty")
+            ),
+            (false, true)
+        );
     }
 
     #[tokio::test]
