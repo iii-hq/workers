@@ -9,6 +9,8 @@ import {
   fetchTranscriptTail,
   getSession,
   listSessions,
+  patchSessionMeta,
+  setSessionMeta,
 } from '@/lib/sessions/api'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
@@ -21,6 +23,8 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(),
   ensureSession: vi.fn(),
+  patchSessionMeta: vi.fn(),
+  setSessionMeta: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(() => () => {}),
@@ -155,9 +159,69 @@ describe('the new chat across a browser restart', () => {
         session_id: id,
         harness: 'alpha',
       })
-      // Fixed once the session exists (D5): a later pick changes nothing.
-      await act(async () => api.setHarness(id, 'iii', null))
-      expect(api.conversations.find((c) => c.id === id)?.harness).toBe('alpha')
+    } finally {
+      setChatCapabilitiesForTests(null)
+    }
+  })
+
+  it('moves a started chat to the harness it was switched to, and clears its model, effort and speed here only', async () => {
+    setChatCapabilitiesForTests({ harnesses: true })
+    try {
+      await boot()
+      const { id } = newChat()
+      await act(async () => api.setHarness(id, 'alpha', 'alpha/one'))
+      const meta: SessionMeta = {
+        session_id: id,
+        title: 'hi',
+        description: '',
+        status: 'idle',
+        harness: 'alpha',
+        metadata: { model: 'alpha/one', thinking_level: 'high', speed: 'fast' },
+        created_at: 1,
+        updated_at: 1,
+        message_count: 1,
+      }
+      vi.mocked(ensureSession).mockResolvedValue({ meta } as never)
+      vi.mocked(getSession).mockResolvedValue(meta)
+      await act(async () => api.ensureSession(id, 'hi'))
+      // Let the hydration read-back land before the switch.
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+      const chat = () => api.conversations.find((c) => c.id === id)
+      expect(chat()).toMatchObject({
+        model: 'alpha/one',
+        thinkingLevel: 'high',
+        speed: 'fast',
+      })
+      vi.mocked(patchSessionMeta).mockClear()
+      vi.mocked(setSessionMeta).mockClear()
+
+      await act(async () => api.setHarness(id, 'beta'))
+      expect(chat()).toMatchObject({
+        harness: 'beta',
+        model: null,
+        thinkingLevel: 'default',
+        speed: 'standard',
+      })
+      // harness::switch already cleared them on the session: nothing is written back.
+      expect(patchSessionMeta).not.toHaveBeenCalled()
+      expect(setSessionMeta).not.toHaveBeenCalled()
+
+      // The new harness's starting model fills the empty choice, and only that;
+      // a repeat of the switch (or the meta event) keeps it.
+      await act(async () => api.setHarness(id, 'beta', 'beta/one'))
+      await act(async () => api.setHarness(id, 'beta', 'beta/two'))
+      await act(async () => api.setHarness(id, 'beta'))
+      expect(chat()?.model).toBe('beta/one')
+
+      // A metadata write in the same tick as a switch never sends the old agent's model back.
+      await act(async () => {
+        api.setHarness(id, 'gamma')
+        api.setThinkingLevel(id, 'low')
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      const written = JSON.stringify(vi.mocked(setSessionMeta).mock.calls)
+      expect(written).toContain('"thinking_level":"low"')
+      expect(written).not.toContain('beta/one')
     } finally {
       setChatCapabilitiesForTests(null)
     }

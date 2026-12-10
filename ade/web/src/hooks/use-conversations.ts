@@ -71,6 +71,7 @@ import {
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
 import {
+  conversationHarnessId,
   DEFAULT_HARNESS_ID,
   getHarnessCatalog,
   sessionHarnessId,
@@ -1457,11 +1458,15 @@ export interface ConversationsApi {
   ) => void
   setSkills: (id: string, skills: string[] | undefined) => void
   /**
-   * The harness a new chat runs on, with the model it starts on there
-   * (that harness's list). A draft only: the harness is fixed once the
-   * session exists (chat harnesses D5).
+   * The harness a chat runs on, with the model it starts on there (that
+   * harness's list). On a draft it is the person's pick. On a started chat
+   * it mirrors a `harness::switch` that succeeded: a new harness clears
+   * `model`, `thinkingLevel` and `speed`, and `model` only fills an empty
+   * choice. Local only: nothing is written to the server, `legacyHarness`
+   * stays, and a repeat (or the metadata event of the switch) changes
+   * nothing.
    */
-  setHarness: (id: string, harness: string, model: ModelId | null) => void
+  setHarness: (id: string, harness: string, model?: ModelId | null) => void
   /** Per-session working directory; null clears a scope that is no longer usable. */
   setWorkingDir: (id: string, dir: string | null) => void
   /**
@@ -3505,14 +3510,33 @@ export function useConversations(
   )
 
   const setHarness = useCallback(
-    (id: string, harness: string, model: ModelId | null) => {
-      patchConversation(id, (c) =>
-        // Same harness, other model: a draft moving onto the harness's own
-        // starting model, which is not the person's pick and is not saved as one.
-        c.draft && (c.harness !== harness || c.model !== model)
-          ? { ...c, harness, model }
-          : c,
+    (id: string, harness: string, model?: ModelId | null) => {
+      const edit = (c: Conversation): Conversation => {
+        if (c.draft) {
+          // Same harness, other model: a draft moving onto the harness's own
+          // starting model, which is not the person's pick and is not saved as one.
+          return c.harness !== harness || c.model !== (model ?? null)
+            ? { ...c, harness, model: model ?? null }
+            : c
+        }
+        if (conversationHarnessId(c) !== harness) {
+          return {
+            ...c,
+            harness,
+            model: model ?? null,
+            thinkingLevel: DEFAULT_THINKING_LEVEL,
+            speed: DEFAULT_SPEED,
+          }
+        }
+        return !c.model && model ? { ...c, model } : c
+      }
+      // The switch cleared model, thinking_level and speed on the session; the
+      // mirror moves now so a write in the same tick cannot send the old
+      // agent's choice back.
+      conversationsRef.current = conversationsRef.current.map((c) =>
+        c.id === id ? edit(c) : c,
       )
+      patchConversation(id, edit)
     },
     [patchConversation],
   )

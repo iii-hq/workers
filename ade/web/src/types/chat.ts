@@ -676,9 +676,9 @@ export interface Conversation {
   agentProfile?: AgentProfileSnapshot
   /**
    * The harness that runs this conversation (chat harnesses D5, D6): picked
-   * before the first message on a draft, then the session's `harness`, else
-   * its `metadata.agent`. Absent = the engine's default harness (`iii`); read
-   * it through `conversationHarnessId`.
+   * on a draft, changed after that only by `harness::switch`; the session's
+   * `harness`, else its `metadata.agent`. Absent = the engine's default
+   * harness (`iii`); read it through `conversationHarnessId`.
    */
   harness?: string
   /**
