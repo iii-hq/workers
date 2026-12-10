@@ -106,6 +106,11 @@ export function BackgroundTray({
           data-background-tray=""
           aria-label={label}
           aria-expanded={open}
+          // Tapping the row must not take the caret: on a phone the blur
+          // folds the composer under it, so the tap would land on a
+          // surface that just moved (the composer's toolbar does the same).
+          // The sheet opens on click, which a cancelled pointerdown leaves.
+          onPointerDown={(event) => event.preventDefault()}
           onClick={() => setOpen(true)}
           icon={icon}
           trailing={trailing}

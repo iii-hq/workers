@@ -126,6 +126,40 @@ describe('BackgroundTray', () => {
   })
 })
 
+describe('BackgroundTray on a phone', () => {
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+  })
+
+  it("opens a sheet, and a tap on the row keeps the composer's caret", async () => {
+    await act(() =>
+      root.render(
+        <BackgroundTray
+          items={[item(), monitor]}
+          now={NOW}
+          onOpen={vi.fn()}
+          onStop={vi.fn()}
+          stopError={none}
+        />,
+      ),
+    )
+    const row = container.querySelector<HTMLButtonElement>(
+      '[data-background-tray]',
+    )
+    const down = new Event('pointerdown', { bubbles: true, cancelable: true })
+    row?.dispatchEvent(down)
+    expect(down.defaultPrevented).toBe(true)
+    await act(() => row?.click())
+    expect(row?.getAttribute('aria-expanded')).toBe('true')
+    expect(document.body.querySelector('[data-background-list]')).not.toBeNull()
+  })
+})
+
 describe('BackgroundList', () => {
   it('groups shells and monitors, each row with its command, clock and last line', async () => {
     await act(() =>
