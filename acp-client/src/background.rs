@@ -560,6 +560,9 @@ struct Item {
     stopped_by: Option<&'static str>,
     /// Why the last stop failed, until the state changes again.
     stop_error: Option<String>,
+    /// Bumped on every change, kept with the item: a client applies a
+    /// notice only when its `rev` is above the last it applied.
+    rev: u64,
     started_at_ms: u64,
     ended_at_ms: Option<u64>,
     deadline_ms: Option<u64>,
@@ -622,6 +625,7 @@ impl Item {
             "state": self.state.as_str(),
             "started_at_ms": self.started_at_ms,
             "bytes": self.bytes(),
+            "rev": self.rev,
         });
         let o = v.as_object_mut().expect("an object");
         let mut put = |key: &str, value: Option<Value>| {
@@ -710,6 +714,7 @@ impl Item {
     /// What follows does not continue what was read: read from `start` on,
     /// with nothing of before kept but the events.
     fn restart_at(&mut self, start: u64) {
+        self.rev += 1;
         self.offset = start;
         self.complete = start;
         self.seen.clear();
@@ -788,6 +793,10 @@ impl Item {
     /// reached the file's end. Returns the ending when it was read: the
     /// file's last line, after a blank line.
     fn take(&mut self, data: &[u8], eof: bool) -> Option<Ending> {
+        if data.is_empty() {
+            return None;
+        }
+        self.rev += 1;
         self.offset += data.len() as u64;
         let mut rest = data;
         while let Some(at) = rest.iter().position(|&b| b == b'\n') {
@@ -927,6 +936,7 @@ impl Item {
     }
 
     fn end(&mut self, state: State, exit_code: Option<i64>) {
+        self.rev += 1;
         self.state = state;
         self.exit_code = exit_code;
         self.ended = Some(Instant::now());
@@ -935,8 +945,17 @@ impl Item {
         self.stop_error = None;
     }
 
+    /// Asked to stop: it runs until it ends.
+    fn begin_stop(&mut self) {
+        self.rev += 1;
+        self.state = State::Stopping;
+        self.stop_requested_at_ms = Some(now_ms());
+        self.stop_error = None;
+    }
+
     /// Running again after a stop that ended nothing, and why.
     fn resume(&mut self, error: String) {
+        self.rev += 1;
         self.state = State::Running;
         self.stop_asked = None;
         self.stop_requested_at_ms = None;
@@ -1523,6 +1542,16 @@ impl Background {
         };
         let now = Instant::now();
         let started_at_ms = now_ms();
+        // The same task kept by an earlier worker (a replayed call) goes on
+        // from its `rev`, so no `rev` is used twice.
+        let rev = inner
+            .stored
+            .iter()
+            .filter(|v| v["id"] == task)
+            .filter_map(|v| v["rev"].as_u64())
+            .max()
+            .unwrap_or(0)
+            + 1;
         let path = roots
             .as_ref()
             .map(|roots| roots.formula.join(format!("{task}.output")));
@@ -1550,6 +1579,7 @@ impl Background {
             exit_code: None,
             stopped_by: None,
             stop_error: None,
+            rev,
             started_at_ms,
             ended_at_ms: None,
             deadline_ms: deadline.map(|d| started_at_ms + millis(d)),
@@ -1606,9 +1636,7 @@ impl Background {
         if item.state == State::Stopping {
             return;
         }
-        item.state = State::Stopping;
-        item.stop_requested_at_ms = Some(now_ms());
-        item.stop_error = None;
+        item.begin_stop();
         out.push(Out::Notice(item.notice(&self.session_id, "state")));
     }
 
@@ -1816,7 +1844,7 @@ impl Background {
         let mut answer =
             json!({"id": item.id, "kind": item.kind.as_str(), "state": item.state.as_str()});
         let of = item.json();
-        for key in ["exit_code", "stopped_by", "stop_error"] {
+        for key in ["exit_code", "stopped_by", "stop_error", "rev"] {
             if let Some(value) = of.get(key) {
                 answer[key] = value.clone();
             }
@@ -2195,6 +2223,7 @@ fn lose_stored(items: &mut [Value], now: u64) -> Vec<Value> {
     let mut changed = Vec::new();
     for item in items.iter_mut() {
         if is_live(item) {
+            item["rev"] = json!(item["rev"].as_u64().unwrap_or(0) + 1);
             item["state"] = json!("lost");
             item["ended_at_ms"] = json!(now);
             if let Some(o) = item.as_object_mut() {
@@ -2378,7 +2407,7 @@ impl Manager {
 }
 
 /// The description of `acp-client::background::on-changed`.
-pub const ON_CHANGED_DESC: &str = "A background shell or monitor of an ACP agent's conversation (Claude Code's run_in_background Bash calls and Monitor tool) changed: added, new output, new monitor events, or a new state. Observers filter on input.session_id (the conversation) or input.transcript_session_id (the transcript that holds the call, a sub-agent's included). The payload is the item as acp-client::background::list answers it (stop_error when a stop failed and the item runs again, stopped_by once stopped), plus session_id, change (added | output | events | state), now_ms (the worker's clock) and, for a monitor, its new events (at most 20) and next, the last event seq. Output and events notices come at most 4 times a second per item. After a restart, the worker sends a state notice for each item it marks lost.";
+pub const ON_CHANGED_DESC: &str = "A background shell or monitor of an ACP agent's conversation (Claude Code's run_in_background Bash calls and Monitor tool) changed: added, new output, new monitor events, or a new state. Observers filter on input.session_id (the conversation) or input.transcript_session_id (the transcript that holds the call, a sub-agent's included). The payload is the item as acp-client::background::list answers it (stop_error when a stop failed and the item runs again, stopped_by once stopped), plus session_id, change (added | output | events | state), now_ms (the worker's clock) and, for a monitor, its new events (at most 20) and next, the last event seq. The engine may deliver notices out of order: apply one only when its rev (up by one or more on every change of the item, kept across restarts) is above the last applied for that item; now_ms is only a fallback, since two changes can share a millisecond. Output and events notices come at most 4 times a second per item. After a restart, the worker sends a state notice for each item it marks lost.";
 
 #[cfg(test)]
 mod tests {
@@ -2663,6 +2692,7 @@ mod tests {
             exit_code: None,
             stopped_by: None,
             stop_error: None,
+            rev: 1,
             started_at_ms: 0,
             ended_at_ms: None,
             deadline_ms: None,
@@ -2877,7 +2907,7 @@ mod tests {
     #[test]
     fn list_keeps_ended_items_a_minute_unless_all() {
         let items = vec![
-            json!({"id": "a", "state": "running", "started_at_ms": 3}),
+            json!({"id": "a", "state": "running", "started_at_ms": 3, "rev": 4}),
             json!({"id": "b", "state": "exited", "started_at_ms": 1, "ended_at_ms": 100_000}),
             json!({"id": "c", "state": "lost", "started_at_ms": 2, "ended_at_ms": 30_000}),
         ];
@@ -2897,6 +2927,7 @@ mod tests {
         );
         assert_eq!(stored[0]["state"], "lost");
         assert_eq!(stored[0]["ended_at_ms"], 7);
+        assert_eq!(stored[0]["rev"], 5, "a change goes on from the kept rev");
         assert!(lose_stored(&mut stored, 8).is_empty());
     }
 
@@ -2934,6 +2965,28 @@ mod tests {
         assert_eq!(monitor.killed_by(at), Some("agent"));
         monitor.stop_by_worker = true;
         assert_eq!(monitor.killed_by(at), Some("user"));
+    }
+
+    #[test]
+    fn every_change_has_a_new_rev_even_in_the_same_millisecond() {
+        let mut shell = item(Kind::Shell);
+        let mut told = vec![shell.notice("s1", "added")];
+        for _ in 0..50 {
+            shell.begin_stop();
+            told.push(shell.notice("s1", "state"));
+            shell.resume("Method not found".into());
+            told.push(shell.notice("s1", "state"));
+        }
+        assert!(shell.take(b"tick 1\n", false).is_none());
+        told.push(shell.notice("s1", "output"));
+        shell.restart_at(0);
+        shell.end(State::Exited, Some(0));
+        told.push(shell.notice("s1", "state"));
+        let revs: Vec<u64> = told.iter().map(|n| n["rev"].as_u64().unwrap()).collect();
+        assert!(revs.windows(2).all(|w| w[0] < w[1]), "{revs:?}");
+        // `now_ms` ties where `rev` does not.
+        assert!(told.windows(2).any(|w| w[0]["now_ms"] == w[1]["now_ms"]));
+        assert_eq!(shell.json()["rev"], *revs.last().unwrap());
     }
 
     #[test]
