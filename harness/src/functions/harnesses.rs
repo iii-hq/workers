@@ -20,10 +20,10 @@
 //! `/` menu.
 //!
 //! `harness::send` runs a conversation in the request's `harness`, else in
-//! the session's stored one, else in `iii` ([`wanted_harness`]); a session
-//! keeps the harness it started in. A foreign harness is routed to the
-//! namespace that describes it, when that namespace also registers
-//! `<namespace>::harness::turn` ([`resolve_route`]).
+//! the session's stored one, else in `iii` ([`wanted_harness`]); only
+//! `harness::switch` moves a session to another harness. A foreign harness
+//! is routed to the namespace that describes it, when that namespace also
+//! registers `<namespace>::harness::turn` ([`resolve_route`]).
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -813,8 +813,8 @@ pub fn session_harness(harness: Option<&str>, metadata: Option<&Map<String, Valu
         .to_string()
 }
 
-/// A send that names `iii` for a session another harness runs is refused: a
-/// conversation keeps the harness it started in.
+/// A send that names another harness than the session's stored one is
+/// refused; only `harness::switch` moves a session to another harness.
 pub fn check_session_harness(
     requested: Option<&str>,
     session_id: &str,
@@ -824,7 +824,12 @@ pub fn check_session_harness(
         Some(requested) if requested != stored => Err(HarnessError::rejected(
             "harness_mismatch",
             format!(
-                "session {session_id} runs in the {stored:?} harness, not {requested:?}; a conversation keeps the harness it started in"
+                "Session {session_id} runs in {stored:?}, not {requested:?}. {}",
+                if stored != III {
+                    "Its harness can be switched from the harness selector.".to_string()
+                } else {
+                    format!("Start a new chat in {requested} instead.")
+                }
             ),
             json!({ "session_id": session_id, "harness": stored, "requested": requested }),
         )),
@@ -1531,10 +1536,22 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_keeps_its_harness() {
+    fn a_mismatch_says_how_to_move_the_chat() {
         assert!(check_session_harness(None, "s1", "claude-code").is_ok());
         assert!(check_session_harness(Some("iii"), "s1", "iii").is_ok());
+        let message = |error: HarnessError| {
+            serde_json::from_str::<Value>(&error.to_string()).unwrap()["message"].clone()
+        };
         let error = check_session_harness(Some("iii"), "s1", "claude-code").unwrap_err();
         assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+        assert_eq!(
+            message(error),
+            "Session s1 runs in \"claude-code\", not \"iii\". Its harness can be switched from the harness selector."
+        );
+        // An iii chat cannot switch in phase 1.
+        assert_eq!(
+            message(check_session_harness(Some("acp-x"), "s1", "iii").unwrap_err()),
+            "Session s1 runs in \"iii\", not \"acp-x\". Start a new chat in acp-x instead."
+        );
     }
 }

@@ -225,8 +225,9 @@ What a harness does with its sessions, for part 2 (the list grows with it):
 
 The check on `harness` runs before anything is written, `/compact` included.
 The mismatch is read from the `session::ensure` answer of a send that names
-its session (a send with `options.require_existing_session` does not ensure,
-and is not checked).
+its session; a send with `options.require_existing_session` does not ensure,
+and instead re-reads the stored harness under the session lock, so a send that
+lost a race with `harness::switch` is refused.
 
 `model` and `provider` are a row of the harness's model list (§5), passed as
 they are: the client never reads into them.

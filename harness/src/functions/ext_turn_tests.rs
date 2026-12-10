@@ -614,6 +614,53 @@ async fn require_existing_session_refuses_a_new_foreign_session() {
     assert!(stack.calls("acp-fake::harness::turn").is_empty());
 }
 
+// Prevents: a send that read the harness before a switch starting a turn
+// in the old agent after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    stack.data.lock().unwrap().harness = json!("acp-two");
+    let target = ForeignTarget {
+        harness: "acp-fake".into(),
+        namespace: "acp-fake".into(),
+        name: "Fake".into(),
+        worker: "fake".into(),
+    };
+    let read_before = StoredSession {
+        harness: Some("acp-fake".into()),
+        metadata: Default::default(),
+    };
+    let send_once = || {
+        send(
+            &stack.deps,
+            request(json!({"session_id":"s1","message":"hello",
+                "options":{"require_existing_session":true}})),
+            target.clone(),
+            Some(read_before.clone()),
+        )
+    };
+
+    let error = send_once().await.unwrap_err();
+
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    assert!(stack.calls("session::append").is_empty());
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+    assert!(get_record(&stack.deps, "s1").await.unwrap().is_none());
+    assert!(
+        crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    foreign_session(&stack);
+    send_once().await.unwrap();
+    assert_eq!(
+        stack.calls("acp-fake::harness::turn").len(),
+        1,
+        "a chat that did not move still sends"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
     let stack = Stack::new().await;
