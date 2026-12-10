@@ -260,8 +260,9 @@ refuse in the `harness` entry, whose keys it checks strictly: rolling back
 keeps booting, since an older harness never reads `harness-chat`. Keys left
 out keep their default; a key this harness cannot read is logged and left at
 its default, and unknown keys are ignored. It hot-reloads like the `harness`
-entry. A pre-release build kept both keys in the `harness` entry: the harness
-copies them into `harness-chat` and drops them from `harness` at boot.
+entry. A pre-release build kept `default_model` and `folder_preload` in the
+`harness` entry: the harness copies them into `harness-chat` and drops them
+from `harness` at boot.
 
 ```yaml
 default_model:                   # the model new conversations start with on this engine (harness::chat-settings::set changes it); absent: none
@@ -276,6 +277,7 @@ folder_preload:                  # contracts a conversation in a folder starts w
   - coder::list-folder
   - shell::exec
   - web::fetch
+handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
 ```
 
 ## Anonymous usage reporting
