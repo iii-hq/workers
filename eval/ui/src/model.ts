@@ -48,6 +48,12 @@ export function fmtPct(n: number | null | undefined): string {
   return `${sign}${Math.abs(n).toFixed(1)}%`
 }
 
+/** One value in every case of each side, different between them: a size, not a sample, so no p. */
+export function isSize(c: Pick<MetricComparison, 'control' | 'candidate'>): boolean {
+  const still = (s: MetricComparison['control']) => s.n >= 3 && s.sd !== null && s.sd < 1e-9
+  return still(c.control) && still(c.candidate) && c.control.mean !== null && c.candidate.mean !== null && Math.abs(c.control.mean - c.candidate.mean) >= 1e-9
+}
+
 export function fmtP(p: number | null | undefined): string {
   if (p === null || p === undefined || !Number.isFinite(p)) return UNKNOWN
   return p < 0.001 ? '< 0.001' : p.toFixed(3)

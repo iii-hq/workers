@@ -1429,10 +1429,15 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
         if targeted.is_none()
             && let Some((mde, mean, _)) = power(&proof.by_scenario, proof.repetitions)
         {
-            proof.rule += &format!(
-                " Before the runs, from the CI spread: this proof can reliably show a drop of about {mde:.2} per case ({:.0}% of the CI mean) or more.",
-                mde / mean * 100.0
-            );
+            proof.rule += &if mde < 1e-9 {
+                // no spread in CI: a size, where any drop shows
+                " Before the runs, from CI: the metric is the same in every CI case of these scenarios, so any drop shows.".to_string()
+            } else {
+                format!(
+                    " Before the runs, from the CI spread: this proof can reliably show a drop of about {mde:.2} per case ({:.0}% of the CI mean) or more.",
+                    mde / mean * 100.0
+                )
+            };
         }
         app.update_fix(id, |r| r.fix.proof = Some(proof))?;
         rec = app.fix_rec(id)?;

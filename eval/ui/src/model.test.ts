@@ -44,6 +44,7 @@ import {
   verdictSentence,
   nextStep,
   slipped,
+  isSize,
   slipSentence,
   splitReason,
   typicalCost,
@@ -160,6 +161,12 @@ describe('typicalCost and slipped', () => {
     expect(slipped({ proof })).toEqual(['mean score'])
     expect(slipSentence({ proof, verdict: 'improved' })).toBe('But mean score fell from 0.98 to 0.91, within the tolerance of one case: look at what failed before trusting it.')
     expect(slipSentence({ proof, verdict: 'no_change' })).toBeNull()
+  })
+  it('treats one value per side as a size', () => {
+    const side = (mean: number, sd: number | null) => ({ mean, n: 8, sd, values: [] })
+    expect(isSize({ control: side(622, 0), candidate: side(454, 0) })).toBe(true)
+    expect(isSize({ control: side(622, 0), candidate: side(622, 0) })).toBe(false)
+    expect(isSize({ control: side(622, 3), candidate: side(454, 0) })).toBe(false)
   })
   it('splits a reason after its first sentence, not inside parentheses', () => {
     expect(splitReason('X dropped from 1 to 2 (no spread. ok), and held. Criteria moved (a. b).')).toEqual(['X dropped from 1 to 2 (no spread. ok), and held.', 'Criteria moved (a. b).'])

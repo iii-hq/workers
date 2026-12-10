@@ -56,6 +56,7 @@ import {
   originShort,
   shortTitle,
   isActive,
+  isSize,
   nextStep,
   slipped,
   slipSentence,
@@ -733,7 +734,7 @@ function ComparisonTable({ rows }: { rows: MetricComparison[] }) {
                   <TableCell className="eval-ui-num"><SideCell s={c.control} /></TableCell>
                   <TableCell className="eval-ui-num"><SideCell s={c.candidate} /></TableCell>
                   <TableCell className="eval-ui-num">{fmtPct(c.delta_pct)}</TableCell>
-                  <TableCell className="eval-ui-num">{fmtP(c.p_value)} <span className="eval-ui-hint">{c.test}</span></TableCell>
+                  <TableCell className="eval-ui-num">{isSize(c) ? <span className="eval-ui-hint" title="One value in every case of each side: a size, not a sample">none (no spread)</span> : <>{fmtP(c.p_value)} <span className="eval-ui-hint">{c.test}</span></>}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
