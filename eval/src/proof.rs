@@ -351,9 +351,34 @@ fn decide(
     } else {
         (
             Verdict::NoChange,
-            sentence("did not change significantly", "."),
+            sentence("did not change significantly", ".") + &detectable(main),
         )
     }
+}
+
+/// How big a change this sample could have shown: the minimum detectable
+/// effect at p ≤ 0.10 two-sided with 80% power, normal approximation
+/// (z 1.645 + 0.842), from the pooled spread. Says what "no change" rules out.
+fn detectable(main: &MetricComparison) -> String {
+    let (c, k) = (&main.control, &main.candidate);
+    let (Some(sc), Some(sk)) = (c.sd, k.sd) else {
+        return String::new();
+    };
+    let n = c.n.min(k.n) as f64;
+    if n < 2.0 {
+        return String::new();
+    }
+    let mde = 2.487 * ((sc * sc + sk * sk) / 2.0).sqrt() * (2.0 / n).sqrt();
+    let rel = c
+        .mean
+        .filter(|m| m.abs() > 1e-9)
+        .map_or(String::new(), |m| {
+            format!(", {:.0}% of the control", mde / m.abs() * 100.0)
+        });
+    format!(
+        " With n = {} per side and this spread, only a change of about {mde:.2} per case{rel} would reliably show; smaller effects can't be ruled out.",
+        n as u64
+    )
 }
 
 /// Per proof scenario: how often the pattern occurred in the window's CI cases
@@ -1044,6 +1069,31 @@ fn scenario_split(rows: &[ScenarioProof]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_change_says_what_it_could_detect() {
+        let side = |mean: f64, sd: f64| SideStat {
+            mean: Some(mean),
+            n: 10,
+            sd: Some(sd),
+            values: vec![],
+        };
+        let m = MetricComparison {
+            name: "x".into(),
+            unit: "chars/case".into(),
+            control: side(383.0, 241.35),
+            candidate: side(362.8, 434.07),
+            delta_pct: Some(-5.3),
+            p_value: Some(0.51),
+            test: "Mann-Whitney U, two-sided".into(),
+        };
+        let t = detectable(&m);
+        // pooled sd ≈ 351.2 → 2.487 · 351.2 · √0.2 ≈ 390.6, ≈ 102% of 383
+        assert!(
+            t.contains("about 390.6") && t.contains("102% of the control"),
+            "{t}"
+        );
+    }
 
     #[test]
     fn opposite_scenarios_are_named() {
