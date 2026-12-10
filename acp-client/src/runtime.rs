@@ -156,6 +156,8 @@ pub struct Runs {
     conversations: Mutex<HashMap<String, Arc<Conversation>>>,
     /// The tasks `<ns>::task` sent, by session id, until their turn ends.
     pub(crate) tasks: Mutex<HashMap<String, Task>>,
+    /// What the conversations' background items share.
+    pub(crate) background_shared: Arc<crate::background::Shared>,
 }
 
 impl Runs {
@@ -168,7 +170,11 @@ impl Runs {
                     live: Mutex::default(),
                     stopping: Mutex::default(),
                     turn: Mutex::default(),
-                    background: Background::new(host.clone(), session_id),
+                    background: Background::new(
+                        host.clone(),
+                        session_id,
+                        self.background_shared.clone(),
+                    ),
                 })
             })
             .clone()
@@ -482,7 +488,11 @@ impl Manager {
     /// task, because a report waits for the harness.
     pub async fn boot_sweep(self: &Arc<Self>) {
         // The agents that ran them stopped with the last worker.
-        crate::background::sweep(self.host().clone()).await;
+        // On its own: settling the turns below does not wait for it.
+        tokio::spawn(crate::background::sweep(
+            self.host().clone(),
+            self.runs.background_shared.clone(),
+        ));
         let rows = match state_list(self.host().as_ref(), SESSION_SCOPE).await {
             Ok(rows) => rows,
             Err(error) => {
