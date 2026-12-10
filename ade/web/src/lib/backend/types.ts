@@ -279,6 +279,10 @@ export type CompactResult =
   | { status: 'empty' }
   | { status: 'error'; message: string }
 
+export type HarnessSwitchResult =
+  | { status: 'switched'; from: string; to: string }
+  | { status: 'refused'; code: string | null; message: string }
+
 /**
  * Preview of a message parked in the harness's server-side queue while a step
  * streams. `id` is the deterministic transcript entry id the drain will
@@ -516,4 +520,12 @@ export interface ChatBackend {
     text: string,
     messageId: string,
   ): Promise<void>
+  /**
+   * `harness::switch` between turns. A refusal carries the harness's
+   * sentence, shown as is.
+   */
+  switchHarness?(
+    sessionId: string,
+    harness: string,
+  ): Promise<HarnessSwitchResult>
 }

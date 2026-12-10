@@ -47,6 +47,7 @@ import {
   listSessionObservers,
   type SessionObserverInfo,
 } from './observers'
+import { parseProjectError } from './projects'
 import {
   isTerminalSource,
   type TurnSourceEvent,
@@ -65,6 +66,7 @@ import type {
   ChatStreamOptions,
   CompactResult,
   ContextUsageReport,
+  HarnessSwitchResult,
   QueuedMessagePreview,
   StreamEvent,
 } from './types'
@@ -1025,6 +1027,34 @@ async function realCompactSession(
   }
 }
 
+async function realSwitchHarness(
+  sessionId: string,
+  harness: string,
+): Promise<HarnessSwitchResult> {
+  try {
+    const client = await getIiiClient()
+    const outcome = await client.call<{ from?: string; to?: string } | null>(
+      'harness::switch',
+      { session_id: sessionId, harness },
+      // The switch waits for the session lock and gives release 15 s, past
+      // the SDK's default 30 s invocation timeout.
+      { timeoutMs: 60_000 },
+    )
+    return {
+      status: 'switched',
+      from: outcome?.from ?? '',
+      to: outcome?.to ?? harness,
+    }
+  } catch (err) {
+    const parsed = parseProjectError(err)
+    return {
+      status: 'refused',
+      code: parsed?.code ?? null,
+      message: parsed?.message ?? errText(err),
+    }
+  }
+}
+
 /**
  * `/compact` typed in the chat: sent through `harness::send` like any message,
  * which runs it as a server-side compaction instead of a turn. It resolves once
@@ -1075,5 +1105,6 @@ export const realBackend: ChatBackend = {
   abortRun: realAbortRun,
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
+  switchHarness: realSwitchHarness,
   previewModelSwitch: realPreviewModelSwitch,
 }
