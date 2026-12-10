@@ -543,6 +543,22 @@ async fn a_failed_steer_gives_the_item_back_as_running() {
     let back = last_state_notice(s, TICK).unwrap();
     let why = back["stop_error"].as_str().unwrap().to_string();
     assert!(why.contains("Method not found"), "{why}");
+    // `stopping`, then `running` ms later: `rev` orders them where `now_ms`
+    // may tie, and `list` and `read` give the last one's.
+    let told: Vec<Value> = notices(s)
+        .into_iter()
+        .filter(|n| n["id"] == TICK && n["change"] == "state")
+        .collect();
+    let states: Vec<(&str, u64)> = told
+        .iter()
+        .map(|n| (n["state"].as_str().unwrap(), n["rev"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(states.len(), 2, "{states:?}");
+    assert_eq!((states[0].0, states[1].0), ("stopping", "running"));
+    assert!(states[0].1 < states[1].1, "{states:?}");
+    assert!(told[0]["now_ms"].as_u64() <= told[1]["now_ms"].as_u64());
+    assert_eq!(item(s, TICK).await.unwrap()["rev"], states[1].1);
+    assert_eq!(read(s, TICK, None).await.unwrap()["rev"], states[1].1);
     // `list` and `read` carry it until the state changes again.
     assert_eq!(item(s, TICK).await.unwrap()["stop_error"], why.as_str());
     assert_eq!(
@@ -830,6 +846,15 @@ async fn items_still_running_are_lost_when_their_agent_process_goes() {
     assert_eq!(lost.len(), 2);
     let tick = lost.iter().find(|n| n["id"] == TICK).unwrap();
     assert_eq!(tick["last_line"], "tick 1");
+    // The store keeps the rev of the last change, for after a restart.
+    let kept = list(s, true).await;
+    let kept = kept.iter().find(|i| i["id"] == TICK).unwrap();
+    assert_eq!(kept["rev"], tick["rev"]);
+    let added = notices(s)
+        .into_iter()
+        .find(|n| n["id"] == TICK && n["change"] == "added")
+        .unwrap();
+    assert!(added["rev"].as_u64() < tick["rev"].as_u64());
     let error = read(s, TICK, None).await.unwrap_err();
     assert!(error.contains("no background task"), "{error}");
 }
@@ -859,7 +884,7 @@ async fn a_monitor_with_no_path_named_is_found_by_claude_codes_formula() {
 #[tokio::test]
 async fn the_boot_sweep_ends_the_items_a_stopped_worker_left_running() {
     let s = boot(json!({}), json!({}), fast_run()).await;
-    let item = |id: &str, state: &str| json!({"id": id, "kind": "shell", "n": 1, "tool_call_id": "c", "state": state, "started_at_ms": 5, "bytes": 0});
+    let item = |id: &str, state: &str| json!({"id": id, "kind": "shell", "n": 1, "tool_call_id": "c", "state": state, "started_at_ms": 5, "bytes": 0, "rev": 7});
     let kept = json!({"session_id": "s1", "items": [item("b1", "running"), item("b2", "exited"), item("b3", "stopping")]});
     s.host.set_state_value(SCOPE, "s1", kept);
     s.manager.boot_sweep().await;
@@ -872,6 +897,14 @@ async fn the_boot_sweep_ends_the_items_a_stopped_worker_left_running() {
         .collect();
     assert_eq!(states, ["lost", "exited", "lost"]);
     assert!(kept["items"][0]["ended_at_ms"].is_u64());
+    // A change after a restart goes on from the kept rev.
+    let revs: Vec<u64> = kept["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["rev"].as_u64().unwrap())
+        .collect();
+    assert_eq!(revs, [8, 7, 8]);
     // `list` without `all` shows what ended in the last minute.
     let items = list(&s, false).await;
     let ids: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
@@ -891,6 +924,7 @@ async fn the_boot_sweep_ends_the_items_a_stopped_worker_left_running() {
         .collect();
     assert_eq!(told, [("b1", "state", "lost"), ("b3", "state", "lost")]);
     assert!(notices.iter().all(|n| n["session_id"] == "s1"
+        && n["rev"] == 8
         && n["transcript_session_id"] == "s1"
         && n["now_ms"].is_u64()
         && n["ended_at_ms"].is_u64()));
