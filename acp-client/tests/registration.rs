@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use support::fake_agent::Scripted;
 use support::{FakeHost, RegOp, eventually};
 
+const ADOPT: &str = "acp-fake::harness::adopt";
 const ANSWER: &str = "acp-fake::harness::answer";
 const CANCEL: &str = "acp-fake::harness::cancel";
 const COMMANDS: &str = "acp-fake::harness::commands";
@@ -100,10 +101,12 @@ async fn each_enabled_agent_registers_describe_and_models_in_its_namespace() {
     assert_eq!(
         host.registered_ids(),
         [
-            ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, RELEASE, TURN, TASK
+            ADOPT, ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, RELEASE, TURN, TASK
         ]
     );
-    for id in [ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, RELEASE, TURN] {
+    for id in [
+        ADOPT, ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, RELEASE, TURN,
+    ] {
         let def = host.def(id).unwrap();
         assert_eq!(def.metadata, json!({"internal": true}), "{id}");
     }
@@ -140,7 +143,7 @@ async fn an_invalid_entry_is_skipped_and_listed_as_an_issue() {
     assert_eq!(
         host.registered_ids(),
         [
-            ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, RELEASE, TURN, TASK
+            ADOPT, ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, RELEASE, TURN, TASK
         ]
     );
     let list = manager.list().await;
@@ -159,7 +162,7 @@ async fn a_changed_entry_unregisters_before_it_registers() {
     apply(&manager, json!({"fake": renamed})).await;
     // Only the describe, turn and task definitions name the agent.
     assert_eq!(
-        host.ops()[8..],
+        host.ops()[9..],
         [
             RegOp::Unregister(DESCRIBE.into()),
             RegOp::Register(DESCRIBE.into()),
@@ -184,6 +187,7 @@ async fn removing_or_disabling_an_entry_unregisters_its_functions() {
     apply(&manager, json!({"fake": off})).await;
     assert!(host.registered_ids().is_empty());
     assert!(host.ops().ends_with(&[
+        RegOp::Unregister(ADOPT.into()),
         RegOp::Unregister(ANSWER.into()),
         RegOp::Unregister(CANCEL.into()),
         RegOp::Unregister(COMMANDS.into()),
@@ -198,7 +202,7 @@ async fn removing_or_disabling_an_entry_unregisters_its_functions() {
     assert_eq!(
         host.registered_ids(),
         [
-            ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, RELEASE, TURN, TASK
+            ADOPT, ANSWER, CANCEL, COMMANDS, DESCRIBE, MODELS, RELEASE, TURN, TASK
         ]
     );
     apply(&manager, json!({})).await;

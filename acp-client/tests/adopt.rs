@@ -9,6 +9,8 @@ use acp_client::runtime::{AdoptRefusal, AdoptRequest, AdoptResponse, SESSION_SCO
 use serde_json::{Value, json};
 use support::{Started, boot, fast_run};
 
+const ADOPT: &str = "acp-fake::harness::adopt";
+
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
 }
@@ -183,4 +185,47 @@ async fn an_unknown_agent_is_an_error() {
     };
     let error = s.manager.adopt("nope", req).await.unwrap_err();
     assert_eq!(error, "acp-client has no agent nope");
+}
+
+#[tokio::test]
+async fn the_function_answers_adopted_and_tolerates_the_callers_key() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let folder = folder(&s);
+    let answer = s
+        .host
+        .invoke(
+            ADOPT,
+            json!({"session_id": "s1", "agent_session_id": "fake-7", "cwd": folder, "_caller_worker_id": "w"}),
+        )
+        .await;
+    assert_eq!(answer, Ok(json!({"status": "adopted"})));
+}
+
+#[tokio::test]
+async fn a_refusal_is_an_answer_with_a_reason_and_a_sentence() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let folder = folder(&s);
+    let answer = s
+        .host
+        .invoke(
+            ADOPT,
+            json!({"session_id": "s1", "agent_session_id": "../x", "cwd": folder}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(answer["status"], "refused");
+    assert_eq!(answer["reason"], "invalid_id");
+    let message = answer["message"].as_str().unwrap_or_default();
+    assert!(!message.is_empty(), "{answer}");
+}
+
+#[tokio::test]
+async fn a_payload_without_an_id_is_an_error() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let error = s
+        .host
+        .invoke(ADOPT, json!({"session_id": "s1"}))
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("Not an adopt request:"), "{error}");
 }
