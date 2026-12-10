@@ -21,7 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{HookBinding, HookPoint, HookRegistry, ordered};
+use super::{HookBinding, HookPoint, HookRegistry, dedupe, ordered};
 use crate::clients::router::generation_capture::{AppendSource, CaptureMode, capture_mode};
 use crate::clients::session::LoadedEntry;
 use crate::filesystem_scope::is_scoped_function;
@@ -852,18 +852,18 @@ async fn deliver_outcome(
         .into_iter()
         .filter(|obs| obs.matches(&call))
         .collect();
-    let bindings = ordered(
+    let bindings = ordered(dedupe(
         matched
             .iter()
             .filter_map(|obs| match HookBinding::from_observer(point, obs) {
-                Ok(binding) => Some(binding),
+                Ok(binding) => Some((binding, obs.filters().clone())),
                 Err(error) => {
                     tracing::warn!(observer = %obs.id(), %error, "hook observer skipped");
                     None
                 }
             })
             .collect(),
-    );
+    ));
     let invoker = ThroughObservers::new(
         iii,
         matched
@@ -1339,9 +1339,11 @@ fn append_prompt(base: Option<String>, injected: &str) -> Option<String> {
 /// glob-matched chain, cut down to everything AFTER `resume_after` when
 /// resuming a released hold — hooks up to and including the holder already
 /// ran and mutated the checkpointed arguments, so re-running them would
-/// double-apply mutations (and re-hold). If the holder no longer observes the
-/// point, nothing runs: the chain shape changed under the hold and the safe
-/// resume point is unknowable.
+/// double-apply mutations (and re-hold). The chain resumes after the holder's
+/// first matched binding and drops every later binding of the holder, so an
+/// approval gate observed twice never holds the released call again. If the
+/// holder no longer observes the point, nothing runs: the chain shape changed
+/// under the hold and the safe resume point is unknowable.
 fn chain_slice(
     bindings: Vec<HookBinding>,
     namespace: &str,
@@ -1356,7 +1358,11 @@ fn chain_slice(
         return matched;
     };
     match matched.iter().position(|b| b.target == holder) {
-        Some(i) => matched.split_off(i + 1),
+        Some(i) => {
+            let mut rest = matched.split_off(i + 1);
+            rest.retain(|b| b.target != holder);
+            rest
+        }
         None => Vec::new(),
     }
 }
@@ -1658,6 +1664,42 @@ mod tests {
         );
         // Holder last in the chain → nothing remains.
         assert!(chain_slice(chain, "default", "shell::run", Some("audit")).is_empty());
+    }
+
+    #[test]
+    fn chain_slice_skips_every_binding_of_the_holder() {
+        let chain = vec![
+            binding("mutate", 10),
+            binding("gate", 20),
+            binding("gate", 20),
+            binding("audit", 30),
+        ];
+        assert_eq!(
+            ids(&chain_slice(chain, "default", "shell::run", Some("gate"))),
+            vec!["audit"]
+        );
+    }
+
+    #[test]
+    fn chain_slice_resumes_after_the_first_holder_and_drops_the_rest() {
+        let mut later_gate = binding("gate", 30);
+        later_gate.functions = Some(vec!["shell::run".into()]);
+        let chain = vec![binding("gate", 10), binding("mutate", 20), later_gate];
+        assert_eq!(
+            ids(&chain_slice(chain, "default", "shell::run", Some("gate"))),
+            vec!["mutate"]
+        );
+    }
+
+    #[test]
+    fn chain_slice_counts_only_holder_bindings_that_match_the_call() {
+        let mut fs_gate = binding("gate", 20);
+        fs_gate.functions = Some(vec!["fs::*".into()]);
+        let chain = vec![binding("gate", 10), fs_gate, binding("audit", 30)];
+        assert_eq!(
+            ids(&chain_slice(chain, "default", "shell::run", Some("gate"))),
+            vec!["audit"]
+        );
     }
 
     #[test]
