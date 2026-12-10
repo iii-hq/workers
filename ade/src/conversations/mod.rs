@@ -535,7 +535,9 @@ mod tests {
         let (answer, requests) = (adopt_answer.clone(), adopt_requests.clone());
         iii.register_function(
             "acp-claude::harness::adopt",
-            RegisterFunction::new(move |request: Value| {
+            RegisterFunction::new(move |mut request: Value| {
+                // The engine stamps every call with its caller; the test checks what ADE sent.
+                request.as_object_mut().unwrap().remove("_caller_worker_id");
                 requests.lock().unwrap().push(request);
                 Ok::<_, Error>(answer.lock().unwrap().clone())
             }),
