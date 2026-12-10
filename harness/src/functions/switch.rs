@@ -5,22 +5,30 @@
 //! written.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::time::Duration;
 
+use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::clients::SessionClient;
+use crate::clients::session::SET_HARNESS_FN;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::harnesses::{
-    HarnessEntry, HarnessState, III, describe_all, find_described, namespace_of, session_harness,
-    turn_registered,
+    HarnessEntry, HarnessState, III, RELEASE_SUFFIX, describe_all, find_described, namespace_of,
+    registered, session_harness, turn_registered,
 };
+use crate::handoff::SWITCH_ENTRY;
 use crate::types::message::AgentMessage;
 use crate::types::turn::TurnStatus;
 
 pub const SWITCH_ID: &str = "harness::switch";
+
+const RELEASE_TIMEOUT_MS: u64 = 15_000;
+/// The per-chat model settings the ADE writes: the new harness has its own.
+const CLEARED_META_KEYS: [&str; 3] = ["model", "thinking_level", "speed"];
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SwitchRequest {
@@ -58,6 +66,37 @@ fn refused(reason: &str, message: String, session_id: &str, from: &str, to: &str
         message,
         json!({ "reason": reason, "session_id": session_id, "from": from, "to": to }),
     )
+}
+
+enum Released {
+    Released,
+    Busy(String),
+}
+
+/// Ask the old harness's worker to give up the chat; `Err` says why it did not.
+async fn call_release(
+    deps: &Deps,
+    function_id: &str,
+    session_id: &str,
+) -> Result<Released, String> {
+    let call = deps.iii.call(CallRequest {
+        function_id: function_id.to_string(),
+        payload: json!({ "session_id": session_id }),
+        action: None,
+        timeout_ms: Some(RELEASE_TIMEOUT_MS),
+    });
+    match tokio::time::timeout(Duration::from_millis(RELEASE_TIMEOUT_MS), call).await {
+        Err(_) => Err(format!(
+            "it did not answer within {} s",
+            RELEASE_TIMEOUT_MS / 1000
+        )),
+        Ok(Err(error)) => Err(error.to_string()),
+        Ok(Ok(answer)) if answer["status"] == "released" => Ok(Released::Released),
+        Ok(Ok(answer)) if answer["status"] == "busy" => Ok(Released::Busy(
+            answer["reason"].as_str().unwrap_or("turn").to_string(),
+        )),
+        Ok(Ok(answer)) => Err(format!("it answered {answer}")),
+    }
 }
 
 /// Whether any sub-agent below `session_id`, at any depth, is working. A
@@ -272,6 +311,55 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             "subagent_working",
             "A sub-agent of this chat is still working. Wait for it to finish or stop it, then switch.".into(),
         ));
+    }
+
+    if !registered(&snapshot, SET_HARNESS_FN) {
+        return Err(HarnessError::Dependency(
+            "session-manager does not register session::set-harness; update it to switch a chat's harness".into(),
+        ));
+    }
+    let release = format!("{from}{RELEASE_SUFFIX}");
+    if source.is_some() || registered(&snapshot, &release) {
+        match call_release(deps, &release, id).await {
+            Ok(Released::Released) => {}
+            Ok(Released::Busy(reason)) if reason == "subagent" => {
+                return Err(refuse(
+                    "agent_busy",
+                    format!(
+                        "{from_name} still has a sub-agent working in the background. Wait for it to finish or stop it, then switch."
+                    ),
+                ));
+            }
+            Ok(Released::Busy(_)) => {
+                return Err(refuse(
+                    "agent_busy",
+                    format!("{from_name} is still finishing its last turn. Try again in a moment."),
+                ));
+            }
+            Err(detail) => {
+                return Err(refuse(
+                    "release_failed",
+                    format!(
+                        "{from_name} did not let go of this chat ({detail}). Nothing changed; try again in a moment."
+                    ),
+                ));
+            }
+        }
+    }
+    super::ext_turn::forget(deps, id).await?;
+    session.set_harness(id, to, &CLEARED_META_KEYS).await?;
+    if let Err(error) = session
+        .append_custom(
+            id,
+            SWITCH_ENTRY,
+            json!({ "from": from, "to": to }),
+            &crate::ids::switch_entry_id(),
+            None,
+        )
+        .await
+    {
+        // The chat already moved; a lost divider loses no data.
+        tracing::warn!(session_id = id, %error, "harness switch entry not written");
     }
 
     Ok(SwitchResponse {

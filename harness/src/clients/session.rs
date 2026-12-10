@@ -179,6 +179,9 @@ pub struct SessionSummary {
 /// largest page.
 pub const ROOT_PAGE: u64 = 500;
 
+/// Stores a session's harness ([`SessionClient::set_harness`]).
+pub const SET_HARNESS_FN: &str = "session::set-harness";
+
 impl SessionSummary {
     /// A top-level metadata string, when set and non-empty.
     pub fn meta_str(&self, key: &str) -> Option<&str> {
@@ -722,6 +725,21 @@ impl SessionClient {
             payload["reason"] = json!(r);
         }
         self.call("session::set-status", payload).await.map(|_| ())
+    }
+
+    /// Store the harness a session runs in, dropping the `unset` metadata keys.
+    pub async fn set_harness(
+        &self,
+        session_id: &str,
+        harness: &str,
+        unset: &[&str],
+    ) -> Result<(), HarnessError> {
+        self.call(
+            SET_HARNESS_FN,
+            json!({"session_id": session_id, "harness": harness, "unset": unset}),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Append a message entry (idempotent on `entry_id`). Returns the entry id.

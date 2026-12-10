@@ -3,7 +3,7 @@
 use super::*;
 use crate::bindings::{Binding, BindingTarget, Lifecycle, OwnerScope};
 use crate::functions::ext_turn::tests::{
-    SWITCH_REGISTRY, Stack, foreign_session, report_req, request, start,
+    SWITCH_REGISTRY, Stack, foreign_session, report_req, request, start, stop_req,
 };
 use crate::functions::ext_turn::{self, ExtTurnRecord, swap_record};
 use crate::types::turn::TurnStatus;
@@ -429,4 +429,280 @@ async fn a_working_sub_agent_refuses_but_a_read_only_one_does_not() {
     untouched(&stack);
     stack.data.lock().unwrap().children.truncate(1);
     handle(&stack.deps, req("acp-two")).await.unwrap();
+}
+
+// Prevents: two harnesses' turn state on one chat after a switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    let answer = handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert_eq!(
+        answer,
+        SwitchResponse {
+            session_id: "s1".into(),
+            from: "acp-fake".into(),
+            to: "acp-two".into()
+        }
+    );
+    assert_eq!(
+        stack.calls("acp-fake::harness::release"),
+        vec![json!({"session_id":"s1"})]
+    );
+    assert!(
+        ext_turn::get_record(&stack.deps, "s1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        stack.calls("session::set-harness"),
+        vec![json!({"session_id":"s1","harness":"acp-two",
+        "unset":["model","thinking_level","speed"]})]
+    );
+    let entry = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["custom"]["custom_type"] == "harness_switch")
+        .expect("switch entry");
+    assert_eq!(
+        entry["custom"]["data"],
+        json!({"from":"acp-fake","to":"acp-two"})
+    );
+    let order: Vec<&str> = stack
+        .data
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter_map(|(f, p)| match f.as_str() {
+            "acp-fake::harness::release" => Some("release"),
+            "harness::state::compare-and-set"
+                if p["scope"] == ext_turn::SCOPE && p["value"].is_null() =>
+            {
+                Some("forget")
+            }
+            "session::set-harness" => Some("set-harness"),
+            "session::append" if p["custom"]["custom_type"] == "harness_switch" => Some("entry"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["release", "forget", "set-harness", "entry"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_busy_agent_refuses_and_nothing_changes() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    for (reason, message) in [
+        (
+            "turn",
+            "Fake is still finishing its last turn. Try again in a moment.",
+        ),
+        (
+            "subagent",
+            "Fake still has a sub-agent working in the background. Wait for it to finish or stop it, then switch.",
+        ),
+    ] {
+        stack.data.lock().unwrap().release = json!({"status":"busy","reason":reason});
+        assert_eq!(
+            refusal(&stack, "acp-two").await,
+            refused("agent_busy", message)
+        );
+    }
+    assert!(
+        ext_turn::get_record(&stack.deps, "s1")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    not_moved(&stack);
+}
+
+// Crash prefix: nothing done. Prevents: a chat moved while its old agent may still run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_release_that_fails_refuses_and_the_chat_stays() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    stack.data.lock().unwrap().fail_release = true;
+    let body = refusal(&stack, "acp-two").await;
+    assert_eq!(body["reason"], "release_failed");
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Fake did not let go of this chat (")
+            && message.contains("release crashed")
+            && message.ends_with("). Nothing changed; try again in a moment."),
+        "{message}"
+    );
+    not_moved(&stack);
+    start(&stack, "again").await;
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
+}
+
+// Crash prefix: released, row kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_that_dies_after_the_release_leaves_the_chat_on_the_old_harness() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    stack.data.lock().unwrap().fail_record_swap = true;
+    assert_eq!(
+        handle(&stack.deps, req("acp-two"))
+            .await
+            .unwrap_err()
+            .code(),
+        "harness/state"
+    );
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+    assert!(
+        ext_turn::get_record(&stack.deps, "s1")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(stack.calls("session::set-harness").is_empty());
+    stack.data.lock().unwrap().fail_record_swap = false;
+    start(&stack, "again").await;
+    assert_eq!(stack.record("s1").await.harness, "acp-fake");
+}
+
+// Crash prefix: released and forgotten, harness unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_that_dies_after_forget_leaves_the_chat_on_the_old_harness() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    stack.data.lock().unwrap().fail_set_harness = true;
+    assert_eq!(
+        handle(&stack.deps, req("acp-two"))
+            .await
+            .unwrap_err()
+            .code(),
+        "harness/dependency"
+    );
+    assert!(
+        ext_turn::get_record(&stack.deps, "s1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(stack.data.lock().unwrap().harness, json!("acp-fake"));
+    assert!(
+        !stack
+            .appended("s1")
+            .iter()
+            .any(|e| e["custom"]["custom_type"] == "harness_switch")
+    );
+    stack.data.lock().unwrap().fail_set_harness = false;
+    start(&stack, "again").await;
+    assert_eq!(stack.record("s1").await.harness, "acp-fake");
+}
+
+// Crash prefix: moved, divider lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_whose_entry_is_lost_still_moved_the_chat() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    stack.data.lock().unwrap().fail_append = true;
+    assert_eq!(
+        handle(&stack.deps, req("acp-two")).await.unwrap().to,
+        "acp-two"
+    );
+    assert_eq!(stack.data.lock().unwrap().harness, json!("acp-two"));
+    stack.data.lock().unwrap().fail_append = false;
+    start(&stack, "after").await;
+    assert_eq!(stack.record("s1").await.harness, "acp-two");
+}
+
+// Prevents: a Stop or a status that still reaches the old agent's turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_and_status_after_a_switch_reach_the_new_agent() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let status_req = crate::functions::status::StatusRequest {
+        session_id: "s1".into(),
+        verbose: true,
+    };
+    assert!(
+        !crate::functions::stop::handle(&stack.deps, stop_req(None))
+            .await
+            .unwrap()
+            .stopping
+    );
+    assert!(
+        crate::functions::status::handle(&stack.deps, status_req.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let turn = start(&stack, "after").await;
+    assert_eq!(stack.record("s1").await.harness, "acp-two");
+    assert!(
+        crate::functions::stop::handle(&stack.deps, stop_req(None))
+            .await
+            .unwrap()
+            .stopping
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        stack.calls("acp-two::harness::cancel"),
+        vec![json!({"session_id":"s1","turn_id":turn})]
+    );
+    assert!(stack.calls("acp-fake::harness::cancel").is_empty());
+    let report = crate::functions::status::handle(&stack.deps, status_req)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.turn_id.as_deref(), Some(turn.as_str()));
+}
+
+// Prevents: a chat stuck on an agent whose entry was removed or whose worker is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_leaves_an_unlisted_agent_without_a_release() {
+    let stack = switch_stack().await;
+    stack.data.lock().unwrap().harness = json!("acp-gone");
+    assert_eq!(
+        handle(&stack.deps, req("acp-two")).await.unwrap().from,
+        "acp-gone"
+    );
+    assert!(
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .all(|(f, _)| !f.ends_with("::harness::release"))
+    );
+    assert_eq!(stack.data.lock().unwrap().harness, json!("acp-two"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unlisted_agent_that_still_registers_release_is_released() {
+    let mut ids = SWITCH_REGISTRY.to_vec();
+    ids.push("acp-gone::harness::release");
+    let stack = Stack::new().await.with_registry(&ids).await;
+    stack.data.lock().unwrap().harness = json!("acp-gone");
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert_eq!(
+        stack.calls("acp-gone::harness::release"),
+        vec![json!({"session_id":"s1"})]
+    );
+}
+
+// Prevents: an old agent released for nothing on a session-manager that cannot store the switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_session_manager_refuses_before_the_release() {
+    let ids: Vec<&str> = SWITCH_REGISTRY
+        .into_iter()
+        .filter(|id| *id != "session::set-harness")
+        .collect();
+    let stack = Stack::new().await.with_registry(&ids).await;
+    foreign_session(&stack);
+    let error = handle(&stack.deps, req("acp-two")).await.unwrap_err();
+    assert_eq!(error.code(), "harness/dependency");
+    assert!(
+        error.to_string().contains("session::set-harness"),
+        "{error}"
+    );
+    untouched(&stack);
 }

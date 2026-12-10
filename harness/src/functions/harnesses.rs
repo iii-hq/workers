@@ -105,6 +105,9 @@ pub const CANCEL_SUFFIX: &str = "::harness::cancel";
 /// What a routable harness registers to take a question card's answer.
 pub const ANSWER_SUFFIX: &str = "::harness::answer";
 
+/// What a routable harness registers to give up a conversation before `harness::switch` moves it to another harness.
+pub const RELEASE_SUFFIX: &str = "::harness::release";
+
 const ROUTER_PROVIDER_LIST: &str = "router::provider::list";
 const ROUTER_MODELS_LIST: &str = "router::models::list";
 const ROUTER_ON_MODELS_CHANGED: &str = "router::models::on-changed";
@@ -948,7 +951,7 @@ pub fn turn_registered(snapshot: &FunctionsSnapshot, namespace: &str) -> bool {
 }
 
 /// Whether the registry has `function_id`, internal or not.
-fn registered(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
+pub(crate) fn registered(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
     snapshot.internal_ids.contains(function_id)
         || snapshot
             .functions
