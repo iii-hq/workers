@@ -66,9 +66,12 @@ impl Registration for FakeRegistration {
 
 impl FakeHost {
     pub fn new() -> Arc<FakeHost> {
-        Arc::new(FakeHost {
+        let host = Arc::new(FakeHost {
             state: Arc::default(),
-        })
+        });
+        // The renderer answers null when nothing came before the message.
+        host.answer("harness::handoff::render", Value::Null);
+        host
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -300,6 +303,7 @@ pub fn fast_run() -> RunTimings {
         turn_idle: Some(Duration::from_secs(10)),
         quiet: Duration::from_millis(300),
         shutdown: Duration::from_secs(8),
+        render_timeout: Duration::from_millis(300),
     }
 }
 

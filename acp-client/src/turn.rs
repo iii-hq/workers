@@ -15,7 +15,7 @@ use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
-use crate::handoff::{Omitted, range_hint};
+use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::manager::Manager;
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
@@ -386,10 +386,12 @@ impl Turn {
         match opened {
             Ok((acp_session_id, values, new)) => {
                 // A reopened session has the note only if an earlier prompt
-                // carried it: a first slash command leaves it to the next
-                // prompt, which never comes if the process stops first.
-                let note_owed =
-                    new && engine_url.is_some() && self.iii_on_path(agent_path.as_deref(), cwd);
+                // carried it, or with the earlier messages it is still owed: a
+                // first slash command leaves it to the next prompt.
+                let iii_note = self.row.context_owed
+                    && engine_url.is_some()
+                    && self.iii_on_path(agent_path.as_deref(), cwd);
+                let note_owed = new && iii_note;
                 let host = self.manager.host().clone();
                 let (session_id, harness) = (&self.req.session_id, self.entry.harness_id());
                 let batch = self.timings().stream_batch;
@@ -405,6 +407,7 @@ impl Turn {
                     builtin: self.entry.builtin,
                     cwd: cwd.to_string(),
                     note_owed,
+                    iii_note,
                     subagents,
                     between,
                 }))
@@ -498,6 +501,7 @@ impl Turn {
             self.row.acp_session_id = Some(id.clone());
             self.row.fingerprint = fingerprint;
             self.row.cwd = cwd.to_string();
+            self.row.context_owed = true;
             self.save().await;
         }
         Ok((id, values, new.is_some()))
@@ -673,6 +677,25 @@ impl Turn {
             None => self.manager.settings().await.1,
         };
         let grace = self.timings().stop_grace;
+        // Images do not change the first text block.
+        let slash = starts_with_slash(&prompt_blocks(&self.req.message, false));
+        // A slash command would read the earlier messages as its argument:
+        // they wait for the next message. Asked before the drain below, so
+        // what the agent says meanwhile is between-turns output.
+        let (handoff, raced) = if !self.row.context_owed || slash {
+            (None, None)
+        } else if self.req.user_entry_id.is_empty() {
+            tracing::debug!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, "no user entry to render the earlier messages before");
+            (None, None)
+        } else {
+            let host = self.manager.host().clone();
+            let limit = self.timings().render_timeout;
+            let (session_id, entry_id) = (&self.req.session_id, &self.req.user_entry_id);
+            tokio::select! {
+                handoff = handoff::render(host.as_ref(), session_id, entry_id, limit) => (Some(handoff), None),
+                Some(event) = next_stop(events) => (None, Some(event)),
+            }
+        };
         let live = slot.as_mut().expect("the turn's process is up");
         // Read before the prompt goes out, so the between-turn side's; what
         // comes after it is this turn's. Only what is queued now: a busy
@@ -685,7 +708,8 @@ impl Turn {
         }
         live.between.close().await;
         // A turn stopped before its prompt never prompts.
-        let pending = std::iter::from_fn(|| events.try_recv().ok()).find_map(stops);
+        let pending =
+            raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find_map(stops));
         if let Some(event) = pending {
             self.note(&event);
             if let TurnEvent::Remove(why) = event {
@@ -694,12 +718,43 @@ impl Turn {
             }
             return Ok(StopReason::Aborted);
         }
+        let (earlier, failed): (Option<Rendered>, Option<String>) = match handoff {
+            Some(Handoff::Context(r)) => (Some(r), None),
+            Some(Handoff::Nothing) => {
+                self.row.context_owed = false;
+                self.save().await;
+                (None, None)
+            }
+            Some(Handoff::Failed(error)) => (None, Some(error)),
+            None => (None, None),
+        };
+        let sent_context = earlier.is_some();
+        if let Some(error) = failed {
+            tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not render the earlier messages; they stay owed");
+            let message = format!(
+                "{} did not get the earlier messages of this conversation this time: they will be sent with the next message.",
+                self.entry.name
+            );
+            let data = json!({"reason": "context_deferred", "message": message, "tone": "warn"});
+            let writes = self.mapper.notice("context", data);
+            self.writer.apply(writes).await;
+        }
         let live = slot.as_mut().expect("the turn's process is up");
         let mut prompt = prompt_blocks(&self.req.message, live.values.caps.prompt_image);
+        if let Some(r) = &earlier {
+            prompt.insert(0, json!({"type": "text", "text": r.text}));
+        }
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
-        if live.note_owed && !starts_with_slash(&prompt) {
-            prompt.insert(0, json!({"type": "text", "text": iii_cli_note(turn_idle)}));
+        let note = match &earlier {
+            Some(r) if live.iii_note => {
+                Some(iii_cli_note_before_context(turn_idle, r.omitted.as_ref()))
+            }
+            _ if live.note_owed && !slash => Some(iii_cli_note(turn_idle)),
+            _ => None,
+        };
+        if let Some(note) = note {
+            prompt.insert(0, json!({"type": "text", "text": note}));
             live.note_owed = false;
         }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
@@ -793,6 +848,12 @@ impl Turn {
                 return Err(Failure::Other(why));
             }
         };
+        // The agent got the prompt, also when it refused it: a block too long
+        // for it must not come back on every turn.
+        if sent_context && matches!(answer, Ok(_) | Err(RpcError::Remote { .. })) {
+            self.row.context_owed = false;
+            self.save().await;
+        }
         // The reader hands over every update that came before the answer
         // before it resolves the answer; what a busy child sends after it
         // must not hold off the turn's end.

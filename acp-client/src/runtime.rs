@@ -46,6 +46,8 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(10);
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 /// `session/close` at the idle stop; the process is stopped either way.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// harness::handoff::render.
+pub const RENDER_TIMEOUT: Duration = Duration::from_secs(15);
 /// What the agent says between turns closes as one message after this long
 /// without a word: a burst of output with no message id of its own.
 pub const QUIET: Duration = Duration::from_secs(2);
@@ -77,6 +79,10 @@ pub struct SessionRow {
     /// The completed report not delivered yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<Report>,
+    /// Owed the earlier messages since the agent session was opened, until
+    /// the agent answered a prompt that carried them.
+    #[serde(default)]
+    pub context_owed: bool,
 }
 
 impl SessionRow {
@@ -109,6 +115,7 @@ pub struct RunTimings {
     /// Between turns, the open message closes after this much quiet.
     pub quiet: Duration,
     pub shutdown: Duration,
+    pub render_timeout: Duration,
 }
 
 impl Default for RunTimings {
@@ -125,6 +132,7 @@ impl Default for RunTimings {
             turn_idle: None,
             quiet: QUIET,
             shutdown: SHUTDOWN,
+            render_timeout: RENDER_TIMEOUT,
         }
     }
 }
@@ -256,6 +264,9 @@ pub(crate) struct Live {
     /// The session was opened new with the iii note's conditions met, and no
     /// prompt has carried the note yet.
     pub(crate) note_owed: bool,
+    /// The note's conditions held when the process started: a prompt that
+    /// carries the earlier messages carries the note too.
+    pub(crate) iii_note: bool,
     /// The agent's own sub-agents.
     pub(crate) subagents: Subagents,
     /// What the agent says with no prompt open.
