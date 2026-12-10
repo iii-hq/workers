@@ -9,9 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use acp_client::config::check_agent;
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
-use support::{Started, boot, eventually, fast_run};
+use support::{Started, ask_open_echo, boot, eventually, fast_run};
 
 const RELEASE: &str = "acp-fake::harness::release";
 
@@ -246,4 +247,199 @@ async fn any_agents_release_frees_the_session() {
     assert_eq!(live_sessions(&s).await, 0);
     let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
     assert!(row.get("acp_session_id").is_none(), "{row}");
+}
+
+fn methods_since(s: &Started, mark: usize) -> Vec<String> {
+    let since = s.log().split_off(mark);
+    since
+        .iter()
+        .filter_map(|f| f["method"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn has_entry(s: &Started, id: &str) -> bool {
+    s.host.transcript("s1").iter().any(|e| e["id"] == id)
+}
+
+/// The harness of each process started for a turn of s1, in order.
+fn turn_harnesses(s: &Started) -> Vec<Value> {
+    let envs = s
+        .agent
+        .envs()
+        .into_iter()
+        .filter(|e| e["III_SESSION_ID"] == "s1");
+    envs.map(|e| e["III_HARNESS_ID"].clone()).collect()
+}
+
+#[tokio::test]
+async fn a_turn_for_another_agent_opens_its_own_session_and_stops_the_old_process() {
+    let (script, run) = talks_after(fast_run());
+    let s = boot(script, json!({}), run).await;
+    s.add_agent("other").await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("the agent talks between turns", || async {
+        appended(&s, "t1_after")
+    })
+    .await;
+    let mark = s.log().len();
+
+    s.turn_for("other", "s1", "t2", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    assert!(
+        closed(&s, "t1_after"),
+        "the old process was not stopped first"
+    );
+    assert_eq!(
+        methods_since(&s, mark),
+        ["initialize", "session/new", "session/prompt"]
+    );
+    assert_eq!(turn_harnesses(&s), ["acp-fake", "acp-other"]);
+    assert!(!has_entry(&s, "e_t2_no_resume"));
+    assert_eq!(
+        s.host.state_value(SESSION_SCOPE, "s1").unwrap()["agent"],
+        "other"
+    );
+}
+
+#[tokio::test]
+async fn a_turn_for_another_agent_supersedes_the_running_turn() {
+    let script = json!({"prompts": [{"updates": [msg("partial")], "then": "stall"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.add_agent("other").await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the turn prompts", || async {
+        !logged(&s, "session/prompt").is_empty()
+    })
+    .await;
+    s.agent.rewrite(says("ok"));
+
+    s.turn_for("other", "s1", "t2", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    assert_eq!(
+        logged(&s, "session/cancel"),
+        [json!({"sessionId": "fake-1"})]
+    );
+    let reports = s.host.reports("s1");
+    assert!(
+        !reports
+            .iter()
+            .any(|r| r["turn_id"] == "t1" && r["kind"] == "completed")
+    );
+    // The stale turn cancelled its prompt before the new agent's process started.
+    let methods = s.methods();
+    let cancelled = methods.iter().position(|m| m == "session/cancel").unwrap();
+    let started = methods.iter().rposition(|m| m == "initialize").unwrap();
+    assert!(cancelled < started, "{methods:?}");
+    assert_eq!(turn_harnesses(&s), ["acp-fake", "acp-other"]);
+    assert_eq!(live_sessions(&s).await, 0);
+}
+
+#[tokio::test]
+async fn a_refused_turn_for_another_agent_still_stops_the_old_process() {
+    let (script, run) = talks_after(fast_run());
+    let s = boot(script, json!({}), run).await;
+    s.add_agent("other").await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("the agent talks between turns", || async {
+        appended(&s, "t1_after")
+    })
+    .await;
+    s.host
+        .answer_with("state::set", |p| match p["scope"] == SESSION_SCOPE {
+            true => Err("refused".into()),
+            false => Ok(json!({})),
+        });
+
+    let refused = s
+        .turn_for("other", "s1", "t2", json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("Could not save the conversation's state"),
+        "{refused}"
+    );
+    eventually("the old process closed what it said", || async {
+        closed(&s, "t1_after")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_row_another_agent_left_is_not_resumed() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.add_agent("other").await;
+    let fingerprint = check_agent("fake", &s.config["agents"]["fake"])
+        .unwrap()
+        .fingerprint();
+    // A worker restart keeps the row and forgets the conversation.
+    s.host.set_state_value(
+        SESSION_SCOPE,
+        "s1",
+        json!({
+            "session_id": "s1", "agent": "fake", "fingerprint": fingerprint,
+            "cwd": s.folder.path(), "acp_session_id": "fake-7",
+        }),
+    );
+    let mark = s.log().len();
+
+    s.turn_for("other", "s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(
+        methods_since(&s, mark),
+        ["initialize", "session/new", "session/prompt"]
+    );
+    assert!(!has_entry(&s, "e_t1_no_resume"));
+    let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
+    assert_eq!(
+        (&row["agent"], &row["acp_session_id"]),
+        (&json!("other"), &json!("fake-1"))
+    );
+}
+
+#[tokio::test]
+async fn stop_and_card_answers_reach_the_other_agents_turn() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.add_agent("other").await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let ask = json!({"toolCall": {"toolCallId": "c1", "title": "Run ls"}, "options": [
+        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+    ]});
+    s.agent
+        .rewrite(json!({"prompts": [{"permission": ask, "then": "stall"}]}));
+
+    s.turn_for("other", "s1", "t2", json!({})).await.unwrap();
+    eventually("the card is written", || async {
+        has_entry(&s, "e_t2_q_t2_1")
+    })
+    .await;
+    let answer = json!({
+        "session_id": "s1", "turn_id": "t2", "question_id": "q_t2_1",
+        "answers": [{"header": "Permission", "choice": "Allow"}],
+        "answer_text": "Permission: Allow", "dismissed": false,
+    });
+    let delivered = s
+        .host
+        .invoke("acp-other::harness::answer", answer)
+        .await
+        .unwrap();
+    assert_eq!(delivered, json!({"delivered": true}));
+    eventually("the agent got the answer", || async {
+        s.log()
+            .iter()
+            .any(|f| f["id"] == "perm-1" && f["result"]["outcome"]["optionId"] == "allow")
+    })
+    .await;
+    let cancel = json!({"session_id": "s1", "turn_id": "t2"});
+    let cancelling = s
+        .host
+        .invoke("acp-other::harness::cancel", cancel)
+        .await
+        .unwrap();
+    assert_eq!(cancelling, json!({"cancelling": true}));
+    assert_eq!(s.completed("s1", "t2").await["status"], "cancelled");
 }

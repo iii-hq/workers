@@ -293,7 +293,9 @@ impl Turn {
     /// this one; else it is stopped.
     async fn reuse(&self, slot: &mut Option<Live>, cwd: &str) {
         let fits = slot.as_ref().is_some_and(|left| {
-            left.fingerprint == self.entry.fingerprint()
+            // Two agents can share a launch, hence a fingerprint.
+            left.key == self.entry.key
+                && left.fingerprint == self.entry.fingerprint()
                 && left.builtin == self.entry.builtin
                 && left.cwd == cwd
                 && !left.process.rpc.is_closed()
@@ -377,6 +379,7 @@ impl Turn {
                     inbound,
                     acp_session_id,
                     values,
+                    key: self.entry.key.clone(),
                     fingerprint: self.entry.fingerprint(),
                     builtin: self.entry.builtin,
                     cwd: cwd.to_string(),

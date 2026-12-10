@@ -468,16 +468,30 @@ impl Started {
     /// Calls `acp-fake::harness::turn` with the message "hi" in `folder`;
     /// each key of `extra` replaces the default one.
     pub async fn turn(&self, session: &str, turn: &str, extra: Value) -> Result<Value, String> {
+        self.turn_for("fake", session, turn, extra).await
+    }
+
+    /// Calls `acp-<agent>::harness::turn` with the message "hi" in `folder`;
+    /// each key of `extra` replaces the default one.
+    pub async fn turn_for(
+        &self,
+        agent: &str,
+        session: &str,
+        turn: &str,
+        extra: Value,
+    ) -> Result<Value, String> {
         let mut payload = json!({
             "session_id": session,
             "turn_id": turn,
-            "harness": "acp-fake",
+            "harness": format!("acp-{agent}"),
             "message": {"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 0},
             "user_entry_id": format!("e_{turn}_user"),
             "cwd": self.folder.path(),
         });
         merge(&mut payload, extra);
-        self.host.invoke("acp-fake::harness::turn", payload).await
+        self.host
+            .invoke(&format!("acp-{agent}::harness::turn"), payload)
+            .await
     }
 
     /// Waits for the `completed` report of `turn`.

@@ -4,8 +4,9 @@
 //! `turn::run`, `<ns>::harness::cancel`, which stops it,
 //! `<ns>::harness::answer`, which carries a card's answer to it, and
 //! `<ns>::harness::release`, which frees a conversation between turns for a
-//! switch to another harness. Also the stop of a removed agent, the shutdown,
-//! and the boot sweep that settles the turns a stopped worker left.
+//! switch to another harness; a turn for another agent stops the earlier
+//! one's process first. Also the stop of a removed agent, the shutdown, and
+//! the boot sweep that settles the turns a stopped worker left.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -190,18 +191,25 @@ pub struct Runs {
 }
 
 impl Runs {
-    fn conversation(&self, session_id: &str, key: &str) -> Arc<Conversation> {
-        lock(&self.conversations)
-            .entry(session_id.to_string())
-            .or_insert_with(|| {
-                Arc::new(Conversation {
-                    key: key.to_string(),
-                    live: Mutex::default(),
-                    stopping: Mutex::default(),
-                    turn: Mutex::default(),
-                })
-            })
-            .clone()
+    /// The session's conversation for `key`, and another agent's
+    /// conversation it replaced.
+    fn conversation(
+        &self,
+        session_id: &str,
+        key: &str,
+    ) -> (Arc<Conversation>, Option<Arc<Conversation>>) {
+        let mut convs = lock(&self.conversations);
+        if let Some(conv) = convs.get(session_id).filter(|c| c.key == key) {
+            return (conv.clone(), None);
+        }
+        let conv = Arc::new(Conversation {
+            key: key.to_string(),
+            live: Mutex::default(),
+            stopping: Mutex::default(),
+            turn: Mutex::default(),
+        });
+        let replaced = convs.insert(session_id.to_string(), conv.clone());
+        (conv, replaced)
     }
 
     /// The conversations of `key` with a process up or a turn running.
@@ -221,7 +229,8 @@ impl Runs {
 
 /// No lock is ever held across an await.
 pub(crate) struct Conversation {
-    /// The agent's key: a session's harness never changes.
+    /// The key of the agent whose turns it runs; a turn for another agent
+    /// replaces the conversation.
     pub(crate) key: String,
     /// The process while no turn holds it.
     pub(crate) live: Mutex<Option<Parked>>,
@@ -237,6 +246,8 @@ pub(crate) struct Live {
     pub(crate) acp_session_id: String,
     /// What the agent last told about this session's options.
     pub(crate) values: AgentCache,
+    /// The entry key the process was started with.
+    pub(crate) key: String,
     /// Of the entry the process was started with.
     pub(crate) fingerprint: String,
     /// Of the entry the process was started with: a built-in gets its row's `iii_cli_env`.
@@ -283,6 +294,18 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Ends a turn the harness has moved past: a running one stops and writes
+/// nothing more; a reporting one's report is stale.
+fn superseded(h: TurnHandle) -> JoinHandle<()> {
+    match h.phase {
+        Phase::Running => {
+            let _ = h.events.send(TurnEvent::Stale);
+        }
+        Phase::Reporting => h.task.abort(),
+    }
+    h.task
+}
+
 impl Manager {
     /// Accepts a turn and starts it in the background: the harness waits at
     /// most 10 s for this answer, so nothing here touches the agent. A task
@@ -324,11 +347,15 @@ impl Manager {
             ));
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
-        let conv = self.runs.conversation(&session_id, key);
+        let (conv, replaced) = self.runs.conversation(&session_id, key);
         let (events, events_rx) = mpsc::unbounded_channel();
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
         let (go, row_rx) = oneshot::channel();
+        let old_turn = replaced
+            .as_ref()
+            .and_then(|old| lock(&old.turn).take())
+            .map(superseded);
         {
             let mut slot = lock(&conv.turn);
             // The harness starts a turn only once it ended the last one, so a
@@ -339,16 +366,9 @@ impl Manager {
                     *slot = Some(h);
                     return Ok(TurnResponse { accepted: true });
                 }
-                Some(h) if h.phase == Phase::Running => {
-                    let _ = h.events.send(TurnEvent::Stale);
-                    Some(h.task)
-                }
-                // Its report is stale once the harness starts the next turn.
-                Some(h) => {
-                    h.task.abort();
-                    Some(h.task)
-                }
-                None => None,
+                Some(h) => Some(superseded(h)),
+                // A replaced conversation leaves this slot empty.
+                None => old_turn,
             };
             let timings = &self.options.run;
             let wait = timings.cancel_grace + timings.stop_grace;
@@ -356,11 +376,16 @@ impl Manager {
             let live = Arc::new(tokio::sync::Mutex::new(None));
             let held = live.clone();
             let task = tokio::spawn(async move {
-                let Ok(row) = row_rx.await else { return };
+                let row = row_rx.await;
                 // The last turn hands its process back as it ends.
                 if let Some(previous) = previous {
                     let _ = timeout(wait, previous).await;
                 }
+                // Also when the row was not saved: the old agent's last writes land first.
+                if let Some(old) = replaced {
+                    stop_idle(&[old]).await;
+                }
+                let Ok(row) = row else { return };
                 turn::run(manager, conv, entry, req, row, held, (sender, events_rx)).await;
             });
             *slot = Some(TurnHandle {
@@ -374,6 +399,11 @@ impl Manager {
         let host = self.host().as_ref();
         let saved = async {
             let row = load_row(host, &session_id).await?.unwrap_or_default();
+            let row = if row.agent == key {
+                row
+            } else {
+                row.released()
+            };
             let row = SessionRow {
                 session_id: session_id.clone(),
                 agent: key.to_string(),
