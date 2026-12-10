@@ -598,6 +598,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || is_foreign_harness_control(function_id)
         || function_id == crate::functions::ext_turn::REPORT_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
+        // Moving a chat to another harness is the person's call from the harness selector.
+        || function_id == crate::functions::switch::SWITCH_ID
         || [
             "harness::state::",
             "provider::openai-codex::login::",
@@ -606,17 +608,19 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // The hand-off text is for the worker that opens an agent session.
+            crate::handoff::HANDOFF_PREFIX,
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
 }
 
-/// `<ns>::harness::turn|cancel|answer`: what this harness calls in the worker
+/// `<ns>::harness::turn|cancel|answer|release`: what this harness calls in the worker
 /// that runs a foreign conversation. This harness's own `harness::turn` has no
 /// namespace before it, so it never matches.
 fn is_foreign_harness_control(function_id: &str) -> bool {
-    use crate::functions::harnesses::{ANSWER_SUFFIX, CANCEL_SUFFIX, TURN_SUFFIX};
-    [TURN_SUFFIX, CANCEL_SUFFIX, ANSWER_SUFFIX]
+    use crate::functions::harnesses::{ANSWER_SUFFIX, CANCEL_SUFFIX, RELEASE_SUFFIX, TURN_SUFFIX};
+    [TURN_SUFFIX, CANCEL_SUFFIX, ANSWER_SUFFIX, RELEASE_SUFFIX]
         .iter()
         .any(|suffix| function_id.ends_with(suffix))
 }
@@ -3204,6 +3208,12 @@ pub(crate) mod tests {
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         "acp-client::agents::probe",
+        // A foreign harness's release, moving a chat, and its hand-off text
+        // (refused as a prefix) are the person's and the agent worker's.
+        "claude::harness::release",
+        "harness::switch",
+        "harness::handoff::render",
+        "harness::handoff::later",
     ];
 
     pub(crate) fn disconnected_deps() -> Deps {
@@ -3416,9 +3426,11 @@ pub(crate) mod tests {
             "harness::turn::report",
             "harness::ask::open",
             "acp-client::agents::probe",
+            "claude::harness::release",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }
+        assert!(is_foreign_harness_control("claude::harness::release"));
         // This harness's own turn step is not another harness's control.
         assert!(!is_foreign_harness_control("harness::turn"));
         assert!(!agent_call_forbidden("harness::turn"));

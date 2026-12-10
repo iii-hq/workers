@@ -1724,8 +1724,9 @@ A send is refused before anything is written, `harness/rejected` with a
   `harness::compact` (`/compact`) on a session another harness runs.
 
 An iii agent cannot send to a session another harness runs
-(`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`
-or `::answer`, `harness::turn::report` or `harness::ask::open`.
+(`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`,
+`::answer` or `::release`, `harness::turn::report`, `harness::ask::open`,
+`harness::switch` or `harness::handoff::*`.
 
 These internal functions serve the owning worker:
 
