@@ -5659,6 +5659,9 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
          work and not to poll does not apply: if an outcome depends on future events, wait for \
          it inside your allowed calls before you end the turn."
     };
+    let discovery_override = "This narrowed-policy instruction OVERRIDES the general discovery \
+        requirement for this turn: call the listed target ids directly when the task already \
+        supplies their arguments.";
     if omitted_allows != 0 || omitted_denies != 0 {
         let permission = |id| {
             if compiled.allows(id) {
@@ -5672,7 +5675,7 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
              ({omitted_allows} omitted). Deny patterns take precedence: [{denied}] \
              ({omitted_denies} omitted). Absence from this preview does not mean denial. \
              In their implicit namespaces, engine::functions::list is {} and engine::functions::info is {}. \
-             Use permitted discovery when needed; do not guess contracts or probe denied functions.{observe}",
+             {discovery_override} Use permitted discovery when needed; do not guess contracts or probe denied functions.{observe}",
             permission("engine::functions::list"),
             permission("engine::functions::info"),
         ));
@@ -5683,9 +5686,7 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
         format!(" Deny-listed on top: {denied}.")
     };
     Some(format!(
-        "Your dispatch policy allows ONLY these functions: {shown}.{deny} This \
-         narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: \
-         call the listed target ids directly when the task already supplies their arguments. \
+        "Your dispatch policy allows ONLY these functions: {shown}.{deny} {discovery_override} \
          Anything else — including discovery (engine::functions::list / ::info) unless listed \
          above — is denied. Do not probe: if the task genuinely needs an unlisted function or an \
          unknown contract, report that blocker and finish.{observe}"
@@ -8641,6 +8642,21 @@ mod tests {
         );
         assert!(!aid.contains("ONLY these functions"));
         assert!(aid.len() < super::POLICY_LIST_BYTES + 1024);
+    }
+
+    #[test]
+    fn policy_aid_keeps_direct_calls_available_without_discovery_in_a_partial_preview() {
+        let policy = crate::types::turn::FunctionPolicy {
+            allow: (0..1000).map(|i| format!("default/a::f{i:04}")).collect(),
+            ..Default::default()
+        };
+        let aid = super::policy_aid(Some(&policy)).unwrap();
+        assert!(aid.contains("Allow patterns: [default/a::f0000"));
+        assert!(
+            aid.contains("engine::functions::list is denied and engine::functions::info is denied")
+        );
+        assert!(aid.contains("OVERRIDES the general discovery requirement for this turn: call the listed target ids directly when the task already supplies their arguments."));
+        assert!(aid.contains("do not guess contracts or probe denied functions"));
     }
 
     #[test]
