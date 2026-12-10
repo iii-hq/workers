@@ -496,6 +496,68 @@ describe('BackgroundStore', () => {
     ])
   })
 
+  it("a sub-agent's transcript lists with its own session and takes the notices tagged with it", async () => {
+    const fake = fakeClient({
+      [BACKGROUND_LIST_FN]: () => ({
+        items: [wire({ transcript_session_id: 's_child' })],
+      }),
+    })
+    const store = new BackgroundStore('s_child', {
+      transcript: true,
+      getClient: async () => fake.client,
+    })
+    store.start()
+    await settle()
+    expect(fake.calls[0].payload).toEqual({ session_id: 's_child', all: true })
+    expect(fake.observers).toEqual([
+      {
+        source: {
+          function_id: BACKGROUND_ON_CHANGED_FN,
+          filters: { 'input.transcript_session_id': { $eq: 's_child' } },
+        },
+        target: `${BACKGROUND_HANDLER}::tab`,
+      },
+    ])
+    // Its notices name the conversation as session_id, the sub-agent as
+    // transcript_session_id; the conversation's own items are not its.
+    fake.emit({
+      ...wire({ id: 'b2', transcript_session_id: 's_child' }),
+      session_id: 's_root',
+      change: 'added',
+    })
+    fake.emit({
+      ...wire({ id: 'b3', transcript_session_id: 's_root' }),
+      session_id: 's_root',
+      change: 'added',
+    })
+    expect(items(store).map((i) => i.id)).toEqual(['b1', 'b2'])
+  })
+
+  it("keeps a stop's error while the item carries it, and drops it on its next state change", async () => {
+    const fake = fakeClient({ [BACKGROUND_LIST_FN]: () => ({ items: [] }) })
+    const store = started(fake)
+    await settle()
+    fake.emit({
+      ...wire({ stop_error: 'TaskStop failed' }),
+      session_id: 's_1',
+      change: 'state',
+    })
+    expect(store.getSnapshot().stopErrors.b1).toBe('TaskStop failed')
+    // Output notices carry it on the item while it runs.
+    fake.emit({
+      ...wire({ bytes: 30, stop_error: 'TaskStop failed' }),
+      session_id: 's_1',
+      change: 'output',
+    })
+    expect(store.getSnapshot().stopErrors.b1).toBe('TaskStop failed')
+    fake.emit({
+      ...wire({ state: 'exited', exit_code: 0, ended_at_ms: T0 + 9 }),
+      session_id: 's_1',
+      change: 'state',
+    })
+    expect(store.getSnapshot().stopErrors.b1).toBeUndefined()
+  })
+
   it('opens and closes the view of one item', () => {
     const store = new BackgroundStore('s_1')
     store.openView('b1')

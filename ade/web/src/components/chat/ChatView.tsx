@@ -997,6 +997,9 @@ export function ChatView({
       !side &&
       conversation.draft !== true &&
       isAcpHarness(conversation.harness),
+    // A sub-agent's transcript (its harness is the agent's, `metadata.agent`):
+    // acp-client answers for its own items and tags their notices with it.
+    transcript: conversation.parentId !== undefined,
   })
 
   // Driver-owned session status from session-manager (status-changed events);
@@ -3510,6 +3513,7 @@ export function ChatView({
     return load ? () => load(conversation.id) : undefined
   }, [conversationsCtx?.loadOlderMessages, conversation.id])
   const showBackgroundCall = useShowBackgroundCall({
+    sessionId: conversation.id,
     messages: conversation.messages,
     hasMore: conversation.history?.hasMore === true,
     loadingOlder: loadingOlderHistory,

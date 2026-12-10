@@ -16,9 +16,11 @@ import {
   oldestLiveStart,
   parseBackgroundItem,
   parseBackgroundList,
+  parseBackgroundListAnswer,
   parseBackgroundNotice,
   parseMonitorRead,
   parseShellRead,
+  type StoppedBy,
   trayItems,
   traySummary,
 } from './background-items'
@@ -310,6 +312,68 @@ describe('the tray', () => {
     expect(isAcpHarness('acp-claude')).toBe(true)
     expect(isAcpHarness('iii')).toBe(false)
     expect(isAcpHarness(undefined)).toBe(false)
+  })
+})
+
+describe("acp-client's additions (W1: transcript_session_id, stopped_by, now_ms, stop_error)", () => {
+  it('reads the transcript that holds the call, and who stopped it', () => {
+    const stopped = {
+      transcript_session_id: 's_child',
+      subagent_session_id: 's_child',
+      state: 'stopped',
+      stopped_by: 'user',
+      ended_at_ms: T0 + 240_000,
+    }
+    const parsed = parseBackgroundItem(wire(stopped))
+    expect(parsed).toMatchObject({
+      transcriptSessionId: 's_child',
+      subagentSessionId: 's_child',
+      stoppedBy: 'user',
+    })
+    // null, an unknown value, or a state other than stopped: nothing.
+    for (const extra of [
+      { stopped_by: null },
+      { stopped_by: 'output_limit' },
+      { state: 'running', stopped_by: 'user' },
+    ]) {
+      expect(
+        parseBackgroundItem(wire({ ...stopped, ...extra }))?.stoppedBy,
+      ).toBeUndefined()
+    }
+  })
+
+  it('says who stopped it: you, Claude, the deadline, or just stopped', () => {
+    const stopped = (stoppedBy?: StoppedBy) =>
+      item({ state: 'stopped', endedAtMs: T0 + 240_000, stoppedBy })
+    expect(itemOutcome(stopped('user'))).toBe('Stopped by you · 4 min')
+    expect(itemOutcome(stopped('agent'))).toBe('Stopped by Claude · 4 min')
+    expect(itemOutcome(stopped('timeout'))).toBe('Timed out · 4 min')
+    expect(itemOutcome(stopped())).toBe('Stopped · 4 min')
+    expect(chipLabel(stopped('user'))).toBe('Stopped by you · 4 min')
+    expect(
+      monitorOutcome({ ...stopped('timeout'), kind: 'monitor', eventCount: 3 }),
+    ).toBe('Timed out · 3 events · 4 min')
+  })
+
+  it("reads list's now_ms and each item's stop_error", () => {
+    const answer = parseBackgroundListAnswer({
+      items: [
+        wire({ id: 'b1', stop_error: 'TaskStop failed' }),
+        wire({ id: 'b2', tool_call_id: 'toolu_2' }),
+      ],
+      now_ms: 1_765_357_206_000,
+    })
+    expect(answer.nowMs).toBe(1_765_357_206_000)
+    expect(answer.items.map((i) => i.id)).toEqual(['b1', 'b2'])
+    expect(answer.stopErrors).toEqual({ b1: 'TaskStop failed' })
+    expect(
+      parseBackgroundNotice({
+        ...wire(),
+        session_id: 's_1',
+        change: 'output',
+        now_ms: 5,
+      })?.nowMs,
+    ).toBe(5)
   })
 })
 

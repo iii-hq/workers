@@ -71,6 +71,12 @@ export interface BackgroundSnapshot {
 }
 
 export interface BackgroundStoreOptions {
+  /**
+   * A sub-agent's transcript: `sessionId` is the sub-agent's session, and
+   * its notices are the ones whose `transcript_session_id` it is (their
+   * `session_id` is the conversation's).
+   */
+  transcript?: boolean
   getClient?: () => Promise<BackgroundClient>
   /** The tab's clock (tests). */
   now?: () => number
@@ -132,6 +138,8 @@ function without<T>(record: Readonly<Record<string, T>>, key: string) {
  */
 export class BackgroundStore {
   readonly sessionId: string
+  /** Follows a sub-agent's transcript (see `BackgroundStoreOptions`). */
+  readonly transcript: boolean
   private snapshot: BackgroundSnapshot = EMPTY
   private readonly listeners = new Set<() => void>()
   private readonly getClient: () => Promise<BackgroundClient>
@@ -150,6 +158,7 @@ export class BackgroundStore {
 
   constructor(sessionId: string, options: BackgroundStoreOptions = {}) {
     this.sessionId = sessionId
+    this.transcript = options.transcript === true
     this.getClient = options.getClient ?? getIiiClient
     this.clock = options.now ?? Date.now
   }
@@ -227,14 +236,17 @@ export class BackgroundStore {
       const off = client.on(BACKGROUND_HANDLER, (payload: unknown) => {
         const notice = parseBackgroundNotice(payload)
         // The handler is shared by every conversation this tab observes.
-        if (notice && notice.sessionId === this.sessionId && alive())
-          this.onNotice(notice)
+        if (notice && this.owns(notice) && alive()) this.onNotice(notice)
       })
       this.cleanups.push(off)
       const offObserver = client.observe(
         {
           function_id: BACKGROUND_ON_CHANGED_FN,
-          filters: { 'input.session_id': { $eq: this.sessionId } },
+          filters: {
+            [this.transcript
+              ? 'input.transcript_session_id'
+              : 'input.session_id']: { $eq: this.sessionId },
+          },
         },
         `${BACKGROUND_HANDLER}::${client.browserId}`,
       )
@@ -256,6 +268,13 @@ export class BackgroundStore {
       this.set({ available: true })
       await this.list()
     })()
+  }
+
+  /** A notice about this conversation's items, or this sub-agent's. */
+  private owns(notice: BackgroundNotice): boolean {
+    return this.transcript
+      ? notice.item.transcriptSessionId === this.sessionId
+      : notice.sessionId === this.sessionId
   }
 
   /** Disconnects; what it holds stays, so a restart (StrictMode) picks it up. */
@@ -329,13 +348,14 @@ export class BackgroundStore {
         items = upsertItem(items, { ...item, state: 'stopping' })
     }
     let stopErrors = this.snapshot.stopErrors
-    // W1 carries a failed stop's error in `list` too; an item that ended
-    // has none to show.
+    // acp-client keeps a failed stop's error on the item until its state
+    // changes: `list` says which items have one.
     for (const item of answer.items) {
       if (asked.has(item.id)) continue
       const stopError = answer.stopErrors[item.id]
-      if (stopError) stopErrors = { ...stopErrors, [item.id]: stopError }
-      else if (!isLive(item)) stopErrors = without(stopErrors, item.id)
+      stopErrors = stopError
+        ? { ...stopErrors, [item.id]: stopError }
+        : without(stopErrors, item.id)
     }
     this.set({ items, stopErrors })
     for (const item of answer.items) {
@@ -356,11 +376,17 @@ export class BackgroundStore {
     const patch: Partial<BackgroundSnapshot> = {}
     if (merged !== current)
       patch.items = upsertItem(this.snapshot.items, merged)
+    // The item carries its stop's error until its state changes.
     if (notice.stopError)
       patch.stopErrors = {
         ...this.snapshot.stopErrors,
         [incoming.id]: notice.stopError,
       }
+    else if (
+      notice.change === 'state' &&
+      incoming.id in this.snapshot.stopErrors
+    )
+      patch.stopErrors = without(this.snapshot.stopErrors, incoming.id)
     if (merged.kind === 'monitor' && notice.events) {
       patch.events = {
         ...this.snapshot.events,
@@ -539,17 +565,21 @@ export class BackgroundStore {
 export function useBackgroundStore({
   sessionId,
   enabled,
+  transcript = false,
   options,
 }: {
   sessionId: string | null | undefined
   enabled: boolean
-  options?: BackgroundStoreOptions
+  /** A sub-agent's transcript (its session's parent is the conversation). */
+  transcript?: boolean
+  options?: Omit<BackgroundStoreOptions, 'transcript'>
 }): BackgroundStore | null {
   const session = enabled && sessionId ? sessionId : null
-  // biome-ignore lint/correctness/useExhaustiveDependencies: one store per conversation; the options are read when it is made.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: one store per conversation and mode; the options are read when it is made.
   const store = useMemo(
-    () => (session ? new BackgroundStore(session, options) : null),
-    [session],
+    () =>
+      session ? new BackgroundStore(session, { ...options, transcript }) : null,
+    [session, transcript],
   )
   useEffect(() => {
     if (!store) return

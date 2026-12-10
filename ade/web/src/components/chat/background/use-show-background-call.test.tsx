@@ -59,6 +59,7 @@ function Paged({
   const [loading, setLoading] = useState(false)
   const messages = pages.slice(0, loaded).reverse().flat()
   show = useShowBackgroundCall({
+    sessionId: 's_root',
     messages,
     hasMore: loaded < pages.length,
     loadingOlder: loading,
@@ -165,7 +166,7 @@ describe('useShowBackgroundCall', () => {
     expect(loadOlderSpy).toHaveBeenCalledTimes(FIND_CALL_PAGES)
   })
 
-  it("opens a sub-agent's transcript for its item", async () => {
+  it("opens a sub-agent's transcript for its item (transcript_session_id another session)", async () => {
     const focus = vi.fn()
     const openConversation = vi.fn()
     await act(() =>
@@ -177,10 +178,19 @@ describe('useShowBackgroundCall', () => {
         />,
       ),
     )
-    expect(await find({ ...shell, subagentSessionId: 's_child' })).toBe(
-      'opened',
-    )
+    expect(
+      await find({
+        ...shell,
+        transcriptSessionId: 's_child',
+        subagentSessionId: 's_child',
+      }),
+    ).toBe('opened')
     expect(openConversation).toHaveBeenCalledWith('s_child')
     expect(focus).not.toHaveBeenCalled()
+    // An item of this transcript is looked for here.
+    expect(await find({ ...shell, transcriptSessionId: 's_root' })).toBe(
+      'shown',
+    )
+    expect(focus).toHaveBeenCalledWith('fc_dev')
   })
 })

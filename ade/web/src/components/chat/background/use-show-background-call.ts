@@ -16,6 +16,8 @@ interface Hunt {
 }
 
 export interface ShowBackgroundCallDeps {
+  /** The session whose transcript this is. */
+  sessionId: string
   /** The conversation's loaded transcript. */
   messages: readonly Message[]
   /** History above the loaded window. */
@@ -39,12 +41,25 @@ function findCall(
   )
 }
 
+/** The other transcript that holds an item's call (a sub-agent's), if any. */
+function elsewhere(
+  item: BackgroundItem,
+  sessionId: string,
+): string | undefined {
+  if (item.transcriptSessionId)
+    return item.transcriptSessionId === sessionId
+      ? undefined
+      : item.transcriptSessionId
+  return item.subagentSessionId
+}
+
 /**
  * "Show in transcript" from a background item's view: a call on a loaded
  * page (a placeholder too) is landed on at once; one above the loaded window
- * is looked for page by page; a sub-agent's item opens the sub-agent's own
- * transcript, where its call is. When none of that finds it, the answer is
- * `missing` and the view stays open saying so.
+ * is looked for page by page; a sub-agent's item (`transcript_session_id`
+ * another session) opens the sub-agent's own transcript, where its call is.
+ * When none of that finds it, the answer is `missing` and the view stays
+ * open saying so.
  */
 export function useShowBackgroundCall(
   deps: ShowBackgroundCallDeps,
@@ -55,9 +70,10 @@ export function useShowBackgroundCall(
 
   const show = useCallback((item: BackgroundItem): Promise<Found> => {
     const current = depsRef.current
-    if (item.subagentSessionId) {
+    const other = elsewhere(item, current.sessionId)
+    if (other) {
       if (!current.openConversation) return Promise.resolve('missing')
-      current.openConversation(item.subagentSessionId)
+      current.openConversation(other)
       return Promise.resolve('opened')
     }
     const found = findCall(current.messages, item.toolCallId)

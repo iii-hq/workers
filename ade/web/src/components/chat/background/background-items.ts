@@ -18,6 +18,8 @@ export const TRAY_LINGER_MS = 60_000
 export const MONITOR_EVENTS_KEPT = 500
 
 export type BackgroundKind = 'shell' | 'monitor'
+/** acp-client's `stopped_by`: this worker's stop, the agent's TaskStop, the deadline. */
+export type StoppedBy = 'user' | 'agent' | 'timeout'
 export type BackgroundState =
   | 'running'
   | 'stopping'
@@ -33,6 +35,11 @@ export interface BackgroundItem {
   n: number
   /** The call that started it: the transcript's `function_call` id. */
   toolCallId: string
+  /**
+   * The iii session whose transcript holds that call: the conversation's,
+   * or a sub-agent's (then also `subagentSessionId`).
+   */
+  transcriptSessionId?: string
   subagentSessionId?: string
   command?: string
   wsUrl?: string
@@ -40,6 +47,8 @@ export interface BackgroundItem {
   state: BackgroundState
   /** `exited` only; `null` when Claude Code wrote `unknown`. */
   exitCode?: number | null
+  /** `stopped` only: who stopped it, when the worker can tell. */
+  stoppedBy?: StoppedBy
   startedAtMs: number
   endedAtMs?: number
   deadlineMs?: number
@@ -151,6 +160,8 @@ export function parseBackgroundItem(raw: unknown): BackgroundItem | null {
     startedAtMs,
     bytes: count(o.bytes) ?? 0,
   }
+  const transcript = text(o.transcript_session_id)
+  if (transcript) item.transcriptSessionId = transcript
   const subagent = text(o.subagent_session_id)
   if (subagent) item.subagentSessionId = subagent
   const command = text(o.command)
@@ -165,6 +176,13 @@ export function parseBackgroundItem(raw: unknown): BackgroundItem | null {
         ? o.exit_code
         : null
   }
+  if (
+    state === 'stopped' &&
+    (o.stopped_by === 'user' ||
+      o.stopped_by === 'agent' ||
+      o.stopped_by === 'timeout')
+  )
+    item.stoppedBy = o.stopped_by
   const endedAtMs = count(o.ended_at_ms)
   if (endedAtMs !== undefined) item.endedAtMs = endedAtMs
   const deadlineMs = count(o.deadline_ms)
@@ -360,8 +378,25 @@ function lasted(item: BackgroundItem): string | null {
 }
 
 /**
- * How an ended item ended: "Exited 0 · 4 min", "Exited 1", "Stopped · 4 min",
- * "Lost". `null` while it runs.
+ * Who stopped it, as acp-client tells (`stopped_by`): "Stopped by you",
+ * "Stopped by Claude", "Timed out", else just "Stopped".
+ */
+export function stoppedWords(item: Pick<BackgroundItem, 'stoppedBy'>): string {
+  switch (item.stoppedBy) {
+    case 'user':
+      return 'Stopped by you'
+    case 'agent':
+      return 'Stopped by Claude'
+    case 'timeout':
+      return 'Timed out'
+    default:
+      return 'Stopped'
+  }
+}
+
+/**
+ * How an ended item ended: "Exited 0 · 4 min", "Exited 1", "Stopped by you ·
+ * 4 min", "Lost". `null` while it runs.
  */
 export function itemOutcome(item: BackgroundItem): string | null {
   const span = lasted(item)
@@ -377,7 +412,7 @@ export function itemOutcome(item: BackgroundItem): string | null {
           : `Exited ${item.exitCode}`,
       )
     case 'stopped':
-      return withSpan('Stopped')
+      return withSpan(stoppedWords(item))
     case 'lost':
       return 'Lost'
   }
@@ -388,7 +423,7 @@ export function monitorOutcome(item: BackgroundItem): string | null {
   if (isLive(item)) return null
   const parts = [
     item.state === 'stopped'
-      ? 'Stopped'
+      ? stoppedWords(item)
       : item.state === 'lost'
         ? 'Lost'
         : 'Ended',
