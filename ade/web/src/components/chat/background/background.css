@@ -54,3 +54,9 @@
 .background-terminal__line[data-stderr="true"] {
   color: var(--color-warn);
 }
+
+/* The monitor card's latest events: a row scrolled past the top fades out
+   rather than being cut under the card's header. */
+.monitor-card__events[data-clipped="true"] {
+  mask-image: linear-gradient(to bottom, transparent 0, black 14px);
+}

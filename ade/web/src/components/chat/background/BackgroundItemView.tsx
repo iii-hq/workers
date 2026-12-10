@@ -173,7 +173,11 @@ function ViewBody({
         data-background-action="stop"
         onClick={() => onStop(item.id)}
       >
-        <Square aria-hidden="true" data-icon="inline-start" />
+        <Square
+          aria-hidden="true"
+          data-icon="inline-start"
+          className="fill-current"
+        />
         Stop
       </Button>
     )

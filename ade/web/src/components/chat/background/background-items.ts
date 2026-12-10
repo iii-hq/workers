@@ -414,12 +414,11 @@ export function itemMeta(item: BackgroundItem, now: number): string {
     item.kind === 'monitor'
       ? plural(item.eventCount ?? 0, 'event')
       : (itemSource(item) ?? itemName(item))
-  const tail =
-    item.state === 'stopping'
-      ? 'Stopping…'
-      : isLive(item)
-        ? formatClock(now - item.startedAtMs)
-        : itemOutcome(item)
+  // A stopping item keeps its clock: the row says "Stopping…" where its
+  // Stop button was.
+  const tail = isLive(item)
+    ? formatClock(now - item.startedAtMs)
+    : itemOutcome(item)
   return tail ? `${head} · ${tail}` : head
 }
 

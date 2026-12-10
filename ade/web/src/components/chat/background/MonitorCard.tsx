@@ -154,7 +154,11 @@ export function MonitorCard({
             aria-label={`Stop the monitor ${title}`}
             onClick={() => onStop(item.id)}
           >
-            <Square aria-hidden="true" data-icon="inline-start" />
+            <Square
+              aria-hidden="true"
+              data-icon="inline-start"
+              className="fill-current"
+            />
             Stop
           </Button>
         )}
@@ -174,6 +178,8 @@ function MonitorCardEvents({ events }: { events: readonly MonitorEvent[] }) {
   const shown = events.slice(-CARD_EVENTS)
   const listRef = useRef<HTMLUListElement>(null)
   const [following, setFollowing] = useState(true)
+  // Rows above the top edge: the list fades there instead of cutting a row.
+  const [clipped, setClipped] = useState(false)
   const [seenSeq, setSeenSeq] = useState(() => shown.at(-1)?.seq ?? 0)
   const lastSeq = shown.at(-1)?.seq ?? 0
 
@@ -181,6 +187,7 @@ function MonitorCardEvents({ events }: { events: readonly MonitorEvent[] }) {
     const list = listRef.current
     if (!list || !following || lastSeq === 0) return
     list.scrollTop = list.scrollHeight
+    setClipped(list.scrollTop > 0)
   }, [following, lastSeq])
   useEffect(() => {
     if (following) setSeenSeq(lastSeq)
@@ -198,10 +205,12 @@ function MonitorCardEvents({ events }: { events: readonly MonitorEvent[] }) {
     <div className="relative bg-bg">
       <ul
         ref={listRef}
-        className="max-h-28 overflow-y-auto overscroll-contain px-3 py-1.5 text-ink"
+        className="monitor-card__events max-h-28 overflow-y-auto overscroll-contain px-3 py-1.5 text-ink"
+        data-clipped={clipped || undefined}
         aria-label="Latest events"
         onScroll={(event) => {
           const list = event.currentTarget
+          setClipped(list.scrollTop > 0)
           setFollowing(
             list.scrollHeight - list.scrollTop - list.clientHeight <=
               FOLLOW_SLACK_PX,
