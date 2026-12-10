@@ -3,6 +3,7 @@ import {
   canOpenPrAnyway,
   splitList,
   scenarioWarnings,
+  firstParagraph,
   configPatch,
   ago,
   fixStateLine,
@@ -368,5 +369,12 @@ describe('scenarioWarnings', () => {
   })
   it('says nothing without rates', () => {
     expect(scenarioWarnings(['x'], [])).toEqual([])
+  })
+})
+
+describe('firstParagraph', () => {
+  it('keeps the first paragraph of a summary, plain and short', () => {
+    expect(firstParagraph('I made **no change**. The cause is `deepseek`.\n\n**Details**\n- a')).toBe('I made no change. The cause is deepseek.')
+    expect(firstParagraph('word '.repeat(200)).length).toBeLessThanOrEqual(400)
   })
 })

@@ -31,11 +31,12 @@ import {
   readingView,
   shortTitle,
   splitList,
+  firstParagraph,
 } from './model'
 
 import { ScenarioField } from './fixes'
 import { ErrorPanel, ExtLink, Facts, OppChip, Section, Split, useAct, useLoad } from './shared'
-import type { Opportunity } from './types'
+import type { Fix, Opportunity } from './types'
 
 export interface Nav {
   openFix: (id: string) => void
@@ -236,7 +237,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
         <Split
           narrow={narrow}
           list={listBody}
-          detail={current ? <OpportunityDetail key={current.id} api={api} o={current} nav={nav} onChanged={opps.reload} /> : null}
+          detail={current ? <OpportunityDetail key={current.id} api={api} o={current} nav={nav} onChanged={opps.reload} fixes={fixById} /> : null}
           placeholder={
             <EmptyState
               compact
@@ -254,7 +255,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
   )
 }
 
-function OpportunityDetail({ api, o, nav, onChanged }: { api: EvalApi; o: Opportunity; nav: Nav; onChanged: () => void }) {
+function OpportunityDetail({ api, o, nav, onChanged, fixes }: { api: EvalApi; o: Opportunity; nav: Nav; onChanged: () => void; fixes: Record<string, Fix> }) {
   const [notes, setNotes] = useState('')
   const [scenarios, setScenarios] = useState('')
   const a = useAct()
@@ -308,6 +309,25 @@ function OpportunityDetail({ api, o, nav, onChanged }: { api: EvalApi; o: Opport
           ['Last seen', fmtDateTime(o.last_seen)],
         ]}
       />
+
+      {o.fix_ids.some((id) => fixes[id]?.claude.summary) ? (
+        <Section title="What earlier fixes found" hint="Claude Code's own reading of the cause, first paragraph. Open the fix for the rest and for its proof.">
+          <ul className="eval-ui-evidence">
+            {[...o.fix_ids].reverse().filter((id) => fixes[id]?.claude.summary).map((id) => {
+              const f = fixes[id]
+              return (
+                <li key={id} className="eval-ui-evidence__item">
+                  <div className="eval-ui-evidence__head">
+                    <Button variant="ghost" size="sm" onClick={() => nav.openFix(id)}><code>{id}</code></Button>
+                    <span className="eval-ui-hint">{f.commits.length ? `${f.commits.length} commit${f.commits.length === 1 ? '' : 's'}${f.verdict ? ` · ${f.verdict.replace('_', ' ')}` : ''}` : 'no change made'}</span>
+                  </div>
+                  <p className="eval-ui-prose eval-ui-wrap">{firstParagraph(f.claude.summary ?? '')}</p>
+                </li>
+              )
+            })}
+          </ul>
+        </Section>
+      ) : null}
 
       <Section title={`Evidence (${o.evidence.length})`} hint="Real cases where this was seen. The estimate above is built from them.">
         {o.evidence.length === 0 ? (

@@ -614,3 +614,9 @@ export function scenarioWarnings(names: string[], rates: { scenario: string; rat
   if (weak.length) out.push(`The pattern shows in under 10% of CI cases of ${weak.map((r) => `${r.scenario} (${Math.round((r.rate ?? 0) * 100)}% of ${r.cases})`).join(', ')}: the proof will likely see no difference there.`)
   return out
 }
+
+/** The first paragraph of a Claude Code summary, without Markdown emphasis, at most 400 characters. */
+export function firstParagraph(text: string): string {
+  const p = (text.trim().split(/\n\s*\n/)[0] ?? '').replace(/\*\*|__|`/g, '').trim()
+  return p.length > 400 ? `${p.slice(0, 399).replace(/\s+\S*$/, '')}…` : p
+}
