@@ -113,11 +113,6 @@ const TASK_ID_MAX: usize = 64;
 /// A `[killed]` this close to the deadline, with no stop asked, is the
 /// timeout's: Claude Code's clock started a little before the worker's.
 const TIMEOUT_SLACK: Duration = Duration::from_secs(10);
-/// Claude Code kills a monitor that stayed over its event rate (a bucket of
-/// 10 batches, one more every 2 s) for 30 s; that takes at least this many
-/// stdout events in the window before the kill.
-const RATE_EVENTS: usize = 16;
-const RATE_WINDOW: Duration = Duration::from_secs(32);
 /// How long the boot sweep waits for an observer before its notices.
 const OBSERVERS_WAIT: Duration = Duration::from_secs(3);
 /// Tool calls remembered per conversation, for their input.
@@ -561,7 +556,7 @@ struct Item {
     state: State,
     /// Only for `exited`; `None` when Claude Code wrote `unknown`.
     exit_code: Option<i64>,
-    /// Only for `stopped`: `user`, `agent`, `timeout` or `output_limit`.
+    /// Only for `stopped`: `user`, `agent` or `timeout`.
     stopped_by: Option<&'static str>,
     /// Why the last stop failed, until the state changes again.
     stop_error: Option<String>,
@@ -769,27 +764,16 @@ impl Item {
     }
 
     /// Who a `[killed]` read at `now` came from. The file does not say, and
-    /// Claude Code tells only the model why it killed a task, so with no
-    /// stop asked it is told from the clock and the monitor's rate.
+    /// Claude Code tells only the model why it killed a task: with no stop
+    /// under way, a kill at the deadline is the timeout's, and any other
+    /// says nothing (a monitor's output limit cannot be told from a stop).
     fn killed_by(&self, now: u64) -> Option<&'static str> {
         if self.state == State::Stopping {
             return Some(self.stopper());
         }
-        if self
-            .deadline_ms
+        self.deadline_ms
             .is_some_and(|d| now + millis(TIMEOUT_SLACK) >= d)
-        {
-            return Some("timeout");
-        }
-        let since = now.saturating_sub(millis(RATE_WINDOW));
-        let recent = self
-            .events
-            .iter()
-            .rev()
-            .take_while(|e| e.at_ms >= since)
-            .filter(|e| !e.stderr)
-            .count();
-        (self.kind == Kind::Monitor && recent >= RATE_EVENTS).then_some("output_limit")
+            .then_some("timeout")
     }
 
     /// Who asked for the stop under way.
@@ -2917,7 +2901,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kill_with_no_stop_asked_is_told_from_the_clock_and_the_rate() {
+    fn a_kill_with_no_stop_asked_is_the_timeout_only_at_the_deadline() {
         let at = 1_000_000;
         let killed = |item: &mut Item| {
             let ending = item.take(b"\n[killed]\n", true);
@@ -2932,21 +2916,19 @@ mod tests {
         let mut shell = item(Kind::Shell);
         shell.deadline_ms = Some(at + 60_000);
         assert_eq!(killed(&mut shell), None);
-        // A monitor that wrote 16 events in the last 32 s: its rate.
+        // A busy monitor killed early: its rate says nothing either, since a
+        // stop would look the same.
         let mut monitor = item(Kind::Monitor);
         monitor.deadline_ms = Some(at + 600_000);
-        let event = |seq: u64, at_ms: u64, stderr: bool| Event {
-            seq,
-            at_ms,
-            line: "e".into(),
-            stderr,
-        };
-        monitor.events = (0..15).map(|n| event(n, at - 1_000, false)).collect();
-        monitor.events.push_front(event(99, at - 40_000, false));
-        monitor.events.push_back(event(100, at, true));
-        assert_eq!(monitor.killed_by(at), None, "15 recent stdout events");
-        monitor.events.push_back(event(101, at, false));
-        assert_eq!(monitor.killed_by(at), Some("output_limit"));
+        monitor.events = (0..100)
+            .map(|seq| Event {
+                seq,
+                at_ms: at - 1_000,
+                line: "e".into(),
+                stderr: false,
+            })
+            .collect();
+        assert_eq!(monitor.killed_by(at), None);
         // A stop under way says who asked.
         monitor.state = State::Stopping;
         assert_eq!(monitor.killed_by(at), Some("agent"));
