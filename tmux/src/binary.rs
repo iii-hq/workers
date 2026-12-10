@@ -84,6 +84,110 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
         .find(|candidate| is_executable_file(candidate))
 }
 
+/// What a start of Claude Code says on a computer without it: a pane
+/// running `claude` there would only die at once.
+pub const CLAUDE_MISSING: &str = "Claude Code is not installed on this computer: no `claude` program on PATH or in ~/.local/bin. Install it with `curl -fsSL https://claude.ai/install.sh | bash` (or `npm install -g @anthropic-ai/claude-code`), then try again.";
+
+/// Where `claude` is, as [`find_program`] finds it; `None` when Claude
+/// Code is not installed.
+pub fn claude_path() -> Option<PathBuf> {
+    find_program("claude")
+}
+
+/// The options of `env` (GNU and BSD) whose value is the next word.
+const ENV_OPTIONS_WITH_VALUE: [&str; 5] = ["-u", "--unset", "-C", "--chdir", "-P"];
+
+/// Whether shell `command` starts Claude Code by its bare name: its first
+/// word, after any `env` (and its options), `NAME=value` words and
+/// redirections, is `claude`, and not a function named so (`claude() {`).
+pub fn runs_claude(command: &str) -> bool {
+    let mut words = shell_words(command).into_iter().peekable();
+    let mut after_env = false;
+    while let Some(word) = words.next() {
+        if word == "<" || word == ">" {
+            // A redirection and its target: `>/dev/null`, `2>&1`, `>>log`.
+            while words
+                .next_if(|next| matches!(next.as_str(), "<" | ">" | "&" | "|"))
+                .is_some()
+            {}
+            words.next();
+        } else if word == "env" && !after_env {
+            after_env = true;
+        } else if after_env && ENV_OPTIONS_WITH_VALUE.contains(&word.as_str()) {
+            words.next();
+        } else {
+            let flag = after_env && word.starts_with('-');
+            let assignment = word.contains('=') && !word.starts_with('=');
+            if !flag && !assignment {
+                return word == "claude" && words.peek().map(String::as_str) != Some("(");
+            }
+        }
+    }
+    false
+}
+
+/// `command`'s words as `sh` splits them, with their quotes and backslashes
+/// taken off: `NOTE="a claude b"` is one word, `'claude'` is `claude`, and
+/// an unquoted operator (`| & ; < > ( )`) is a word of its own, so
+/// `claude>/dev/null` starts with `claude`; a redirection's file descriptor
+/// (`2>`) is left out. Nothing is expanded; enough to find the program a
+/// command runs.
+fn shell_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                let word = word.get_or_insert_with(String::new);
+                word.extend(chars.by_ref().take_while(|&c| c != '\''));
+            }
+            '"' => {
+                let word = word.get_or_insert_with(String::new);
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => match chars.next() {
+                            Some(next @ ('"' | '\\' | '$' | '`')) => word.push(next),
+                            Some(next) => word.extend(['\\', next]),
+                            None => word.push('\\'),
+                        },
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    word.get_or_insert_with(String::new).push(next);
+                }
+            }
+            c if c.is_whitespace() => words.extend(word.take()),
+            '|' | '&' | ';' | '<' | '>' | '(' | ')' => {
+                let fd = |word: &String| {
+                    matches!(c, '<' | '>')
+                        && !word.is_empty()
+                        && word.bytes().all(|b| b.is_ascii_digit())
+                };
+                words.extend(word.take().filter(|word| !fd(word)));
+                words.push(c.to_string());
+            }
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// Refuse a shell `command` that starts `claude` when Claude Code is not
+/// installed, with [`CLAUDE_MISSING`]; `found` is where `claude` is
+/// ([`crate::accounts::login::Logins::claude`]).
+pub fn check_claude_command(command: &str, found: Option<&Path>) -> Result<(), String> {
+    if runs_claude(command) && found.is_none() {
+        return Err(CLAUDE_MISSING.to_string());
+    }
+    Ok(())
+}
+
 fn expand_home(raw: &str, home: Option<&std::ffi::OsStr>) -> PathBuf {
     let home = home.map(Path::new).filter(|home| home.is_absolute());
     match (raw.strip_prefix("~/"), home) {
@@ -246,6 +350,66 @@ impl BinaryCache {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runs_claude_reads_the_program_word() {
+        assert!(runs_claude("claude"));
+        assert!(runs_claude("  claude --dangerously-skip-permissions"));
+        assert!(runs_claude("env -u CLAUDE_CONFIG_DIR claude"));
+        assert!(runs_claude("env CLAUDE_CONFIG_DIR=/x claude --resume a"));
+        assert!(runs_claude("FOO=1 claude"));
+        assert!(runs_claude("env -C /tmp claude"));
+        assert!(runs_claude("env --chdir /tmp -u X claude"));
+        assert!(runs_claude("env -P /opt/bin claude"));
+        assert!(runs_claude("'claude' --resume a"));
+        assert!(runs_claude("NOTE=\"a b\" claude"));
+        assert!(runs_claude("claude>/dev/null"));
+        assert!(runs_claude("claude;ls"));
+        assert!(runs_claude("env FOO=1>/dev/null claude"));
+        assert!(runs_claude("env FOO=1 claude>/dev/null"));
+        assert!(runs_claude(">/dev/null claude"));
+        assert!(runs_claude("2>&1 claude --resume a"));
+        assert!(runs_claude("</dev/null >>log claude"));
+        assert!(!runs_claude("</dev/null sleep 1"));
+        // A function named claude: no program runs.
+        assert!(!runs_claude("claude() { printf '%s\\n' ready; }; claude"));
+        assert!(!runs_claude("claude () { :; }"));
+        assert!(!runs_claude("printf '%s' 'claude>/dev/null'"));
+        assert!(!runs_claude("'claude>/dev/null'"));
+        assert!(!runs_claude("claude\\>x"));
+        assert!(!runs_claude("claude-code"));
+        assert!(!runs_claude("vim claude"));
+        assert!(!runs_claude("/opt/claude"));
+        assert!(!runs_claude("env -C /tmp sleep 60"));
+        // A quoted value is one word: `claude` is not its program.
+        assert!(!runs_claude("NOTE=\"hello claude world\" sleep 60"));
+        assert!(!runs_claude("NOTE='hello claude' sleep 60"));
+        assert!(!runs_claude("NOTE=hello\\ claude sleep 60"));
+        assert!(!runs_claude(""));
+    }
+
+    #[test]
+    fn shell_words_take_quotes_off() {
+        assert_eq!(
+            shell_words(r#"  a 'b c'"d \"e\" \x" f\ g  "#),
+            ["a", r#"b cd "e" \x"#, "f g"]
+        );
+        assert_eq!(shell_words("x=''"), ["x="]);
+        assert_eq!(shell_words("a>b|'c;d'\\&e"), ["a", ">", "b", "|", "c;d&e"]);
+        assert_eq!(shell_words("2>&1 a2>x"), [">", "&", "1", "a2", ">", "x"]);
+        assert!(shell_words(" \t ").is_empty());
+    }
+
+    #[test]
+    fn a_claude_command_is_refused_without_claude() {
+        let found = Path::new("/usr/local/bin/claude");
+        assert_eq!(
+            check_claude_command("claude", None),
+            Err(CLAUDE_MISSING.to_string())
+        );
+        assert_eq!(check_claude_command("claude", Some(found)), Ok(()));
+        assert_eq!(check_claude_command("htop", None), Ok(()));
+    }
+
     use super::*;
 
     #[test]

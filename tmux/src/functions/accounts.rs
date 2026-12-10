@@ -171,6 +171,9 @@ pub(super) async fn plan(
         return Err("Give either command or claude, not both.".to_string());
     }
     let accounts = ctx.collector.accounts();
+    if accounts.logins.claude().is_none() {
+        return Err(crate::binary::CLAUDE_MISSING.to_string());
+    }
     let gate = accounts.gate().await;
     let unsettled = accounts.unsettled_swap().await;
     let launch = accounts.plan_launch(&claude.account, claude.skip_permissions, None)?;
