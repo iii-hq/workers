@@ -5,6 +5,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::FunctionRef;
@@ -51,6 +52,11 @@ pub trait Host: Send + Sync + 'static {
             tracing::debug!(%function_id, %error, "an event call failed");
         }
     }
+
+    /// Waits, up to `wait`, until the worker's event function `function_id`
+    /// has an observer: right after it is registered, the engine has not
+    /// told the worker yet.
+    async fn wait_observed(&self, _function_id: &str, _wait: Duration) {}
 }
 
 const EMIT_TIMEOUT_MS: u64 = 5_000;
@@ -105,6 +111,13 @@ impl Host for EngineHost {
             })
             .await
             .map_err(|e| e.to_string())
+    }
+
+    async fn wait_observed(&self, function_id: &str, wait: Duration) {
+        let deadline = tokio::time::Instant::now() + wait;
+        while !self.iii.is_observed(function_id) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     async fn emit(&self, function_id: &str, payload: Value) {
