@@ -1,4 +1,5 @@
 pub mod agent_path;
+pub mod background;
 mod between;
 pub mod builtin;
 pub mod cache;

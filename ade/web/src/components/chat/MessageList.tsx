@@ -74,6 +74,7 @@ import type {
   FunctionCallMessage,
   Message as MessageType,
 } from '@/types/chat'
+import { useLiveBackgroundCalls } from './background/background-store'
 import { ConversationSkeleton } from './ConversationSkeleton'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
@@ -2075,6 +2076,9 @@ function FunctionCallGroup({
   onLoadActivityEntries,
   onShowObservers,
 }: FunctionCallGroupProps) {
+  // Only the set of calls whose item runs: a notice that changes nothing
+  // there does not redraw the group.
+  const liveBackgroundCalls = useLiveBackgroundCalls()
   // A batch observed live opens in full: its rows arrive one by one and the
   // reader watches them settle. Once the agent moves past it, and for a settled
   // batch from the transcript, it folds to its latest call (plus anything a
@@ -2135,6 +2139,10 @@ function FunctionCallGroup({
     )
   const collapsedItems = collapsedTimelineActivities(row.items, (call) => {
     if (awaitingQuestionIds?.has(call.id)) return true
+    // A call whose shell or monitor still runs keeps its chip or live card
+    // in sight in a folded batch (acp-agents §3.4, §4).
+    if (call.functionCallId && liveBackgroundCalls.has(call.functionCallId))
+      return true
     // Observe receipts stay visible as durable activity receipts without
     // opting the engine renderer into the richer `display` presentation.
     if (call.functionId === 'harness::observe') return true
@@ -2205,6 +2213,27 @@ function FunctionCallGroup({
     for (const id of ids) requestedEntryIdsRef.current.add(id)
     return onLoadActivityEntries(ids)
   }
+  // A placeholder the folded batch keeps in sight because its background
+  // shell or monitor still runs: fetched once, so the row shows its title
+  // and command, not a bare function id. (The batch's last call stays the
+  // lazy skeleton it always was; `display` placeholders MessageList fetches.)
+  const keptUnloaded = expanded
+    ? []
+    : collapsedItems.flatMap((item) =>
+        item.kind === 'function-call' &&
+        item.message.unloaded &&
+        item.message.functionCallId !== undefined &&
+        liveBackgroundCalls.has(item.message.functionCallId)
+          ? [item.message]
+          : [],
+      )
+  const keptUnloadedSignature = keptUnloaded
+    .map((call) => call.id)
+    .join('\u0000')
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the ids' signature is the set's identity; requestEntries asks once per id.
+  useEffect(() => {
+    if (keptUnloaded.length > 0) void requestEntries(keptUnloaded)
+  }, [keptUnloadedSignature])
   const toggleExpanded = () => {
     if (!expanded) requestEntries(unloadedCalls, true)
     expandedGroups.set(groupKey, !expanded)
