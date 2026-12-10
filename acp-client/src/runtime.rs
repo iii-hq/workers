@@ -1,10 +1,11 @@
 //! The conversations the worker runs: one state row per iii session, the
 //! live agent process of each, the turn that runs in it,
 //! `<ns>::harness::turn`, which accepts a turn and leaves the work to
-//! `turn::run`, `<ns>::harness::cancel`, which stops it, and
-//! `<ns>::harness::answer`, which carries a card's answer to it. Also the stop
-//! of a removed agent, the shutdown, and the boot sweep that settles the
-//! turns a stopped worker left.
+//! `turn::run`, `<ns>::harness::cancel`, which stops it,
+//! `<ns>::harness::answer`, which carries a card's answer to it, and
+//! `<ns>::harness::release`, which frees a conversation between turns for a
+//! switch to another harness. Also the stop of a removed agent, the shutdown,
+//! and the boot sweep that settles the turns a stopped worker left.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -75,6 +76,18 @@ pub struct SessionRow {
     /// The completed report not delivered yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<Report>,
+}
+
+impl SessionRow {
+    /// The row with its agent session forgotten; a turn being settled stays.
+    pub(crate) fn released(self) -> SessionRow {
+        SessionRow {
+            acp_session_id: None,
+            fingerprint: String::new(),
+            cwd: String::new(),
+            ..self
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -148,6 +161,24 @@ pub struct CancelRequest {
 pub struct CancelResponse {
     /// False when that turn is not running here.
     pub cancelling: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReleaseRequest {
+    pub session_id: String,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ReleaseResponse {
+    Released,
+    Busy { reason: BusyReason },
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BusyReason {
+    Turn,
 }
 
 #[derive(Default)]
@@ -384,6 +415,32 @@ impl Manager {
         // Dropped unanswered when no such turn runs, or it ended first.
         let delivered = delivered.await.unwrap_or(false);
         AnswerResponse { delivered }
+    }
+
+    /// Between turns, stops the session's processes, whatever agent ran it,
+    /// and forgets its agent session, so another harness can take the chat.
+    pub async fn release(&self, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+        let conv = {
+            let mut convs = lock(&self.runs.conversations);
+            let busy = convs
+                .get(&req.session_id)
+                .is_some_and(|c| lock(&c.turn).is_some());
+            // Never waits: the turn's report needs the session lock the switch holds.
+            if busy {
+                return Ok(ReleaseResponse::Busy {
+                    reason: BusyReason::Turn,
+                });
+            }
+            convs.remove(&req.session_id)
+        };
+        if let Some(conv) = conv {
+            stop_idle(&[conv]).await;
+        }
+        let host = self.host().as_ref();
+        if let Some(row) = load_row(host, &req.session_id).await? {
+            save_row(host, &row.released()).await?;
+        }
+        Ok(ReleaseResponse::Released)
     }
 
     /// False when `turn_id` is not running in that session of `key`.

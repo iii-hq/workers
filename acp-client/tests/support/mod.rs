@@ -494,6 +494,19 @@ impl Started {
         .await;
         find().unwrap()
     }
+
+    /// Applies the boot entry again with `key`, an agent with the same script
+    /// and launch as `fake`, and waits for its first probe.
+    pub async fn add_agent(&self, key: &str) {
+        let mut config = self.config.clone();
+        config["agents"][key] = config["agents"]["fake"].clone();
+        let raw = acp_client::config::RawConfig::from_value(&config);
+        self.manager.apply_config(raw).await;
+        eventually(&format!("the first probe of {key} ended"), || async {
+            self.manager.cache(key).await.is_some()
+        })
+        .await;
+    }
 }
 
 /// The one module that names the fake ACP agent.
