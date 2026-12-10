@@ -145,6 +145,15 @@ struct Turn {
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
+    /// The "new agent session" notice, written once the turn knows whether
+    /// the agent gets the earlier messages.
+    held_notice: Option<NoResume>,
+}
+
+/// The two wordings of the "new agent session" notice.
+struct NoResume {
+    plain: String,
+    with_context: String,
 }
 
 /// A permission request or a question shown as a card, its answer still
@@ -189,6 +198,7 @@ pub(crate) async fn run(
         unshown_questions: 0,
         question: None,
         cancelling: false,
+        held_notice: None,
         manager,
         entry,
         req,
@@ -464,10 +474,10 @@ impl Turn {
                 } else {
                     format!("{name}'s settings changed")
                 };
-                self.no_resume(format!(
-                    "{why}, so this conversation starts a new agent session that does not remember the earlier messages."
-                ))
-                .await;
+                self.no_resume(
+                    format!("{why}, so this conversation starts a new agent session that does not remember the earlier messages."),
+                    format!("{why}, so this conversation starts a new agent session, which gets the earlier messages as text."),
+                );
                 None
             }
             Some(id) => self.reopen(process, inbound, &mut values, id, cwd).await?,
@@ -508,8 +518,8 @@ impl Turn {
     }
 
     /// Resumes, else loads, the ACP session `id`. `None` when the agent can
-    /// do neither or either failed: the transcript then says the agent does
-    /// not remember, and a new session follows.
+    /// do neither or either failed: a new session follows, and the
+    /// transcript says so.
     async fn reopen(
         &mut self,
         process: &AgentProcess,
@@ -542,10 +552,10 @@ impl Turn {
             }
         }
         let name = &self.entry.name;
-        self.no_resume(format!(
-            "{name} could not resume this conversation and does not remember the earlier messages."
-        ))
-        .await;
+        self.no_resume(
+            format!("{name} could not resume this conversation and does not remember the earlier messages."),
+            format!("{name} could not resume this conversation, so a new agent session gets the earlier messages as text."),
+        );
         Ok(None)
     }
 
@@ -588,7 +598,24 @@ impl Turn {
         Ok(answer.map_err(|_| too_late(method, limit))??)
     }
 
-    async fn no_resume(&mut self, message: String) {
+    /// Holds the notice until the prompt knows whether the earlier messages
+    /// go with it; `end` writes it for a turn that never prompts.
+    fn no_resume(&mut self, plain: String, with_context: String) {
+        self.held_notice = Some(NoResume {
+            plain,
+            with_context,
+        });
+    }
+
+    async fn write_no_resume(&mut self, with_context: bool) {
+        let Some(notice) = self.held_notice.take() else {
+            return;
+        };
+        let message = if with_context {
+            notice.with_context
+        } else {
+            notice.plain
+        };
         let data = json!({"reason": "no_resume", "message": message, "tone": "warn"});
         let writes = self.mapper.notice("no_resume", data);
         self.writer.apply(writes).await;
@@ -728,6 +755,7 @@ impl Turn {
             Some(Handoff::Failed(error)) => (None, Some(error)),
             None => (None, None),
         };
+        self.write_no_resume(earlier.is_some()).await;
         let sent_context = earlier.is_some();
         if let Some(error) = failed {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not render the earlier messages; they stay owed");
@@ -1212,6 +1240,7 @@ impl Turn {
     /// Closes the transcript and answers the turn's completed report.
     async fn end(&mut self, result: Result<StopReason, Failure>) -> Report {
         use TurnOutcome::{Cancelled, Completed, Failed};
+        self.write_no_resume(false).await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         let empty = matches!(result, Ok(StopReason::End)) && self.mapper.wrote_nothing();
