@@ -314,6 +314,12 @@ async fn pipeline(app: &Arc<App>, id: &str, from: Stage) -> S<()> {
             prepare(app, id).await?;
         }
         let coded = code(app, id).await;
+        // eval itself failed (disk, state): don't leave the session running unwatched
+        if let (Err(_), Some(pid)) = (&coded, app.fix_rec(id)?.claude_pid)
+            && alive(pid)
+        {
+            stop_pid(pid);
+        }
         // the proof builds on GitHub: drop the local build output (git-ignored
         // files such as target/) so fixes don't fill the disk; tracked edits stay
         if let Some(wt) = app.fix_rec(id)?.fix.worktree {
