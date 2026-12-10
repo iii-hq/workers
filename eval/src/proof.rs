@@ -11,7 +11,7 @@ use crate::fix::{Stop, check_cancel, set_stage};
 use crate::gh;
 use crate::ingest::{self, GhRun};
 use crate::measure::mean;
-use crate::opportunities::case_metric;
+use crate::opportunities::{self, case_metric};
 use crate::store::{ApiError, App, CaseRec, R, iso, now_secs};
 use crate::types::*;
 
@@ -419,7 +419,11 @@ pub fn scenario_rows(
             let hit = opp.map(|o| {
                 let n = ci
                     .iter()
-                    .filter(|c| c.hits.iter().any(|h| h.kind == o.kind && h.key == o.key))
+                    .filter(|c| {
+                        c.hits
+                            .iter()
+                            .any(|h| opportunities::hit_matches(o.kind, &o.key, h))
+                    })
                     .count();
                 n as f64 / ci.len().max(1) as f64
             });
@@ -646,7 +650,10 @@ fn pick_scenarios(
             {
                 suites.push(&r.run.suite);
                 total += 1;
-                if c.hits.iter().any(|h| h.kind == o.kind && h.key == o.key) {
+                if c.hits
+                    .iter()
+                    .any(|h| opportunities::hit_matches(o.kind, &o.key, h))
+                {
                     hit += 1;
                 }
                 if let Some(usd) = c.case.metrics.cost_usd {

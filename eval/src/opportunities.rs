@@ -85,6 +85,18 @@ fn group_of(kind: Kind) -> Group {
 
 /// The per-case value a fix on this opportunity must lower; `None` when the
 /// case is not one the metric applies to (another scenario).
+/// Whether a case's hit belongs to the opportunity `(kind, key)`. Criteria
+/// group across scenarios (hits say "scenario · criterion", the key is the
+/// criterion); call-error opportunities from before the worker grouping were
+/// keyed by the raw signature.
+pub fn hit_matches(kind: Kind, key: &str, h: &Hit) -> bool {
+    h.kind == kind
+        && (h.key == key
+            || (kind == Kind::CriterionFailure
+                && h.key.split_once(" · ").is_some_and(|(_, c)| c == key))
+            || (kind == Kind::CallError && h.sig == key))
+}
+
 pub fn case_metric(opp: Option<(Kind, &str)>, case: &Case) -> Option<f64> {
     let m = &case.metrics;
     let Some((kind, key)) = opp else {
@@ -95,8 +107,9 @@ pub fn case_metric(opp: Option<(Kind, &str)>, case: &Case) -> Option<f64> {
             .errors_by_signature
             .iter()
             .filter(|(k, _)| {
-                k.split_once(" · ")
-                    .is_some_and(|(func, sig)| crate::measure::error_group(func, sig) == key)
+                k.split_once(" · ").is_some_and(|(func, sig)| {
+                    sig == key || crate::measure::error_group(func, sig) == key
+                })
             })
             .map(|(_, n)| *n as f64)
             .sum(),
@@ -594,6 +607,47 @@ mod tests {
             count: 1.0,
             weight,
         }
+    }
+
+    #[test]
+    fn hits_match_grouped_criteria_and_old_signature_keys() {
+        let mut h = hit(
+            Kind::CallError,
+            "coder · serialization error",
+            "coder::edit",
+            1.0,
+        );
+        h.sig = "serialization error: invalid `files[#]`".into();
+        assert!(hit_matches(
+            Kind::CallError,
+            "coder · serialization error",
+            &h
+        ));
+        assert!(hit_matches(
+            Kind::CallError,
+            "serialization error: invalid `files[#]`",
+            &h
+        ));
+        assert!(!hit_matches(
+            Kind::CallError,
+            "shell · serialization error",
+            &h
+        ));
+        let c = hit(Kind::CriterionFailure, "memory_x · recall", "", 1.0);
+        assert!(hit_matches(Kind::CriterionFailure, "recall", &c));
+        assert!(!hit_matches(Kind::CriterionFailure, "other", &c));
+        let mut case = case(1, 1, "s", vec![], 10).case;
+        case.metrics.errors_by_signature.insert(
+            "coder::edit · serialization error: invalid `files[#]`".into(),
+            2,
+        );
+        assert_eq!(
+            case_metric(
+                Some((Kind::CallError, "serialization error: invalid `files[#]`")),
+                &case
+            ),
+            Some(2.0)
+        );
     }
 
     fn run_file(id: u64, source: RunSource, cases: Vec<CaseRec>) -> RunFile {
