@@ -41,6 +41,10 @@ export interface HarnessCapabilities {
   compact: boolean
   /** Stopping a running turn. */
   stop: boolean
+  /** A chat can leave this harness (`harness::switch`). */
+  switch_from: boolean
+  /** A chat can enter this harness. */
+  switch_to: boolean
 }
 
 export interface HarnessEntry {
@@ -68,6 +72,9 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
   attachments: true,
   compact: true,
   stop: true,
+  // A worker that omits them cannot switch.
+  switch_from: false,
+  switch_to: false,
 }
 
 /**
@@ -104,6 +111,8 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     attachments: row.attachments === true,
     compact: row.compact === true,
     stop: row.stop === true,
+    switch_from: row.switch_from === true,
+    switch_to: row.switch_to === true,
   }
 }
 
@@ -187,6 +196,38 @@ export function harnessEntry(
 /** Whether the selector lets a person start a conversation on it. */
 export function harnessPickable(entry: HarnessEntry): boolean {
   return entry.state === 'ready'
+}
+
+/**
+ * Why a started chat can't switch to `target` (null: it can). Reads the
+ * catalogue directly, never `sessionHarnessId` (legacy fallback) or
+ * `harnessEntry` (every control for an unknown id).
+ */
+export function harnessSwitchBlock(
+  catalog: HarnessCatalog,
+  chat: {
+    harness?: string
+    legacyHarness?: boolean
+    parentId?: string
+    idle: boolean
+  },
+  target: HarnessEntry,
+): string | null {
+  if (
+    !chat.harness ||
+    chat.harness === DEFAULT_HARNESS_ID ||
+    chat.legacyHarness ||
+    chat.parentId
+  )
+    return 'This chat can’t switch yet'
+  // Not listed means a disabled or removed agent, which may leave.
+  const source = catalog.harnesses.find((h) => h.id === chat.harness)
+  if (source && !source.capabilities.switch_from)
+    return `${source.name} can’t hand this chat over`
+  if (!chat.idle) return 'Wait for the current turn to finish'
+  if (!target.capabilities.switch_to)
+    return `${target.name} can’t take over a chat yet`
+  return null
 }
 
 /** The state as the selector and Settings show it. */

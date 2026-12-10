@@ -1555,6 +1555,40 @@ describe('entrySegments', () => {
       unresolvedTarget: undefined,
     })
   })
+
+  it('maps a harness_switch entry to a divider naming both harnesses, live or read back', () => {
+    const [divider] = entrySegments({
+      entry_id: 'e_sw_1',
+      custom: {
+        custom_type: 'harness_switch',
+        data: { from: 'codex', to: 'claude-code' },
+      },
+    })
+    expect(divider).toMatchObject({
+      id: 'e_sw_1',
+      role: 'system',
+      kind: 'harness-switch',
+      content: 'Switched from codex to claude-code',
+      harnessSwitch: { from: 'codex', to: 'claude-code' },
+    })
+    const [readBack] = entrySegments({
+      entry_id: 'e_sw_1',
+      message: {
+        role: 'custom',
+        custom_type: 'harness_switch',
+        content: [],
+        details: { from: 'codex', to: 'claude-code' },
+        timestamp: 9,
+      },
+    })
+    expect(readBack).toMatchObject({ kind: 'harness-switch', createdAt: 9 })
+    expect(
+      entrySegments({
+        entry_id: 'e_sw_2',
+        custom: { custom_type: 'harness_switch', data: { to: 'claude-code' } },
+      }),
+    ).toEqual([])
+  })
 })
 
 describe('applyEntryUpsert', () => {

@@ -80,9 +80,12 @@ impl Registration for FakeRegistration {
 
 impl FakeHost {
     pub fn new() -> Arc<FakeHost> {
-        Arc::new(FakeHost {
+        let host = Arc::new(FakeHost {
             state: Arc::default(),
-        })
+        });
+        // The renderer answers null when nothing came before the message.
+        host.answer("harness::handoff::render", Value::Null);
+        host
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -367,6 +370,7 @@ pub fn fast_run() -> RunTimings {
         turn_idle: Some(Duration::from_secs(10)),
         quiet: Duration::from_millis(300),
         shutdown: Duration::from_secs(8),
+        render_timeout: Duration::from_millis(300),
     }
 }
 
@@ -535,16 +539,30 @@ impl Started {
     /// Calls `acp-fake::harness::turn` with the message "hi" in `folder`;
     /// each key of `extra` replaces the default one.
     pub async fn turn(&self, session: &str, turn: &str, extra: Value) -> Result<Value, String> {
+        self.turn_for("fake", session, turn, extra).await
+    }
+
+    /// Calls `acp-<agent>::harness::turn` with the message "hi" in `folder`;
+    /// each key of `extra` replaces the default one.
+    pub async fn turn_for(
+        &self,
+        agent: &str,
+        session: &str,
+        turn: &str,
+        extra: Value,
+    ) -> Result<Value, String> {
         let mut payload = json!({
             "session_id": session,
             "turn_id": turn,
-            "harness": "acp-fake",
+            "harness": format!("acp-{agent}"),
             "message": {"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 0},
             "user_entry_id": format!("e_{turn}_user"),
             "cwd": self.folder.path(),
         });
         merge(&mut payload, extra);
-        self.host.invoke("acp-fake::harness::turn", payload).await
+        self.host
+            .invoke(&format!("acp-{agent}::harness::turn"), payload)
+            .await
     }
 
     /// Waits for the `completed` report of `turn`.
@@ -560,6 +578,19 @@ impl Started {
         })
         .await;
         find().unwrap()
+    }
+
+    /// Applies the boot entry again with `key`, an agent with the same script
+    /// and launch as `fake`, and waits for its first probe.
+    pub async fn add_agent(&self, key: &str) {
+        let mut config = self.config.clone();
+        config["agents"][key] = config["agents"]["fake"].clone();
+        let raw = acp_client::config::RawConfig::from_value(&config);
+        self.manager.apply_config(raw).await;
+        eventually(&format!("the first probe of {key} ended"), || async {
+            self.manager.cache(key).await.is_some()
+        })
+        .await;
     }
 }
 

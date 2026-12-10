@@ -36,6 +36,7 @@ import {
 } from '@/lib/chat-aside'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
+import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
 import { Markdown } from '@/lib/markdown'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
@@ -271,7 +272,12 @@ function MessageBody({
       )
     }
     case 'system':
-      return message.kind === 'compaction' ? (
+      return message.kind === 'harness-switch' && message.harnessSwitch ? (
+        <HarnessSwitchDivider
+          from={message.harnessSwitch.from}
+          to={message.harnessSwitch.to}
+        />
+      ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (
         <ObserverActivityCard
@@ -341,6 +347,27 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
         ) : null}
       </details>
     </article>
+  )
+}
+
+/** Where a conversation moved to another harness, named from the catalogue
+ * (a harness it lacks reads as its id). */
+function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
+  const catalog = useContext(ReplyHarnessContext)?.catalog ?? BUILT_IN_CATALOG
+  const label = `Switched from ${harnessEntry(catalog, from).name} to ${harnessEntry(catalog, to).name}`
+  return (
+    // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: a static, non-focusable separator that carries its label text, which an <hr> cannot hold
+    <div
+      // biome-ignore lint/a11y/useAriaPropsForRole: aria-valuenow is required of a focusable separator only
+      role="separator"
+      aria-label={label}
+      data-harness-switch=""
+      className="my-2 flex items-center gap-3"
+    >
+      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
+      <span className="text-xs text-ink-faint">{label}</span>
+      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
+    </div>
   )
 }
 
@@ -942,7 +969,7 @@ function ReplyFooter({
       <span className="chat-reply-meta" data-reply-meta="">
         {replyHarness ? (
           <>
-            <Hint label="The chat's harness and this reply's model" side="top">
+            <Hint label="The harness and model of this reply" side="top">
               <span data-reply-runs="">
                 {replyRunsLabel(replyHarness, message)}
               </span>

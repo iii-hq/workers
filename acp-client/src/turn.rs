@@ -16,6 +16,7 @@ use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
+use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::manager::Manager;
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
@@ -46,6 +47,26 @@ const MAX_UNSHOWN_QUESTION_NOTICES: u32 = 3;
 /// ACP has no system prompt. `turn_idle` is how long a silent agent keeps its
 /// turn, which an `iii observe` must stay under.
 pub fn iii_cli_note(turn_idle: Duration) -> String {
+    note_with_tail(
+        turn_idle,
+        "Use these only when the person's request is about iii or needs one of its functions. The person's message follows.",
+    )
+}
+
+/// [`iii_cli_note`] for a prompt that carries the earlier part of the
+/// conversation before the person's message; `omitted` names what that part
+/// left out.
+pub fn iii_cli_note_before_context(turn_idle: Duration, omitted: Option<&Omitted>) -> String {
+    let hint = omitted.map(|o| range_hint(o) + "\n").unwrap_or_default();
+    note_with_tail(
+        turn_idle,
+        &format!(
+            "{hint}Use these only when the person's request is about iii or needs one of its functions. The earlier part of this conversation follows, then the person's message."
+        ),
+    )
+}
+
+fn note_with_tail(turn_idle: Duration, tail: &str) -> String {
     let limit = turn_idle.as_millis();
     let bound = limit / 2;
     format!(
@@ -62,7 +83,7 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - When the `directory::` functions exist, the full guide to iii is `iii call directory::skills::get id=iii`.
 - Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these two answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
 - Adding a worker runs new code and removing one takes its functions away: say what you are about to add, remove or restart before you do it. Always name one `container` when you restart, and never restart `acp-client`: a restart of the whole project, `compose::update`, `compose::down` and `compose::stop` can end this conversation, so leave those to the person.
-Use these only when the person's request is about iii or needs one of its functions. The person's message follows."#
+{tail}"#
     )
 }
 
@@ -125,6 +146,15 @@ struct Turn {
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
+    /// The "new agent session" notice, written once the turn knows whether
+    /// the agent gets the earlier messages.
+    held_notice: Option<NoResume>,
+}
+
+/// The two wordings of the "new agent session" notice.
+struct NoResume {
+    plain: String,
+    with_context: String,
 }
 
 /// A permission request or a question shown as a card, its answer still
@@ -169,6 +199,7 @@ pub(crate) async fn run(
         unshown_questions: 0,
         question: None,
         cancelling: false,
+        held_notice: None,
         manager,
         entry,
         req,
@@ -294,7 +325,9 @@ impl Turn {
     /// this one; else it is stopped.
     async fn reuse(&self, slot: &mut Option<Live>, cwd: &str) {
         let fits = slot.as_ref().is_some_and(|left| {
-            left.fingerprint == self.entry.fingerprint()
+            // Two agents can share a launch, hence a fingerprint.
+            left.key == self.entry.key
+                && left.fingerprint == self.entry.fingerprint()
                 && left.builtin == self.entry.builtin
                 && left.cwd == cwd
                 && !left.process.rpc.is_closed()
@@ -364,11 +397,13 @@ impl Turn {
         };
         match opened {
             Ok((acp_session_id, values, new)) => {
-                // A reopened session has the note only if an earlier prompt
-                // carried it: a first slash command leaves it to the next
-                // prompt, which never comes if the process stops first.
-                let note_owed =
-                    new && engine_url.is_some() && self.iii_on_path(agent_path.as_deref(), cwd);
+                // The note goes with the first prompt of a new agent session,
+                // or with the first prompt that carries the owed earlier
+                // messages. A slash command leaves both to the next prompt.
+                let iii_note = self.row.context_owed
+                    && engine_url.is_some()
+                    && self.iii_on_path(agent_path.as_deref(), cwd);
+                let note_owed = new && iii_note;
                 let host = self.manager.host().clone();
                 let (session_id, harness) = (&self.req.session_id, self.entry.harness_id());
                 let batch = self.timings().stream_batch;
@@ -397,10 +432,12 @@ impl Turn {
                     inbound,
                     acp_session_id,
                     values,
+                    key: self.entry.key.clone(),
                     fingerprint: self.entry.fingerprint(),
                     builtin: self.entry.builtin,
                     cwd: cwd.to_string(),
                     note_owed,
+                    iii_note,
                     subagents,
                     between,
                     background,
@@ -458,10 +495,10 @@ impl Turn {
                 } else {
                     format!("{name}'s settings changed")
                 };
-                self.no_resume(format!(
-                    "{why}, so this conversation starts a new agent session that does not remember the earlier messages."
-                ))
-                .await;
+                self.no_resume(
+                    format!("{why}, so this conversation starts a new agent session that does not remember the earlier messages."),
+                    format!("{why}, so this conversation starts a new agent session, which gets the earlier messages as text."),
+                );
                 None
             }
             Some(id) => self.reopen(process, inbound, &mut values, id, cwd).await?,
@@ -495,14 +532,17 @@ impl Turn {
             self.row.acp_session_id = Some(id.clone());
             self.row.fingerprint = fingerprint;
             self.row.cwd = cwd.to_string();
+            self.row.context_owed = true;
+            let entry_id = &self.req.user_entry_id;
+            self.row.context_before = (!entry_id.is_empty()).then(|| entry_id.clone());
             self.save().await;
         }
         Ok((id, values, new.is_some()))
     }
 
     /// Resumes, else loads, the ACP session `id`. `None` when the agent can
-    /// do neither or either failed: the transcript then says the agent does
-    /// not remember, and a new session follows.
+    /// do neither or either failed: a new session follows, and the
+    /// transcript says so.
     async fn reopen(
         &mut self,
         process: &AgentProcess,
@@ -535,10 +575,10 @@ impl Turn {
             }
         }
         let name = &self.entry.name;
-        self.no_resume(format!(
-            "{name} could not resume this conversation and does not remember the earlier messages."
-        ))
-        .await;
+        self.no_resume(
+            format!("{name} could not resume this conversation and does not remember the earlier messages."),
+            format!("{name} could not resume this conversation, so a new agent session gets the earlier messages as text."),
+        );
         Ok(None)
     }
 
@@ -581,7 +621,24 @@ impl Turn {
         Ok(answer.map_err(|_| too_late(method, limit))??)
     }
 
-    async fn no_resume(&mut self, message: String) {
+    /// Holds the notice until the prompt knows whether the earlier messages
+    /// go with it; `end` writes it for a turn that never prompts.
+    fn no_resume(&mut self, plain: String, with_context: String) {
+        self.held_notice = Some(NoResume {
+            plain,
+            with_context,
+        });
+    }
+
+    async fn write_no_resume(&mut self, with_context: bool) {
+        let Some(notice) = self.held_notice.take() else {
+            return;
+        };
+        let message = if with_context {
+            notice.with_context
+        } else {
+            notice.plain
+        };
         let data = json!({"reason": "no_resume", "message": message, "tone": "warn"});
         let writes = self.mapper.notice("no_resume", data);
         self.writer.apply(writes).await;
@@ -670,6 +727,32 @@ impl Turn {
             None => self.manager.settings().await.1,
         };
         let grace = self.timings().stop_grace;
+        // Images do not change the first text block.
+        let slash = starts_with_slash(&prompt_blocks(&self.req.message, false));
+        // A slash command would read the earlier messages as its argument:
+        // they wait for the next message. Asked before the drain below, so
+        // what the agent says meanwhile is between-turns output.
+        // They end before the turn that opened the agent session, which has
+        // what came after.
+        let before = self
+            .row
+            .context_before
+            .as_ref()
+            .unwrap_or(&self.req.user_entry_id);
+        let (handoff, raced) = if !self.row.context_owed || slash {
+            (None, None)
+        } else if before.is_empty() {
+            tracing::debug!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, "no user entry to render the earlier messages before");
+            (None, None)
+        } else {
+            let host = self.manager.host().clone();
+            let limit = self.timings().render_timeout;
+            let (session_id, entry_id) = (&self.req.session_id, before);
+            tokio::select! {
+                handoff = handoff::render(host.as_ref(), session_id, entry_id, limit) => (Some(handoff), None),
+                Some(event) = next_stop(events) => (None, Some(event)),
+            }
+        };
         let live = slot.as_mut().expect("the turn's process is up");
         // Read before the prompt goes out, so the between-turn side's; what
         // comes after it is this turn's. Only what is queued now: a busy
@@ -682,7 +765,8 @@ impl Turn {
         }
         live.between.close().await;
         // A turn stopped before its prompt never prompts.
-        let pending = std::iter::from_fn(|| events.try_recv().ok()).find_map(stops);
+        let pending =
+            raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find_map(stops));
         if let Some(event) = pending {
             self.note(&event);
             if let TurnEvent::Remove(why) = event {
@@ -691,12 +775,44 @@ impl Turn {
             }
             return Ok(StopReason::Aborted);
         }
+        let (earlier, failed): (Option<Rendered>, Option<String>) = match handoff {
+            Some(Handoff::Context(r)) => (Some(r), None),
+            Some(Handoff::Nothing) => {
+                self.row.context_paid();
+                self.save().await;
+                (None, None)
+            }
+            Some(Handoff::Failed(error)) => (None, Some(error)),
+            None => (None, None),
+        };
+        self.write_no_resume(earlier.is_some()).await;
+        let sent_context = earlier.is_some();
+        if let Some(error) = failed {
+            tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not render the earlier messages; they stay owed");
+            let message = format!(
+                "{} did not get the earlier messages of this conversation this time: they will be sent with the next message.",
+                self.entry.name
+            );
+            let data = json!({"reason": "context_deferred", "message": message, "tone": "warn"});
+            let writes = self.mapper.notice("context", data);
+            self.writer.apply(writes).await;
+        }
         let live = slot.as_mut().expect("the turn's process is up");
         let mut prompt = prompt_blocks(&self.req.message, live.values.caps.prompt_image);
+        if let Some(r) = &earlier {
+            prompt.insert(0, json!({"type": "text", "text": r.text}));
+        }
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
-        if live.note_owed && !starts_with_slash(&prompt) {
-            prompt.insert(0, json!({"type": "text", "text": iii_cli_note(turn_idle)}));
+        let note = match &earlier {
+            Some(r) if live.iii_note => {
+                Some(iii_cli_note_before_context(turn_idle, r.omitted.as_ref()))
+            }
+            _ if live.note_owed && !slash => Some(iii_cli_note(turn_idle)),
+            _ => None,
+        };
+        if let Some(note) = note {
+            prompt.insert(0, json!({"type": "text", "text": note}));
             live.note_owed = false;
         }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
@@ -790,6 +906,18 @@ impl Turn {
                 return Err(Failure::Other(why));
             }
         };
+        // The agent got the prompt, also when it refused it: a block too long
+        // for it must not come back on every turn. A sign-in error came
+        // before the agent read anything, so the context stays owed.
+        let read = match &answer {
+            Ok(_) => true,
+            Err(error @ RpcError::Remote { .. }) => !error.is_auth_required(),
+            Err(RpcError::Closed) => false,
+        };
+        if sent_context && read {
+            self.row.context_paid();
+            self.save().await;
+        }
         // The reader hands over every update that came before the answer
         // before it resolves the answer; what a busy child sends after it
         // must not hold off the turn's end.
@@ -1149,6 +1277,7 @@ impl Turn {
     /// Closes the transcript and answers the turn's completed report.
     async fn end(&mut self, result: Result<StopReason, Failure>) -> Report {
         use TurnOutcome::{Cancelled, Completed, Failed};
+        self.write_no_resume(false).await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         let empty = matches!(result, Ok(StopReason::End)) && self.mapper.wrote_nothing();

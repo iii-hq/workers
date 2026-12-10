@@ -20,10 +20,10 @@
 //! `/` menu.
 //!
 //! `harness::send` runs a conversation in the request's `harness`, else in
-//! the session's stored one, else in `iii` ([`wanted_harness`]); a session
-//! keeps the harness it started in. A foreign harness is routed to the
-//! namespace that describes it, when that namespace also registers
-//! `<namespace>::harness::turn` ([`resolve_route`]).
+//! the session's stored one, else in `iii` ([`wanted_harness`]); only
+//! `harness::switch` moves a session to another harness. A foreign harness
+//! is routed to the namespace that describes it, when that namespace also
+//! registers `<namespace>::harness::turn` ([`resolve_route`]).
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -47,10 +47,10 @@ pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, capabilities: \
-     { model, effort, profiles, attachments, compact, stop } }] }. iii (this worker's own loop) comes \
-     first, then every harness an agent worker describes with `<namespace>::harness::describe`. Only \
-     `ready` harnesses can start a conversation; one with `model` lists its models in \
-     harness::harnesses::models.";
+     { model, effort, profiles, attachments, compact, stop, switch_from, switch_to } }] }. iii \
+     (this worker's own loop) comes first, then every harness an agent worker describes with \
+     `<namespace>::harness::describe`. Only `ready` harnesses can start a conversation; one with \
+     `model` lists its models in harness::harnesses::models.";
 
 pub const MODELS_ID: &str = "harness::harnesses::models";
 pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat conversation in a harness can \
@@ -105,6 +105,9 @@ pub const CANCEL_SUFFIX: &str = "::harness::cancel";
 /// What a routable harness registers to take a question card's answer.
 pub const ANSWER_SUFFIX: &str = "::harness::answer";
 
+/// What a routable harness registers to give up a conversation before `harness::switch` moves it to another harness.
+pub const RELEASE_SUFFIX: &str = "::harness::release";
+
 const ROUTER_PROVIDER_LIST: &str = "router::provider::list";
 const ROUTER_MODELS_LIST: &str = "router::models::list";
 const ROUTER_ON_MODELS_CHANGED: &str = "router::models::on-changed";
@@ -150,8 +153,9 @@ impl HarnessState {
     }
 }
 
-/// The composer controls a harness supports. A control it does not name is
-/// one it does not support, so a new control never shows on an older harness.
+/// What a harness supports: the composer controls, and whether a chat can
+/// leave or enter it. A capability it does not name is one it does not
+/// support, so a new one never shows on an older harness.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct HarnessCapabilities {
     /// The model picker: the harness lists its models in
@@ -174,6 +178,14 @@ pub struct HarnessCapabilities {
     /// Stopping a running turn.
     #[serde(default)]
     pub stop: bool,
+    /// A chat can move from this harness to another between turns
+    /// (`harness::switch`).
+    #[serde(default)]
+    pub switch_from: bool,
+    /// A chat that runs in another harness can move to this one between turns
+    /// (`harness::switch`).
+    #[serde(default)]
+    pub switch_to: bool,
 }
 
 /// One harness in the catalogue.
@@ -241,6 +253,8 @@ pub fn iii_entry() -> HarnessEntry {
             attachments: true,
             compact: true,
             stop: true,
+            switch_from: false,
+            switch_to: false,
         },
     }
 }
@@ -260,7 +274,7 @@ pub async fn list(
 /// the ones that failed or timed out, with the registry snapshot they were
 /// found in. The snapshot is read before the calls, so a registry change
 /// during them leaves the routes remembered from them stale.
-async fn describe_all(deps: &Deps) -> (Arc<FunctionsSnapshot>, Vec<(String, Value)>) {
+pub(crate) async fn describe_all(deps: &Deps) -> (Arc<FunctionsSnapshot>, Vec<(String, Value)>) {
     let snapshot = deps.functions().await;
     let describers = describe_functions(&snapshot);
     let calls = describers
@@ -357,7 +371,7 @@ pub fn catalogue<'a>(
     }
 }
 
-fn namespace_of(function_id: &str) -> &str {
+pub(crate) fn namespace_of(function_id: &str) -> &str {
     function_id
         .strip_suffix(DESCRIBE_SUFFIX)
         .unwrap_or(function_id)
@@ -666,7 +680,7 @@ async fn call_for_models(deps: &Deps, function_id: &str) -> Result<Value, Harnes
 
 /// The described harness `harness` names, with its describe function: the
 /// one the catalogue lists for the id.
-fn find_described(
+pub(crate) fn find_described(
     harness: &str,
     described: impl IntoIterator<Item = (String, Value)>,
 ) -> Option<(String, HarnessEntry)> {
@@ -799,8 +813,8 @@ pub fn session_harness(harness: Option<&str>, metadata: Option<&Map<String, Valu
         .to_string()
 }
 
-/// A send that names `iii` for a session another harness runs is refused: a
-/// conversation keeps the harness it started in.
+/// A send that names another harness than the session's stored one is
+/// refused; only `harness::switch` moves a session to another harness.
 pub fn check_session_harness(
     requested: Option<&str>,
     session_id: &str,
@@ -810,7 +824,12 @@ pub fn check_session_harness(
         Some(requested) if requested != stored => Err(HarnessError::rejected(
             "harness_mismatch",
             format!(
-                "session {session_id} runs in the {stored:?} harness, not {requested:?}; a conversation keeps the harness it started in"
+                "Session {session_id} runs in {stored:?}, not {requested:?}. {}",
+                if stored != III {
+                    "Its harness can be switched from the harness selector.".to_string()
+                } else {
+                    format!("Start a new chat in {requested} instead.")
+                }
             ),
             json!({ "session_id": session_id, "harness": stored, "requested": requested }),
         )),
@@ -937,7 +956,7 @@ pub fn turn_registered(snapshot: &FunctionsSnapshot, namespace: &str) -> bool {
 }
 
 /// Whether the registry has `function_id`, internal or not.
-fn registered(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
+pub(crate) fn registered(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
     snapshot.internal_ids.contains(function_id)
         || snapshot
             .functions
@@ -1110,6 +1129,33 @@ mod tests {
             list.harnesses[4].capabilities,
             HarnessCapabilities::default()
         );
+    }
+
+    #[test]
+    fn switching_is_read_from_the_description_and_iii_offers_neither() {
+        let list = catalogue(vec![
+            (
+                "acp-agy::harness::describe",
+                json!({ "id": "acp-agy", "name": "Antigravity", "state": "ready",
+                        "capabilities": { "stop": true, "switch_from": true, "switch_to": true } }),
+            ),
+            // An older acp-client names neither flag.
+            ("codex::harness::describe", codex("ready")),
+        ]);
+        let iii = &list.harnesses[0];
+        assert!(!iii.capabilities.switch_from && !iii.capabilities.switch_to);
+        assert_eq!(list.harnesses[1].id, "acp-agy");
+        assert!(list.harnesses[1].capabilities.switch_from);
+        assert!(list.harnesses[1].capabilities.switch_to);
+        assert_eq!(list.harnesses[2].id, "codex");
+        assert!(!list.harnesses[2].capabilities.switch_from);
+        assert!(!list.harnesses[2].capabilities.switch_to);
+        // The ADE reads the keys from the wire, so both are always written.
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], false);
+        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
+        assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
+        assert!(LIST_DESC.contains("stop, switch_from, switch_to }"));
     }
 
     #[test]
@@ -1490,10 +1536,22 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_keeps_its_harness() {
+    fn a_mismatch_says_how_to_move_the_chat() {
         assert!(check_session_harness(None, "s1", "claude-code").is_ok());
         assert!(check_session_harness(Some("iii"), "s1", "iii").is_ok());
+        let message = |error: HarnessError| {
+            serde_json::from_str::<Value>(&error.to_string()).unwrap()["message"].clone()
+        };
         let error = check_session_harness(Some("iii"), "s1", "claude-code").unwrap_err();
         assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+        assert_eq!(
+            message(error),
+            "Session s1 runs in \"claude-code\", not \"iii\". Its harness can be switched from the harness selector."
+        );
+        // An iii chat cannot switch in phase 1.
+        assert_eq!(
+            message(check_session_harness(Some("acp-x"), "s1", "iii").unwrap_err()),
+            "Session s1 runs in \"iii\", not \"acp-x\". Start a new chat in acp-x instead."
+        );
     }
 }

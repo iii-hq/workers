@@ -133,6 +133,8 @@ export const REACTION_CUSTOM_TYPE = 'reaction'
 /** Harness or hook notice shown to the model (`{ text, kind? }`), replayed
  * to it on later steps. */
 export const MODEL_NOTICE_CUSTOM_TYPE = 'model_notice'
+/** Written by `harness::switch` (`{ from, to }`, harness ids). */
+const HARNESS_SWITCH_CUSTOM_TYPE = 'harness_switch'
 /** Harness bookkeeping records: never part of the chat. */
 const HIDDEN_CUSTOM_TYPES = new Set(['message_order', 'runtime_context'])
 
@@ -171,6 +173,8 @@ function customSegments(
       return modelNotice(entryId, data, timestamp)
     case COMPACTION_CUSTOM_TYPE:
       return [compactionMarker(entryId, data, timestamp)]
+    case HARNESS_SWITCH_CUSTOM_TYPE:
+      return harnessSwitchDivider(entryId, data, timestamp)
     case COMMAND_CUSTOM_TYPE:
       return commandRow(entryId, data, timestamp)
     // Harness failure/notice records: without these the turn can end in an
@@ -815,6 +819,30 @@ function compactionMarker(
     ...(facts ? { compaction: facts } : {}),
     createdAt: typeof d.timestamp === 'number' ? d.timestamp : timestamp,
   }
+}
+
+/** The divider a harness switch leaves in the chat. The ids in `content`
+ * serve export and any reader without the catalogue. */
+function harnessSwitchDivider(
+  entryId: string,
+  data: unknown,
+  timestamp: number,
+): Message[] {
+  const { from, to } = (data ?? {}) as { from?: unknown; to?: unknown }
+  if (typeof from !== 'string' || !from || typeof to !== 'string' || !to) {
+    return []
+  }
+  return [
+    {
+      id: entryId,
+      role: 'system',
+      kind: 'harness-switch',
+      tone: 'info',
+      content: `Switched from ${from} to ${to}`,
+      harnessSwitch: { from, to },
+      createdAt: timestamp,
+    },
+  ]
 }
 
 /**

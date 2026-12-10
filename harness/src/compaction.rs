@@ -1356,6 +1356,7 @@ mod tests {
                 custom_type: "notice".into(),
                 data: Value::Null,
             }),
+            origin: None,
         };
         let entries = vec![entry("a"), entry("b"), entry("c")];
         assert_eq!(first_after(&entries, Some("a")).as_deref(), Some("b"));

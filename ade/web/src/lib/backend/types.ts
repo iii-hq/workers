@@ -107,6 +107,8 @@ export type StreamEvent =
       entryId?: string
       /** The assistant output above is preserved evidence, not a successful result. */
       partialResultAvailable?: boolean
+      /** The code `harness::send` was refused with (`harness_mismatch`). */
+      code?: string
     }
   | {
       /**
@@ -278,6 +280,10 @@ export type CompactResult =
   | { status: 'overflow'; message: string }
   | { status: 'empty' }
   | { status: 'error'; message: string }
+
+export type HarnessSwitchResult =
+  | { status: 'switched'; from: string; to: string }
+  | { status: 'refused'; code: string | null; message: string }
 
 /**
  * Preview of a message parked in the harness's server-side queue while a step
@@ -516,4 +522,12 @@ export interface ChatBackend {
     text: string,
     messageId: string,
   ): Promise<void>
+  /**
+   * `harness::switch` between turns. A refusal carries the harness's
+   * sentence, shown as is.
+   */
+  switchHarness?(
+    sessionId: string,
+    harness: string,
+  ): Promise<HarnessSwitchResult>
 }

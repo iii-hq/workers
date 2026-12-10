@@ -532,9 +532,9 @@ pub const DEFAULT_HARNESS: &str = "iii";
 /// Longest harness id accepted (a worker name).
 pub const MAX_HARNESS_ID_LEN: usize = 64;
 
-/// Checks a harness id given to `session::create` / `session::ensure`: a
-/// worker-style name, lowercase ASCII letters, digits and `-`, starting with a
-/// letter, at most [`MAX_HARNESS_ID_LEN`] characters.
+/// Checks a harness id given to `session::create`, `session::ensure` and
+/// `session::set-harness`: a worker-style name, lowercase ASCII letters, digits
+/// and `-`, starting with a letter, at most [`MAX_HARNESS_ID_LEN`] characters.
 pub fn validate_harness_id(id: &str) -> Result<(), String> {
     let well_formed = !id.is_empty()
         && id.len() <= MAX_HARNESS_ID_LEN
@@ -568,11 +568,12 @@ pub struct SessionMeta {
     pub kind: SessionKind,
     /// The harness that runs the session: the agent loop, its tools and its
     /// sign-in. `iii` is the harness worker's own loop; an agent worker that
-    /// runs sessions names itself (`claude-code`). Fixed at creation —
-    /// `session::set-meta` never changes it. Absent on records written before
-    /// this field existed and on sessions created without one: such a session
-    /// runs in the harness its `metadata.agent` names, else in `iii` (what
-    /// `session::list` `harnesses` matches on).
+    /// runs sessions names itself (`claude-code`). Set at creation and changed
+    /// only by `session::set-harness` (harness::switch, between turns);
+    /// `session::fork` copies the current value. Absent on records written
+    /// before this field existed and on sessions created without one: such a
+    /// session runs in the harness its `metadata.agent` names, else in `iii`
+    /// (what `session::list` `harnesses` matches on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     /// App-defined; the tenancy hook (e.g. `{ "owner": "u_1" }`) that
