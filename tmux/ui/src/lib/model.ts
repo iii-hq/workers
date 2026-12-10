@@ -323,19 +323,58 @@ export function validateCommand(command: string): string | null {
 export const CLAUDE_MISSING =
   'Claude Code is not installed on this computer. Install it with `curl -fsSL https://claude.ai/install.sh | bash` (or `npm install -g @anthropic-ai/claude-code`), then try again.'
 
-/** Whether a shell command starts Claude Code by its bare name, after any `env` and `NAME=value` words. */
+/** The options of `env` (GNU and BSD) whose value is the next word. */
+const ENV_OPTIONS_WITH_VALUE = new Set(['-u', '--unset', '-C', '--chdir', '-P'])
+
+/**
+ * Whether a shell command starts Claude Code by its bare name, after any `env`
+ * (and its options) and `NAME=value` words. Same rule as the worker's `runs_claude`.
+ */
 export function runsClaude(command: string): boolean {
-  const words = command.trim().split(/\s+/)
+  const words = shellWords(command)
   let afterEnv = false
   for (let i = 0; i < words.length; i++) {
     const word = words[i]
     if (word === 'env' && !afterEnv) afterEnv = true
-    else if (afterEnv && (word === '-u' || word === '--unset')) i++
+    else if (afterEnv && ENV_OPTIONS_WITH_VALUE.has(word)) i++
     else if (afterEnv && word.startsWith('-')) continue
     else if (word.includes('=') && !word.startsWith('=')) continue
     else return word === 'claude'
   }
   return false
+}
+
+/**
+ * A command's words as `sh` splits them, with their quotes and backslashes taken
+ * off: `NOTE="a claude b"` is one word, `'claude'` is `claude`. Nothing is expanded.
+ */
+export function shellWords(command: string): string[] {
+  const words: string[] = []
+  let word: string | null = null
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]
+    if (c === "'") {
+      const end = command.indexOf("'", i + 1)
+      const stop = end === -1 ? command.length : end
+      word = (word ?? '') + command.slice(i + 1, stop)
+      i = stop
+    } else if (c === '"') {
+      word = word ?? ''
+      for (i++; i < command.length && command[i] !== '"'; i++) {
+        if (command[i] === '\\' && i + 1 < command.length && '"\\$`'.includes(command[i + 1])) i++
+        word += command[i]
+      }
+    } else if (c === '\\') {
+      if (i + 1 < command.length) word = (word ?? '') + command[++i]
+    } else if (/\s/.test(c)) {
+      if (word !== null) words.push(word)
+      word = null
+    } else {
+      word = (word ?? '') + c
+    }
+  }
+  if (word !== null) words.push(word)
+  return words
 }
 
 /**

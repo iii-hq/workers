@@ -703,6 +703,14 @@ impl Logins {
         *self.runner.lock().unwrap_or_else(|p| p.into_inner()) = runner;
     }
 
+    /// The `claude` a login runs, and that a window running `claude` needs:
+    /// the runner's, else [`crate::binary::claude_path`]; `None` when Claude
+    /// Code is not installed.
+    pub fn claude(&self) -> Option<PathBuf> {
+        let runner = self.runner.lock().unwrap_or_else(|p| p.into_inner());
+        runner.claude.clone().or_else(crate::binary::claude_path)
+    }
+
     fn get(&self, id: &str) -> Option<Arc<Login>> {
         self.book().logins.get(id).cloned()
     }
@@ -1687,6 +1695,18 @@ mod tests {
 
     const REAL: &str = "Opening browser to sign in\u{2026}\r\nIf the browser didn't open, visit: \u{1b}]8;;https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Aprofile+user%3Ainference&code_challenge=abc&code_challenge_method=S256&state=xyz\u{7}\u{1b}[94mhttps://claude.com/cai/oauth/authorize?code=true&client_id=9d1c&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Aprofile+user%3Ainference&code_challenge=abc&code_challenge_method=S256&state=xyz\u{1b}[39m\u{1b}]8;;\u{7}\r\nPaste code here if prompted > ";
     const URL: &str = "https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Aprofile+user%3Ainference&code_challenge=abc&code_challenge_method=S256&state=xyz";
+
+    #[test]
+    fn the_runners_claude_is_the_one_windows_get() {
+        let logins = Logins::default();
+        assert_eq!(logins.claude(), crate::binary::claude_path());
+        let fake = PathBuf::from("/sandbox/bin/claude");
+        logins.set_runner(Runner {
+            claude: Some(fake.clone()),
+            ..Runner::default()
+        });
+        assert_eq!(logins.claude(), Some(fake));
+    }
 
     #[test]
     fn codes_lose_their_whitespace_and_need_two_halves() {

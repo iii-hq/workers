@@ -141,6 +141,13 @@ impl Collector {
         &self.accounts
     }
 
+    /// Where `claude` is, for [`TmuxInfo::claude_path`]: the one a window
+    /// running `claude` would get ([`crate::accounts::login::Logins::claude`]).
+    fn claude_path(&self) -> Option<String> {
+        let path = self.accounts.logins.claude()?;
+        Some(path.to_string_lossy().into_owned())
+    }
+
     /// The last collection's Claude Code panes, when it is at most
     /// `max_age` old (any age with `None`).
     fn claude_seen(&self, max_age: Option<Duration>) -> Option<ClaudeSeen> {
@@ -266,7 +273,7 @@ impl Collector {
                 return TmuxInfo {
                     error: Some(error),
                     installable: installable(&config.tmux_binary),
-                    claude_path: claude_path(),
+                    claude_path: self.claude_path(),
                     ..TmuxInfo::default()
                 };
             }
@@ -281,7 +288,7 @@ impl Collector {
             available: true,
             path: Some(resolved.path.to_string_lossy().into_owned()),
             version: Some(resolved.version),
-            claude_path: claude_path(),
+            claude_path: self.claude_path(),
             ..TmuxInfo::default()
         };
         match tmux.run(["display-message", "-p", "#{socket_path}"]).await {
@@ -366,7 +373,7 @@ impl Collector {
         let generated_at_ms = now_ms();
 
         let mut info = TmuxInfo {
-            claude_path: claude_path(),
+            claude_path: self.claude_path(),
             ..TmuxInfo::default()
         };
         let mut raw = RawSnapshot::default();
@@ -851,11 +858,6 @@ fn build_sessions(
         .collect();
     sessions.sort_by(|a, b| a.name.cmp(&b.name));
     sessions
-}
-
-/// Where `claude` is, for [`TmuxInfo::claude_path`].
-fn claude_path() -> Option<String> {
-    crate::binary::claude_path().map(|path| path.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

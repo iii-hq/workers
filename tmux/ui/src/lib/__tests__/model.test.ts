@@ -3,20 +3,21 @@ import {
   agentStateLabel,
   agentStateTone,
   buildSessionTree,
+  CLAUDE_MISSING,
+  claudeMissing,
   compactRequest,
   findSession,
   groupPorts,
   newerSnapshot,
   pickInitialSession,
   portUrl,
+  runsClaude,
+  shellWords,
   shortPath,
   subagentCountLabel,
   terminalGone,
   transcriptItemLabel,
   transcriptPollMs,
-  CLAUDE_MISSING,
-  claudeMissing,
-  runsClaude,
   validateClaudeCommand,
   validateCommand,
   validateDirectory,
@@ -362,9 +363,22 @@ describe('validation', () => {
     expect(runsClaude('claude --resume')).toBe(true)
     expect(runsClaude('env -u CLAUDE_CONFIG_DIR claude')).toBe(true)
     expect(runsClaude('FOO=1 claude')).toBe(true)
+    expect(runsClaude('env -C /tmp claude')).toBe(true)
+    expect(runsClaude('env --chdir /tmp -u X claude')).toBe(true)
+    expect(runsClaude('env -P /opt/bin claude')).toBe(true)
+    expect(runsClaude("'claude' --resume a")).toBe(true)
+    expect(runsClaude('NOTE="a b" claude')).toBe(true)
     expect(runsClaude('claude-code')).toBe(false)
     expect(runsClaude('vim claude')).toBe(false)
+    expect(runsClaude('env -C /tmp sleep 60')).toBe(false)
+    // A quoted value is one word: `claude` is not its program.
+    expect(runsClaude('NOTE="hello claude world" sleep 60')).toBe(false)
+    expect(runsClaude("NOTE='hello claude' sleep 60")).toBe(false)
+    expect(runsClaude('NOTE=hello\\ claude sleep 60')).toBe(false)
     expect(runsClaude('')).toBe(false)
+    expect(shellWords(`  a 'b c'"d \\"e\\" \\x" f\\ g  `)).toEqual(['a', 'b cd "e" \\x', 'f g'])
+    expect(shellWords("x=''")).toEqual(['x='])
+    expect(shellWords(' \t ')).toEqual([])
     expect(claudeMissing(null)).toBe(false)
     expect(claudeMissing({ ...tmux, claude_path: null })).toBe(true)
     expect(claudeMissing({ ...tmux, claude_path: '/usr/bin/claude' })).toBe(false)

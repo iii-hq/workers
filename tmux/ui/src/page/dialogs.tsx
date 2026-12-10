@@ -101,13 +101,24 @@ function DirectoryField({
   )
 }
 
-function DialogActions({ busy, submitLabel, onCancel }: { busy: boolean; submitLabel: string; onCancel(): void }) {
+function DialogActions({
+  busy,
+  invalid = false,
+  submitLabel,
+  onCancel,
+}: {
+  busy: boolean
+  /** A field has an error: the submit button waits for it to be fixed. */
+  invalid?: boolean
+  submitLabel: string
+  onCancel(): void
+}) {
   return (
     <div className="tmux-dialog-actions">
       <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
         Cancel
       </Button>
-      <Button type="submit" variant="primary" size="sm" disabled={busy}>
+      <Button type="submit" variant="primary" size="sm" disabled={busy || invalid}>
         {busy ? 'Working…' : submitLabel}
       </Button>
     </div>
@@ -219,7 +230,7 @@ export function NewSessionDialog({
               {failure}
             </p>
           ) : null}
-          <DialogActions busy={busy} submitLabel="Create session" onCancel={onClose} />
+          <DialogActions busy={busy} invalid={invalid} submitLabel="Create session" onCancel={onClose} />
         </form>
       </DialogContent>
     </Dialog>
@@ -325,7 +336,7 @@ export function NewWindowDialog({
               {failure}
             </p>
           ) : null}
-          <DialogActions busy={busy} submitLabel="Create window" onCancel={onClose} />
+          <DialogActions busy={busy} invalid={invalid} submitLabel="Create window" onCancel={onClose} />
         </form>
       </DialogContent>
     </Dialog>

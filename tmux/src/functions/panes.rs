@@ -323,7 +323,10 @@ pub async fn split(ctx: &Ctx, input: SplitPaneInput) -> Result<NewPane, String> 
     let cwd = input.cwd.as_deref().map(resolve_cwd).transpose()?;
     if let Some(command) = input.command.as_deref() {
         validate_command(command)?;
-        crate::binary::check_claude_command(command, crate::binary::claude_path().as_deref())?;
+        crate::binary::check_claude_command(
+            command,
+            ctx.collector.accounts().logins.claude().as_deref(),
+        )?;
     }
     let tmux = ctx.tmux().await?;
     // Also "There is no pane" before anything changes.
@@ -401,7 +404,10 @@ pub async fn respawn(ctx: &Ctx, input: RespawnPaneInput) -> Result<RespawnedPane
     let cwd = input.cwd.as_deref().map(resolve_cwd).transpose()?;
     if let Some(command) = input.command.as_deref() {
         validate_command(command)?;
-        crate::binary::check_claude_command(command, crate::binary::claude_path().as_deref())?;
+        crate::binary::check_claude_command(
+            command,
+            ctx.collector.accounts().logins.claude().as_deref(),
+        )?;
     }
     let kill = input.kill.unwrap_or(false);
     let tmux = ctx.tmux().await?;
