@@ -398,7 +398,7 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes, config }: { api: Eva
       >
         <ol className="eval-ui-howto">
           <li>Claude Code reads this opportunity and its evidence and works in its own worktree of <code>origin/main</code>, never your checkout, for up to {config?.fix.max_minutes ?? 60} minutes. It can't push or browse the web, and it ends with one commit or with why nothing should change.</li>
-          <li>eval pushes the branch <code>eval/&lt;fix id&gt;</code> to {config?.workers_repo ?? 'the workers repository'} and runs the E2E twice in {config?.e2e_repo ?? 'the E2E repository'}, before and after the change, {config ? `${config.proof.repetitions} repetitions on up to ${config.proof.max_scenarios} scenarios` : 'on the same scenarios'}: about 30 to 90 minutes.</li>
+          <li>eval pushes the branch <code>eval/&lt;fix id&gt;</code> to {config?.workers_repo ?? 'the workers repository'} and runs the E2E twice in {config?.e2e_repo ?? 'the E2E repository'}, before and after the change, {config ? `${config.proof.repetitions} repetitions on up to ${config.proof.max_scenarios} scenarios` : 'on the same scenarios'}, both sides at once: usually 10 to 30 minutes.</li>
           <li>{config?.pull_request.enabled === false ? 'You get the verdict; pull requests are off in Settings.' : `If the metric drops and nothing gets worse, eval opens a ${config?.pull_request.draft === false ? '' : 'draft '}pull request with the proof. It never merges.`} You can close the console meanwhile.</li>
         </ol>
         {costLine(Object.values(fixes))}

@@ -34,10 +34,11 @@ Open the console and run **Open eval** from the palette. **Settings → Health**
    a Harness problem. Reliability (failed calls) comes first.
 3. **Fix with Claude Code.** Add a note if you know where to look. Then:
    - Claude Code works in a worktree of `origin/main` under eval's data folder, never in your
-     checkout, for up to 60 minutes. It can't push, browse the web or leave the worktree, and it ends
+     checkout, for up to 60 minutes (usually under 10). It can't push, browse the web or leave the worktree, and it ends
      with one commit or with an explanation of why nothing should change.
    - eval pushes the branch `eval/<fix id>` and runs the E2E twice on GitHub, before (control) and
-     after (candidate), on the same scenarios and repetitions: about 30 to 90 minutes.
+     after (candidate), on the same scenarios and repetitions, both sides at once: usually 10 to 30
+     minutes at the default 8 repetitions, about 2 hours at 22.
    - The verdict compares the opportunity's metric on both sides and checks that pass rate and score
      did not drop.
 4. **Read the verdict** (table below). The fix page shows the proof per scenario, what Claude Code
