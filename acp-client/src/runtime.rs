@@ -179,6 +179,7 @@ pub enum ReleaseResponse {
 #[serde(rename_all = "snake_case")]
 pub enum BusyReason {
     Turn,
+    Subagent,
 }
 
 #[derive(Default)]
@@ -429,6 +430,15 @@ impl Manager {
             if busy {
                 return Ok(ReleaseResponse::Busy {
                     reason: BusyReason::Turn,
+                });
+            }
+            // A process still stopping is not checked: its sub-agents end as lost.
+            let working = convs
+                .get(&req.session_id)
+                .is_some_and(|c| lock(&c.live).as_ref().is_some_and(Parked::subagent_working));
+            if working {
+                return Ok(ReleaseResponse::Busy {
+                    reason: BusyReason::Subagent,
                 });
             }
             convs.remove(&req.session_id)
