@@ -146,8 +146,9 @@ impl Hunk {
         for (kind, line) in &self.lines {
             text.push_str(match kind {
                 DiffKind::Add => "\n+ ",
-                DiffKind::Del | DiffKind::Removed(_) => "\n- ",
+                DiffKind::Removed(_) => "\n- ",
                 DiffKind::Hunk => "\n@@ ",
+                DiffKind::Op => "\n~ ",
             });
             text.push_str(line);
         }
@@ -245,8 +246,7 @@ mod tests {
             excerpts.len() == 2
                 && excerpts[0].contains("before line 2")
                 && excerpts[0].contains("+ first")
-                && excerpts[1].contains("- old")
-                && excerpts[1].contains("+ new")
+                && excerpts[1].contains("~ replace `old` → `new`")
         );
     }
 

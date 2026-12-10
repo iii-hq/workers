@@ -947,8 +947,9 @@ fn call_lines(
     let diff = present::diff(call);
     let is_edit = !diff.is_empty() && call.status() != CallStatus::Error;
     let mut right = Vec::new();
-    if is_edit {
-        let (adds, dels) = present::diff_counts(&diff);
+    let (adds, dels) = present::diff_counts(&diff);
+    // A diff of operations alone (regex replaces) has no counts to show.
+    if is_edit && adds + dels > 0 {
         right.push(Span::styled(format!("+{adds}"), Style::new().fg(theme::OK)));
         right.push(Span::styled(
             format!(" −{dels}"),
@@ -980,8 +981,9 @@ fn call_lines(
         for (i, (kind, line)) in diff.iter().take(limit).enumerate() {
             let (mark, style) = match kind {
                 DiffKind::Add => ("+ ", theme::added()),
-                DiffKind::Del | DiffKind::Removed(_) => ("- ", theme::removed()),
+                DiffKind::Removed(_) => ("- ", theme::removed()),
                 DiffKind::Hunk => ("@@ ", theme::faint()),
+                DiffKind::Op => ("~ ", theme::muted()),
             };
             let body = truncate(&format!("{mark}{line}"), room);
             let pad = room.saturating_sub(text::width(&body));
@@ -2040,10 +2042,9 @@ fn draw_review(
                 for (kind, value) in &hunk.lines {
                     let (mark, style) = match kind {
                         DiffKind::Add if !split || col == 1 => ("+ ", theme::added()),
-                        DiffKind::Del | DiffKind::Removed(_) if !split || col == 0 => {
-                            ("- ", theme::removed())
-                        }
+                        DiffKind::Removed(_) if !split || col == 0 => ("- ", theme::removed()),
                         DiffKind::Hunk => ("@ ", theme::muted()),
+                        DiffKind::Op => ("~ ", theme::muted()),
                         _ => continue,
                     };
                     lines.extend(text::wrap_hard(

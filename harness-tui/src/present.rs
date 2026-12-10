@@ -20,11 +20,13 @@ pub enum Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffKind {
     Add,
-    Del,
     Hunk,
     /// A range of lines an op replaced or removed, whose old text the
     /// arguments do not carry.
     Removed(u64),
+    /// An operation shown as it was sent because its arguments do not say
+    /// which lines change (a regex replace): never counted.
+    Op,
 }
 
 fn str_at<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -453,8 +455,9 @@ pub fn outcome(call: &CallView) -> (String, Kind) {
     )
 }
 
-/// What an edit changes, from its arguments: removed patterns, added text
-/// and the line ranges an op touches.
+/// What an edit changes, from its arguments: added text and the line
+/// ranges an op touches. A regex replace shows as an operation row
+/// instead: its arguments do not establish changed lines.
 pub fn diff(call: &CallView) -> Vec<(DiffKind, String)> {
     let mut out = Vec::new();
     if call.elided {
@@ -536,6 +539,31 @@ pub fn update_ops(file: &Value) -> Vec<Value> {
     ops
 }
 
+/// A regex replace as an operation row: its pattern, its replacement
+/// template and the options it was sent with. The arguments do not say how
+/// many lines it changes, if any (`expect_matches: 0` changes none).
+fn replace_row(op: &Value) -> String {
+    let row = format!(
+        "replace `{}` → `{}`",
+        one_line(str_at(op, "pattern")),
+        one_line(str_at(op, "replacement"))
+    );
+    let options = ["expect_matches", "ignore_case", "dot_matches_newline"]
+        .into_iter()
+        .filter_map(|name| match op.get(name)? {
+            Value::Bool(true) => Some(name.to_string()),
+            Value::Number(n) => Some(format!("{name} {n}")),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if options.is_empty() {
+        row
+    } else {
+        format!("{row} ({options})")
+    }
+}
+
 /// Append what `op` changes to `out`; false when it has no diff form.
 fn op_diff(op: &Value, out: &mut Vec<(DiffKind, String)>) -> bool {
     let number = |key: &str| op.get(key).and_then(Value::as_u64).unwrap_or(0);
@@ -546,14 +574,7 @@ fn op_diff(op: &Value, out: &mut Vec<(DiffKind, String)>) -> bool {
             .collect::<Vec<_>>()
     };
     match op_kind(op).unwrap_or_default() {
-        "replace" => {
-            out.extend(
-                str_at(op, "pattern")
-                    .lines()
-                    .map(|l| (DiffKind::Del, l.to_string())),
-            );
-            out.extend(added("replacement"));
-        }
+        "replace" => out.push((DiffKind::Op, replace_row(op))),
         "update_lines" => {
             out.push(removed_range(number("from_line"), number("to_line")));
             out.extend(added("content"));
@@ -610,12 +631,11 @@ pub fn diff_counts(lines: &[(DiffKind, String)]) -> (usize, usize) {
         .iter()
         .fold((0, 0), |(adds, dels), (kind, _)| match kind {
             DiffKind::Add => (adds.saturating_add(1), dels),
-            DiffKind::Del => (adds, dels.saturating_add(1)),
             DiffKind::Removed(n) => (
                 adds,
                 dels.saturating_add(usize::try_from(*n).unwrap_or(usize::MAX)),
             ),
-            DiffKind::Hunk => (adds, dels),
+            DiffKind::Hunk | DiffKind::Op => (adds, dels),
         })
 }
 
@@ -683,11 +703,12 @@ mod tests {
     }
 
     #[test]
-    fn update_file_diff_counts_added_and_removed_lines() {
+    fn update_file_diff_counts_the_lines_its_arguments_establish() {
         let c = call(
             "coder::update-file",
             json!({ "files": [{ "path": "a.rs", "ops": [
-                { "op": "replace", "pattern": "old", "replacement": "new\nmore" }
+                { "op": "insert", "at_line": 1, "content": "new\nmore" },
+                { "op": "remove", "from_line": 4, "to_line": 4 }
             ]}]}),
         );
         assert_eq!(diff_counts(&diff(&c)), (2, 1));
@@ -740,7 +761,42 @@ mod tests {
                 { "pattern": "x", "replacement": "y" }
             ]}]}),
         );
-        assert_eq!(diff_counts(&diff(&c)), (4, 7));
+        assert_eq!(diff_counts(&diff(&c)), (3, 6));
+    }
+
+    #[test]
+    fn a_regex_replace_is_an_operation_row_that_changes_no_counted_line() {
+        // Tagged, untagged and grouped: the same operation, never a diff.
+        let body = json!({ "pattern": "a(b)", "replacement": "z\nx", "expect_matches": 0, "ignore_case": true });
+        let mut tagged = body.clone();
+        tagged["op"] = json!("replace");
+        let specs = [
+            json!({ "path": "a.rs", "ops": [tagged] }),
+            json!({ "path": "a.rs", "ops": [body.clone()] }),
+            json!({ "path": "a.rs", "replace": [body] }),
+        ];
+        let row = (
+            DiffKind::Op,
+            "replace `a(b)` → `z x` (expect_matches 0, ignore_case)".to_string(),
+        );
+        let shown: Vec<_> = specs
+            .iter()
+            .map(|spec| file_diff("coder::update-file", spec))
+            .map(|lines| (diff_counts(&lines), lines))
+            .collect();
+        assert_eq!(shown, vec![((0, 0), vec![row]); 3]);
+    }
+
+    #[test]
+    fn a_replace_beside_a_literal_insert_leaves_only_the_insert_counted() {
+        let c = call(
+            "coder::update-file",
+            json!({ "path": "a.rs", "ops": [
+                { "op": "insert", "at_line": 2, "content": "a\nb" },
+                { "op": "replace", "pattern": "x", "replacement": "y" }
+            ]}),
+        );
+        assert_eq!(diff_counts(&diff(&c)), (2, 0));
     }
 
     #[test]
@@ -753,7 +809,7 @@ mod tests {
                 "remove": { "from_line": 8, "to_line": 9 }
             }),
         );
-        assert_eq!(diff_counts(&diff(&c)), (2, 3));
+        assert_eq!(diff_counts(&diff(&c)), (1, 2));
     }
 
     #[test]
