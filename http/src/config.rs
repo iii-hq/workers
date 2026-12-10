@@ -5,6 +5,10 @@ fn default_port() -> u16 {
     3111
 }
 
+fn default_port_up_to() -> u16 {
+    3999
+}
+
 fn default_host() -> String {
     "0.0.0.0".to_string()
 }
@@ -28,6 +32,13 @@ pub struct RestApiConfig {
     /// OS-assigned ephemeral port (handy in tests).
     #[serde(default = "default_port")]
     pub port: u16,
+
+    /// Highest port tried when `port` is already in use: the server binds the
+    /// first free port in `port..=port_up_to`, in order. Defaults to 3999.
+    /// Ignored for port 0 or when `port` is already at/above this bound.
+    /// `http_port_up_to` is accepted as an alias.
+    #[serde(default = "default_port_up_to", alias = "http_port_up_to")]
+    pub port_up_to: u16,
 
     /// Host/interface to bind. Defaults to "0.0.0.0" (all interfaces).
     /// Supports `${VAR:default}` env expansion since it is a string field.
@@ -149,6 +160,7 @@ impl Default for RestApiConfig {
     fn default() -> Self {
         Self {
             port: default_port(),
+            port_up_to: default_port_up_to(),
             host: default_host(),
             webhook_listener: None,
             default_timeout: default_timeout(),
@@ -291,6 +303,7 @@ mod tests {
     fn rest_api_config_serialize_roundtrip() {
         let config = RestApiConfig {
             port: 9090,
+            port_up_to: 3999,
             host: "localhost".to_string(),
             webhook_listener: None,
             default_timeout: 10000,
@@ -567,5 +580,14 @@ middleware:
         let schema = RestApiConfig::json_schema();
         assert!(schema["definitions"]["CorsConfig"].is_object());
         assert!(schema["definitions"]["MiddlewareConfig"].is_object());
+    }
+
+    #[test]
+    fn port_up_to_defaults_to_3999_and_accepts_the_http_alias() {
+        let config = RestApiConfig::from_json(&serde_json::json!({})).unwrap();
+        assert_eq!(config.port_up_to, 3999);
+        let config =
+            RestApiConfig::from_json(&serde_json::json!({"http_port_up_to": 3200})).unwrap();
+        assert_eq!(config.port_up_to, 3200);
     }
 }

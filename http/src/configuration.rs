@@ -409,7 +409,7 @@ async fn reload_listeners(
     let normal_changed = previous.host != cfg.host || previous.port != cfg.port;
     let webhook_changed = previous.webhook_listener != cfg.webhook_listener;
     let normal_listener = if normal_changed {
-        Some(TcpListener::bind((cfg.host.as_str(), cfg.port)).await?)
+        Some(crate::server::bind_in_range(&cfg.host, cfg.port, cfg.port_up_to).await?)
     } else {
         None
     };

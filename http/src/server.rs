@@ -297,6 +297,38 @@ impl<'a> Service<IncomingStream<'a, TcpListener>> for MakeHotRouterService {
     }
 }
 
+/// The ports tried for `port`: `port..=up_to`, or just `port` when it is 0
+/// (ephemeral) or already at/above `up_to`.
+pub fn candidate_ports(port: u16, up_to: u16) -> std::ops::RangeInclusive<u16> {
+    if port == 0 {
+        0..=0
+    } else {
+        port..=up_to.max(port)
+    }
+}
+
+/// Bind `host` on the first free port from `port` up to `up_to`, in order.
+/// Returns the last bind error when every candidate is taken.
+pub async fn bind_in_range(host: &str, port: u16, up_to: u16) -> std::io::Result<TcpListener> {
+    let mut last_error = None;
+    for candidate in candidate_ports(port, up_to) {
+        match TcpListener::bind((host, candidate)).await {
+            Ok(listener) => {
+                if candidate != port {
+                    tracing::warn!(
+                        requested = port,
+                        bound = candidate,
+                        "http port in use; bound the next free port"
+                    );
+                }
+                return Ok(listener);
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| std::io::Error::other("no port to bind")))
+}
+
 /// Bind on `config.host:config.port` (port 0 → OS-assigned ephemeral), assemble
 /// the [`HotRouter`], and spawn the serving task. Returns the resolved local
 /// address (so callers can reach an ephemeral port), the swappable router cell,
@@ -316,8 +348,7 @@ pub async fn serve(
 ) -> anyhow::Result<ServerHandle> {
     let snapshot: Arc<RestApiConfig> = config.read().await.clone();
 
-    let addr = format!("{}:{}", snapshot.host, snapshot.port);
-    let listener = TcpListener::bind(&addr).await?;
+    let listener = bind_in_range(&snapshot.host, snapshot.port, snapshot.port_up_to).await?;
     let local_addr = listener.local_addr()?;
 
     // Bind both before spawning either: a failed webhook bind must not leak
@@ -426,4 +457,28 @@ pub async fn stop_server(control: ServerControl) {
 /// Compatibility wrapper for callers that do not need to wait for draining.
 pub fn stop_old_server(old: ServerControl) {
     tokio::spawn(stop_server(old));
+}
+
+#[cfg(test)]
+mod port_range_tests {
+    use super::{bind_in_range, candidate_ports};
+
+    #[test]
+    fn candidate_ports_walk_up_to_the_bound() {
+        assert_eq!(candidate_ports(3111, 3999).count(), 889);
+        assert_eq!(candidate_ports(0, 3999).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(candidate_ports(5000, 3999).collect::<Vec<_>>(), vec![5000]);
+    }
+
+    #[tokio::test]
+    async fn an_occupied_port_falls_through_to_the_next() {
+        let taken = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let up_to = port.saturating_add(20);
+        let listener = bind_in_range("127.0.0.1", port, up_to).await.unwrap();
+        let bound = listener.local_addr().unwrap().port();
+        assert!(bound > port && bound <= up_to);
+    }
 }
