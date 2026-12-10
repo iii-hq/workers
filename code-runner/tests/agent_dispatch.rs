@@ -35,6 +35,7 @@ const FORBIDDEN: &[&str] = &[
     "acp-x::harness::answer",
     "acp-x::harness::release",
     "acp-x::harness::adopt",
+    "ade::conversations::import",
     "harness::switch",
     "session::set-harness",
     "harness::handoff::render",
