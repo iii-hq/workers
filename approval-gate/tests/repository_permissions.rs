@@ -334,6 +334,14 @@ fn configuration_set_is_denied() {
 }
 
 #[test]
+fn session_set_harness_is_denied() {
+    assert!(matches!(
+        repository_permissions().check("session::set-harness", &json!({}), PermissionMode::Manual),
+        Decision::Deny { .. }
+    ));
+}
+
+#[test]
 fn configuration_register_is_denied() {
     assert!(matches!(
         repository_permissions().check(

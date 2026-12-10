@@ -147,6 +147,7 @@ rules:
   - '!session::ensure'
   - '!session::set-meta'
   - '!session::patch-meta'
+  - '!session::set-harness'
   - '!session::set-draft'
   - '!session::set-status'
   - '!session::delete'
