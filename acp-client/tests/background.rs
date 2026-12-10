@@ -1397,19 +1397,50 @@ async fn a_turn_tells_nothing_until_this_worker_has_an_epoch() {
     s.host
         .set_state_value(EPOCH_SCOPE, "epoch", json!({"epoch": epoch}));
     s.host
-        .fail_state("state::get", EPOCH_SCOPE, Some("epoch"), 1);
+        .fail_state("state::get", EPOCH_SCOPE, Some("epoch"), 1_000);
     run_turn(s, "t1").await;
-    // Followed, but neither told nor kept before the epoch is reserved.
-    assert_eq!(state_of(s, "b8").await.as_deref(), Some("running"));
+    // Followed, but neither told nor kept before the epoch is reserved, the
+    // poller's tries included (a default list reads nothing again).
+    let running: Vec<Value> = list(s, false).await;
+    assert_eq!(running.len(), 1);
+    assert_eq!(running[0]["state"], "running");
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
     assert!(notices(s).is_empty());
     assert_eq!(s.host.state_value(SCOPE, "s1"), None);
-    // The poller reads the store again: then b8 is told and kept, with a
-    // rev of the new epoch.
+    // Once the epoch can be read, the poller reads the store again: then b8
+    // is told and kept, with a rev of the new epoch.
+    s.host.clear_faults();
     eventually("b8 is told", || async { !notices(s).is_empty() }).await;
     let base = (epoch + 1) << REV_BITS;
     assert!(notices(s).iter().all(|n| n["rev"].as_u64() > Some(base)));
     eventually("b8 is kept", || async { kept_ids(s, "s1") == ["b8"] }).await;
     assert_notices_fit(s);
+}
+
+#[tokio::test]
+async fn a_list_from_the_store_with_no_epoch_asks_again_while_an_item_runs_there() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    let kept = json!({"session_id": "s1", "items": [kept_item("b1", "running", 3)]});
+    s.host.set_state_value(SCOPE, "s1", kept);
+    s.host
+        .fail_state("state::get", EPOCH_SCOPE, Some("epoch"), 1);
+    let req = || ListRequest {
+        session_id: "s1".into(),
+        all: true,
+    };
+    let error = s.manager.background_list(req()).await.unwrap_err();
+    assert!(error.contains("try again"), "{error}");
+    // Then it is settled: lost.
+    let answer = s.manager.background_list(req()).await.unwrap();
+    assert_eq!(answer["items"][0]["state"], "lost");
+    // With nothing running there, the items as kept, epoch or not.
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    let kept = json!({"session_id": "s1", "items": [kept_item("b2", "exited", 3)]});
+    s.host.set_state_value(SCOPE, "s1", kept);
+    s.host
+        .fail_state("state::get", EPOCH_SCOPE, Some("epoch"), 1);
+    let answer = s.manager.background_list(req()).await.unwrap();
+    assert_eq!(answer["items"][0]["rev"], 3);
 }
 
 #[tokio::test]
@@ -1509,7 +1540,7 @@ fn the_registered_schemas_are_typed_and_refuse_what_no_answer_carries() {
     for answer in refused {
         assert!(fits(&list, &list, &answer).is_err(), "{answer}");
     }
-    let shell = json!({"id": "b1", "kind": "shell", "state": "running", "rev": 1, "from": 0, "next": 4, "text": "abc\n", "more": false, "truncated": false});
+    let shell = json!({"id": "b1", "kind": "shell", "state": "running", "rev": 1, "output_gen": 0, "from": 0, "next": 4, "text": "abc\n", "more": false, "truncated": false});
     assert_fits(&read, &shell);
     assert!(fits(&read, &read, &dict(&shell, "events", json!([]))).is_err());
     let stopping = json!({"id": "b1", "state": "stopping", "via": "after_call"});

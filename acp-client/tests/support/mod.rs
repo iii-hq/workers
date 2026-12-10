@@ -207,6 +207,11 @@ impl FakeHost {
         });
     }
 
+    /// Every injected failure and delay ends.
+    pub fn clear_faults(&self) {
+        self.state().faults.clear();
+    }
+
     /// The next `times` calls of `function` on `scope` wait `delay` first.
     pub fn delay_state(&self, function: &str, scope: &str, delay: Duration, times: u32) {
         self.state().faults.push(StateFault {

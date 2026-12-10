@@ -634,6 +634,9 @@ struct Kept {
     written: tokio::sync::Mutex<u64>,
     /// Store writes queued and not settled yet.
     queued: watch::Sender<usize>,
+    /// The tracker that last read the store: only its writes are queued,
+    /// so one that left the conversation writes nothing more.
+    owner: AtomicU64,
 }
 
 impl Default for Kept {
@@ -642,9 +645,13 @@ impl Default for Kept {
             seq: AtomicU64::new(0),
             written: tokio::sync::Mutex::new(0),
             queued: watch::Sender::new(0),
+            owner: AtomicU64::new(0),
         }
     }
 }
+
+/// Numbers the trackers, for `Kept::owner`.
+static TRACKERS: AtomicU64 = AtomicU64::new(1);
 
 impl Kept {
     /// A store write was queued.
@@ -768,6 +775,9 @@ struct Item {
     stop_requested_at_ms: Option<u64>,
     last_line: Option<String>,
     event_count: u64,
+    /// A shell's output generation: up each time the output shown so far
+    /// is gone and it starts over (its file replaced or rewritten).
+    output_gen: u64,
     /// The agent process that runs it.
     generation: u64,
     /// The agent process's tasks folders; `None`: no file is read.
@@ -855,6 +865,8 @@ impl Item {
         put("stop_error", self.stop_error.clone().map(Value::from));
         if self.kind == Kind::Monitor {
             put("event_count", Some(self.event_count.into()));
+        } else {
+            put("output_gen", Some(self.output_gen.into()));
         }
         if self.state == State::Exited {
             o.insert(
@@ -946,10 +958,12 @@ impl Item {
     /// with nothing of before kept but the events.
     fn restart_at(&mut self, start: u64) {
         self.rev = next_rev(self.rev, self.base);
-        // A shell's output read so far is gone: observers are told.
+        // A shell's output read so far is gone: observers are told, and a
+        // new generation tells a viewer to drop what it read.
         if self.kind == Kind::Shell && (self.complete > 0 || self.last_line.is_some()) {
             self.last_line = None;
             self.dirty = true;
+            self.output_gen += 1;
         }
         self.offset = start;
         self.complete = start;
@@ -1376,6 +1390,8 @@ pub(crate) struct Background {
     session_id: String,
     shared: Arc<Shared>,
     kept: Arc<Kept>,
+    /// This tracker's number.
+    tracker: u64,
     inner: Mutex<Inner>,
     /// Bumped when an item is added or ends: the idle stop's hold changes.
     changes: watch::Sender<u64>,
@@ -1429,6 +1445,7 @@ impl Background {
             host,
             session_id: session_id.to_string(),
             kept: shared.kept(session_id),
+            tracker: TRACKERS.fetch_add(1, Ordering::SeqCst),
             shared,
             inner: Mutex::default(),
             changes: watch::Sender::new(0),
@@ -1488,11 +1505,12 @@ impl Background {
         self.send(out);
     }
 
-    /// Until the store writes this conversation queued before it was made
-    /// again are done, for a few seconds at most.
-    async fn drained(&self) {
+    /// Whether the store writes this conversation queued before it was
+    /// made again are done, waiting a few seconds at most.
+    async fn drained(&self) -> bool {
         let mut queued = self.kept.queued.subscribe();
-        let _ = timeout(DRAIN_WAIT, queued.wait_for(|n| *n == 0)).await;
+        let done = timeout(DRAIN_WAIT, queued.wait_for(|n| *n == 0)).await;
+        done.is_ok_and(|done| done.is_ok())
     }
 
     /// The store's value: every item that runs, then the newest ended.
@@ -1503,10 +1521,17 @@ impl Background {
             inner.unsaved = true;
             return None;
         }
+        // Counted before the owner is checked: a tracker that takes the
+        // store over meanwhile waits for this write, or fences it.
+        let seq = self.kept.queue();
+        if self.kept.owner.load(Ordering::SeqCst) != self.tracker {
+            self.kept.settle();
+            return None;
+        }
         let mut items: Vec<Value> = inner.stored.clone();
         items.extend(inner.items.iter().map(Item::json));
         let value = json!({"session_id": self.session_id, "items": kept(items)});
-        Some(Out::Persist(self.kept.queue(), value))
+        Some(Out::Persist(seq, value))
     }
 
     /// Reads the store until it succeeds: items an earlier worker kept, and
@@ -1525,7 +1550,15 @@ impl Background {
         if self.lock().loaded {
             return;
         }
-        self.drained().await;
+        // The store is this tracker's from now on: a tracker this
+        // conversation had before writes nothing more, and what it queued
+        // is written before the store is read, or the read waits.
+        self.kept.owner.store(self.tracker, Ordering::SeqCst);
+        if !self.drained().await {
+            tracing::warn!(session_id = %self.session_id, "an earlier tracker's background writes are not done; reading the store later");
+            self.lock().load_failed = Some(Instant::now());
+            return;
+        }
         let Some(base) = self.shared.base(self.host.as_ref()).await else {
             self.lock().load_failed = Some(Instant::now());
             return;
@@ -1554,7 +1587,13 @@ impl Background {
         for item in inner.items.iter_mut() {
             item.base = base;
             item.rev = next_rev(item.rev, base);
-            out.push(Out::Notice(item.notice(&session_id, "state")));
+            let mut notice = item.notice(&session_id, "state");
+            // A monitor's events of the notices not sent: its cursor tells a
+            // reader what to fetch.
+            if item.kind == Kind::Monitor {
+                notice["next"] = json!(item.next_seq);
+            }
+            out.push(Out::Notice(notice));
         }
         if !inner.items.is_empty() {
             inner.unsaved = true;
@@ -2016,6 +2055,7 @@ impl Background {
             stop_requested_at_ms: None,
             last_line: None,
             event_count: 0,
+            output_gen: 0,
             generation,
             roots,
             folder,
@@ -2278,7 +2318,7 @@ impl Background {
         let mut answer =
             json!({"id": item.id, "kind": item.kind.as_str(), "state": item.state.as_str()});
         let of = item.json();
-        for key in ["exit_code", "stopped_by", "stop_error", "rev"] {
+        for key in ["exit_code", "stopped_by", "stop_error", "rev", "output_gen"] {
             if let Some(value) = of.get(key) {
                 answer[key] = value.clone();
             }
@@ -3024,6 +3064,10 @@ pub mod shape {
         /// Up on every change of the item, kept across restarts: apply a
         /// notice only when its `rev` is above the last applied.
         pub rev: u64,
+        /// Shells only: up each time the output starts over (its file
+        /// replaced or rewritten); a viewer that read output drops it and
+        /// reads again from the start when it changes.
+        pub output_gen: Option<u64>,
     }
 
     /// `acp-client::background::list`'s answer.
@@ -3063,6 +3107,9 @@ pub mod shape {
     pub struct ShellRead {
         #[serde(flatten)]
         pub head: ReadHead,
+        /// The output's generation, as on the item: offsets of another
+        /// generation are of output that is gone.
+        pub output_gen: u64,
         pub from: u64,
         /// Read on from here.
         pub next: u64,
@@ -3200,10 +3247,20 @@ impl Manager {
             Target::Live(background, only) => background.list(req.all, only.as_deref()).await,
             Target::Stored(root, stored, only) => {
                 let mut items = stored_items(stored, &root);
-                // With no epoch yet, the items as kept.
+                // With no epoch yet, the items as kept, unless one runs there:
+                // it is not settled, and the caller tries again.
                 let shared = &self.runs.background_shared;
-                if let Some(base) = shared.base(self.host().as_ref()).await {
-                    lose_stored(&mut items, now_ms(), base);
+                match shared.base(self.host().as_ref()).await {
+                    Some(base) => {
+                        lose_stored(&mut items, now_ms(), base);
+                    }
+                    None if items
+                        .iter()
+                        .any(|v| matches!(v["state"].as_str(), Some("running" | "stopping"))) =>
+                    {
+                        return Err("the background items are not settled yet (the state store did not answer); try again".into());
+                    }
+                    None => {}
                 }
                 if let Some(only) = &only {
                     items.retain(|v| transcript_of(v, &root) == only);
@@ -3618,8 +3675,11 @@ mod tests {
         assert_eq!(shell.last_line.as_deref(), Some("old"));
         // Replaced by an empty file: read again from its start, with nothing.
         let rev = shell.rev;
+        assert_eq!(shell.json()["output_gen"], 0);
         shell.restart_at(0);
         assert!(shell.dirty && shell.last_line.is_none());
+        // A new generation: a viewer drops what it read.
+        assert_eq!(shell.json()["output_gen"], 1);
         assert_eq!(shell.bytes(), 0);
         assert!(shell.rev > rev);
         let now = Instant::now() + NOTICE_EVERY;
@@ -3628,6 +3688,8 @@ mod tests {
         let mut fresh = item(Kind::Shell);
         fresh.restart_at(0);
         assert!(!fresh.dirty);
+        assert_eq!(fresh.output_gen, 0);
+        assert!(item(Kind::Monitor).json().get("output_gen").is_none());
     }
 
     #[test]
@@ -3684,6 +3746,7 @@ mod tests {
             stop_requested_at_ms: None,
             last_line: None,
             event_count: 0,
+            output_gen: 0,
             generation: 1,
             roots: None,
             folder: None,
@@ -4055,14 +4118,16 @@ mod tests {
         assert_eq!(part.from, shell.complete - KEEP_BYTES as u64);
     }
 
-    /// Answers `state::get` with nothing and records each `state::get` and
-    /// `state::set` once done. The first `delay_sets` sets wait 300 ms; the
-    /// first `fail_sets` fail.
+    /// Answers `state::get` with nothing and records each call once done.
+    /// The first `delay_sets` store sets wait `delay_ms` (300 when 0); the
+    /// first `fail_sets` fail, and the first `fail_gets` `state::get`s.
     #[derive(Default)]
     struct Recorder {
         log: Mutex<Vec<(String, Value)>>,
         delay_sets: std::sync::atomic::AtomicU32,
+        delay_ms: AtomicU64,
         fail_sets: std::sync::atomic::AtomicU32,
+        fail_gets: std::sync::atomic::AtomicU32,
     }
 
     impl Recorder {
@@ -4094,7 +4159,11 @@ mod tests {
         async fn call(&self, function_id: &str, payload: Value, _: u64) -> Result<Value, String> {
             let ours = function_id == "state::set" && payload["scope"] == SCOPE;
             if ours && Recorder::take(&self.delay_sets) {
-                sleep(Duration::from_millis(300)).await;
+                let ms = self.delay_ms.load(Ordering::SeqCst);
+                sleep(Duration::from_millis(if ms == 0 { 300 } else { ms })).await;
+            }
+            if function_id == "state::get" && Recorder::take(&self.fail_gets) {
+                return Err("state::get failed (injected)".into());
             }
             if ours && Recorder::take(&self.fail_sets) {
                 return Err("state::set failed (injected)".into());
@@ -4200,6 +4269,79 @@ mod tests {
             calls,
             ["state::get", "state::set", "state::get", "state::set"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_tracker_that_left_the_conversation_writes_nothing_more() {
+        let host = Arc::new(Recorder::default());
+        let shared = Arc::new(Shared::default());
+        let old = Background::new(host.clone(), "s1", shared.clone());
+        old.load().await;
+        let new = Background::new(host.clone(), "s1", shared.clone());
+        new.load().await;
+        persist_with(&new, "new");
+        // The old one's last pass ends after the new one took over.
+        persist_with(&old, "late");
+        until("the new one's write", || host.sets().len() == 1).await;
+        sleep(Duration::from_millis(100)).await;
+        let sets = host.sets();
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        assert_eq!(ids(&sets[0]), ["new"]);
+        assert_eq!(*new.kept.queued.borrow(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_made_again_reads_the_store_only_once_the_old_writes_are_done() {
+        let host = Arc::new(Recorder::default());
+        let shared = Arc::new(Shared::default());
+        let old = Background::new(host.clone(), "s1", shared.clone());
+        old.load().await;
+        // A write slower than the new one waits.
+        host.delay_ms
+            .store(DRAIN_WAIT.as_millis() as u64 + 700, Ordering::SeqCst);
+        host.delay_sets.store(1, Ordering::SeqCst);
+        persist_with(&old, "old");
+        drop(old);
+        let new = Background::new(host.clone(), "s1", shared.clone());
+        new.load().await;
+        assert!(!new.lock().loaded, "read while the old write was out");
+        until("the old write", || host.sets().len() == 1).await;
+        new.load().await;
+        assert!(new.lock().loaded);
+        let log = host.log.lock().unwrap();
+        let calls: Vec<&str> = log
+            .iter()
+            .filter(|(_, p)| p["scope"] == SCOPE)
+            .map(|(f, _)| f.as_str())
+            .collect();
+        assert_eq!(calls, ["state::get", "state::set", "state::get"]);
+    }
+
+    #[tokio::test]
+    async fn the_notice_after_a_late_read_gives_a_monitors_event_cursor() {
+        let host = Arc::new(Recorder::default());
+        host.fail_gets.store(1, Ordering::SeqCst);
+        let background = Background::new(host.clone(), "s1", Arc::default());
+        background.load().await;
+        assert!(!background.lock().loaded);
+        // Events came while nothing was told: the notices that would have
+        // carried them were not sent.
+        let mut monitor = item(Kind::Monitor);
+        monitor.next_seq = 2;
+        background.lock().items.push(monitor);
+        background.load().await;
+        let notices = || {
+            let log = host.log.lock().unwrap();
+            log.iter()
+                .filter(|(f, _)| f == ON_CHANGED_FN)
+                .map(|(_, p)| p.clone())
+                .collect::<Vec<Value>>()
+        };
+        until("the notice", || !notices().is_empty()).await;
+        let notice = &notices()[0];
+        assert_eq!(notice["change"], "state");
+        assert_eq!(notice["next"], 2);
+        assert!(notice["rev"].as_u64() > Some(1 << REV_BITS));
     }
 
     #[test]
