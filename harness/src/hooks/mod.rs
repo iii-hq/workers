@@ -428,6 +428,36 @@ pub struct HookRegistry {
     owned: Arc<Mutex<HashMap<String, (String, ObserverHandle)>>>,
     /// Memory hook ownership the registry confirmed for a running turn.
     memory_owner: runner::MemoryOwnership,
+    /// Per session, the static `inject_prompt` bindings its last step joined
+    /// to the prompt ([`Self::static_injections`]).
+    static_applied: Arc<Mutex<HashMap<String, Vec<HookBinding>>>>,
+}
+
+/// Sessions [`HookRegistry::static_injections`] remembers; past it the map
+/// starts over (a forgotten session only loses the flap protection).
+const STATIC_APPLIED_SESSIONS: usize = 4096;
+
+/// Keep the static guidance a session already carries while its observer is
+/// gone from the registry (its worker restarting or reconnecting): dropping
+/// the text for those steps and adding it back rewrote the cached prompt
+/// prefix twice. A binding still registered but not selected (its filters no
+/// longer match) is dropped as before; new observers join as before.
+fn retain_vanished(
+    selected: Vec<HookBinding>,
+    previous: &[HookBinding],
+    registered: &[HookBinding],
+) -> Vec<HookBinding> {
+    let same = |a: &HookBinding, b: &HookBinding| {
+        a.target == b.target && a.inject_prompt == b.inject_prompt
+    };
+    let mut out = selected;
+    for prev in previous {
+        let vanished = !registered.iter().any(|r| same(r, prev));
+        if vanished && !out.iter().any(|b| same(b, prev)) {
+            out.push(prev.clone());
+        }
+    }
+    ordered(out)
 }
 
 impl HookRegistry {
@@ -468,6 +498,7 @@ impl HookRegistry {
             iii,
             owned: Arc::new(Mutex::new(HashMap::new())),
             memory_owner: runner::MemoryOwnership::default(),
+            static_applied: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -486,7 +517,10 @@ impl HookRegistry {
     /// apply to `input`, in chain order. They are selected as the chain
     /// selects observers: `sessions` globs on `input.session_id`, and the
     /// observer's filters on the call. `input` is the turn's pre_generate
-    /// hook input ([`HookRegistry::static_injection_input`]).
+    /// hook input ([`HookRegistry::static_injection_input`]). A binding the
+    /// session already carries stays while its observer is gone from the
+    /// registry ([`retain_vanished`]), so a worker restart does not move the
+    /// prompt-cache prefix.
     pub fn static_injections(&self, input: &Value) -> Vec<HookBinding> {
         let call = Call {
             function_id: ON_PRE_GENERATE_FN.to_string(),
@@ -498,17 +532,34 @@ impl HookRegistry {
             .get("session_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        ordered(
-            self.iii
-                .observers(ON_PRE_GENERATE_FN)
-                .iter()
-                .filter(|obs| obs.matches(&call))
-                .filter_map(|obs| HookBinding::from_observer(HookPoint::PreGenerate, obs).ok())
-                .filter(|binding| {
-                    binding.inject_prompt.is_some() && runner::sessions_match(binding, session_id)
-                })
-                .collect(),
-        )
+        let observers = self.iii.observers(ON_PRE_GENERATE_FN);
+        let registered: Vec<HookBinding> = observers
+            .iter()
+            .filter_map(|obs| HookBinding::from_observer(HookPoint::PreGenerate, obs).ok())
+            .filter(|binding| binding.inject_prompt.is_some())
+            .collect();
+        let selected: Vec<HookBinding> = observers
+            .iter()
+            .filter(|obs| obs.matches(&call))
+            .filter_map(|obs| HookBinding::from_observer(HookPoint::PreGenerate, obs).ok())
+            .filter(|binding| {
+                binding.inject_prompt.is_some() && runner::sessions_match(binding, session_id)
+            })
+            .collect();
+        if session_id.is_empty() {
+            return ordered(selected);
+        }
+        let mut applied = self
+            .static_applied
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let previous = applied.get(session_id).map(Vec::as_slice).unwrap_or(&[]);
+        let bindings = retain_vanished(selected, previous, &registered);
+        if applied.len() >= STATIC_APPLIED_SESSIONS && !applied.contains_key(session_id) {
+            applied.clear();
+        }
+        applied.insert(session_id.to_string(), bindings.clone());
+        bindings
     }
 
     /// Record an agent-created post-turn validator; the observer id is what
@@ -676,6 +727,58 @@ mod tests {
             runner::with_static_prompts(&bindings, None).as_deref(),
             Some("first\n\nsecond")
         );
+    }
+
+    /// A worker restart drops its observer for a step or two: the guidance
+    /// the session already carries stays, so the prompt (and its cache
+    /// prefix) does not change twice. A still-registered observer whose
+    /// filters stop selecting the turn is dropped; a new one joins.
+    #[test]
+    fn static_guidance_survives_its_observer_briefly_leaving() {
+        let guide = |id: &str, target: &str, text: &str, priority: i64| {
+            binding(
+                HookPoint::PreGenerate,
+                id,
+                target,
+                json!({ "priority": priority, "inject_prompt": text }),
+            )
+        };
+        let ade = guide("o1", "ade::guidance", "ade guidance", 1);
+        let web = guide("o2", "web::guidance", "web guidance", 2);
+        let previous = vec![ade.clone(), web.clone()];
+        let targets = |bindings: &[HookBinding]| -> Vec<String> {
+            bindings.iter().map(|b| b.target.clone()).collect()
+        };
+
+        // ade restarting: only web is registered and selected.
+        let kept = retain_vanished(vec![web.clone()], &previous, std::slice::from_ref(&web));
+        assert_eq!(targets(&kept), ["ade::guidance", "web::guidance"]);
+        assert_eq!(
+            runner::with_static_prompts(&kept, Some("base".into())),
+            runner::with_static_prompts(&previous, Some("base".into()))
+        );
+
+        // ade back under a new observer id: the same text, once.
+        let ade_again = guide("o3", "ade::guidance", "ade guidance", 1);
+        let back = retain_vanished(
+            vec![ade_again.clone(), web.clone()],
+            &kept,
+            &[ade_again, web.clone()],
+        );
+        assert_eq!(targets(&back), ["ade::guidance", "web::guidance"]);
+
+        // Registered but no longer selected (filters): dropped.
+        let filtered = retain_vanished(vec![web.clone()], &previous, &[ade, web.clone()]);
+        assert_eq!(targets(&filtered), ["web::guidance"]);
+
+        // A new observer joins.
+        let code = guide("o4", "code::guidance", "code guidance", 3);
+        let joined = retain_vanished(
+            vec![web.clone(), code.clone()],
+            std::slice::from_ref(&web),
+            &[web.clone(), code],
+        );
+        assert_eq!(targets(&joined), ["web::guidance", "code::guidance"]);
     }
 
     #[test]
