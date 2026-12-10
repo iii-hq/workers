@@ -10,6 +10,7 @@ functions:
   - workflow::pause
   - workflow::resume
   - workflow::skip
+  - harness::observe
   - harness::unobserve
   - harness::observers::list
   - harness::metrics
@@ -26,7 +27,11 @@ functions:
   - kanban::comment::create
   - kanban::question::record
   - router::models::list
-  - directory::agents::get
+  - shell::exec_bg
+  - shell::status
+  - shell::kill
+  - fp::pipe
+  - fp::batch
   - fp::get
   - fp::uniqBy
   - fp::compact
@@ -170,7 +175,7 @@ The check loop, on a check node whose work node is `<w>`: `"loop":{"body":["<w>"
 
 ## Models
 
-At Step A, read your own model from `harness::metrics {"session_id":"<own>","omit_context":true}` (your session's `by_model` row) and, once, `router::models::list {}` (the catalog). Call these two directly, never in an `fp::batch`, which refuses `harness::*` calls. For each tier (`workflow-worker`, `workflow-impl`, `workflow-verifier`, `workflow-planner`) call `directory::agents::get {"id":"<tier>"}`: a non-null `model` is a pin, so that tier's nodes pass no `model`. Otherwise its nodes pass `"model":"<the model id>"` (the templates write it as `"model":"<read model>"`, `<work model>`, `<code model>`, `<check model>` or `<plan model>`; leave the pair out for a pinned tier): `work_model` for the work tiers, the explore nodes and the baseline, `check_model` for the verifier's other nodes, `plan_model` for the design and plan nodes, else the stage's listed model, else your own model. The work nodes have three stages: `<code model>` for a node that changes files (the code nodes and `batch-work`), `<read model>` for the explore nodes and `<work model>` for the others (the baseline, the plain flow's work and synth nodes). With no `work_model` and no row for your provider, `<work model>` and `<read model>` are the auto model and `<code model>` is your own: a node that changes files never runs on the auto model. A model you pass must be the `id` of a row of `router::models::list` with tools; otherwise stop and say so. Write the result as the `- **Models:**` bullet of R's `## Run` list (Step A.4): plan, code, check, work and read, each `<m>` (pin, given, list, auto or own); on a resume, rewrite that bullet in place.
+At Step A, read your own model from `harness::metrics {"session_id":"<own>","omit_context":true}` (your session's `by_model` row) and, once, `router::models::list {}` (the catalog). Call these two directly, never in an `fp::batch`, which refuses `harness::*` calls. For each tier (`workflow-worker`, `workflow-impl`, `workflow-verifier`, `workflow-planner`) read only its `model`, with `fp::pipe {"through":[{"function":"directory::agents::get","payload":{"id":"<tier>"}},{"function":"fp::get","payload":{"path":"/model"}}]}`, never with `directory::agents::get` alone, which puts the whole profile in this conversation: a non-null `model` is a pin, so that tier's nodes pass no `model`. Otherwise its nodes pass `"model":"<the model id>"` (the templates write it as `"model":"<read model>"`, `<work model>`, `<code model>`, `<check model>` or `<plan model>`; leave the pair out for a pinned tier): `work_model` for the work tiers, the explore nodes and the baseline, `check_model` for the verifier's other nodes, `plan_model` for the design and plan nodes, else the stage's listed model, else your own model. The work nodes have three stages: `<code model>` for a node that changes files (the code nodes and `batch-work`), `<read model>` for the explore nodes and `<work model>` for the others (the baseline, the plain flow's work and synth nodes). With no `work_model` and no row for your provider, `<work model>` and `<read model>` are the auto model and `<code model>` is your own: a node that changes files never runs on the auto model. A model you pass must be the `id` of a row of `router::models::list` with tools; otherwise stop and say so. Write the result as the `- **Models:**` bullet of R's `## Run` list (Step A.4): plan, code, check, work and read, each `<m>` (pin, given, list, auto or own); on a resume, rewrite that bullet in place.
 
 **Listed models** (models=own: none). Also call `directory::agents::get {"id":"workflow-models"}` directly, never as an entry of `fp::batch` or `fp::pipe`: an entry is cut at a byte cap, and a table cut short loses the rows after the cut. Its `system_prompt` holds a table with one row per provider and a `plan`, `code`, `check`, `work` and `read` cell of model ids, best first, for `<plan model>`, `<code model>`, `<check model>`, `<work model>` and `<read model>`; a row with no `code` cell (a table edited before that column existed) uses its `check` cell for it, and one with no `read` cell its `work` cell. Your row is the one named as the `provider` of your model's catalog row (models=mixed: Mixed models). A stage's listed model is the first id of its cell that is the `id` of a catalog row with tools and is not in `skip_models`; the others are skipped, never an error. With a row, only the row counts: a stage whose cell has no such id is on your own model, and there is no auto model. A result marked `truncated` is a failed read: call it again, directly. A failed call, no table or no row: no listed models.
 
