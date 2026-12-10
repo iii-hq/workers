@@ -289,6 +289,7 @@ where
     F: Fn(Arc<App>, Value) -> Fut + Send + Sync + Copy + 'static,
     Fut: Future<Output = R<Value>> + Send + 'static,
 {
+    let (req, res) = schemas(id);
     let app = app.clone();
     iii.register_function(
         id,
@@ -296,8 +297,97 @@ where
             let app = app.clone();
             async move { f(app, input).await.map_err(iii_sdk::errors::Error::from) }
         })
-        .description(description),
+        .description(description)
+        .request_format(req)
+        .response_format(res),
     );
+}
+
+/// The request and response schemas of each function: the top-level shape;
+/// the records inside are `src/types.rs` (and `ui/src/types.ts`).
+fn schemas(id: &str) -> (Value, Value) {
+    let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
+    let text = json!({"type": "string"});
+    let list = json!({"type": "array", "items": {"type": "string"}});
+    let record = |what: &str| json!({"type": "object", "description": what});
+    let id_only = obj(json!({"id": text}), &["id"]);
+    let fix = obj(json!({"fix": record("Fix")}), &["fix"]);
+    let opp = obj(
+        json!({"opportunity": record("Opportunity")}),
+        &["opportunity"],
+    );
+    match id {
+        "eval::config" => (
+            obj(json!({}), &[]),
+            obj(
+                json!({"config": record("Config"), "data_dir": text, "health": record("gh, claude and repo health"), "ingest": record("IngestState")}),
+                &["config", "data_dir", "health", "ingest"],
+            ),
+        ),
+        "eval::configure" => (
+            json!({"type": "object", "description": "A partial Config, deep-merged and validated"}),
+            obj(json!({"config": record("Config")}), &["config"]),
+        ),
+        "eval::ingest" => (
+            obj(json!({}), &[]),
+            obj(
+                json!({"started": {"type": "boolean"}, "reason": {"type": ["string", "null"]}}),
+                &["started"],
+            ),
+        ),
+        "eval::runs::list" => (
+            obj(
+                json!({"limit": {"type": "integer"}, "offset": {"type": "integer"}, "source": {"enum": ["ci", "proof"]}}),
+                &[],
+            ),
+            obj(
+                json!({"runs": {"type": "array", "items": record("Run")}, "total": {"type": "integer"}}),
+                &["runs", "total"],
+            ),
+        ),
+        "eval::runs::case" => (
+            obj(json!({"key": text}), &["key"]),
+            obj(
+                json!({"case": record("Case"), "run": record("Run")}),
+                &["case", "run"],
+            ),
+        ),
+        "eval::opportunities::list" => (
+            obj(
+                json!({"status": {"enum": ["open", "fixing", "fixed", "dismissed"]}}),
+                &[],
+            ),
+            obj(
+                json!({"window": record("Window"), "opportunities": {"type": "array", "items": record("Opportunity")}}),
+                &["opportunities"],
+            ),
+        ),
+        "eval::opportunities::dismiss" => (obj(json!({"id": text, "reason": text}), &["id"]), opp),
+        "eval::opportunities::get" | "eval::opportunities::restore" => (id_only, opp),
+        "eval::fixes::start" => (
+            obj(
+                json!({"opportunity_id": text, "objective": text, "notes": text, "origin": text, "scenarios": list}),
+                &[],
+            ),
+            fix,
+        ),
+        "eval::fixes::list" => (
+            obj(json!({}), &[]),
+            obj(
+                json!({"fixes": {"type": "array", "items": record("Fix")}}),
+                &["fixes"],
+            ),
+        ),
+        "eval::fixes::retry" => (
+            obj(
+                json!({"id": text, "from": {"enum": ["coding", "proving", "pull_request"]}, "notes": text, "scenarios": list}),
+                &["id", "from"],
+            ),
+            fix,
+        ),
+        // get, cancel, open-pr
+        _ => (id_only, fix),
+    }
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, app: &Arc<App>) {
@@ -368,7 +458,7 @@ pub fn register_all(iii: &Arc<IIIClient>, app: &Arc<App>) {
         iii,
         app,
         "eval::fixes::start",
-        "Start a fix with Claude Code from an opportunity or a free objective: {opportunity_id?, objective?, notes?}.",
+        "Start a fix with Claude Code from an opportunity or a free objective: {opportunity_id?, objective?, notes?, scenarios?}.",
         fixes_start,
     );
     reg(
@@ -396,7 +486,7 @@ pub fn register_all(iii: &Arc<IIIClient>, app: &Arc<App>) {
         iii,
         app,
         "eval::fixes::retry",
-        "Reopen a fix from coding, proving or pull_request: {id, from}.",
+        "Reopen a fix from coding, proving or pull_request: {id, from, notes?, scenarios?}.",
         fixes_retry,
     );
     reg(
@@ -411,6 +501,36 @@ pub fn register_all(iii: &Arc<IIIClient>, app: &Arc<App>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_function_has_typed_schemas() {
+        // what CI's interface smoke checks: a schema-defining keyword
+        let typed = |v: &Value| {
+            ["type", "properties", "$ref", "enum"]
+                .iter()
+                .any(|k| v.get(*k).is_some())
+        };
+        for id in [
+            "eval::config",
+            "eval::configure",
+            "eval::ingest",
+            "eval::runs::list",
+            "eval::runs::case",
+            "eval::opportunities::list",
+            "eval::opportunities::get",
+            "eval::opportunities::dismiss",
+            "eval::opportunities::restore",
+            "eval::fixes::start",
+            "eval::fixes::list",
+            "eval::fixes::get",
+            "eval::fixes::cancel",
+            "eval::fixes::retry",
+            "eval::fixes::open-pr",
+        ] {
+            let (req, res) = schemas(id);
+            assert!(typed(&req) && typed(&res), "{id}");
+        }
+    }
 
     #[tokio::test]
     async fn configure_deep_merges_partials_and_validates() {
