@@ -214,7 +214,7 @@ The in-process Node and Python bus bridges refuse `state::claim-namespace`,
 `engine::observers::dispose` and `secrets::*`, except the metadata reads
 `secrets::{list,get,status,detect}`. They also refuse what drives an agent
 that runs in another harness with its own permissions:
-`<namespace>::harness::{turn,cancel,answer,release}`,
+`<namespace>::harness::{turn,cancel,answer,release,adopt}`,
 `harness::turn::report`, `harness::ask::{open,answer}`, `harness::switch`,
 `session::set-harness`, `harness::handoff::*`, `kanban::question::answer` and
 `acp-client::*`; and
