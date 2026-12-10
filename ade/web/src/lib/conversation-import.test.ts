@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import { ALL_HARNESS_CAPABILITIES, type HarnessCatalog } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import {
+  continueHarness,
   conversationTitle,
   discoverConversations,
   discoveryNotices,
@@ -32,6 +34,50 @@ it('uses read discovery/preview functions and imports only explicitly selected i
     ['ade::conversations::preview', { source: 'claude-code', id: 'history-1' }],
     ['ade::conversations::import', { source: 'claude-code', id: 'history-1' }],
   ])
+})
+
+it('asks the import to continue in the agent only when told to', async () => {
+  const call = vi.fn().mockResolvedValue({})
+  vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  await importConversation('claude-code', 'a', 'acp-claude')
+  await importConversation('claude-code', 'a')
+  expect(call.mock.calls).toEqual([
+    [
+      'ade::conversations::import',
+      { source: 'claude-code', id: 'a', continue_in: 'acp-claude' },
+    ],
+    ['ade::conversations::import', { source: 'claude-code', id: 'a' }],
+  ])
+})
+
+it('offers to continue only in a ready Claude Code harness that has adopt', () => {
+  const catalog = (state: 'ready' | 'sign_in'): HarnessCatalog => ({
+    default: 'iii',
+    harnesses: [
+      {
+        id: 'acp-claude',
+        name: 'Claude Code',
+        description: '',
+        worker: 'acp-client',
+        state,
+        capabilities: ALL_HARNESS_CAPABILITIES,
+      },
+    ],
+  })
+  expect(
+    continueHarness('claude-code', catalog('ready'), ['acp-claude'])?.id,
+  ).toBe('acp-claude')
+  // An older acp-client without adopt.
+  expect(continueHarness('claude-code', catalog('ready'), [])).toBeNull()
+  expect(
+    continueHarness('claude-code', catalog('sign_in'), ['acp-claude']),
+  ).toBeNull()
+  expect(
+    continueHarness('claude-code', { default: 'iii', harnesses: [] }, [
+      'acp-claude',
+    ]),
+  ).toBeNull()
+  expect(continueHarness('codex', catalog('ready'), ['acp-claude'])).toBeNull()
 })
 
 it('keeps separate server IDs when importing the same source twice', async () => {
