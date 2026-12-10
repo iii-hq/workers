@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient } from '@/lib/iii-client'
 import { realBackend } from './real'
+import type { StreamEvent } from './types'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 
@@ -120,6 +121,49 @@ describe('harness::switch', () => {
       status: 'refused',
       code: null,
       message: expect.stringContaining('TIMEOUT'),
+    })
+  })
+})
+
+describe('harness::send refusal', () => {
+  it('keeps a refused send’s code on the stop reason', async () => {
+    const call = vi.fn(async (id: string) => {
+      if (id === 'harness::send')
+        throw {
+          code: 'invocation_failed',
+          message: `handler error: ${JSON.stringify({
+            code: 'harness_mismatch',
+            message:
+              'Session s-1 runs in "claude-code", not "codex". Its harness can be switched from the harness selector.',
+            session_id: 's-1',
+            harness: 'claude-code',
+            requested: 'codex',
+          })}`,
+        }
+      return {}
+    })
+    vi.mocked(getIiiClient).mockResolvedValue({
+      call,
+      browserId: 'b',
+      on: () => () => {},
+      observe: () => () => {},
+    } as never)
+    const events: StreamEvent[] = []
+    for await (const event of realBackend.stream(
+      'hi',
+      'anthropic::claude-x' as never,
+      {
+        sessionId: 's-1',
+        messageId: 'm-1',
+        harness: 'codex',
+        approvalGateAvailable: false,
+      },
+    ))
+      events.push(event)
+    expect(events[0]).toMatchObject({
+      kind: 'stop-reason',
+      reason: 'error',
+      code: 'harness_mismatch',
     })
   })
 })

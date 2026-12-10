@@ -12,6 +12,7 @@
  * (harness::on-turn-completed).
  */
 
+import { errorCode } from '@iii-dev/console-ui/format'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
@@ -478,6 +479,7 @@ async function* realStream(
   signal?.addEventListener('abort', onAbort, { once: true })
 
   let kickoffError: Error | null = null
+  let kickoffCode: string | undefined
   try {
     // Reconnect recovery: rebuild any pending-approval cards a prior turn left
     // held (e.g. resending after a reload). Best-effort; skipped without the gate.
@@ -512,6 +514,7 @@ async function* realStream(
       .then((response) => push({ kind: 'send-resolved', response }))
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
+        kickoffCode = errorCode(err)
         if (import.meta.env.DEV) {
           console.warn('[real-backend] harness::send failed', err)
         }
@@ -526,6 +529,7 @@ async function* realStream(
           kind: 'stop-reason',
           reason: 'error',
           message: `harness::send failed — ${err.message}`,
+          ...(kickoffCode ? { code: kickoffCode } : {}),
         }
         yield { kind: 'assistant-end' }
         return
