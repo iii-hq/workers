@@ -604,13 +604,27 @@ export function ChatView({
       harnessId,
     ],
   )
-  const draftNeedsModel =
-    conversation.draft === true && !conversation.model && !side
+  // Discovered sessions (sub-agents, turns other clients sent) carry no
+  // client-side model choice: the latest reply's model stands in, and its
+  // provider decides the Claude Code surfaces (the chip, the limit card and
+  // Details' account row read the same `chatProvider`).
+  const effectiveModel = useMemo(
+    () => effectiveModelOf(conversation, modelOptions),
+    [conversation, modelOptions],
+  )
+  // After a switch the chat has no model, and the old agent's model would be
+  // refused; a chat whose own agent named one keeps it.
+  const needsStartingModel =
+    !side &&
+    !readOnly &&
+    !conversation.model &&
+    (conversation.draft === true ||
+      (harnessId !== DEFAULT_HARNESS_ID && !effectiveModel))
   useEffect(() => {
-    if (!draftNeedsModel || !ownStartingModel) return
+    if (!needsStartingModel || !ownStartingModel) return
     conversationsCtx?.setHarness(conversation.id, harnessId, ownStartingModel)
   }, [
-    draftNeedsModel,
+    needsStartingModel,
     ownStartingModel,
     conversationsCtx,
     conversation.id,
@@ -1405,14 +1419,6 @@ export function ChatView({
     [queuedDrafts, pendingQueueIds],
   )
 
-  // Discovered sessions (sub-agents, turns other clients sent) carry no
-  // client-side model choice: the latest reply's model stands in, and its
-  // provider decides the Claude Code surfaces (the chip, the limit card and
-  // Details' account row read the same `chatProvider`).
-  const effectiveModel = useMemo(
-    () => effectiveModelOf(conversation, modelOptions),
-    [conversation, modelOptions],
-  )
   const chatProvider = useMemo(
     () =>
       effectiveProvider(conversation, {

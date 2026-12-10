@@ -1,0 +1,206 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/ui/Tooltip'
+import type { ChatBackend } from '@/lib/backend'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import type { Conversation, Message } from '@/types/chat'
+import type { ComposerSubmitPayload } from './Composer'
+
+const mocks = vi.hoisted(() => ({
+  conversations: [] as unknown[],
+  models: [{ id: 'claude-code::one', label: 'one' }],
+  keys: ['claude-code::one'],
+  none: [] as never[],
+  call: vi.fn<(id: string, payload: unknown) => Promise<unknown>>(),
+  setHarness:
+    vi.fn<(id: string, harness: string, model?: string | null) => void>(),
+  append: vi.fn(),
+  stream: vi.fn<ChatBackend['stream']>(async function* () {}),
+  composer: null as null | {
+    onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
+  },
+}))
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({ call: mocks.call }),
+}))
+vi.mock('@/lib/conversations-context', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useConversationsCtxOptional: () => ({
+    conversations: mocks.conversations,
+    connectionState: 'connected',
+    harnessStatus: {
+      present: true,
+      loading: false,
+      installing: false,
+      error: null,
+    },
+    getDraftText: () => undefined,
+    getDraftAttachments: () => undefined,
+    setDraftText: vi.fn(),
+    setDraftAttachments: vi.fn(),
+    saveDetails: vi.fn(),
+    setHarness: mocks.setHarness,
+    shellAvailable: false,
+    worktreeAvailable: false,
+    memoryAvailable: false,
+    approvalGateAvailable: false,
+  }),
+}))
+vi.mock('@/hooks/use-model-picker-source', () => ({
+  // Every harness's list holds one model, read for the harness asked.
+  useModelPickerSource: (
+    _backend: string,
+    enabled: boolean,
+    opts?: { harness?: string },
+  ) => ({
+    modelOptions: enabled ? mocks.models : mocks.none,
+    catalogKeys: enabled ? mocks.keys : mocks.none,
+    catalogLoading: false,
+    presentProviders: mocks.none,
+    listHarness: enabled ? (opts?.harness ?? null) : null,
+    refresh: async () => {},
+  }),
+}))
+vi.mock('./Composer', () => ({
+  Composer: (props: NonNullable<typeof mocks.composer>) => {
+    mocks.composer = props
+    return <textarea />
+  },
+}))
+vi.mock('./ChatAside', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ChatAside: () => null,
+}))
+vi.mock('./MessageList', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  MessageList: () => null,
+}))
+
+import { ChatView } from './ChatView'
+
+const backend = {
+  id: 'real',
+  stream: mocks.stream,
+  contextUsage: async () => null,
+} as unknown as ChatBackend
+const ask: Message = { id: 'e_u1', role: 'user', content: 'Go', createdAt: 1 }
+const reply = (agent: string, model: string): Message => ({
+  id: 'e_a1',
+  role: 'assistant',
+  content: 'Done',
+  agent,
+  provider: agent,
+  model,
+  createdAt: 2,
+})
+// Switched from codex to claude-code: the switch cleared the stored model.
+const switched: Conversation = {
+  id: 'c-sw',
+  title: 'Fix the parser',
+  harness: 'claude-code',
+  model: null,
+  status: 'done',
+  hydrated: true,
+  started: true,
+  messages: [ask, reply('codex', 'gpt-5.5')],
+  createdAt: 1,
+  updatedAt: 2,
+}
+
+let root: Root
+let host: HTMLDivElement
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('matchMedia', () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+  setChatCapabilitiesForTests({ harnesses: true, harnessModels: true })
+  localStorage.clear()
+  mocks.call.mockReset().mockRejectedValue(new Error('no engine in tests'))
+  mocks.setHarness.mockReset()
+  mocks.append.mockReset()
+  mocks.stream.mockClear()
+  mocks.composer = null
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  setChatCapabilitiesForTests(null)
+  vi.unstubAllGlobals()
+})
+
+async function open(conversation: Conversation) {
+  const noop = vi.fn()
+  await act(async () => {
+    root.render(
+      <TooltipProvider>
+        <ChatView
+          key={conversation.id}
+          conversation={conversation}
+          backend={backend}
+          modelOptions={[]}
+          catalogLoading={false}
+          onUpdateModel={noop}
+          onUpdateThinkingLevel={noop}
+          onUpdateWorkingDir={noop}
+          onAppendMessage={mocks.append}
+          onPatchMessage={noop}
+          onCompactConversation={noop}
+        />
+      </TooltipProvider>,
+    )
+  })
+}
+const send = () =>
+  act(async () => mocks.composer?.onSubmit({ text: 'Go on', attachments: [] }))
+
+it("gives a chat switched to another agent that agent's starting model", async () => {
+  await open(switched)
+  expect(mocks.setHarness).toHaveBeenCalledWith(
+    'c-sw',
+    'claude-code',
+    'claude-code::one',
+  )
+})
+
+it('leaves a chat whose own agent named its model, and one switched back to the agent that did', async () => {
+  await open({
+    ...switched,
+    messages: [ask, reply('claude-code', 'claude-opus-5-5')],
+  })
+  // Switched back to codex: codex's own earlier reply names gpt-5.5, which codex takes.
+  await open({ ...switched, id: 'c-back', harness: 'codex' })
+  expect(mocks.setHarness).not.toHaveBeenCalled()
+})
+
+it('leaves an iii chat and a read-only one', async () => {
+  await open({ ...switched, id: 'c-iii', harness: undefined })
+  await open({ ...switched, id: 'c-ro', sessionMetadata: { read_only: true } })
+  expect(mocks.setHarness).not.toHaveBeenCalled()
+})
+
+it("sends the first message after a switch on the new agent's model, never the old one", async () => {
+  await open({ ...switched, model: 'claude-code::one' })
+  await send()
+  expect(mocks.stream).toHaveBeenCalledWith(
+    'Go on',
+    'claude-code::one',
+    expect.objectContaining({ harness: 'claude-code' }),
+  )
+  mocks.stream.mockClear()
+  // Before the starting model landed: a notice, and nothing goes out on gpt-5.5.
+  await open({ ...switched, id: 'c-sw2' })
+  await send()
+  expect(mocks.stream).not.toHaveBeenCalled()
+  expect(mocks.append).toHaveBeenCalledWith(
+    'c-sw2',
+    expect.objectContaining({ content: 'select a model before sending.' }),
+  )
+})
