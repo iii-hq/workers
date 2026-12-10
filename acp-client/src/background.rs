@@ -3287,7 +3287,7 @@ mod tests {
             ),
             ("\x1b]0;a title\x07text", "text"),
             (
-                "\x1b]8;;https://iii.dev\x1b\\link\x1b]8;;\x1b\\ after",
+                "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\ after",
                 "link after",
             ),
             ("\x1b(Bplain\x1b7 saved\x1b8", "plain saved"),
