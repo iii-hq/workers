@@ -180,6 +180,12 @@ pub struct MetaUpdatedEvent {
     pub description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<JsonMap>,
+    /// The session's stored harness after this write, on every meta write;
+    /// absent when none is recorded (reads as `metadata.agent`, then `iii`)
+    /// and from an older session-manager, so a reader keeps the harness it
+    /// holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     pub timestamp: i64,
 }
 

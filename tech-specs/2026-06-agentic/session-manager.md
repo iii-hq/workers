@@ -212,6 +212,7 @@ type MetaUpdatedEvent = {
   title: string;
   description: string;
   metadata?: Record<string, unknown>;
+  harness?: string;
   timestamp: number;
 };
 ```
