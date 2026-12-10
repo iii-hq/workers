@@ -32,6 +32,10 @@ struct Data {
     fail_record_swap: bool,
     /// `session::append` answers an error.
     fail_append: bool,
+    /// `session::messages` answers an error.
+    fail_messages: bool,
+    /// Listing the ask store answers an error.
+    fail_ask_list: bool,
 }
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -58,6 +62,11 @@ impl Data {
             "state::delete" => {
                 self.state.remove(&(scope.into(), key.into()));
                 Ok(json!({}))
+            }
+            "state::list" | "harness::state::list"
+                if self.fail_ask_list && scope == crate::ask_store::SCOPE =>
+            {
+                Err("state unavailable".into())
             }
             "state::list" | "harness::state::list" => Ok(json!(
                 self.state
@@ -112,6 +121,10 @@ impl Data {
                 Ok(json!({"session_id":"s-new"}))
             }
             "session::set-meta" | "session::set-status" => Ok(json!({})),
+            "session::messages" if self.fail_messages => Err("store unavailable".into()),
+            "session::messages" => {
+                Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
+            }
             "session::append" if self.fail_append => Err("store unavailable".into()),
             "session::append" => {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
@@ -2173,4 +2186,78 @@ async fn a_direct_spawns_child_report_wakes_a_foreign_parent_once() {
         "{text}"
     );
     assert_eq!(wake["origin"]["notification"], true);
+}
+
+fn handoff_path() -> Vec<Value> {
+    vec![
+        json!({"entry_id": "e1", "message": {"role": "user", "content": [{"type": "text", "text": "Fix it."}], "timestamp": 0}}),
+        json!({"entry_id": "e2", "message": {"role": "assistant", "content": [{"type": "function_call", "id": "q1",
+            "function_id": "harness::ask", "arguments": {"questions": [{"header": "Fix", "question": "Patch or rewrite?"}]}}],
+            "stop_reason": "function_call", "model": "m", "provider": "acp-fake", "timestamp": 0}}),
+        json!({"entry_id": "e3", "message": {"role": "user", "content": [{"type": "text", "text": "Go."}], "timestamp": 0}}),
+    ]
+}
+fn handoff_req(before: &str) -> crate::handoff::HandoffRequest {
+    crate::handoff::HandoffRequest {
+        session_id: "s1".into(),
+        before_entry_id: before.into(),
+    }
+}
+
+// Prevents: the card answer missing from the context, or the read pulling image bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handoff_render_reads_the_path_and_the_card_answers() {
+    let stack = Stack::new().await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.insert("s1".into(), handoff_path());
+        data.state.insert((crate::ask_store::SCOPE.into(), "s1/q1".into()), json!({
+            "session_id": "s1", "question_id": "q1", "turn_id": "t1",
+            "questions": [{"header": "Fix", "question": "Patch or rewrite?", "options": [{"label": "Patch"}, {"label": "Rewrite"}]}],
+            "about": {}, "asked_at": 0, "on_expiry": "block", "state": "answered", "outcome": "answered",
+            "answer_text": "Fix: Patch"}));
+    }
+    let rendered = crate::handoff::render(&stack.deps, handoff_req("e3"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(rendered.text.contains("[person] e1\nFix it.\n\n[card acp-fake] e2\nquestion: Patch or rewrite?\nanswer: Fix: Patch"), "{}", rendered.text);
+    assert_eq!(rendered.omitted, None);
+    let read = &stack.calls("session::messages")[0];
+    assert_eq!(read["include_image_data"], false);
+    assert_eq!(
+        crate::handoff::render(&stack.deps, handoff_req("e1"))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+// Prevents: a context lost because the ask store is down, or one silently
+// empty because the transcript could not be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handoff_render_fails_only_when_the_transcript_cannot_be_read() {
+    let stack = Stack::new().await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.insert("s1".into(), handoff_path());
+        data.fail_ask_list = true;
+    }
+    let rendered = crate::handoff::render(&stack.deps, handoff_req("e3"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        rendered
+            .text
+            .contains("question: Patch or rewrite?\nanswer: no recorded answer"),
+        "{}",
+        rendered.text
+    );
+    stack.data.lock().unwrap().fail_messages = true;
+    assert!(
+        crate::handoff::render(&stack.deps, handoff_req("e3"))
+            .await
+            .is_err()
+    );
 }

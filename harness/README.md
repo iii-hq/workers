@@ -1725,7 +1725,7 @@ An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`
 or `::answer`, `harness::turn::report` or `harness::ask::open`.
 
-Two internal functions serve the owning worker:
+These internal functions serve the owning worker:
 
 - `harness::turn::report { session_id, turn_id, kind, status?, reason?,
   result_error?, error_kind?, context? }`: `progress` keeps the context
@@ -1736,6 +1736,17 @@ Two internal functions serve the owning worker:
 - `harness::ask::open { session_id, turn_id, question_id, request }`: opens a
   question card for the running turn. Its answer goes to
   `<namespace>::harness::answer`, never into a new turn.
+- `harness::handoff::render { session_id, before_entry_id }`: the
+  conversation before `before_entry_id` as text, for an agent session that
+  starts on a chat with history. Answers `{ text, omitted: { count,
+  from_entry_id, to_entry_id } | null }`, or `null` when nothing comes
+  before it; `count` is rendered items, the ids are entry ids. It keeps
+  messages, notifications, replies and calls with their harness, card
+  answers, notices, errors and harness switches; it drops thinking,
+  images and progress. Long items keep their head and tail; the items up
+  to the person's first message and the newest that fit
+  `handoff_budget_bytes` (`harness-chat`) are kept. It fails only when the
+  transcript cannot be read.
 
 An answer's harness is its session's: the assistant message's `agent` names
 the agent worker that produced it, and is absent on this worker's turns.

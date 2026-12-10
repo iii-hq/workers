@@ -123,6 +123,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::harnesses::commands",
             "harness::turn::report",
             "harness::ask::open",
+            "harness::handoff::render",
         ]
     );
 }

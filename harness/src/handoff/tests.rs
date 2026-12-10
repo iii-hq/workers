@@ -445,3 +445,9 @@ fn a_budget_too_small_for_the_first_message_renders_the_framing_and_the_omitted_
         })
     );
 }
+
+// The deny lists refuse the prefix; the function must stay under it.
+#[test]
+fn the_render_id_is_under_the_handoff_prefix() {
+    assert!(RENDER_ID.starts_with(HANDOFF_PREFIX), "{RENDER_ID}");
+}

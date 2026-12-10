@@ -186,5 +186,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<ext_turn::TurnReportRequest, ext_turn::TurnReportResponse>(ext_turn::REPORT_ID),
         spec::<ext_turn::AskOpenRequest, AskResponse>(ext_turn::ASK_OPEN_ID),
+        spec::<crate::handoff::HandoffRequest, Option<crate::handoff::Handoff>>(
+            crate::handoff::RENDER_ID,
+        ),
     ]
 }

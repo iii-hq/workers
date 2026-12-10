@@ -444,11 +444,17 @@ describe function:
 // harness/invalid_request                                           the request is not a valid card, or names expires_in_min
 // harness/rejected {"code":"stale_turn","session_id","turn_id"}     not the session's running turn
 // harness/rejected {"code":"not_foreign_session","session_id"}      a session that runs in iii
+
+// harness::handoff::render (internal)
+{ session_id, before_entry_id } -> { text: string, omitted: { count, from_entry_id, to_entry_id } | null } | null
+// null: nothing on the path before before_entry_id. count is rendered items; the ids are entry ids.
+// No caller check (session::messages returns the same data) and no session lock.
+// Fails only when session::messages fails; an unreadable ask store renders "no recorded answer".
 ```
 
 The engine gives no worker identity a function can trust
 (`_caller_worker_id` is a connection id), so these two checks and H18 are the
-whole guard. Both request types accept the keys the engine injects
+whole guard. All three request types accept the keys the engine injects
 (`_caller_worker_id`).
 
 ### 9. The turn record, and how a turn ends
