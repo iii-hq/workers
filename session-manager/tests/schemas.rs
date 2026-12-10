@@ -71,6 +71,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::list",
             "session::set-meta",
             "session::patch-meta",
+            "session::set-harness",
             "session::set-draft",
             "session::set-status",
             "session::delete",

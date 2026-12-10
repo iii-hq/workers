@@ -47,6 +47,11 @@ pub fn spawn_entry_id() -> String {
     format!("e_spawn_{}", short_uuid())
 }
 
+/// The marker entry of a harness switch (`e_switch_<uuid>`).
+pub fn switch_entry_id() -> String {
+    format!("e_switch_{}", short_uuid())
+}
+
 /// The assistant message of a generate step: `e_<turn_id>_<step>_assistant`.
 /// A resumed step streams into this same entry rather than appending a second.
 pub fn assistant_entry_id(turn_id: &str, step: u64) -> String {

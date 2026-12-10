@@ -386,6 +386,7 @@ mod tests {
             entry_id: id.into(),
             message: Some(message),
             custom: None,
+            origin: None,
         }
     }
 
@@ -397,6 +398,7 @@ mod tests {
                 custom_type: custom_type.into(),
                 data,
             }),
+            origin: None,
         }
     }
 

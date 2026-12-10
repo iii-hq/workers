@@ -1,6 +1,6 @@
 use super::*;
 use futures_util::{SinkExt, StreamExt};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -1092,4 +1092,85 @@ fn stored_entries_without_deliver_to_still_parse() {
             .get("deliver_to")
             .is_none()
     );
+}
+
+// Prevents: a reservation not yet delivered, or a "no answer within N min"
+// notice, rendered to the next agent as the person's answer.
+#[tokio::test]
+async fn answer_texts_keep_only_settled_answers_of_the_session() {
+    let (deps, db, server) = fixture().await;
+    let row = |session: &str, question: &str, state: &str, outcome: Value, answer: Option<&str>| {
+        let mut row = json!({"session_id": session, "question_id": question, "turn_id": "t",
+            "questions": [{"header": "Builds", "question": "How?",
+                "options": [{"label": "Isolate"}, {"label": "Allow-list"}]}],
+            "about": {}, "asked_at": 0, "on_expiry": "block", "state": state, "outcome": outcome});
+        if let Some(text) = answer {
+            row["answer_text"] = json!(text);
+        }
+        (format!("{session}/{question}"), row)
+    };
+    db.lock().unwrap().rows.extend([
+        row(
+            "s",
+            "answered",
+            "answered",
+            json!("answered"),
+            Some("Builds: Isolate"),
+        ),
+        row(
+            "s",
+            "default",
+            "answered",
+            json!("expired_default"),
+            Some("Builds: Isolate (default)"),
+        ),
+        row(
+            "s",
+            "go_on",
+            "dismissed",
+            json!("dismissed"),
+            Some("Go on with your judgement"),
+        ),
+        row("s", "cleared", "dismissed", json!("dismissed"), None),
+        row(
+            "s",
+            "reserved",
+            "answering",
+            json!("answered"),
+            Some("Builds: Allow-list"),
+        ),
+        row(
+            "s",
+            "blocked",
+            "expired",
+            Value::Null,
+            Some("No answer within 5 min to: Builds."),
+        ),
+        row(
+            "s",
+            "lost",
+            "answered",
+            json!("not_delivered"),
+            Some("Builds: Isolate"),
+        ),
+        row(
+            "other",
+            "answered",
+            "answered",
+            json!("answered"),
+            Some("Builds: Isolate"),
+        ),
+    ]);
+    assert_eq!(
+        answer_texts(&deps, "s").await.unwrap(),
+        HashMap::from([
+            ("answered".to_string(), "Builds: Isolate".to_string()),
+            (
+                "default".to_string(),
+                "Builds: Isolate (default)".to_string()
+            ),
+            ("go_on".to_string(), "Go on with your judgement".to_string()),
+        ])
+    );
+    server.abort();
 }

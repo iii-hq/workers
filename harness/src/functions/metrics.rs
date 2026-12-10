@@ -1656,6 +1656,7 @@ mod tests {
             entry_id: id.into(),
             message,
             custom: None,
+            origin: None,
         }
     }
 

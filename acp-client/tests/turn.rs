@@ -5,9 +5,10 @@
 
 mod support;
 
+use acp_client::handoff::{Omitted, range_hint};
 use acp_client::probe::initialize_params;
 use acp_client::runtime::SESSION_SCOPE;
-use acp_client::turn::iii_cli_note;
+use acp_client::turn::{iii_cli_note, iii_cli_note_before_context};
 use serde_json::{Value, json};
 use support::{Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
 
@@ -640,6 +641,36 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
     assert!(!transcript.contains("Note from iii"), "{transcript}");
     let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap_or_default();
     assert!(!row.to_string().contains("Note from iii"), "{row}");
+}
+
+#[test]
+fn the_note_before_the_context_says_what_follows() {
+    let idle = fast_run().turn_idle.unwrap();
+    let plain = iii_cli_note(idle);
+    let before = iii_cli_note_before_context(idle, None);
+    let rule =
+        "Use these only when the person's request is about iii or needs one of its functions.";
+    assert!(
+        plain.ends_with(&format!("{rule} The person's message follows.")),
+        "{plain}"
+    );
+    let tail =
+        format!("{rule} The earlier part of this conversation follows, then the person's message.");
+    assert!(before.ends_with(&tail), "{before}");
+    assert_eq!(
+        plain.rsplit_once('\n').unwrap().0,
+        before.rsplit_once('\n').unwrap().0
+    );
+    let omitted = Omitted {
+        count: 7,
+        from_entry_id: "e_a".into(),
+        to_entry_id: "e_b".into(),
+    };
+    let hinted = iii_cli_note_before_context(idle, Some(&omitted));
+    assert!(
+        hinted.ends_with(&format!("{}\n{tail}", range_hint(&omitted))),
+        "{hinted}"
+    );
 }
 
 #[tokio::test]

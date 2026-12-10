@@ -304,7 +304,23 @@ pub async fn send(
             super::delete_session_tree::ensure_live(deps, &id).await?;
             // A send that requires an existing session never ensures it:
             // that would bring a deleted one back.
-            if !options.require_existing_session {
+            if options.require_existing_session {
+                // A switch may have moved the chat since the route was read;
+                // the session lock taken above orders this read after it.
+                let now = session.stored(&id).await?.ok_or_else(|| {
+                    HarnessError::InvalidRequest(
+                        "require_existing_session needs an existing session_id".into(),
+                    )
+                })?;
+                super::harnesses::check_session_harness(
+                    Some(&target.harness),
+                    &id,
+                    now.harness
+                        .as_deref()
+                        .filter(|h| !h.is_empty())
+                        .unwrap_or(III),
+                )?;
+            } else {
                 let ensured = session
                     .ensure(
                         &id,
@@ -1429,4 +1445,4 @@ pub async fn refuse_unsupported(
 
 #[cfg(test)]
 #[path = "ext_turn_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -10,28 +10,40 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 #[derive(Default)]
-struct Data {
-    state: BTreeMap<(String, String), Value>,
-    messages: BTreeMap<String, Vec<Value>>,
-    calls: Vec<(String, Value)>,
+pub(crate) struct Data {
+    pub(crate) state: BTreeMap<(String, String), Value>,
+    pub(crate) messages: BTreeMap<String, Vec<Value>>,
+    pub(crate) calls: Vec<(String, Value)>,
     /// `session::get` answers null: the session does not exist.
-    gone: bool,
+    pub(crate) gone: bool,
     /// The stored `harness` `session::get` answers; unset, it is absent.
-    harness: Value,
+    pub(crate) harness: Value,
     /// The stored `harness` `session::ensure` answers; unset, `harness`.
-    ensured_harness: Value,
+    pub(crate) ensured_harness: Value,
     /// `acp-fake::harness::turn` answers an error.
-    fail_turn: bool,
+    pub(crate) fail_turn: bool,
     /// The ids `engine::functions::list` answers.
-    registry: Vec<String>,
+    pub(crate) registry: Vec<String>,
     /// The session is `working` (`session::get`, `session::list`).
-    working: bool,
+    pub(crate) working: bool,
     /// The metadata `session::get` answers; unset, `{}`.
-    metadata: Value,
+    pub(crate) metadata: Value,
     /// A compare-and-set of the foreign turn record answers an error.
-    fail_record_swap: bool,
+    pub(crate) fail_record_swap: bool,
     /// `session::append` answers an error.
-    fail_append: bool,
+    pub(crate) fail_append: bool,
+    /// `session::messages` answers an error.
+    pub(crate) fail_messages: bool,
+    /// Listing the ask store answers an error.
+    pub(crate) fail_ask_list: bool,
+    /// Describe answers by namespace, in place of the built-in ones.
+    pub(crate) describe: BTreeMap<String, Value>,
+    /// What `*::harness::release` answers; unset, `{"status":"released"}`.
+    pub(crate) release: Value,
+    pub(crate) fail_release: bool,
+    pub(crate) fail_set_harness: bool,
+    /// The rows `session::list` answers for a `metadata.parent_session_id` filter.
+    pub(crate) children: Vec<Value>,
 }
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -49,6 +61,38 @@ impl Data {
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
         match function {
+            f if f
+                .strip_suffix("::harness::describe")
+                .is_some_and(|ns| self.describe.contains_key(ns)) =>
+            {
+                Ok(self.describe[f.strip_suffix("::harness::describe").unwrap()].clone())
+            }
+            f if f.ends_with("::harness::release") && self.fail_release => {
+                Err("release crashed".into())
+            }
+            f if f.ends_with("::harness::release") => Ok(if self.release.is_null() {
+                json!({"status":"released"})
+            } else {
+                self.release.clone()
+            }),
+            "session::set-harness" if self.fail_set_harness => Err("store unavailable".into()),
+            "session::set-harness" => {
+                self.harness = p["harness"].clone();
+                Ok(json!({"meta":{"session_id":session}}))
+            }
+            "session::list" if p["metadata"]["parent_session_id"].is_string() => Ok(json!({
+                "sessions": self
+                    .children
+                    .iter()
+                    .filter(|c| c["metadata"]["parent_session_id"] == p["metadata"]["parent_session_id"])
+                    .collect::<Vec<_>>()
+            })),
+            "acp-two::harness::describe" => Ok(
+                json!({"id":"acp-two","name":"Two","worker":"two","state":"ready",
+                "capabilities":{"switch_from":true,"switch_to":true}}),
+            ),
+            "acp-two::harness::turn" => Ok(json!({"accepted":true})),
+            "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             "state::set" => {
                 self.state
@@ -58,6 +102,11 @@ impl Data {
             "state::delete" => {
                 self.state.remove(&(scope.into(), key.into()));
                 Ok(json!({}))
+            }
+            "state::list" | "harness::state::list"
+                if self.fail_ask_list && scope == crate::ask_store::SCOPE =>
+            {
+                Err("state unavailable".into())
             }
             "state::list" | "harness::state::list" => Ok(json!(
                 self.state
@@ -112,6 +161,10 @@ impl Data {
                 Ok(json!({"session_id":"s-new"}))
             }
             "session::set-meta" | "session::set-status" => Ok(json!({})),
+            "session::messages" if self.fail_messages => Err("store unavailable".into()),
+            "session::messages" => {
+                Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
+            }
             "session::append" if self.fail_append => Err("store unavailable".into()),
             "session::append" => {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
@@ -121,9 +174,10 @@ impl Data {
                 }
                 Ok(json!({"entry_id":id}))
             }
-            "acp-fake::harness::describe" => {
-                Ok(json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready"}))
-            }
+            "acp-fake::harness::describe" => Ok(
+                json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+                "capabilities":{"switch_from":true,"switch_to":true}}),
+            ),
             "acp-fake::harness::turn" if self.fail_turn => Err("no agent here".into()),
             "acp-fake::harness::turn" => Ok(json!({"accepted":true})),
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
@@ -138,9 +192,9 @@ impl Data {
         }
     }
 }
-struct Stack {
-    deps: Deps,
-    data: Arc<Mutex<Data>>,
+pub(crate) struct Stack {
+    pub(crate) deps: Deps,
+    pub(crate) data: Arc<Mutex<Data>>,
     server: tokio::task::JoinHandle<()>,
 }
 impl Drop for Stack {
@@ -149,8 +203,19 @@ impl Drop for Stack {
         self.server.abort();
     }
 }
+pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
+    "acp-fake::harness::describe",
+    "acp-fake::harness::turn",
+    "acp-fake::harness::cancel",
+    "acp-fake::harness::release",
+    "acp-two::harness::describe",
+    "acp-two::harness::turn",
+    "acp-two::harness::cancel",
+    "acp-two::harness::release",
+    "session::set-harness",
+];
 impl Stack {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data::default()));
@@ -242,7 +307,19 @@ impl Stack {
         .await;
         self
     }
-    fn calls(&self, function: &str) -> Vec<Value> {
+    pub(crate) async fn with_registry(self, ids: &[&str]) -> Self {
+        crate::discovery::apply_with_internal(
+            &self.deps.functions,
+            vec![],
+            Some(ids.iter().map(|id| id.to_string()).collect()),
+        )
+        .await;
+        self
+    }
+    pub(crate) async fn with_switch_workers(self) -> Self {
+        self.with_registry(&SWITCH_REGISTRY).await
+    }
+    pub(crate) fn calls(&self, function: &str) -> Vec<Value> {
         self.data
             .lock()
             .unwrap()
@@ -252,7 +329,7 @@ impl Stack {
             .map(|(_, p)| p.clone())
             .collect()
     }
-    fn appended(&self, session: &str) -> Vec<Value> {
+    pub(crate) fn appended(&self, session: &str) -> Vec<Value> {
         self.data
             .lock()
             .unwrap()
@@ -261,16 +338,16 @@ impl Stack {
             .cloned()
             .unwrap_or_default()
     }
-    async fn record(&self, session: &str) -> ExtTurnRecord {
+    pub(crate) async fn record(&self, session: &str) -> ExtTurnRecord {
         get_record(&self.deps, session).await.unwrap().unwrap()
     }
 }
 
-fn request(value: Value) -> SendRequest {
+pub(crate) fn request(value: Value) -> SendRequest {
     serde_json::from_value(value).unwrap()
 }
 
-fn foreign_session(stack: &Stack) {
+pub(crate) fn foreign_session(stack: &Stack) {
     stack.data.lock().unwrap().harness = json!("acp-fake");
 }
 
@@ -537,6 +614,53 @@ async fn require_existing_session_refuses_a_new_foreign_session() {
     assert!(stack.calls("acp-fake::harness::turn").is_empty());
 }
 
+// Prevents: a send that read the harness before a switch starting a turn
+// in the old agent after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    stack.data.lock().unwrap().harness = json!("acp-two");
+    let target = ForeignTarget {
+        harness: "acp-fake".into(),
+        namespace: "acp-fake".into(),
+        name: "Fake".into(),
+        worker: "fake".into(),
+    };
+    let read_before = StoredSession {
+        harness: Some("acp-fake".into()),
+        metadata: Default::default(),
+    };
+    let send_once = || {
+        send(
+            &stack.deps,
+            request(json!({"session_id":"s1","message":"hello",
+                "options":{"require_existing_session":true}})),
+            target.clone(),
+            Some(read_before.clone()),
+        )
+    };
+
+    let error = send_once().await.unwrap_err();
+
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    assert!(stack.calls("session::append").is_empty());
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+    assert!(get_record(&stack.deps, "s1").await.unwrap().is_none());
+    assert!(
+        crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    foreign_session(&stack);
+    send_once().await.unwrap();
+    assert_eq!(
+        stack.calls("acp-fake::harness::turn").len(),
+        1,
+        "a chat that did not move still sends"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
     let stack = Stack::new().await;
@@ -698,11 +822,11 @@ fn the_foreign_context_meter_never_goes_below_zero() {
     );
 }
 
-fn report_req(value: Value) -> TurnReportRequest {
+pub(crate) fn report_req(value: Value) -> TurnReportRequest {
     serde_json::from_value(value).unwrap()
 }
 
-async fn start(stack: &Stack, text: &str) -> String {
+pub(crate) async fn start(stack: &Stack, text: &str) -> String {
     handle(
         &stack.deps,
         request(json!({ "session_id": "s1", "message": text })),
@@ -963,7 +1087,7 @@ fn the_report_request_tolerates_engine_keys() {
     assert_eq!(progress.error_kind, Some(ErrorKind::AuthRequired));
 }
 
-fn stop_req(turn_id: Option<&str>) -> StopRequest {
+pub(crate) fn stop_req(turn_id: Option<&str>) -> StopRequest {
     StopRequest {
         session_id: "s1".into(),
         turn_id: turn_id.map(str::to_string),
@@ -2173,4 +2297,78 @@ async fn a_direct_spawns_child_report_wakes_a_foreign_parent_once() {
         "{text}"
     );
     assert_eq!(wake["origin"]["notification"], true);
+}
+
+fn handoff_path() -> Vec<Value> {
+    vec![
+        json!({"entry_id": "e1", "message": {"role": "user", "content": [{"type": "text", "text": "Fix it."}], "timestamp": 0}}),
+        json!({"entry_id": "e2", "message": {"role": "assistant", "content": [{"type": "function_call", "id": "q1",
+            "function_id": "harness::ask", "arguments": {"questions": [{"header": "Fix", "question": "Patch or rewrite?"}]}}],
+            "stop_reason": "function_call", "model": "m", "provider": "acp-fake", "timestamp": 0}}),
+        json!({"entry_id": "e3", "message": {"role": "user", "content": [{"type": "text", "text": "Go."}], "timestamp": 0}}),
+    ]
+}
+fn handoff_req(before: &str) -> crate::handoff::HandoffRequest {
+    crate::handoff::HandoffRequest {
+        session_id: "s1".into(),
+        before_entry_id: before.into(),
+    }
+}
+
+// Prevents: the card answer missing from the context, or the read pulling image bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handoff_render_reads_the_path_and_the_card_answers() {
+    let stack = Stack::new().await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.insert("s1".into(), handoff_path());
+        data.state.insert((crate::ask_store::SCOPE.into(), "s1/q1".into()), json!({
+            "session_id": "s1", "question_id": "q1", "turn_id": "t1",
+            "questions": [{"header": "Fix", "question": "Patch or rewrite?", "options": [{"label": "Patch"}, {"label": "Rewrite"}]}],
+            "about": {}, "asked_at": 0, "on_expiry": "block", "state": "answered", "outcome": "answered",
+            "answer_text": "Fix: Patch"}));
+    }
+    let rendered = crate::handoff::render(&stack.deps, handoff_req("e3"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(rendered.text.contains("[person] e1\nFix it.\n\n[card acp-fake] e2\nquestion: Patch or rewrite?\nanswer: Fix: Patch"), "{}", rendered.text);
+    assert_eq!(rendered.omitted, None);
+    let read = &stack.calls("session::messages")[0];
+    assert_eq!(read["include_image_data"], false);
+    assert_eq!(
+        crate::handoff::render(&stack.deps, handoff_req("e1"))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+// Prevents: a context lost because the ask store is down, or one silently
+// empty because the transcript could not be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handoff_render_fails_only_when_the_transcript_cannot_be_read() {
+    let stack = Stack::new().await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.insert("s1".into(), handoff_path());
+        data.fail_ask_list = true;
+    }
+    let rendered = crate::handoff::render(&stack.deps, handoff_req("e3"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        rendered
+            .text
+            .contains("question: Patch or rewrite?\nanswer: no recorded answer"),
+        "{}",
+        rendered.text
+    );
+    stack.data.lock().unwrap().fail_messages = true;
+    assert!(
+        crate::handoff::render(&stack.deps, handoff_req("e3"))
+            .await
+            .is_err()
+    );
 }
