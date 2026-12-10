@@ -375,8 +375,20 @@ fn detectable(main: &MetricComparison) -> String {
         .map_or(String::new(), |m| {
             format!(", {:.0}% of the control", mde / m.abs() * 100.0)
         });
+    // the observed change, if smaller than that: how many cases would show it
+    let more = match (c.mean, k.mean) {
+        (Some(a), Some(b)) if (b - a).abs() > 1e-9 && (b - a).abs() < mde => {
+            let pooled = ((sc * sc + sk * sk) / 2.0).sqrt();
+            let need = (2.0 * (2.487 * pooled / (b - a).abs()).powi(2)).ceil();
+            format!(
+                " Showing the change this proof saw ({:+.2} per case) reliably would take about {need:.0} cases per side: raise proof.repetitions in Settings so that scenarios × repetitions reaches it, then retry the proof.",
+                b - a
+            )
+        }
+        _ => String::new(),
+    };
     format!(
-        " With n = {} per side and this spread, only a change of about {mde:.2} per case{rel} would reliably show; smaller effects can't be ruled out.",
+        " With n = {} per side and this spread, only a change of about {mde:.2} per case{rel} would reliably show; smaller effects can't be ruled out.{more}",
         n as u64
     )
 }
@@ -1235,6 +1247,11 @@ mod tests {
         // pooled sd ≈ 351.2 → 2.487 · 351.2 · √0.2 ≈ 390.6, ≈ 102% of 383
         assert!(
             t.contains("about 390.6") && t.contains("102% of the control"),
+            "{t}"
+        );
+        // 2 · (2.487 · 351.2 / 20.2)² ≈ 3739.6 → 3740
+        assert!(
+            t.contains("(-20.20 per case)") && t.contains("about 3740 cases per side"),
             "{t}"
         );
     }

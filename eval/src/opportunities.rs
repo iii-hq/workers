@@ -103,16 +103,18 @@ pub fn case_metric(opp: Option<(Kind, &str)>, case: &Case) -> Option<f64> {
         return Some(m.tokens as f64);
     };
     Some(match kind {
-        Kind::CallError => m
-            .errors_by_signature
-            .iter()
-            .filter(|(k, _)| {
-                k.split_once(" · ").is_some_and(|(func, sig)| {
-                    sig == key || crate::measure::error_group(func, sig) == key
+        Kind::CallError => {
+            m.errors_by_signature
+                .iter()
+                .filter(|(k, _)| {
+                    k.split_once(" · ").is_some_and(|(func, sig)| {
+                        sig == key || crate::measure::error_group(func, sig) == key
+                    })
                 })
-            })
-            .map(|(_, n)| *n as f64)
-            .sum(),
+                .map(|(_, n)| *n as f64)
+                .sum::<f64>()
+                + 0.0
+        } // an empty f64 sum is -0.0
         Kind::RepeatedCall => m.by_function.get(key).map_or(0, |f| f.repeats) as f64,
         Kind::Rediscovery => m.rediscoveries as f64,
         Kind::NoticeWeight => *m.notice_chars_by_kind.get(key).unwrap_or(&0) as f64,
