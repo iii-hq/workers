@@ -224,3 +224,76 @@ async fn approval_observers_exist_without_the_gate_and_activate_when_it_register
     inspector.shutdown_async().await;
     worker.shutdown_async().await;
 }
+
+#[tokio::test]
+async fn worker_boots_using_process_env_when_config_is_blank_or_unexpanded_template() {
+    let engine = match spawn_engine().await {
+        Ok(engine) => engine,
+        Err(reason) if !e2e_required() => {
+            eprintln!("skipping: {reason}");
+            return;
+        }
+        Err(reason) => panic!("{reason}"),
+    };
+
+    // Seed configuration with an unexpanded `${SLACK_BOT_TOKEN}` template that
+    // the engine process itself does not have in its environment, causing
+    // `configuration::get` to return `EXPAND_FAILED` unless `raw: true` is read.
+    let inspector = register_worker(&engine.url, named("slack-env-test-inspector"));
+    call(
+        &inspector,
+        "configuration::ensure",
+        json!({
+            "id": "slack",
+            "name": "Slack",
+            "description": "Slack test config",
+            "schema": WorkerConfig::json_schema(),
+            "initial_value": { "bot_token": "${SLACK_BOT_TOKEN}" },
+        }),
+    )
+    .await
+    .expect("seed slack config template");
+
+    let bin = env!("CARGO_BIN_EXE_slack");
+    let mut slack_proc = Command::new(bin)
+        .arg("--url")
+        .arg(&engine.url)
+        .env("SLACK_BOT_TOKEN", "xoxb-from-worker-env")
+        .env("III_TELEMETRY_ENABLED", "false")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn slack binary");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut registered = false;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = slack_proc.try_wait() {
+            let out = slack_proc.wait_with_output().expect("read stderr");
+            panic!(
+                "slack exited early ({status}): {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        if let Ok(list) = call(&inspector, "engine::workers::list", json!({})).await {
+            let found = list["workers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|w| w["name"] == "slack");
+            if found {
+                registered = true;
+                break;
+            }
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    let _ = slack_proc.kill();
+    let _ = slack_proc.wait();
+    inspector.shutdown_async().await;
+    assert!(
+        registered,
+        "slack worker should boot and register using SLACK_BOT_TOKEN from its own environment"
+    );
+}
