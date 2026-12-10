@@ -681,6 +681,30 @@ jobs:
             curl -fsSL "https://raw.githubusercontent.com/iii-hq/iii/$CONTRACT_REF/crates/iii-sandbox-contract/tests/fixtures/$f" \
               | diff -u - "tests/fixtures/$f"
           done
+          # iii-compose copies the names a path:// worker's copy leaves out
+          # (crates/iii-compose/src/vm_call.rs) from src/cli/source_watcher.rs.
+          # Branch-only like CONTRACT_REF: iii main has no copy yet. Remove
+          # this `if` with the CONTRACT_REF switch before main.
+          if [ "$CONTRACT_REF" = feat/effects ]; then
+            names() { # the quoted names of the Rust array const $1 in stdin, comments dropped
+              awk -v c="$1" '$0 ~ "const " c "[: ]" { on = 1 }
+                on { rest = $0; out = ""
+                     while (rest != "") {
+                       if (block) { e = index(rest, "*/"); if (!e) break; rest = substr(rest, e + 2); block = 0; continue }
+                       s = index(rest, "/*"); d = index(rest, "//")
+                       if (d && (!s || d < s)) { out = out substr(rest, 1, d - 1); break }
+                       if (!s) { out = out rest; break }
+                       out = out substr(rest, 1, s - 1); rest = substr(rest, s + 2); block = 1
+                     }
+                     $0 = out
+                     while (match($0, /"[^"]*"/)) {
+                       print substr($0, RSTART + 1, RLENGTH - 2); $0 = substr($0, RSTART + RLENGTH) } }
+                on && /\];/ { exit }' | sort -u
+            }
+            vm_call=$(curl -fsSL "https://raw.githubusercontent.com/iii-hq/iii/$CONTRACT_REF/crates/iii-compose/src/vm_call.rs")
+            diff -u <(names COPY_LEAVES_OUT <<<"$vm_call") <(names IGNORED_DIR_NAMES < src/cli/source_watcher.rs)
+            diff -u <(names COPY_LEAVES_OUT_AT_ROOT <<<"$vm_call") <(names ROOT_IGNORED_DIR_NAMES < src/cli/source_watcher.rs)
+          fi
 
       - name: Upload isolation e2e logs
         if: failure()
