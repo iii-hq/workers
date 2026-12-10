@@ -306,8 +306,12 @@ pub fn spawn(app: &Arc<App>, id: &str, from: Stage) {
 
 async fn pipeline(app: &Arc<App>, id: &str, from: Stage) -> S<()> {
     if from == Stage::Coding {
-        claim(app, id).await?;
-        prepare(app, id).await?;
+        // A session a previous worker started is still going in its worktree:
+        // it already holds the slot, and preparing again would wipe its edits.
+        if app.fix_rec(id)?.claude_pid.is_none() {
+            claim(app, id).await?;
+            prepare(app, id).await?;
+        }
         code(app, id).await?;
         if !publish(app, id).await? {
             return Ok(());
