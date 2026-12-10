@@ -83,6 +83,8 @@ elif a[:2] == ["pr", "create"]:
         sys.exit(1)
     shutil.copy(flag("--body-file"), D + "/pr-body.md")
     print("https://github.com/iii-hq/workers/pull/77")
+elif a[:2] == ["pr", "edit"]:
+    shutil.copy(flag("--body-file"), D + "/pr-edit-body.md")
 "#;
 
 const CLAUDE_COMMITS: &str = r#"#!/bin/sh
@@ -585,6 +587,30 @@ async fn a_failed_pr_keeps_the_proof_and_retries_from_pull_request() {
     assert_eq!(f.status, FixStatus::Done, "{:?}", f.error);
     assert_eq!(f.pull_request.unwrap().number, 77);
     assert_eq!(calls(&env).iter().filter(|c| c[0] == "workflow").count(), 2);
+
+    // a later attempt keeps the open PR and updates it with its own proof
+    let r = fix::retry(&env.app, &id, "proving", None, None).unwrap();
+    assert_eq!(r.pull_request.as_ref().map(|p| p.number), Some(77));
+    let f = wait_terminal(&env.app, &id).await;
+    assert_eq!(f.status, FixStatus::Done, "{:?}", f.error);
+    assert!(
+        f.stage_detail.starts_with("PR #77 updated"),
+        "{}",
+        f.stage_detail
+    );
+    let all = calls(&env);
+    assert_eq!(
+        all.iter().filter(|c| c[..2] == ["pr", "create"]).count(),
+        2,
+        "the failed create and the retried one; the new proof creates none"
+    );
+    let edit = all.iter().find(|c| c[..2] == ["pr", "edit"]).unwrap();
+    assert_eq!(edit[2], "77");
+    let body = std::fs::read_to_string(env.dir.join("fake/pr-edit-body.md")).unwrap();
+    assert!(
+        body.contains("Attempt 1"),
+        "the history names the earlier proof:\n{body}"
+    );
     std::fs::remove_dir_all(&env.dir).ok();
 }
 

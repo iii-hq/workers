@@ -312,7 +312,7 @@ pub fn retry(
             r.fix.proof = None;
             r.fix.verdict = None;
             r.fix.verdict_reason = None;
-            r.fix.pull_request = None;
+            // an open PR stays: the next proof updates it
             r.attempt = r.attempt.max(1) + 1; // a new proof dispatches new requests
         }
         if stage == Stage::Coding {
@@ -996,7 +996,8 @@ async fn finish(app: &Arc<App>, id: &str, force_pr: bool) -> S<()> {
         .fix
         .verdict
         .ok_or_else(|| Stop::Failed("no verdict".into()))?;
-    if !(force_pr || (verdict == Verdict::Improved && cfg.pull_request.enabled)) {
+    let open = rec.fix.pull_request.is_some();
+    if !(open || force_pr || (verdict == Verdict::Improved && cfg.pull_request.enabled)) {
         let detail = match verdict {
             Verdict::Improved => "Improved; the configuration does not open PRs on its own.",
             _ => "Ended without a PR: with this verdict, opening one is the user's call.",
@@ -1007,7 +1008,16 @@ async fn finish(app: &Arc<App>, id: &str, force_pr: bool) -> S<()> {
         })?;
         return Ok(());
     }
-    set_stage(app, id, FixStatus::Comparing, "Opening the PR.")?;
+    set_stage(
+        app,
+        id,
+        FixStatus::Comparing,
+        if open {
+            "Updating the PR with this proof."
+        } else {
+            "Opening the PR."
+        },
+    )?;
     match open_pull_request(app, id, &rec, &cfg).await {
         // A failed PR keeps the verdict and the proof; retry from pull_request works.
         Err(Stop::Failed(message)) => {
@@ -1033,6 +1043,36 @@ async fn open_pull_request(app: &Arc<App>, id: &str, rec: &FixRec, cfg: &Config)
     };
     let body_file = app.dir.join("tmp").join(format!("{id}-pr.md"));
     crate::store::write_atomic(&body_file, body.as_bytes())?;
+    if let Some(pr) = &rec.fix.pull_request {
+        // a later attempt force-pushed the branch: the PR says what it proved
+        let (n, file) = (
+            pr.number.to_string(),
+            body_file.to_string_lossy().into_owned(),
+        );
+        let args = [
+            "pr",
+            "edit",
+            &n,
+            "-R",
+            &cfg.workers_repo,
+            "--title",
+            &title,
+            "--body-file",
+            &file,
+        ];
+        let out = gh::gh(&app.gh_bin, &args).await;
+        let _ = std::fs::remove_file(&body_file);
+        out?;
+        let detail = format!(
+            "PR #{n} updated with attempt {}'s proof.",
+            rec.attempt.max(1)
+        );
+        app.update_fix(id, |r| {
+            r.fix.status = FixStatus::Done;
+            r.fix.stage_detail = detail.clone();
+        })?;
+        return Ok(());
+    }
     let (head, file) = (
         rec.fix.branch.clone().unwrap_or_default(),
         body_file.to_string_lossy().into_owned(),
@@ -1395,14 +1435,23 @@ fn pr_body(rec: &FixRec, cfg: &Config) -> String {
                 |s: &SideStat| format!("{} (sd {}, n={})", fmt_opt(s.mean), fmt_opt(s.sd), s.n);
             b += "| Metric | Control | Candidate | Change | p | Test |\n| --- | --- | --- | --- | --- | --- |\n";
             for c in p.comparison.iter().chain(p.secondary.iter()) {
+                let fixed = crate::proof::deterministic(c);
                 b += &format!(
                     "| {} | {} | {} | {} | {} | {} |\n",
                     c.name,
                     stat(&c.control),
                     stat(&c.candidate),
                     c.delta_pct.map_or("-".into(), |d| format!("{d:+.1}%")),
-                    fmt_opt(c.p_value),
-                    c.test
+                    if fixed {
+                        "-".into()
+                    } else {
+                        fmt_opt(c.p_value)
+                    },
+                    if fixed {
+                        "none needed: the same value in every case of each side"
+                    } else {
+                        &c.test
+                    }
                 );
             }
             if !p.by_scenario.is_empty() {
@@ -1440,6 +1489,18 @@ fn pr_body(rec: &FixRec, cfg: &Config) -> String {
                             vals(&r.candidate.values)
                         );
                     }
+                    let still: Vec<String> = p
+                        .by_scenario
+                        .iter()
+                        .filter(|r| crate::proof::flat_row(r))
+                        .map(|r| format!("`{}`", r.scenario))
+                        .collect();
+                    if !still.is_empty() && still.len() < p.by_scenario.len() {
+                        b += &format!(
+                            "\n{} had the same value in every case on both sides, so no signal there: the effect rests on the other scenarios.\n",
+                            still.join(", ")
+                        );
+                    }
                 } else if !c.control.values.is_empty() {
                     b += &format!(
                         "\nPer-case `{}`: control [{}]; candidate [{}].\n",
@@ -1459,6 +1520,12 @@ fn pr_body(rec: &FixRec, cfg: &Config) -> String {
                         fmt_opt(g.candidate),
                         if g.ok { "ok" } else { "worse" }
                     );
+                }
+                if let Some(s) = crate::proof::smoke_note(
+                    &p.guardrails,
+                    p.comparison.as_ref().map_or(0, |c| c.candidate.n),
+                ) {
+                    b += &format!("\n{s}\n");
                 }
             }
         }

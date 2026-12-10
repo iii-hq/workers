@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  smokeNote,
   canOpenPrAnyway,
   splitList,
   scenarioWarnings,
@@ -406,5 +407,13 @@ describe('combinedPower', () => {
   it('defaults to where the pattern is most frequent', () => {
     expect(defaultProofScenarios(rates)).toEqual(['canvas', 'form'])
     expect(combinedPower([], rates)).toBeNull()
+  })
+})
+
+describe('smokeNote', () => {
+  it('says what guardrails that never failed rule out', () => {
+    expect(smokeNote([{ name: 'pass rate', candidate: 1, ok: true }], 10)).toContain('about 30% of cases')
+    expect(smokeNote([{ name: 'pass rate', candidate: 0.8, ok: true }], 10)).toBeNull()
+    expect(smokeNote([], 10)).toBeNull()
   })
 })

@@ -311,6 +311,12 @@ pub fn compare(
             "tokens/case",
             (|c: &Case| c.metrics.tokens as f64) as fn(&Case) -> f64,
         ),
+        ("input_tokens", "uncached input tokens/case", |c| {
+            c.metrics.input_uncached as f64
+        }),
+        ("output_tokens", "output tokens/case", |c| {
+            c.metrics.output as f64
+        }),
         ("call_errors", "errors/case", |c| {
             c.metrics.call_errors as f64
         }),
@@ -413,14 +419,24 @@ fn decide(
         main.control.mean.unwrap_or(0.0),
         main.candidate.mean.unwrap_or(0.0),
     );
+    let fixed = deterministic(main);
     let sentence = |verb: &str, tail: &str| {
-        format!(
-            "{} {verb} from {cm:.2} to {km:.2} per case ({}, p={p:.3}){tail}",
-            main.name,
-            main.delta_pct
-                .map_or("n/a".to_string(), |d| format!("{d:+.0}%"))
-        )
+        let d = main
+            .delta_pct
+            .map_or("n/a".to_string(), |d| format!("{d:+.0}%"));
+        if fixed {
+            format!(
+                "{} {verb} from {cm:.2} to {km:.2} in every case of each side ({d}; no spread, so no test is needed){tail}",
+                main.name
+            )
+        } else {
+            format!(
+                "{} {verb} from {cm:.2} to {km:.2} per case ({d}, p={p:.3}){tail}",
+                main.name
+            )
+        }
     };
+    let p = if fixed { 0.0 } else { p };
     if flat(main) {
         return (Verdict::Inconclusive, flat_reason(main));
     }
@@ -730,14 +746,40 @@ pub fn flat_reason(main: &MetricComparison) -> String {
 /// Within every scenario, every case had one same value on both sides: the
 /// pooled spread only comes from scenarios differing, not from the change.
 pub fn flat_rows(rows: &[ScenarioProof]) -> bool {
-    !rows.is_empty()
-        && rows.iter().all(|r| {
-            let mut v = r.control.values.iter().chain(&r.candidate.values);
-            !r.control.values.is_empty()
-                && !r.candidate.values.is_empty()
-                && v.next()
-                    .is_some_and(|first| v.all(|x| (x - first).abs() < 1e-9))
-        })
+    !rows.is_empty() && rows.iter().all(flat_row)
+}
+
+/// One value in every case of this scenario, on both sides: no signal here.
+pub fn flat_row(r: &ScenarioProof) -> bool {
+    let mut v = r.control.values.iter().chain(&r.candidate.values);
+    !r.control.values.is_empty()
+        && !r.candidate.values.is_empty()
+        && v.next()
+            .is_some_and(|first| v.all(|x| (x - first).abs() < 1e-9))
+}
+
+/// Each side has one value in every case and the two differ: a size, not a
+/// sample, so a rank test adds nothing.
+pub fn deterministic(c: &MetricComparison) -> bool {
+    let still = |s: &SideStat| s.n >= 3 && s.sd.is_some_and(|x| x < 1e-9);
+    still(&c.control)
+        && still(&c.candidate)
+        && c.control
+            .mean
+            .zip(c.candidate.mean)
+            .is_some_and(|(x, y)| (x - y).abs() >= 1e-9)
+}
+
+/// What guardrails that never failed can rule out: with no failure in n
+/// cases, only a regression failing about 3/n of cases (rule of three).
+pub fn smoke_note(guards: &[Guardrail], n: u64) -> Option<String> {
+    let pass = guards.iter().find(|g| g.name == "pass rate")?;
+    (n > 0 && pass.ok && pass.candidate.is_some_and(|k| k >= 1.0 - 1e-9)).then(|| {
+        format!(
+            "The guardrails are a smoke check, not a measure of behavior: no failure in {n} candidate cases rules out only a regression that fails about {:.0}% of cases or more (rule of three). Judge behavior by the diff and its tests.",
+            (300.0 / n as f64).min(100.0)
+        )
+    })
 }
 
 fn flat_rows_reason(name: &str, rows: &[ScenarioProof]) -> String {
@@ -1941,12 +1983,7 @@ mod tests {
         let o = compare(None, &c, &b, 5, true);
         assert_eq!(o.verdict, Verdict::Improved, "{}", o.reason);
         // a side effect at p ≤ 0.10 is named even though it doesn't decide
-        assert!(
-            o.reason
-                .contains("Other metrics that moved: call_errors -100%"),
-            "{}",
-            o.reason
-        );
+        assert!(o.reason.contains("call_errors -100%"), "{}", o.reason);
         assert!(o.comparison.delta_pct.unwrap() < -40.0);
         assert!(o.comparison.p_value.unwrap() < 0.02);
         assert_eq!(
@@ -1954,8 +1991,29 @@ mod tests {
                 .iter()
                 .map(|s| s.name.as_str())
                 .collect::<Vec<_>>(),
-            ["call_errors", "steps"]
+            ["input_tokens", "output_tokens", "call_errors", "steps"]
         );
+        // one value in every case of each side: a size, not a sample
+        let fixed_ctrl: Vec<Case> = (0..5).map(|_| case(true, 90.0, 622, 0)).collect();
+        let fixed_cand: Vec<Case> = (0..5).map(|_| case(true, 90.0, 454, 0)).collect();
+        let o = compare(
+            None,
+            &fixed_ctrl.iter().collect::<Vec<_>>(),
+            &fixed_cand.iter().collect::<Vec<_>>(),
+            5,
+            true,
+        );
+        assert_eq!(o.verdict, Verdict::Improved, "{}", o.reason);
+        assert!(
+            o.reason
+                .contains("in every case of each side (-27%; no spread")
+                && !o.reason.contains("p="),
+            "{}",
+            o.reason
+        );
+        assert!(deterministic(&o.comparison));
+        let n = smoke_note(&o.guardrails, 5).unwrap();
+        assert!(n.contains("about 60% of cases"), "{n}");
 
         let o = compare(None, &b, &c, 5, true);
         assert_eq!(o.verdict, Verdict::Regression);
@@ -2024,8 +2082,8 @@ mod tests {
         assert_eq!(o.comparison.delta_pct, Some(-100.0));
         assert_eq!(
             o.secondary.len(),
-            3,
-            "tokens, call_errors and steps stay as secondary"
+            5,
+            "tokens, its input/output split, call_errors and steps stay as secondary"
         );
     }
 

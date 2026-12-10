@@ -473,6 +473,13 @@ export function verdictSentence(fix: Fix): string | null {
   }
 }
 
+/** What guardrails that never failed rule out: no failure in n cases only excludes a regression failing about 3/n of cases. */
+export function smokeNote(guardrails: { name: string; candidate: number | null; ok: boolean }[], n: number): string | null {
+  const pass = guardrails.find((g) => g.name === 'pass rate')
+  if (!pass || !pass.ok || n <= 0 || (pass.candidate ?? 0) < 1) return null
+  return `A smoke check, not a measure of behavior: no failure in ${n} candidate cases rules out only a regression that fails about ${Math.min(100, Math.round(300 / n))}% of cases or more. Judge behavior by the diff and its tests.`
+}
+
 export type RetryFrom = 'coding' | 'proving' | 'pull_request'
 
 export const RETRY_LABEL: Record<RetryFrom, string> = {
@@ -486,7 +493,7 @@ export function retryOptions(fix: Fix): RetryFrom[] {
   if (isActive(fix)) return []
   const all: RetryFrom[] = ['coding']
   if (fix.commits.length > 0) all.push('proving')
-  if (fix.verdict) all.push('pull_request')
+  if (fix.verdict && !fix.pull_request) all.push('pull_request')
   const stage = fix.error ? stepOf(fix.error.stage) : fix.status === 'cancelled' ? reachedStep(fix) : -1
   const likely: RetryFrom = stage >= 4 ? 'pull_request' : stage >= 2 ? 'proving' : 'coding'
   return all.includes(likely) ? [likely, ...all.filter((s) => s !== likely)] : all

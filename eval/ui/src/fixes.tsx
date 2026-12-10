@@ -64,6 +64,7 @@ import {
   type StepState,
   stageTimeline,
   verdictSentence,
+  smokeNote,
 } from './model'
 import { ErrorPanel, ExtLink, Facts, FixChip, Section, Split, useAct, useLoad, VerdictChip } from './shared'
 import type { Attempt, Fix, MetricComparison, ProofSide, ScenarioProof, ScenarioRate, Verdict } from './types'
@@ -632,6 +633,10 @@ function Proof({ fix, oppScenarios }: { fix: Fix; oppScenarios: number | null })
           </Table>
         </TableFrame>
       </TableViewport>
+      {(() => {
+        const note = smokeNote(p.guardrails, p.comparison?.candidate.n ?? 0)
+        return note ? <p className="eval-ui-hint">{note}</p> : null
+      })()}
     </>
   )
 }
