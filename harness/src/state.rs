@@ -258,6 +258,64 @@ async fn set_retrying_timeout(
     }
 }
 
+/// Persist a terminal turn record ([`put_turn`]) and, only when the write
+/// timed out, read the record back once: the write may have committed with
+/// its acknowledgement lost, and the finalizer must not fail over a record
+/// that is already stored ([`confirm_terminal_write`]).
+pub async fn put_terminal_turn(
+    iii: &IIIClient,
+    record: &TurnRecord,
+    timeout_ms: u64,
+) -> Result<(), HarnessError> {
+    let written = put_turn(iii, record, timeout_ms).await;
+    confirm_terminal_write(record, written, || {
+        get_turn_unhydrated(iii, &record.session_id, timeout_ms)
+    })
+    .await
+}
+
+/// Settle the outcome of a terminal write. A success or a rejection (any
+/// error but a timeout) returns as it is, with no read. A timeout reads the
+/// record back once through `read_back`: it is a success when the stored
+/// record equals `record` in the form the store keeps ([`stored_form`]), and
+/// the original error otherwise (no record, a different one, or a failed read).
+pub(crate) async fn confirm_terminal_write<F, Fut>(
+    record: &TurnRecord,
+    written: Result<(), HarnessError>,
+    read_back: F,
+) -> Result<(), HarnessError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<TurnRecord>, HarnessError>>,
+{
+    let error = match written {
+        Err(error) if is_timeout(&error) => error,
+        other => return other,
+    };
+    let confirmed = match read_back().await {
+        Ok(Some(stored)) => stored_form(&stored).is_some_and(|s| Some(s) == stored_form(record)),
+        Ok(None) => false,
+        Err(read_error) => {
+            tracing::warn!(session_id = %record.session_id, error = %read_error, "could not read back a timed-out terminal write");
+            false
+        }
+    };
+    if !confirmed {
+        return Err(error);
+    }
+    tracing::warn!(session_id = %record.session_id, %error, "terminal write timed out but its record is stored");
+    Ok(())
+}
+
+/// A turn record as the store keeps it, serialized: prompt texts moved to
+/// their refs ([`dehydrate`]) and the fields serde never writes (such as
+/// `recall_context`) gone. `None` when it does not serialize.
+fn stored_form(record: &TurnRecord) -> Option<Value> {
+    let mut stored = record.clone();
+    dehydrate(&mut stored);
+    serde_json::to_value(&stored).ok()
+}
+
 /// Frozen prompt and skill-index bodies, content-addressed: the key is
 /// [`prompt_digest`] of the text, the value `{ "body", "created_at" }`. Turn
 /// records reference them (`system_prompt_ref`, `baseline_ref`), so one
@@ -1371,6 +1429,128 @@ mod tests {
         assert!(!is_timeout(&HarnessError::State(
             "turn record serialize: oops".into()
         )));
+    }
+
+    fn timed_out() -> HarnessError {
+        HarnessError::State("state::set harness_turn/s_1: invocation timed out".into())
+    }
+
+    fn failed_turn() -> TurnRecord {
+        let mut record = crate::types::turn::tests::record();
+        record.status = crate::types::turn::TurnStatus::Failed;
+        record.result_error = Some("provider failed".into());
+        record
+    }
+
+    /// Runs [`confirm_terminal_write`] with a readback that answers `readback`,
+    /// and counts how many times it was read.
+    async fn confirm_with(
+        record: &TurnRecord,
+        written: Result<(), HarnessError>,
+        readback: Result<Option<TurnRecord>, HarnessError>,
+    ) -> (Result<(), HarnessError>, usize) {
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let outcome = confirm_terminal_write(record, written, || {
+            reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { readback }
+        })
+        .await;
+        (outcome, reads.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn terminal_write_lost_ack_is_reconciled_without_another_write() {
+        let record = failed_turn();
+        let (outcome, reads) =
+            confirm_with(&record, Err(timed_out()), Ok(Some(record.clone()))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1, "exactly one readback");
+    }
+
+    #[tokio::test]
+    async fn terminal_write_ignores_fields_the_store_never_keeps() {
+        let mut record = failed_turn();
+        record.recall_context = Some(json!({ "text": "what the user said" }));
+        record.options.system_prompt = Some("system prompt body".into());
+        record.options.skill_context = Some(crate::types::turn::SkillContext {
+            filter: None,
+            baseline: Some("skill index body".into()),
+            baseline_ref: None,
+        });
+        // What the store holds after `put_turn`, read back as `get_turn_unhydrated` does.
+        let mut stored = record.clone();
+        dehydrate(&mut stored);
+        let mut value = serde_json::to_value(&stored).unwrap();
+        refs_to_stored(&mut value);
+        let readback = parse_stored_turn(&mut value).unwrap().unwrap();
+        assert_eq!(readback.recall_context, None);
+        assert_eq!(readback.options.system_prompt, None);
+        assert_ne!(
+            readback, record,
+            "the stored form differs from the written record"
+        );
+
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_write_unconfirmed_outcomes_remain_errors() {
+        let record = failed_turn();
+        let changed = |change: fn(&mut TurnRecord)| {
+            let mut other = record.clone();
+            change(&mut other);
+            Some(other)
+        };
+        let readbacks = [
+            ("no record", None),
+            (
+                "status",
+                changed(|r| r.status = crate::types::turn::TurnStatus::Running),
+            ),
+            ("turn id", changed(|r| r.turn_id = "t_2".into())),
+            ("turn count", changed(|r| r.turn_count += 1)),
+            ("step", changed(|r| r.step += 1)),
+            (
+                "calls",
+                changed(|r| {
+                    r.calls.insert(
+                        "call_1".into(),
+                        serde_json::from_value(json!({ "state": "done" })).unwrap(),
+                    );
+                }),
+            ),
+            ("result_error", changed(|r| r.result_error = None)),
+        ];
+        for (case, readback) in readbacks {
+            let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(readback)).await;
+            assert_eq!(outcome, Err(timed_out()), "{case}");
+            assert_eq!(reads, 1, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_write_unavailable_readback_keeps_original_error() {
+        let record = failed_turn();
+        let read_error = HarnessError::State("state::get harness_turn/s_1: connection lost".into());
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Err(read_error)).await;
+        assert_eq!(outcome, Err(timed_out()));
+        assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_write_known_success_and_rejection_do_not_read_back() {
+        let record = failed_turn();
+        let (outcome, reads) = confirm_with(&record, Ok(()), Ok(Some(record.clone()))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 0, "a success reads nothing back");
+
+        let rejected = HarnessError::State("state::set harness_turn/s_1: FORBIDDEN: nope".into());
+        let (outcome, reads) =
+            confirm_with(&record, Err(rejected.clone()), Ok(Some(record.clone()))).await;
+        assert_eq!(outcome, Err(rejected));
+        assert_eq!(reads, 0, "a rejection reads nothing back");
     }
 
     #[test]

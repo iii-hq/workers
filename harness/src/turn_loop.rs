@@ -4053,7 +4053,7 @@ async fn finalize_failed(
     record.updated_at = AgentMessage::now_ms();
     record_failure_telemetry(record, detail, failure);
     record.slim_finished();
-    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    crate::state::put_terminal_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
     // Second sweep, as in `finalize_completed`: right after the terminal write
     // and before the proof and the event, so both count a row enqueued between
     // the first drain and that write.
