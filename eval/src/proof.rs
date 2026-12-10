@@ -485,14 +485,29 @@ pub fn refresh(app: &App, fix: &mut Fix, opp: Option<&Opportunity>) {
         p.comparison = Some(out.comparison);
         p.secondary = out.secondary;
     }
+    // proofs from before the reason named the criteria that moved
+    if let Some(r) = fix.verdict_reason.as_mut()
+        && !r.contains(" Criteria that moved:")
+        && let Some(t) = criteria_moves(&ctrl, &cand)
+    {
+        r.push_str(&t);
+    }
 }
 
 // ---------- orchestration ----------
 
+/// Whether a changed path can change what a worker builds: tests, benches,
+/// examples and docs can't. Pinning a worker for those alone only adds risk
+/// (a pinned provider clashes with the one harness-e2e adds for the model).
+pub fn affects_build(path: &str) -> bool {
+    let second = path.split('/').nth(1).unwrap_or("");
+    !matches!(second, "tests" | "benches" | "examples") && !path.ends_with(".md")
+}
+
 fn dirs_touched(rec: &FixRec) -> Vec<String> {
     let wt = rec.fix.worktree.clone().unwrap_or_default();
     let mut dirs = vec!["harness".to_string()];
-    for p in &rec.fix.changed_paths {
+    for p in rec.fix.changed_paths.iter().filter(|p| affects_build(p)) {
         if let Some((top, _)) = p.split_once('/')
             && !dirs.iter().any(|d| d == top)
             && std::path::Path::new(&wt)
@@ -688,7 +703,16 @@ async fn run_failure(app: &App, cfg: &Config, run: u64) -> String {
     .unwrap_or_default();
     let line = log
         .lines()
-        .find(|l| l.contains("Error:") || l.contains("error:"))
+        .find(|l| l.contains("[FAIL]"))
+        .or_else(|| {
+            log.lines()
+                .find(|l| l.contains("Error:") || l.contains("error:"))
+        })
+        .or_else(|| {
+            log.lines().find(|l| {
+                l.contains("##[error]") && !l.contains("Process completed with exit code")
+            })
+        })
         .or_else(|| log.lines().find(|l| l.contains("##[error]")))
         .map(|l| {
             // "<job>\t<step>\t<timestamp> <message>"
@@ -1019,11 +1043,21 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
         })
         .collect();
     if out.verdict == Verdict::Inconclusive && !failures.is_empty() {
-        let mut r = failures.join("; ");
-        r[..1].make_ascii_uppercase();
-        out.reason = format!("{r}. Retry the proof once that is fixed.");
+        out.reason = match (&p.control.failure, &p.candidate.failure) {
+            (Some(a), Some(b)) if a == b => format!(
+                "Both runs failed before any case ran, the control on the base commit too, so the cause is the E2E setup, not the change: {a}. Retry the proof once that is fixed."
+            ),
+            _ => {
+                let mut r = failures.join("; ");
+                r[..1].make_ascii_uppercase();
+                format!("{r}. Retry the proof once that is fixed.")
+            }
+        };
     }
     if let Some(t) = scenario_split(&rows) {
+        out.reason += &t;
+    }
+    if let Some(t) = criteria_moves(&ctrl, &cand) {
         out.reason += &t;
     }
     let known: Vec<f64> = ctrl
@@ -1043,6 +1077,67 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
         r.fix.verdict_reason = Some(out.reason);
     })?;
     Ok(())
+}
+
+/// Criteria that fail more (or less) often in the candidate, per scenario:
+/// where a score or guardrail change comes from. Biggest moves first, at most 3.
+fn criteria_moves(ctrl: &[Case], cand: &[Case]) -> Option<String> {
+    type Fails = BTreeMap<(String, String), (usize, Option<String>)>;
+    let fails = |cases: &[Case]| {
+        let mut m = Fails::new();
+        for c in cases {
+            for k in &c.criteria {
+                let e = m.entry((c.scenario_id.clone(), k.id.clone())).or_default();
+                if k.outcome != "passed" {
+                    e.0 += 1;
+                    e.1.get_or_insert_with(|| k.summary.clone());
+                }
+            }
+        }
+        m
+    };
+    let n = |cases: &[Case], sc: &str| cases.iter().filter(|c| c.scenario_id == sc).count();
+    let (a, b) = (fails(ctrl), fails(cand));
+    let keys: BTreeSet<&(String, String)> = a.keys().chain(b.keys()).collect();
+    let mut moves: Vec<(usize, String)> = keys
+        .into_iter()
+        .filter_map(|key| {
+            let (fa, fb) = (a.get(key).map_or(0, |e| e.0), b.get(key).map_or(0, |e| e.0));
+            if fa == fb {
+                return None;
+            }
+            let side = if fb > fa { &b } else { &a };
+            let example = side.get(key).and_then(|e| e.1.as_deref()).map_or(String::new(), |s| {
+                // a summary is "probe: value; probe: value": keep every probe's name
+                s.split("; ")
+                    .map(|p| crate::measure::truncate(p, 80))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            });
+            Some((
+                fa.abs_diff(fb),
+                format!(
+                    "`{}` in {} failed in {fb} of {} candidate and {fa} of {} control cases ({example})",
+                    key.1,
+                    key.0,
+                    n(cand, &key.0),
+                    n(ctrl, &key.0)
+                ),
+            ))
+        })
+        .collect();
+    moves.sort_by_key(|m| std::cmp::Reverse(m.0));
+    moves.truncate(3);
+    (!moves.is_empty()).then(|| {
+        format!(
+            " Criteria that moved: {}.",
+            moves
+                .into_iter()
+                .map(|m| m.1)
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })
 }
 
 /// The aggregate hides scenarios that moved in opposite directions: say so.
@@ -1069,6 +1164,15 @@ fn scenario_split(rows: &[ScenarioProof]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_paths_that_change_a_build_pin_a_worker() {
+        assert!(affects_build("ide/src/lib.rs") && affects_build("llm-router/Cargo.toml"));
+        assert!(!affects_build(
+            "provider-deepseek/tests/golden/schemas/x.json"
+        ));
+        assert!(!affects_build("harness/benches/b.rs") && !affects_build("ide/README.md"));
+    }
 
     #[test]
     fn no_change_says_what_it_could_detect() {
@@ -1148,6 +1252,28 @@ mod tests {
             started_at: None,
             completed_at: None,
         }
+    }
+
+    #[test]
+    fn criteria_that_fail_more_in_the_candidate_are_named() {
+        let with = |ok: bool| {
+            let mut c = case(true, if ok { 100.0 } else { 75.0 }, 10, 0);
+            c.criteria = vec![Criterion {
+                id: "discovery".into(),
+                outcome: if ok { "passed" } else { "failed" }.into(),
+                awarded: 0.0,
+                possible: 25.0,
+                summary: "discovery.a: {\"long\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}; discovery.registry_changed_notice: null".into(),
+            }];
+            c
+        };
+        let t = criteria_moves(&[with(true), with(true)], &[with(false), with(false)]).unwrap();
+        assert!(
+            t.contains("`discovery` in s failed in 2 of 2 candidate and 0 of 2 control cases"),
+            "{t}"
+        );
+        assert!(t.contains("discovery.registry_changed_notice: null"), "{t}");
+        assert_eq!(criteria_moves(&[with(false)], &[with(false)]), None);
     }
 
     #[test]
