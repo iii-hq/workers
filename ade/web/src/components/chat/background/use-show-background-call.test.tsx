@@ -42,32 +42,42 @@ let show: ShowInTranscript
 
 /**
  * A conversation whose history is paged: `pages[0]` is loaded, each
- * `loadOlder` puts the next page in front, like `loadOlderMessages`.
+ * `loadOlder` puts the next page in front, like `loadOlderMessages`. While
+ * `broken` is set, a read fails as `loadOlderMessages` fails (the error in
+ * the history, the promise resolved, the window where it was), or with
+ * `stall` resolves and moves nothing.
  */
 function Paged({
   pages,
   focus,
   openConversation,
   loadOlderSpy,
+  broken,
 }: {
   pages: Message[][]
   focus: ShowBackgroundCallDeps['focus']
   openConversation?: ShowBackgroundCallDeps['openConversation']
   loadOlderSpy?: () => void
+  broken?: { current: 'error' | 'stall' | null }
 }) {
   const [loaded, setLoaded] = useState(1)
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string>()
   const messages = pages.slice(0, loaded).reverse().flat()
   show = useShowBackgroundCall({
     sessionId: 's_root',
     messages,
     hasMore: loaded < pages.length,
     loadingOlder: loading,
+    historyError: error,
     loadOlder: async () => {
       loadOlderSpy?.()
       setLoading(true)
+      setError(undefined)
       await new Promise((resolve) => setTimeout(resolve, 0))
-      setLoaded((n) => n + 1)
+      const fault = broken?.current ?? null
+      if (fault === 'error') setError('The read timed out.')
+      else if (fault === null) setLoaded((n) => n + 1)
       setLoading(false)
     },
     openConversation,
@@ -164,6 +174,45 @@ describe('useShowBackgroundCall', () => {
     )
     expect(await find(shell)).toBe('missing')
     expect(loadOlderSpy).toHaveBeenCalledTimes(FIND_CALL_PAGES)
+  })
+
+  it('stops at a page that fails to load, says failed, and a new try goes on from there', async () => {
+    const focus = vi.fn()
+    const loadOlderSpy = vi.fn()
+    const broken: { current: 'error' | 'stall' | null } = { current: 'error' }
+    await act(() =>
+      root.render(
+        <Paged
+          pages={[[text('a2')], [text('a1')], [callRow('fc_dev', 'toolu_dev')]]}
+          focus={focus}
+          loadOlderSpy={loadOlderSpy}
+          broken={broken}
+        />,
+      ),
+    )
+    expect(await find(shell)).toBe('failed')
+    expect(loadOlderSpy).toHaveBeenCalledTimes(1)
+    expect(focus).not.toHaveBeenCalled()
+    broken.current = null
+    expect(await find(shell)).toBe('shown')
+    expect(loadOlderSpy).toHaveBeenCalledTimes(3)
+    expect(focus).toHaveBeenCalledWith('fc_dev')
+  })
+
+  it('stops at a read that moves nothing instead of asking the same page again', async () => {
+    const loadOlderSpy = vi.fn()
+    await act(() =>
+      root.render(
+        <Paged
+          pages={[[text('a1')], [callRow('fc_dev', 'toolu_dev')]]}
+          focus={vi.fn()}
+          loadOlderSpy={loadOlderSpy}
+          broken={{ current: 'stall' }}
+        />,
+      ),
+    )
+    expect(await find(shell)).toBe('failed')
+    expect(loadOlderSpy).toHaveBeenCalledTimes(1)
   })
 
   it("opens a sub-agent's transcript for its item (transcript_session_id another session)", async () => {

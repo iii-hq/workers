@@ -56,11 +56,12 @@ const ENDED_READ_TRIES = 4
  * Lands on the call that started an item: `shown` (the transcript scrolled
  * to it, loading older pages if it had to), `opened` (a sub-agent's call:
  * its transcript opened), `missing` (not found: the view stays open and says
- * so).
+ * so), `failed` (an older page did not load: the view says so, and the
+ * button tries again).
  */
 export type ShowInTranscript = (
   item: BackgroundItem,
-) => Promise<'shown' | 'opened' | 'missing'>
+) => Promise<'shown' | 'opened' | 'missing' | 'failed'>
 
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`
@@ -231,8 +232,8 @@ function ViewBody({
         onShowInTranscript(item).then(
           (result) => {
             if (!mountedRef.current) return
-            if (result === 'missing') {
-              setFinding('missing')
+            if (result === 'missing' || result === 'failed') {
+              setFinding(result)
               return
             }
             setFinding('idle')
@@ -304,7 +305,7 @@ function useFollow(dependency: unknown) {
   return { ref, following, setFollowing, onScroll }
 }
 
-type FindState = 'idle' | 'finding' | 'missing'
+type FindState = 'idle' | 'finding' | 'missing' | 'failed'
 
 function ViewFooter({
   following,
@@ -373,7 +374,11 @@ function ViewFooter({
           aria-busy={finding === 'finding' || undefined}
           onClick={finding === 'finding' ? undefined : onShowInTranscript}
         >
-          {finding === 'finding' ? 'Finding its call…' : 'Show in transcript'}
+          {finding === 'finding'
+            ? 'Finding its call…'
+            : finding === 'failed'
+              ? 'Try again'
+              : 'Show in transcript'}
         </Button>
       ) : null}
       {finding === 'missing' ? (
@@ -383,6 +388,15 @@ function ViewFooter({
           data-background-call-missing=""
         >
           Its call isn't in this conversation's transcript.
+        </p>
+      ) : null}
+      {finding === 'failed' ? (
+        <p
+          role="status"
+          className="text-xs text-ink-faint"
+          data-background-call-failed=""
+        >
+          The earlier messages didn't load, so its call wasn't found.
         </p>
       ) : null}
     </div>

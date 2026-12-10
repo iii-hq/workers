@@ -3517,6 +3517,7 @@ export function ChatView({
     messages: conversation.messages,
     hasMore: conversation.history?.hasMore === true,
     loadingOlder: loadingOlderHistory,
+    historyError: conversation.history?.error,
     loadOlder: loadOlderForBackground,
     openConversation: conversationsCtx?.openConversationInPanel,
     focus: setQuoteFocusId,

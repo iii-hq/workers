@@ -6,12 +6,17 @@ import type { BackgroundItem } from './background-items'
 /** At most this many older pages are read looking for one call. */
 export const FIND_CALL_PAGES = 20
 
-type Found = 'shown' | 'opened' | 'missing'
+type Found = 'shown' | 'opened' | 'missing' | 'failed'
 
 interface Hunt {
   toolCallId: string
   pages: number
   loading: boolean
+  /**
+   * The oldest loaded row when the last page was asked for (`null`: none);
+   * absent before the first. A read that leaves it there moved nothing.
+   */
+  oldest?: string | null
   resolve: (found: Found) => void
 }
 
@@ -23,6 +28,8 @@ export interface ShowBackgroundCallDeps {
   /** History above the loaded window. */
   hasMore: boolean
   loadingOlder: boolean
+  /** Why the last read of an older page failed, if it did. */
+  historyError?: string
   /** Reads the page above the loaded window. */
   loadOlder?: () => Promise<void>
   /** Opens another conversation (a sub-agent's) beside this one. */
@@ -59,7 +66,8 @@ function elsewhere(
  * is looked for page by page; a sub-agent's item (`transcript_session_id`
  * another session) opens the sub-agent's own transcript, where its call is.
  * When none of that finds it, the answer is `missing` and the view stays
- * open saying so.
+ * open saying so. A page that fails to load, or loads and moves nothing,
+ * ends the search as `failed`: the view says so and can try again.
  */
 export function useShowBackgroundCall(
   deps: ShowBackgroundCallDeps,
@@ -96,7 +104,8 @@ export function useShowBackgroundCall(
     })
   }, [])
 
-  const { messages, hasMore, loadingOlder, loadOlder, focus } = deps
+  const { messages, hasMore, loadingOlder, historyError, loadOlder, focus } =
+    deps
   useEffect(() => {
     if (!hunt) return
     const found = findCall(messages, hunt.toolCallId)
@@ -107,19 +116,34 @@ export function useShowBackgroundCall(
       return
     }
     if (hunt.loading || loadingOlder) return
+    const oldest = messages[0]?.id ?? null
+    if (
+      hunt.oldest !== undefined &&
+      hasMore &&
+      (historyError !== undefined || oldest === hunt.oldest)
+    ) {
+      hunt.resolve('failed')
+      setHunt(null)
+      return
+    }
     if (!loadOlder || !hasMore || hunt.pages >= FIND_CALL_PAGES) {
       hunt.resolve('missing')
       setHunt(null)
       return
     }
-    const next: Hunt = { ...hunt, pages: hunt.pages + 1, loading: true }
+    const next: Hunt = {
+      ...hunt,
+      pages: hunt.pages + 1,
+      loading: true,
+      oldest,
+    }
     setHunt(next)
     void loadOlder()
       .catch(() => {})
       .finally(() =>
         setHunt((prev) => (prev === next ? { ...next, loading: false } : prev)),
       )
-  }, [hunt, messages, hasMore, loadingOlder, loadOlder, focus])
+  }, [hunt, messages, hasMore, loadingOlder, historyError, loadOlder, focus])
 
   return show
 }

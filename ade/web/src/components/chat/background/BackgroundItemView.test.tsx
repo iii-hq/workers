@@ -329,6 +329,29 @@ describe("a shell's output", () => {
     ).toBe("Its call isn't in this conversation's transcript.")
     expect(button()?.textContent).toBe('Show in transcript')
   })
+
+  it("says the earlier messages didn't load when the search failed, and tries again", async () => {
+    const answers: Array<'failed' | 'shown'> = ['failed', 'shown']
+    const onShowInTranscript = vi.fn(async () => answers.shift() ?? 'shown')
+    const file = shellFile('ready\n')
+    const props = await render({
+      readShell: file.readShell,
+      onShowInTranscript,
+    })
+    const button = () =>
+      document.body.querySelector<HTMLButtonElement>(
+        '[data-background-action="show-in-transcript"]',
+      )
+    await act(() => button()?.click())
+    expect(props.onClose).not.toHaveBeenCalled()
+    expect(
+      document.body.querySelector('[data-background-call-failed]')?.textContent,
+    ).toBe("The earlier messages didn't load, so its call wasn't found.")
+    expect(button()?.textContent).toBe('Try again')
+    await act(() => button()?.click())
+    expect(onShowInTranscript).toHaveBeenCalledTimes(2)
+    expect(props.onClose).toHaveBeenCalled()
+  })
 })
 
 describe("a monitor's feed", () => {
