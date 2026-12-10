@@ -28,7 +28,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let poll = std::env::var("EVAL_POLL_SECS")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(30);
+        .unwrap_or(60);
     let app = App::open(dir, gh_bin, Duration::from_secs(poll))?;
 
     let iii = Arc::new(register_worker(

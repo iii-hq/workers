@@ -35,6 +35,9 @@ import {
   fmtP,
   fmtPct,
   fmtUsd,
+  originLabel,
+  originShort,
+  shortTitle,
   isActive,
   RETRY_LABEL,
   type RetryFrom,
@@ -53,9 +56,11 @@ export function FixesTab({
   narrow,
   selected,
   setSelected,
+  openOpportunity,
 }: {
   api: EvalApi
   narrow: boolean
+  openOpportunity: (id: string) => void
   selected: string | null
   setSelected: (id: string | null) => void
 }) {
@@ -88,11 +93,11 @@ export function FixesTab({
             <ListItem
               key={f.id}
               selected={f.id === selected}
-              label={f.objective}
+              label={shortTitle(f.objective)}
               description={
                 <span className="eval-ui-row-meta">
                   <span>{f.stage_detail || 'No details yet'}</span>
-                  <span><code>{f.id}</code> · {ago(formatRelative(f.created_at))}</span>
+                  <span><code>{f.id}</code> · {ago(formatRelative(f.created_at))} · {originShort(f.origin)}</span>
                 </span>
               }
               trailing={f.verdict && f.status === 'done' ? <VerdictChip verdict={f.verdict} /> : <FixChip status={f.status} />}
@@ -113,7 +118,7 @@ export function FixesTab({
         <Split
           narrow={narrow}
           list={listBody}
-          detail={selected ? <FixDetail key={selected} api={api} id={selected} listed={fixes.find((f) => f.id === selected) ?? null} onChanged={list.reload} /> : null}
+          detail={selected ? <FixDetail key={selected} api={api} id={selected} listed={fixes.find((f) => f.id === selected) ?? null} onChanged={list.reload} openOpportunity={openOpportunity} /> : null}
           placeholder={
             <EmptyState
               compact
@@ -187,7 +192,7 @@ function NewFixDialog({ api, open, onClose, onCreated }: { api: EvalApi; open: b
   )
 }
 
-function FixDetail({ api, id, listed, onChanged }: { api: EvalApi; id: string; listed: Fix | null; onChanged: () => void }) {
+function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalApi; id: string; listed: Fix | null; onChanged: () => void; openOpportunity: (id: string) => void }) {
   const got = useLoad(() => api.fix(id), [id], (d) => (d && !isActive(d.fix) ? false : d ? 3000 : 6000))
   const fix = got.data?.fix ?? listed
   const a = useAct()
@@ -238,6 +243,16 @@ function FixDetail({ api, id, listed, onChanged }: { api: EvalApi; id: string; l
       </div>
       <h2 className="eval-ui-title">{fix.objective}</h2>
       <p className="eval-ui-prose">{fix.stage_detail}</p>
+      <Facts
+        rows={[
+          ['Started', <>
+            {originLabel(fix.origin)}
+            {fix.opportunity_id ? <> · from opportunity <Button variant="ghost" size="sm" className="eval-ui-textlink" onClick={() => openOpportunity(fix.opportunity_id!)}>{shortTitle(fix.objective, 70)}</Button></> : null}
+          </>],
+          ['Claude Code cost', `${fmtUsd(fix.claude.cost_usd)} (notional: the subscription is not billed per token)`],
+          ['Proof cost', fix.proof ? `${fmtUsd(fix.proof.cost_usd)} (model cost of both E2E sides)` : 'none yet'],
+        ]}
+      />
       {got.error && got.data ? <ErrorPanel headline="Could not refresh this fix" message={got.error} onRetry={got.reload} /> : null}
       {fix.error ? (
         <StatusPanel variant="alert" role="alert" headline={`Failed at ${fix.error.stage}`} detail={<span className="eval-ui-wrap">{fix.error.message}</span>} />
@@ -270,11 +285,10 @@ function FixDetail({ api, id, listed, onChanged }: { api: EvalApi; id: string; l
         <Timeline fix={fix} />
       </Section>
 
-      <Section title="Claude Code" hint="Claude Code's cost is notional: it runs on the host's subscription and is not billed per token.">
+      <Section title="Claude Code">
         <Facts
           rows={[
             ['Turns', fmtNum(fix.claude.num_turns, 0)],
-            ['Notional cost', fmtUsd(fix.claude.cost_usd)],
             ['Branch', fix.branch ? <code>{fix.branch}</code> : '—'],
             ['Base commit', <code>{shortSha(fix.base_sha)}</code>],
             ['Change', fix.diff_stat ?? (fix.commits.length ? 'unknown' : '—')],
@@ -388,7 +402,6 @@ function Proof({ fix }: { fix: Fix }) {
       <Facts
         rows={[
           ['Setup', `${p.scenarios.length} scenario${p.scenarios.length === 1 ? '' : 's'} × ${p.repetitions} repetitions, ${p.model}`],
-          ['Proof cost', `${fmtUsd(p.cost_usd)} (model cost of both sides)`],
         ]}
       />
       <TableViewport>
@@ -447,7 +460,10 @@ function SideRow({ label, s }: { label: string; s: ProofSide }) {
     <TableRow>
       <TableCell>{label}</TableCell>
       <TableCell><code>{shortSha(s.commit)}</code></TableCell>
-      <TableCell>{s.url ? <ExtLink href={s.url}>{state}</ExtLink> : state}</TableCell>
+      <TableCell>
+        {s.url ? <ExtLink href={s.url}>{state}</ExtLink> : state}
+        {s.failure ? <div className="eval-ui-muted">Failed before any case: {s.failure}</div> : null}
+      </TableCell>
       <TableCell className="eval-ui-num">{s.cases}</TableCell>
     </TableRow>
   )

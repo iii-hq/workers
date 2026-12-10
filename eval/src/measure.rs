@@ -228,7 +228,12 @@ pub fn measure(
                         (req["system_sha"].as_str(), req["tools_sha"].as_str())
                     {
                         let now = (s.to_string(), t.to_string());
-                        if prev_prefix.as_ref().is_some_and(|p| *p != now) {
+                        if let Some(p) = prev_prefix.as_ref().filter(|p| **p != now) {
+                            let what = match (p.0 != now.0, p.1 != now.1) {
+                                (true, true) => "system prompt and tools",
+                                (true, false) => "system prompt",
+                                _ => "tools",
+                            };
                             prefix_hits.push((hits.len(), m.steps as usize));
                             m.prefix_changes += 1;
                             hits.push(Hit {
@@ -237,8 +242,10 @@ pub fn measure(
                                 key: String::new(),
                                 entry_id: id.clone(),
                                 excerpt: format!(
-                                    "system/tools prefix changed at step {}",
-                                    m.steps + 1
+                                    "the {what} changed at step {} (sha {} → {})",
+                                    m.steps + 1,
+                                    short12(if what == "tools" { &p.1 } else { &p.0 }),
+                                    short12(if what == "tools" { &now.1 } else { &now.0 }),
                                 ),
                                 count: 1.0,
                                 weight: 0.0,
@@ -429,6 +436,10 @@ pub fn measure(
 
 pub fn mean(values: &[f64]) -> Option<f64> {
     (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+}
+
+fn short12(sha: &str) -> &str {
+    &sha[..sha.len().min(12)]
 }
 
 #[cfg(test)]

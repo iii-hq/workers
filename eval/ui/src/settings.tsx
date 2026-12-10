@@ -12,20 +12,20 @@ import {
 import { formatRelative } from '@iii-dev/console-ui/format'
 import { useEffect, useState } from 'react'
 import type { EvalApi } from './api'
-import { ago, type ConfigForm, configPatch, FIELDS, fmtDateTime, fmtInt, toForm } from './model'
+import { ago, type ConfigForm, configPatch, FIELDS, fmtDateTime, fmtInt, proofSize, quotaLine, readingView, toForm, utcClock } from './model'
 import { ErrorPanel, useAct, useLoad } from './shared'
 import type { ConfigResponse, Health } from './types'
 
 const SECTION_HINT: Record<string, string> = {
   Repositories: 'Where campaigns are read from and where fixes and pull requests go.',
-  Reading: 'How campaigns are fetched from GitHub with the logged-in gh.',
-  Proof: 'The E2E that runs twice to prove a fix.',
+  Reading: 'How campaigns are fetched from GitHub with the logged-in gh. One read costs about 1 GitHub API call per new campaign plus 1 per case artifact; a first 7-day read is about 2,000 calls, spread over several reads by the reserve and the download cap.',
+  Proof: 'The E2E that runs twice to prove a fix, on GitHub, with the proof model.',
   'Claude Code': 'How the official Claude Code CLI is run on this machine.',
-  'Pull request': 'What happens after a proof says improved.',
+  'Pull request': 'What happens after a proof says improved. Nothing is ever merged.',
 }
 
 export function SettingsTab({ api, setDirty }: { api: EvalApi; setDirty?: (dirty: boolean) => void }) {
-  const cfg = useLoad(api.config, [], (d) => (d?.ingest.running ? 3000 : false))
+  const cfg = useLoad(api.config, [], (d) => (d?.ingest.state === 'reading' ? 3000 : false))
   const [form, setForm] = useState<ConfigForm | null>(null)
   const save = useAct()
   const [saved, setSaved] = useState(false)
@@ -107,6 +107,7 @@ export function SettingsTab({ api, setDirty }: { api: EvalApi; setDirty?: (dirty
                   }
                 />
               ))}
+              {section === 'Proof' ? <ProofSizeRow form={form} /> : null}
             </SettingsList>
           </SettingsSection>
         ))}
@@ -127,16 +128,34 @@ export function SettingsTab({ api, setDirty }: { api: EvalApi; setDirty?: (dirty
   )
 }
 
+function ProofSizeRow({ form }: { form: ConfigForm }) {
+  const size = proofSize(form)
+  return (
+    <SettingsRow
+      label="This proof size"
+      description="Each proof runs scenarios × repetitions × 2 sides (control and candidate) as E2E cases on GitHub. The scenario count is an upper bound."
+      control={
+        <span className="eval-ui-num" role="status">
+          {size ? `up to ${size.scenarios} × ${size.repetitions} × 2 = ${size.cases} E2E cases` : '—'}
+        </span>
+      }
+    />
+  )
+}
+
 function HealthRow({ label, h, fix }: { label: string; h: Health; fix: string }) {
   return (
     <SettingsRow
       label={label}
       description={h.ok ? undefined : fix}
-     
+      layout="stacked"
       control={
         <span className="eval-ui-health">
           <StatusDot tone={h.ok ? 'ok' : 'alert'} aria-hidden />
-          <span className="eval-ui-wrap">{h.ok ? 'Ready' : 'Not ready'}: {h.detail || 'no details'}</span>
+          <span className="eval-ui-wrap eval-ui-health__text">
+            <strong>{h.ok ? 'Ready' : 'Not ready'}</strong>
+            <span>{h.detail || 'no details'}</span>
+          </span>
         </span>
       }
     />
@@ -144,25 +163,27 @@ function HealthRow({ label, h, fix }: { label: string; h: Health; fix: string })
 }
 
 function IngestRows({ ingest }: { ingest: ConfigResponse['ingest'] }) {
+  const view = readingView(ingest)
+  const quota = quotaLine(ingest.quota)
   return (
     <>
       <SettingsRow
         label="Reading campaigns"
-       
+        layout="stacked"
         control={
           <span className="eval-ui-health">
-            <StatusDot tone={ingest.running ? 'accent' : 'ghost'} pulse={ingest.running} aria-hidden />
-            {ingest.running ? 'Reading now' : 'Idle'}
+            <StatusDot tone={view.tone} pulse={ingest.state === 'reading'} aria-hidden />
+            <span className="eval-ui-wrap">{view.text}</span>
           </span>
         }
       />
+      {quota ? <SettingsRow label="GitHub API quota" layout="stacked" control={<span className="eval-ui-wrap">{quota}</span>} /> : null}
+      {ingest.next_at ? <SettingsRow label="Next read" control={utcClock(ingest.next_at)} /> : null}
       <SettingsRow
-        label="Last read"
-       
-        control={ingest.last_finished_at ? `${fmtDateTime(ingest.last_finished_at)} (${ago(formatRelative(ingest.last_finished_at))})` : 'Never'}
+        label="Last successful read"
+        control={ingest.last_success_at ? `${fmtDateTime(ingest.last_success_at)} (${ago(formatRelative(ingest.last_success_at))}), ${ingest.last_new_runs} new campaigns in the last read` : 'Never'}
       />
       <SettingsRow label="Stored" control={`${fmtInt(ingest.runs)} campaigns, ${fmtInt(ingest.cases)} cases`} />
-      {ingest.last_error ? <SettingsRow label="Last error" control={<span className="eval-ui-wrap">{ingest.last_error}</span>} /> : null}
     </>
   )
 }

@@ -57,6 +57,7 @@ pub fn set_stage(app: &App, id: &str, status: FixStatus, detail: &str) -> S<()> 
 // ---------- API ----------
 
 pub struct StartReq {
+    pub origin: Option<String>,
     pub opportunity_id: Option<String>,
     pub objective: Option<String>,
     pub notes: Option<String>,
@@ -98,6 +99,12 @@ pub fn start(app: &Arc<App>, req: StartReq) -> R<Fix> {
     let now = now_iso();
     let fix = Fix {
         id: format!("fx_{}", short_id()),
+        origin: req
+            .origin
+            .as_deref()
+            .map(str::trim)
+            .filter(|o| !o.is_empty())
+            .map_or("api".to_string(), |o| truncate(o, 40)),
         opportunity_id: opp.as_ref().map(|o| o.id.clone()),
         objective,
         notes: req.notes.filter(|n| !n.trim().is_empty()),
@@ -327,7 +334,7 @@ async fn prepare(app: &Arc<App>, id: &str) -> S<()> {
     Ok(())
 }
 
-fn briefing(rec: &FixRec, cfg: &Config) -> String {
+fn briefing(rec: &FixRec, cfg: &Config, cases_dir: &std::path::Path) -> String {
     let fix = &rec.fix;
     let mut b = format!(
         "You work in the repository {repo}, in a dedicated git worktree (branch {branch}). Objective:\n\n{objective}\n",
@@ -352,13 +359,18 @@ fn briefing(rec: &FixRec, cfg: &Config) -> String {
         );
         for e in &o.evidence {
             b += &format!(
-                "\n- {} (scenario {}, entry {})\n```\n{}\n```\n",
+                "\n- {} (scenario {}, entry {})\n  full transcript: {}\n```\n{}\n```\n",
                 e.run_url,
                 e.scenario_id,
                 e.entry_id.as_deref().unwrap_or("-"),
+                cases_dir
+                    .join(&e.case_key)
+                    .join("transcript.json")
+                    .display(),
                 e.excerpt
             );
         }
+        b += "\nThe full transcripts are local JSON files (`{messages: [entry]}`; assistant entries carry `usage` and `origin.req` with the system and tools sha). Read them to see what happened around each entry: the excerpts alone are rarely enough.\n";
     }
     if let Some(n) = &fix.notes {
         b += &format!("\n## Notes from the user\n{n}\n");
@@ -394,16 +406,19 @@ async fn code(app: &Arc<App>, id: &str) -> S<()> {
     )?;
     let (cfg, rec) = (app.cfg(), app.fix_rec(id)?);
     let wt = rec.fix.worktree.clone().unwrap_or_default();
+    let cases_dir = app.dir.join("cases");
     let mut cmd = Command::new(&cfg.fix.claude_bin);
     cmd.current_dir(&wt)
         .args([
             "-p",
-            &briefing(&rec, &cfg),
+            &briefing(&rec, &cfg, &cases_dir),
             "--output-format",
             "stream-json",
             "--verbose",
             "--permission-mode",
             "acceptEdits",
+            "--add-dir",
+            &cases_dir.to_string_lossy(),
         ])
         .args([
             "--allowedTools",

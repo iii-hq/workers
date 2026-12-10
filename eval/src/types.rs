@@ -148,12 +148,37 @@ impl Config {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct IngestState {
+    /// idle | reading | paused | failed
+    pub state: String,
+    pub message: String,
     pub running: bool,
     pub last_started_at: Option<String>,
     pub last_finished_at: Option<String>,
+    pub last_success_at: Option<String>,
+    pub next_at: Option<String>,
+    pub paused_until: Option<String>,
     pub last_error: Option<String>,
+    pub last_new_runs: u64,
+    pub quota: Option<QuotaInfo>,
     pub runs: u64,
     pub cases: u64,
+    /// Epoch seconds the last read started and the quota reset; for scheduling only.
+    #[serde(skip)]
+    pub started_secs: i64,
+    #[serde(skip)]
+    pub paused_secs: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct QuotaInfo {
+    pub remaining: u64,
+    pub limit: u64,
+    pub reserve: u64,
+    pub reset_at: String,
+}
+
+fn default_origin() -> String {
+    "api".into()
 }
 
 // ---------- runs and cases ----------
@@ -387,6 +412,9 @@ pub struct ProofSide {
     pub status: String, // dispatching | queued | in_progress | completed | not_found
     pub conclusion: Option<String>,
     pub cases: u64,
+    /// Why the run failed before any case ran: the first error line of its log.
+    #[serde(default)]
+    pub failure: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -460,6 +488,9 @@ pub struct FixError {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Fix {
     pub id: String,
+    /// Who started it: "console", "api" or what the caller passed.
+    #[serde(default = "default_origin")]
+    pub origin: String,
     pub opportunity_id: Option<String>,
     pub objective: String,
     pub notes: Option<String>,

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -228,14 +228,21 @@ async fn read_cases(
     Ok(cases)
 }
 
-/// GitHub core quota left, and when it resets (epoch seconds). Free to ask.
-pub async fn quota(app: &App) -> R<(u64, i64)> {
+/// GitHub core quota. Free to ask.
+pub struct Quota {
+    pub remaining: u64,
+    pub limit: u64,
+    pub reset: i64,
+}
+
+pub async fn quota(app: &App) -> R<Quota> {
     let v = gh::api_json(&app.gh_bin, "rate_limit", &[]).await?;
     let core = &v["resources"]["core"];
-    Ok((
-        core["remaining"].as_u64().unwrap_or(0),
-        core["reset"].as_i64().unwrap_or(0),
-    ))
+    Ok(Quota {
+        remaining: core["remaining"].as_u64().unwrap_or(0),
+        limit: core["limit"].as_u64().unwrap_or(5000),
+        reset: core["reset"].as_i64().unwrap_or(0),
+    })
 }
 
 /// Read one campaign. Never fails: an error becomes `ingest_error`, and the
@@ -292,13 +299,30 @@ pub async fn read_run(
     Ok(RunFile { run, cases })
 }
 
-async fn round_inner(app: &Arc<App>) -> R<()> {
+/// What one round did.
+struct Round {
+    new_runs: u64,
+    /// stopped by the download cap: more remain
+    partial: bool,
+    /// stopped by the quota reserve
+    pause: Option<Quota>,
+    failed: Vec<String>,
+}
+
+async fn round_inner(app: &Arc<App>) -> R<Round> {
     let cfg = app.cfg();
+    let mut round = Round {
+        new_runs: 0,
+        partial: false,
+        pause: None,
+        failed: vec![],
+    };
     let cutoff = iso(now_secs() - cfg.ingest.days as i64 * 86_400);
     let day = &cutoff[..10];
     let created = format!(">={day}");
-    if let Some(msg) = quota_stop(app, &cfg).await? {
-        return Err(ApiError::new("ingest", msg));
+    if let Some(q) = quota_stop(app, &cfg).await? {
+        round.pause = Some(q);
+        return Ok(round);
     }
     let mut listed = list_runs(
         app,
@@ -340,99 +364,205 @@ async fn round_inner(app: &Arc<App>) -> R<()> {
         max: cfg.ingest.max_downloads,
         used: AtomicU64::new(0),
     };
-    let mut failed = vec![];
-    let mut stopped: Option<String> = None;
     for g in todo {
-        if let Some(msg) = quota_stop(app, &cfg).await? {
-            stopped = Some(msg);
+        if let Some(q) = quota_stop(app, &cfg).await? {
+            round.pause = Some(q);
             break;
         }
         let rf = match read_run(app, &cfg, &g, None, Some(&budget)).await {
             Ok(rf) => rf,
-            Err(e) => {
-                stopped = Some(e.message);
+            Err(e) if e.code == "budget" => {
+                round.partial = true;
                 break;
             }
+            Err(e) => return Err(e),
         };
         let limited = rf
             .run
             .ingest_error
             .as_deref()
             .is_some_and(|e| e.contains("rate limit"));
-        if let Some(e) = &rf.run.ingest_error {
-            failed.push(format!(
+        match &rf.run.ingest_error {
+            Some(e) => round.failed.push(format!(
                 "run {}: {}",
                 g.database_id,
                 crate::measure::truncate(e, 160)
-            ));
+            )),
+            None => round.new_runs += 1,
         }
         app.save_run(rf)?;
         if limited {
             break;
         }
     }
-    let mut notes: Vec<String> = stopped.into_iter().collect();
-    notes.extend(failed);
-    if notes.is_empty() {
-        Ok(())
-    } else {
-        Err(ApiError::new("ingest", notes.join("; ")))
+    Ok(round)
+}
+
+/// Record the quota seen; `Some(quota)` when it is below the configured reserve.
+async fn quota_stop(app: &App, cfg: &Config) -> R<Option<Quota>> {
+    let q = quota(app).await?;
+    app.st().ingest.quota = Some(QuotaInfo {
+        remaining: q.remaining,
+        limit: q.limit,
+        reserve: cfg.ingest.api_reserve,
+        reset_at: iso(q.reset),
+    });
+    Ok((q.remaining < cfg.ingest.api_reserve).then_some(q))
+}
+
+fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
     }
+    out
 }
 
-/// `Some(message)` when the quota is below the configured reserve.
-async fn quota_stop(app: &App, cfg: &Config) -> R<Option<String>> {
-    let (remaining, reset) = quota(app).await?;
-    Ok((remaining < cfg.ingest.api_reserve).then(|| {
-        format!(
-            "GitHub API limit reached ({remaining} left, reserve {}); resumes after {} UTC",
-            cfg.ingest.api_reserve,
-            &iso(reset)[11..16]
-        )
-    }))
+fn hhmm(secs: i64) -> String {
+    iso(secs)[11..16].to_string()
 }
 
-/// Start a round unless one is running. Returns whether it started.
-pub fn start(app: &Arc<App>) -> bool {
+fn campaigns(n: u64) -> String {
+    format!("{n} new campaign{}", if n == 1 { "" } else { "s" })
+}
+
+/// Start a read unless one is running or the quota pause has not ended.
+/// `Err` carries the sentence that says why not.
+pub fn start(app: &Arc<App>) -> Result<(), String> {
     {
         let mut st = app.st();
+        let now = now_secs();
         if st.ingest.running {
-            return false;
+            return Err("A read is already running.".into());
+        }
+        if st.ingest.state == "paused" && st.ingest.paused_secs > now {
+            return Err(st.ingest.message.clone());
         }
         st.ingest.running = true;
         st.ingest.last_started_at = Some(now_iso());
+        st.ingest.started_secs = now;
     }
     let app = app.clone();
     tokio::spawn(async move {
         let result = round_inner(&app).await;
+        let cfg = app.cfg();
+        let now = now_secs();
+        let next = hhmm(now + cfg.ingest.every_minutes as i64 * 60);
         let mut st = app.st();
-        st.ingest.running = false;
-        st.ingest.last_finished_at = Some(now_iso());
-        st.ingest.last_error = result.err().map(|e| e.message);
-        if let Some(e) = &st.ingest.last_error {
-            tracing::warn!(error = %e, "ingest round finished with errors");
+        let i = &mut st.ingest;
+        i.running = false;
+        i.last_finished_at = Some(now_iso());
+        i.paused_until = None;
+        i.paused_secs = 0;
+        match result {
+            Err(e) => {
+                tracing::warn!(error = %e, "ingest round failed");
+                i.state = "failed".into();
+                i.message = format!(
+                    "The last read failed: {}. Next attempt at {next} UTC.",
+                    crate::measure::truncate(&e.message, 200)
+                );
+                i.last_error = Some(e.message);
+            }
+            Ok(r) => {
+                i.last_new_runs = r.new_runs;
+                if let Some(q) = r.pause {
+                    i.state = "paused".into();
+                    i.last_error = None;
+                    i.paused_secs = q.reset;
+                    i.paused_until = Some(iso(q.reset));
+                    i.message = format!(
+                        "Paused until {} UTC: {} GitHub API calls left this hour, below the {} kept for other tools.",
+                        hhmm(q.reset),
+                        thousands(q.remaining),
+                        thousands(cfg.ingest.api_reserve)
+                    );
+                } else if !r.failed.is_empty() {
+                    tracing::warn!(failed = ?r.failed, "some campaigns could not be read");
+                    i.state = "failed".into();
+                    i.message = format!(
+                        "{} campaign(s) could not be read and will be retried. Next read at {next} UTC.",
+                        r.failed.len()
+                    );
+                    i.last_error = Some(r.failed.join("; "));
+                } else {
+                    i.state = "idle".into();
+                    i.last_error = None;
+                    i.last_success_at = Some(now_iso());
+                    i.message = if r.partial {
+                        format!(
+                            "Read {}; more remain and the next read continues at {next} UTC.",
+                            campaigns(r.new_runs)
+                        )
+                    } else if r.new_runs > 0 {
+                        format!("Read {}. Next read at {next} UTC.", campaigns(r.new_runs))
+                    } else {
+                        format!("Up to date. Next read at {next} UTC.")
+                    };
+                }
+            }
         }
     });
-    true
+    Ok(())
 }
 
-/// Every `ingest.every_minutes` while `ingest.enabled`.
+/// The ingest state the page sees: derived fields filled in.
+pub fn view(app: &App) -> IngestState {
+    let st = app.st();
+    let now = now_secs();
+    let mut i = st.ingest.clone();
+    i.runs = st.runs.len() as u64;
+    i.cases = st.runs.values().map(|r| r.cases.len() as u64).sum();
+    if i.running {
+        i.state = "reading".into();
+        i.message = "Reading GitHub campaigns now.".into();
+    } else if i.state.is_empty() {
+        i.state = "idle".into();
+        i.message = "Not read yet.".into();
+    } else if i.state == "paused" && i.paused_secs <= now {
+        i.state = "idle".into();
+        i.paused_until = None;
+        i.message = "The quota pause is over; the next read is due.".into();
+    }
+    i.next_at = st
+        .cfg
+        .ingest
+        .enabled
+        .then(|| iso(next_due(&st.cfg, &st.ingest, now)));
+    i
+}
+
+fn next_due(cfg: &Config, i: &IngestState, now: i64) -> i64 {
+    let scheduled = if i.started_secs == 0 {
+        now
+    } else {
+        i.started_secs + cfg.ingest.every_minutes as i64 * 60
+    };
+    scheduled.max(i.paused_secs)
+}
+
+/// Every `ingest.every_minutes` while `ingest.enabled`, never inside a quota pause.
 pub fn spawn_loop(app: Arc<App>) {
     tokio::spawn(async move {
-        let mut last: Option<Instant> = None;
         loop {
-            let cfg = app.cfg();
-            let due = last
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(cfg.ingest.every_minutes * 60));
-            if cfg.ingest.enabled && due && start(&app) {
-                last = Some(Instant::now());
+            let due = {
+                let st = app.st();
+                let now = now_secs();
+                st.cfg.ingest.enabled && next_due(&st.cfg, &st.ingest, now) <= now
+            };
+            if due {
+                let _ = start(&app);
             }
             tokio::time::sleep(Duration::from_secs(20)).await;
         }
     });
 }
 
-const MEASURE_VERSION: &str = "2";
+const MEASURE_VERSION: &str = "3";
 
 /// When the measurement changed, redo it from the kept results.json and
 /// transcript.json: no GitHub calls. Runs once per version, marked in the data dir.
@@ -493,6 +623,14 @@ pub fn remeasure(app: &App) -> R<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_read_like_the_page_wants() {
+        assert_eq!(thousands(1703), "1,703");
+        assert_eq!(thousands(2000), "2,000");
+        assert_eq!(thousands(12), "12");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+    }
 
     #[test]
     fn titles_parse() {

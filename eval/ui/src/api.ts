@@ -3,6 +3,7 @@ import type {
   CaseResponse,
   ConfigResponse,
   FixesListResponse,
+  IngestResponse,
   FixResponse,
   OpportunitiesResponse,
   Opportunity,
@@ -19,7 +20,7 @@ export function createEvalApi(host: Pick<Host, 'iii'>) {
   return {
     config: () => call<ConfigResponse>('eval::config'),
     configure: (patch: Record<string, unknown>) => call<{ config: ConfigResponse['config'] }>('eval::configure', patch),
-    ingest: () => call<{ started: boolean }>('eval::ingest'),
+    ingest: () => call<IngestResponse>('eval::ingest'),
     runs: (opts: { limit: number; offset: number; source?: RunSource }) =>
       call<RunsListResponse>('eval::runs::list', opts),
     runCase: (key: string) => call<CaseResponse>('eval::runs::case', { key }),
@@ -29,7 +30,7 @@ export function createEvalApi(host: Pick<Host, 'iii'>) {
     fixes: () => call<FixesListResponse>('eval::fixes::list'),
     fix: (id: string) => call<FixResponse>('eval::fixes::get', { id }),
     startFix: (input: { opportunity_id?: string; objective?: string; notes?: string }) =>
-      call<FixResponse>('eval::fixes::start', input),
+      call<FixResponse>('eval::fixes::start', { ...input, origin: 'console' }),
     cancelFix: (id: string) => call<FixResponse>('eval::fixes::cancel', { id }),
     retryFix: (id: string, from: RetryFrom) => call<FixResponse>('eval::fixes::retry', { id, from }),
     openPr: (id: string) => call<FixResponse>('eval::fixes::open-pr', { id }),

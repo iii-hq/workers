@@ -19,8 +19,8 @@ import {
 import { ArrowLeft, History } from 'lucide-react'
 import { useState } from 'react'
 import type { EvalApi } from './api'
-import { fmtDateTime, fmtFixed, fmtInt, fmtNum, fmtUsd, orUnknown, shortSha } from './model'
-import { ErrorPanel, ExtLink, Facts, Section, useLoad } from './shared'
+import { fmtDateTime, fmtFixed, fmtNum, fmtUsd, resultLabel, shortSha } from './model'
+import { ErrorPanel, ExtLink, Facts, Num, Section, useLoad } from './shared'
 import type { Case, Metrics, Run, RunSource } from './types'
 
 const PAGE = 50
@@ -95,7 +95,7 @@ function RunList({ api, narrow, onOpen }: { api: EvalApi; narrow: boolean; onOpe
               description={
                 <span className="eval-ui-row-meta">
                   <span>{fmtDateTime(r.created_at)} · {passed(r)} cases passed</span>
-                  <span>{fmtInt(r.tokens_per_case === null ? null : Math.round(r.tokens_per_case))} tokens/case · {fmtFixed(r.errors_per_case, 1)} errors/case</span>
+                  <span>{fmtNum(r.tokens_per_case === null ? null : Math.round(r.tokens_per_case))} tokens/case · {fmtFixed(r.errors_per_case, 1)} errors/case</span>
                 </span>
               }
               trailing={<SourceChip s={r.source} />}
@@ -127,7 +127,7 @@ function RunList({ api, narrow, onOpen }: { api: EvalApi; narrow: boolean; onOpe
                     <TableCell><code>{r.model}</code></TableCell>
                     <TableCell><code>{shortSha(r.harness_build)}</code></TableCell>
                     <TableCell className="eval-ui-num">{passed(r)}</TableCell>
-                    <TableCell className="eval-ui-num">{fmtInt(r.tokens_per_case === null ? null : Math.round(r.tokens_per_case))}</TableCell>
+                    <TableCell className="eval-ui-num">{fmtNum(r.tokens_per_case === null ? null : Math.round(r.tokens_per_case))}</TableCell>
                     <TableCell className="eval-ui-num">{fmtFixed(r.errors_per_case, 1)}</TableCell>
                     <TableCell><SourceChip s={r.source} /></TableCell>
                   </TableRow>
@@ -172,7 +172,7 @@ function RunView({ api, run, onBack, openCase, openFix }: { api: EvalApi; run: R
           rows={[
             ['Date', fmtDateTime(run.created_at)],
             ['Result', `${run.conclusion}, ${passed(run)} cases passed`],
-            ['Harness build', <code>{orUnknown(run.harness_build)}</code>],
+            ['Harness build', <code title={run.harness_build ?? undefined}>{shortSha(run.harness_build)}</code>],
             ['Tokens per case', fmtNum(run.tokens_per_case, 0)],
             ['Errors per case', fmtNum(run.errors_per_case, 1)],
             ['Source', run.proof ? (
@@ -194,8 +194,7 @@ function RunView({ api, run, onBack, openCase, openFix }: { api: EvalApi; run: R
                 <Table density="compact" aria-label="Cases">
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Scenario</TableHead><TableHead>Repetition</TableHead><TableHead>Result</TableHead>
-                      <TableHead>Score</TableHead><TableHead>Tokens</TableHead><TableHead>Errors</TableHead><TableHead>Steps</TableHead>
+                      <TableHead>Scenario</TableHead><TableHead>Repetition</TableHead><TableHead>Result (points)</TableHead><TableHead>Tokens</TableHead><TableHead>Errors</TableHead><TableHead>Steps</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -203,9 +202,8 @@ function RunView({ api, run, onBack, openCase, openFix }: { api: EvalApi; run: R
                       <TableRow key={c.key} interactive tabIndex={0} onClick={() => openCase(c.key)} onKeyDown={(e) => e.key === 'Enter' && openCase(c.key)}>
                         <TableCell><code>{c.scenario_id}</code></TableCell>
                         <TableCell className="eval-ui-num">{c.repetition === null ? '—' : c.repetition}</TableCell>
-                        <TableCell>{c.passed ? 'Passed' : 'Failed'}</TableCell>
-                        <TableCell className="eval-ui-num">{c.score.awarded} / {c.score.possible}</TableCell>
-                        <TableCell className="eval-ui-num">{fmtInt(c.metrics.tokens)}</TableCell>
+                        <TableCell>{resultLabel(c, false)}</TableCell>
+                        <TableCell className="eval-ui-num"><Num n={c.metrics.tokens} /></TableCell>
                         <TableCell className="eval-ui-num">{c.metrics.call_errors}</TableCell>
                         <TableCell className="eval-ui-num">{c.metrics.steps}</TableCell>
                       </TableRow>
@@ -276,10 +274,10 @@ function CaseView({ api, caseKey, onRun, onBack, backLabel }: { api: EvalApi; ca
         <h2 className="eval-ui-title"><code>{c.scenario_id}</code></h2>
         <Facts
           rows={[
-            ['Score', `${c.score.awarded} of ${c.score.possible} points`],
+            ['Result', resultLabel(c)],
             ['Repetition', c.repetition === null ? '—' : String(c.repetition)],
             ['Model', <code>{c.model}</code>],
-            ['Harness build', <code>{orUnknown(c.harness_build)}</code>],
+            ['Harness build', <code title={c.harness_build ?? undefined}>{shortSha(c.harness_build)}</code>],
             ['Started', fmtDateTime(c.started_at)],
             ['Campaign', <ExtLink href={run.url}>{run.suite} · run {run.gh_run_id}</ExtLink>],
           ]}
@@ -300,7 +298,7 @@ function CaseView({ api, caseKey, onRun, onBack, backLabel }: { api: EvalApi; ca
 
         {METRIC_GROUPS.map((g) => (
           <Section key={g.title} title={g.title}>
-            <Facts rows={g.rows.map(([k, label, help]) => [label, <span key={k}>{fmtInt(m[k] as number)} <span className="eval-ui-hint">{help}</span></span>])} />
+            <Facts rows={g.rows.map(([k, label, help]) => [label, <span key={k}><Num n={m[k] as number} /> <span className="eval-ui-hint">{help}</span></span>])} />
             {g.title === 'Tokens' ? <Facts rows={[['Cost (notional)', fmtUsd(m.cost_usd)]]} /> : null}
           </Section>
         ))}
@@ -317,7 +315,7 @@ function CaseView({ api, caseKey, onRun, onBack, backLabel }: { api: EvalApi; ca
                       <TableCell className="eval-ui-num">{s.calls}</TableCell>
                       <TableCell className="eval-ui-num">{s.errors}</TableCell>
                       <TableCell className="eval-ui-num">{s.repeats}</TableCell>
-                      <TableCell className="eval-ui-num">{fmtInt(s.result_chars)}</TableCell>
+                      <TableCell className="eval-ui-num"><Num n={s.result_chars} /></TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -334,7 +332,7 @@ function CaseView({ api, caseKey, onRun, onBack, backLabel }: { api: EvalApi; ca
 
         {notices.length ? (
           <Section title="Harness notices" hint="Characters of notice text added to the conversation, by kind.">
-            <ul className="eval-ui-kv">{notices.map(([k, n]) => <li key={k}><code className="eval-ui-wrap">{k}</code><span className="eval-ui-num">{fmtInt(n)}</span></li>)}</ul>
+            <ul className="eval-ui-kv">{notices.map(([k, n]) => <li key={k}><code className="eval-ui-wrap">{k}</code><span className="eval-ui-num"><Num n={n} /></span></li>)}</ul>
           </Section>
         ) : null}
       </article>

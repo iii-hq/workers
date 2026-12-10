@@ -38,7 +38,8 @@ pub fn suite_json(
     purpose: &str,
 ) -> Value {
     json!({
-        "id": format!("eval-{fix_id}"),
+        // the E2E runner wants a lowercase kebab-case id
+        "id": format!("eval-{}", fix_id.replace('_', "-").to_lowercase()),
         "label": label,
         "purpose": purpose,
         "scenarios": scenarios,
@@ -429,6 +430,40 @@ fn pick_scenarios(app: &App, o: &Opportunity, max: usize) -> Vec<String> {
     ranked.into_iter().take(max.max(1)).map(|r| r.0).collect()
 }
 
+/// The first error line of a failed run's log (`gh run view --log-failed`).
+async fn run_failure(app: &App, cfg: &Config, run: u64) -> String {
+    let log = gh::gh(
+        &app.gh_bin,
+        &[
+            "run",
+            "view",
+            &run.to_string(),
+            "-R",
+            &cfg.e2e_repo,
+            "--log-failed",
+        ],
+    )
+    .await
+    .unwrap_or_default();
+    let line = log
+        .lines()
+        .find(|l| l.contains("Error:") || l.contains("error:"))
+        .or_else(|| log.lines().find(|l| l.contains("##[error]")))
+        .map(|l| {
+            // "<job>\t<step>\t<timestamp> <message>"
+            let msg = l.rsplit('\t').next().unwrap_or(l);
+            let msg = msg
+                .split_once(' ')
+                .filter(|(t, _)| t.ends_with('Z'))
+                .map_or(msg, |(_, m)| m);
+            msg.trim().trim_start_matches("##[error]").to_string()
+        });
+    line.map_or_else(
+        || "the run failed; its log has no error line".into(),
+        |l| crate::measure::truncate(&l, 200),
+    )
+}
+
 fn new_side(request: String, commit: String) -> ProofSide {
     ProofSide {
         request,
@@ -438,6 +473,7 @@ fn new_side(request: String, commit: String) -> ProofSide {
         status: "dispatching".into(),
         conclusion: None,
         cases: 0,
+        failure: None,
     }
 }
 
@@ -601,6 +637,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                 _ => "queued",
             };
             let mut cases = s.cases;
+            let mut failure = s.failure.clone();
             if status == "completed" {
                 let n = tries.entry(g.database_id).or_default();
                 if *n < 3 {
@@ -615,6 +652,11 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                     app.save_run(rf)?;
                     if failed {
                         cases = 0;
+                    }
+                    if cases == 0 && g.conclusion.as_deref() != Some("success") {
+                        // It died before any case: say why once, and stop retrying.
+                        *n = 3;
+                        failure = Some(run_failure(app, &cfg, g.database_id).await);
                     }
                 }
             }
@@ -634,6 +676,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                     s.status = status.into();
                     s.conclusion = conclusion;
                     s.cases = cases;
+                    s.failure = failure;
                 }
             })?;
         }
@@ -649,9 +692,22 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                         || s.gh_run_id
                             .is_some_and(|i| tries.get(&i).copied().unwrap_or(0) >= 3)))
         };
+        let word = |s: &ProofSide| {
+            match s.status.as_str() {
+                "dispatching" => "being dispatched",
+                "queued" => "queued",
+                "in_progress" => "running",
+                "completed" if s.failure.is_some() => "failed",
+                "completed" => "finished",
+                "not_found" => "not found",
+                other => other,
+            }
+            .to_string()
+        };
         let detail = format!(
-            "Waiting for the E2E runs: control {}, candidate {}.",
-            p.control.status, p.candidate.status
+            "Waiting for the E2E runs on GitHub: control {}, candidate {}.",
+            word(&p.control),
+            word(&p.candidate)
         );
         set_stage(app, id, FixStatus::Proving, &detail)?;
         if done(&p.control) && done(&p.candidate) {
@@ -693,7 +749,20 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
         )
     });
     let (cr, kr): (Vec<&Case>, Vec<&Case>) = (ctrl.iter().collect(), cand.iter().collect());
-    let out = compare(metric, &cr, &kr, expected, complete);
+    let mut out = compare(metric, &cr, &kr, expected, complete);
+    let failures: Vec<String> = [("control", &p.control), ("candidate", &p.candidate)]
+        .iter()
+        .filter_map(|(n, s)| {
+            s.failure
+                .as_ref()
+                .map(|f| format!("the {n} run failed before any case ran: {f}"))
+        })
+        .collect();
+    if out.verdict == Verdict::Inconclusive && !failures.is_empty() {
+        let mut r = failures.join("; ");
+        r[..1].make_ascii_uppercase();
+        out.reason = format!("{r}. Retry the proof once that is fixed.");
+    }
     let known: Vec<f64> = ctrl
         .iter()
         .chain(cand.iter())
@@ -849,7 +918,7 @@ mod tests {
         let s = suite_json("fx_1", &["a".into(), "b".into()], 5, "L", "P");
         assert_eq!(
             s,
-            json!({"id":"eval-fx_1","label":"L","purpose":"P","scenarios":["a","b"],"repetitions":5,"technical_retries":0,
+            json!({"id":"eval-fx-1","label":"L","purpose":"P","scenarios":["a","b"],"repetitions":5,"technical_retries":0,
                    "lane":"local-pr","metrics":["completion_rate"],"modules":[]})
         );
         assert_eq!(request("fx_1", 1, Side::Control), "eval-fx_1-control");

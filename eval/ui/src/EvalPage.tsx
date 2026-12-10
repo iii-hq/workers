@@ -14,6 +14,7 @@ export function EvalPage({ host, onRequestClose, paneId, tabId, setDirty }: Page
   const api = useMemo(() => createEvalApi(host), [host])
   const { ref, narrow } = useContainerNarrow({ below: 760 })
   const [tab, setTab] = usePaneState<TabId>(`eval:tab:${paneId || tabId}`, 'opportunities')
+  const [oppId, setOppId] = useState<string | null>(null)
   const [fixId, setFixId] = useState<string | null>(null)
   const [caseKey, setCaseKey] = useState<string | null>(null)
 
@@ -21,6 +22,10 @@ export function EvalPage({ host, onRequestClose, paneId, tabId, setDirty }: Page
     openFix: (id: string) => {
       setFixId(id)
       setTab('fixes')
+    },
+    openOpportunity: (id: string) => {
+      setOppId(id)
+      setTab('opportunities')
     },
     openCase: (key: string) => {
       setCaseKey(key)
@@ -47,8 +52,8 @@ export function EvalPage({ host, onRequestClose, paneId, tabId, setDirty }: Page
             </TabsList>
           </Tabs>
           <div className="eval-ui-content">
-            {tab === 'opportunities' ? <OpportunitiesTab api={api} narrow={narrow} nav={nav} /> : null}
-            {tab === 'fixes' ? <FixesTab api={api} narrow={narrow} selected={fixId} setSelected={setFixId} /> : null}
+            {tab === 'opportunities' ? <OpportunitiesTab api={api} narrow={narrow} nav={nav} selected={oppId} setSelected={setOppId} /> : null}
+            {tab === 'fixes' ? <FixesTab api={api} narrow={narrow} selected={fixId} setSelected={setFixId} openOpportunity={nav.openOpportunity} /> : null}
             {tab === 'runs' ? <RunsTab api={api} narrow={narrow} caseKey={caseKey} setCaseKey={setCaseKey} openFix={nav.openFix} /> : null}
             {tab === 'settings' ? <SettingsTab api={api} setDirty={setDirty} /> : null}
           </div>

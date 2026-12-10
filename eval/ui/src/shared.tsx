@@ -3,7 +3,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { ArrowLeft, ExternalLink } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { FixStatus, OpportunityStatus, Verdict } from './types'
-import { STATUS_LABEL, VERDICT_LABEL } from './model'
+import { fmtInt, fmtNum, STATUS_LABEL, VERDICT_LABEL } from './model'
 
 /**
  * Loads on mount and whenever `deps` change, keeps the previous data while it reloads, ignores stale answers and
@@ -178,3 +178,8 @@ const OPP_LABEL: Record<OpportunityStatus, string> = {
 }
 const OPP_TONE: Record<OpportunityStatus, ChipTone> = { open: 'neutral', fixing: 'accent', fixed: 'success', dismissed: 'neutral' }
 export const OppChip = ({ status }: { status: OpportunityStatus }) => <Chip tone={OPP_TONE[status]}>{OPP_LABEL[status]}</Chip>
+
+/** A number in the one compact format; the exact value is on hover. */
+export function Num({ n, digits = 1 }: { n: number | null | undefined; digits?: number }) {
+  return <span title={n === null || n === undefined ? undefined : fmtInt(n)}>{fmtNum(n, digits)}</span>
+}

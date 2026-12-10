@@ -3,6 +3,13 @@ import {
   canOpenPrAnyway,
   configPatch,
   ago,
+  originLabel,
+  proofSize,
+  quotaLine,
+  readingView,
+  resultLabel,
+  shortTitle,
+  impactLabel,
   fmtFixed,
   fmtInt,
   fmtNum,
@@ -16,13 +23,14 @@ import {
   toForm,
   verdictSentence,
 } from './model'
-import type { Config, Fix, Opportunity } from './types'
+import type { Config, Fix, IngestState, Opportunity } from './types'
 
 const fix = (over: Partial<Fix> = {}): Fix => ({
   id: 'fx_1a2b3c4d',
   opportunity_id: null,
   objective: 'Cut repeated calls',
   notes: null,
+  origin: 'console',
   status: 'queued',
   stage_detail: '',
   created_at: '2026-12-10T00:00:00Z',
@@ -54,8 +62,10 @@ describe('formatting unknowns', () => {
     expect(fmtUsd(null)).toBe('unknown')
   })
   it('formats known values', () => {
-    expect(fmtNum(1234)).toBe('1,234')
+    expect(fmtNum(999)).toBe('999')
+    expect(fmtNum(1234)).toBe('1.2k')
     expect(fmtNum(12500)).toBe('12.5k')
+    expect(fmtNum(3400000)).toBe('3.4M')
     expect(fmtNum(0.456)).toBe('0.5')
     expect(fmtPct(-32.46)).toBe('−32.5%')
     expect(fmtPct(4)).toBe('+4.0%')
@@ -125,7 +135,7 @@ describe('verdictSentence', () => {
   })
   it('builds a sentence from the numbers', () => {
     expect(verdictSentence(fix({ verdict: 'improved', proof }))).toBe(
-      'Improved: tokens fell 30.0% (mean 1,000 to 700 tokens/case, p = 0.020), and no guardrail got worse.',
+      'Improved: tokens fell 30.0% (mean 1k to 700 tokens/case, p = 0.020), and no guardrail got worse.',
     )
     expect(verdictSentence(fix({ verdict: 'regression', proof }))).toBe('Regression: pass rate got worse.')
   })
@@ -202,5 +212,45 @@ describe('config patch', () => {
     expect(configPatch(withModel, { ...toForm(withModel), 'fix.model': '' }).patch).toEqual({ fix: { model: null } })
     const bad = configPatch(config, { ...toForm(config), 'proof.repetitions': '0', 'ingest.days': 'abc' })
     expect(Object.keys(bad.errors)).toEqual(['ingest.days', 'proof.repetitions'])
+  })
+})
+
+describe('polish helpers', () => {
+  it('rounds impacts', () => {
+    expect(impactLabel({ value: 1234.56, unit: 'tokens/case', note: '' })).toBe('≈ 1.2k tokens/case')
+  })
+  it('cuts long titles at a word and keeps a quoted excerpt closed', () => {
+    expect(shortTitle('short title')).toBe('short title')
+    const t = shortTitle('coder::edit fails with «old_string not found in src/reconcile.py while the text must match the file» in many cases', 60)
+    expect(t.endsWith('…»')).toBe(true)
+    expect(t).not.toMatch(/\s…/)
+    expect(shortTitle('word '.repeat(40), 30)).toMatch(/word…$/)
+  })
+  it('says what Passed means', () => {
+    expect(resultLabel({ passed: true, score: { awarded: 60, possible: 100 } })).toBe('Passed (60/100 points; the scenario sets the bar)')
+    expect(resultLabel({ passed: false, score: { awarded: 2, possible: 5 } }, false)).toBe('Failed (2/5)')
+  })
+  it('labels the origin', () => {
+    expect(originLabel('console')).toBe('Started from the console')
+    expect(originLabel('api')).toBe('Started by an API call')
+    expect(originLabel('ci-bot')).toBe('Started by ci-bot')
+  })
+  const ing = (over: Partial<IngestState>): IngestState => ({ state: 'idle', message: 'Up to date. Next read at 04:40 UTC.', running: false, last_started_at: null, last_finished_at: null, last_success_at: null, next_at: null, paused_until: null, last_error: null, last_new_runs: 0, quota: null, runs: 0, cases: 0, ...over })
+  it('derives one reading state; a quota pause is calm and blocks reading', () => {
+    expect(readingView(ing({}))).toMatchObject({ tone: 'ok', blocked: null })
+    const paused = readingView(ing({ state: 'paused', message: 'Paused until 04:13 UTC: quota.' }))
+    expect(paused).toMatchObject({ tone: 'ghost', text: 'Paused until 04:13 UTC: quota.', blocked: 'Paused until 04:13 UTC: quota.' })
+    expect(readingView(ing({ state: 'reading', message: 'Reading…' })).blocked).not.toBeNull()
+    expect(readingView(ing({ state: 'failed', last_error: 'gh exploded' }))).toMatchObject({ tone: 'alert', text: 'Last read failed: gh exploded', blocked: null })
+  })
+  it('words the quota only when known', () => {
+    expect(quotaLine(null)).toBeNull()
+    expect(quotaLine({ remaining: 1703, limit: 5000, reserve: 2000, reset_at: '2026-12-10T04:13:00Z' })).toBe(
+      '1,703 of 5,000 GitHub API calls left this hour (resets 04:13 UTC); 2,000 kept for other tools.',
+    )
+  })
+  it('multiplies the proof size live and is unknown for bad input', () => {
+    expect(proofSize({ 'proof.max_scenarios': '2', 'proof.repetitions': '5' })).toEqual({ scenarios: 2, repetitions: 5, cases: 20 })
+    expect(proofSize({ 'proof.max_scenarios': '', 'proof.repetitions': '5' })).toBeNull()
   })
 })

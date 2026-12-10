@@ -3,6 +3,7 @@ import type {
   Config,
   Fix,
   FixStatus,
+  IngestState,
   MetricComparison,
   Opportunity,
   OpportunityGroup,
@@ -15,7 +16,9 @@ export const UNKNOWN = '—'
 
 export function fmtNum(n: number | null | undefined, digits = 1): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return UNKNOWN
-  if (Math.abs(n) >= 10000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`
+  // One format for big numbers everywhere: compact (1.2k, 3.4M). The exact value rides on a title (see Num).
+  if (Math.abs(n) >= 1e6) return `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M`
+  if (Math.abs(n) >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`
   if (Number.isInteger(n)) return n.toLocaleString('en-US')
   return n.toLocaleString('en-US', { maximumFractionDigits: digits })
 }
@@ -81,6 +84,73 @@ export function orUnknown(s: string | null | undefined): string {
 
 export function impactLabel(impact: Opportunity['impact']): string {
   return `≈ ${fmtNum(impact.value, 1)} ${impact.unit}`
+}
+
+/**
+ * Shortens a long title at a word boundary with "…". A cut inside a «quoted excerpt» closes the quote, so the
+ * excerpt stays readable instead of ending mid-word.
+ */
+export function shortTitle(title: string, max = 96): string {
+  if (title.length <= max) return title
+  const cut = title.slice(0, max)
+  const space = cut.lastIndexOf(' ')
+  const head = (space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:.\-–]+$/, '')
+  const open = (head.match(/«/g) ?? []).length > (head.match(/»/g) ?? []).length
+  return `${head}…${open ? '»' : ''}`
+}
+
+/** "Passed (7/10 points; the scenario sets the bar)": a case can pass with less than full marks. */
+export function resultLabel(c: { passed: boolean; score: { awarded: number; possible: number } }, long = true): string {
+  const word = c.passed ? 'Passed' : 'Failed'
+  const score = `${c.score.awarded}/${c.score.possible}`
+  return long ? `${word} (${score} points; the scenario sets the bar)` : `${word} (${score})`
+}
+
+export function originLabel(origin: string): string {
+  if (origin === 'console') return 'Started from the console'
+  if (origin === 'api') return 'Started by an API call'
+  return `Started by ${origin}`
+}
+
+export function originShort(origin: string): string {
+  return origin === 'console' ? 'from the console' : origin === 'api' ? 'by API call' : `by ${origin}`
+}
+
+// ---------- reading state ----------
+
+export type ReadingView = { tone: 'accent' | 'ghost' | 'alert' | 'ok'; text: string; blocked: string | null }
+
+/** The one reading state every part of the page shows. A quota pause is calm, never an error. */
+export function readingView(i: IngestState): ReadingView {
+  switch (i.state) {
+    case 'reading':
+      return { tone: 'accent', text: i.message || 'Reading…', blocked: 'A read is already running.' }
+    case 'paused':
+      return { tone: 'ghost', text: i.message, blocked: i.message }
+    case 'failed':
+      return { tone: 'alert', text: `Last read failed: ${i.last_error ?? i.message}`, blocked: null }
+    default:
+      return { tone: 'ok', text: i.message, blocked: null }
+  }
+}
+
+/** "14:05 UTC" */
+export function utcClock(iso: string): string {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? UNKNOWN : `${d.toISOString().slice(11, 16)} UTC`
+}
+
+export function quotaLine(q: IngestState['quota']): string | null {
+  if (!q) return null
+  return `${fmtInt(q.remaining)} of ${fmtInt(q.limit)} GitHub API calls left this hour (resets ${utcClock(q.reset_at)}); ${fmtInt(q.reserve)} kept for other tools.`
+}
+
+/** Live size of a proof from the form: scenarios × repetitions × 2 sides. Null while a value is not a whole number. */
+export function proofSize(form: Record<string, string | boolean>): { scenarios: number; repetitions: number; cases: number } | null {
+  const s = Number(form['proof.max_scenarios'])
+  const r = Number(form['proof.repetitions'])
+  if (!Number.isInteger(s) || !Number.isInteger(r) || s < 1 || r < 1) return null
+  return { scenarios: s, repetitions: r, cases: s * r * 2 }
 }
 
 export function casesLabel(o: Pick<Opportunity, 'metric'>): string {
@@ -223,7 +293,7 @@ export function stageTimeline(fix: Fix): TimelineStep[] {
     prepare: fix.branch ? `${fix.branch}${fix.base_sha ? ` from ${shortSha(fix.base_sha)}` : ''}` : 'Creates a worktree from origin/main',
     claude: claudeBits.length ? claudeBits.join(', ') : 'Edits the code in the worktree',
     proof: fix.proof
-      ? `Control ${fix.proof.control.status}, candidate ${fix.proof.candidate.status}`
+      ? `Control ${fix.proof.control.status.replace('_', ' ')}, candidate ${fix.proof.candidate.status.replace('_', ' ')}`
       : 'Runs the same E2E with the base and the fixed harness',
     result: fix.verdict ? VERDICT_LABEL[fix.verdict] : 'Compares the metric and the guardrails',
     pr: fix.pull_request ? `#${fix.pull_request.number}${fix.pull_request.draft ? ' (draft)' : ''}` : 'Opens a pull request for review',
@@ -330,21 +400,21 @@ export const FIELDS: FieldDef[] = [
   { id: 'e2e_workflow', path: ['e2e_workflow'], kind: 'text', section: 'Repositories', label: 'E2E workflow', description: 'Workflow file that produces the campaigns.' },
   { id: 'ingest.enabled', path: ['ingest', 'enabled'], kind: 'bool', section: 'Reading', label: 'Read automatically', description: 'Look for new campaigns on a schedule. “Read now” works either way.' },
   { id: 'ingest.every_minutes', path: ['ingest', 'every_minutes'], kind: 'int', section: 'Reading', label: 'Every (minutes)', description: 'How often new campaigns are looked for.' },
-  { id: 'ingest.days', path: ['ingest', 'days'], kind: 'int', section: 'Reading', label: 'Window (days)', description: 'Only campaigns from the last N days are read and analyzed.' },
-  { id: 'ingest.max_runs', path: ['ingest', 'max_runs'], kind: 'int', section: 'Reading', label: 'New campaigns per read', description: 'Upper bound for one read.' },
+  { id: 'ingest.days', path: ['ingest', 'days'], kind: 'int', section: 'Reading', label: 'Window (days)', description: 'Only campaigns from the last N days are read and analyzed. A longer window means more GitHub API calls and more stored data (about 70 KB per case).' },
+  { id: 'ingest.max_runs', path: ['ingest', 'max_runs'], kind: 'int', section: 'Reading', label: 'New campaigns per read', description: 'Upper bound for one read. Each new campaign costs about 1 GitHub API call, plus 1 per case artifact.' },
   { id: 'ingest.suites', path: ['ingest', 'suites'], kind: 'list', section: 'Reading', label: 'Only these suites', description: 'Comma-separated suite names. Empty reads every suite.' },
   { id: 'ingest.max_downloads', path: ['ingest', 'max_downloads'], kind: 'int', section: 'Reading', label: 'Downloads per read', description: 'Case artifacts downloaded in one read; the next read continues.' },
   { id: 'ingest.api_reserve', path: ['ingest', 'api_reserve'], kind: 'int', section: 'Reading', label: 'GitHub API reserve', description: 'A read stops while fewer GitHub API calls than this are left this hour. The quota belongs to the whole account, so leave room for other tools.' },
-  { id: 'proof.repetitions', path: ['proof', 'repetitions'], kind: 'int', section: 'Proof', label: 'Repetitions per scenario', description: 'More repetitions make the comparison stronger and cost more tokens.' },
+  { id: 'proof.repetitions', path: ['proof', 'repetitions'], kind: 'int', section: 'Proof', label: 'Repetitions per scenario', description: 'More repetitions make the comparison stronger and cost more E2E cases and model tokens.' },
   { id: 'proof.max_scenarios', path: ['proof', 'max_scenarios'], kind: 'int', section: 'Proof', label: 'Scenarios per proof', description: 'A proof runs at most this many of the scenarios where the pattern was seen: the most affected first, cheaper ones among equals.' },
   { id: 'proof.model', path: ['proof', 'model'], kind: 'text', section: 'Proof', label: 'Model', description: 'provider/model both sides run with.' },
   { id: 'proof.stack', path: ['proof', 'stack'], kind: 'text', section: 'Proof', label: 'Stack', description: 'Name of the stacks/<name>.yaml file in the E2E repository.' },
   { id: 'fix.claude_bin', path: ['fix', 'claude_bin'], kind: 'text', section: 'Claude Code', label: 'Claude Code command', description: 'The executable that runs the official Claude Code CLI.' },
   { id: 'fix.model', path: ['fix', 'model'], kind: 'nullable', section: 'Claude Code', label: 'Model', description: 'Empty uses the CLI default.' },
-  { id: 'fix.max_minutes', path: ['fix', 'max_minutes'], kind: 'int', section: 'Claude Code', label: 'Time limit (minutes)', description: 'Claude Code is stopped after this long.' },
-  { id: 'fix.max_concurrent', path: ['fix', 'max_concurrent'], kind: 'int', section: 'Claude Code', label: 'Fixes at once', description: 'More fixes wait in the queue.' },
-  { id: 'pull_request.enabled', path: ['pull_request', 'enabled'], kind: 'bool', section: 'Pull request', label: 'Open pull requests', description: 'Open one automatically when the proof says improved.' },
-  { id: 'pull_request.draft', path: ['pull_request', 'draft'], kind: 'bool', section: 'Pull request', label: 'As draft', description: 'Draft pull requests are not ready for review.' },
+  { id: 'fix.max_minutes', path: ['fix', 'max_minutes'], kind: 'int', section: 'Claude Code', label: 'Time limit (minutes)', description: 'Claude Code is stopped after this long. A stopped session keeps its worktree and branch, and nothing is billed beyond the subscription.' },
+  { id: 'fix.max_concurrent', path: ['fix', 'max_concurrent'], kind: 'int', section: 'Claude Code', label: 'Fixes at once', description: 'Each fix is one Claude Code session on this machine’s subscription. More fixes wait in the queue.' },
+  { id: 'pull_request.enabled', path: ['pull_request', 'enabled'], kind: 'bool', section: 'Pull request', label: 'Open pull requests', description: 'Only when the proof says improved. Nothing is ever merged by the eval.' },
+  { id: 'pull_request.draft', path: ['pull_request', 'draft'], kind: 'bool', section: 'Pull request', label: 'As draft', description: 'Recommended: a draft is not ready for review until a person says so.' },
 ]
 
 export type FormValue = string | boolean

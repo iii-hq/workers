@@ -32,12 +32,26 @@ export interface Health {
 }
 
 export interface IngestState {
+  // One state for the page to show: reading now, paused by the GitHub API
+  // quota reserve, idle and healthy, or the last read failed.
+  state: 'idle' | 'reading' | 'paused' | 'failed'
+  message: string // one plain sentence for that state, e.g. "Up to date. Next read at 04:40 UTC." / "Paused until 04:13 UTC: 1,703 GitHub API calls left this hour, below the 2,000 kept for other tools."
   running: boolean
   last_started_at: Iso | null
   last_finished_at: Iso | null
-  last_error: string | null
+  last_success_at: Iso | null // last read that finished without error or pause
+  next_at: Iso | null // next scheduled read (null when automatic reading is off)
+  paused_until: Iso | null // set while state == 'paused'
+  last_error: string | null // a real failure of the last read (never the quota pause); cleared by a read that finishes
+  last_new_runs: number // campaigns added by the last read
+  quota: { remaining: number; limit: number; reserve: number; reset_at: Iso } | null // last seen GitHub core quota
   runs: number // campaigns stored (baseline + proof)
   cases: number // case records stored
+}
+
+export interface IngestResponse {
+  started: boolean
+  reason: string | null // why not, e.g. the pause sentence or "A read is already running."
 }
 
 export interface ConfigResponse {
@@ -210,6 +224,7 @@ export interface ProofSide {
   status: 'dispatching' | 'queued' | 'in_progress' | 'completed' | 'not_found'
   conclusion: string | null
   cases: number // ingested cases
+  failure: string | null // why the run failed before any case ran (first error line of its GitHub log)
 }
 
 export interface MetricComparison {
@@ -233,6 +248,7 @@ export interface Fix {
   opportunity_id: string | null
   objective: string // the opportunity title or the free objective
   notes: string | null
+  origin: string // who started it: "console" (the page), "api" (a direct eval::fixes::start call) or what the caller passed
   status: FixStatus
   stage_detail: string // one human sentence about what happens now / what ended it
   created_at: Iso

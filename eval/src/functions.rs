@@ -57,23 +57,14 @@ async fn config(app: Arc<App>, _: Value) -> R<Value> {
         gh_health(&app),
         async { gh::exec(&cfg.fix.claude_bin, None, &["--version"]).await },
         async {
-            let branch = gh::git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-            let sha = gh::git(&repo, &["rev-parse", "--short", "HEAD"]).await?;
+            gh::git(&repo, &["rev-parse", "--verify", "-q", "origin/main"]).await?;
             Ok(format!(
-                "{} on {}@{}",
-                cfg.repo_path,
-                branch.trim(),
-                sha.trim()
+                "{}; fixes start from origin/main (fetched when a fix starts)",
+                cfg.repo_path
             ))
         }
     );
-    let ingest = {
-        let st = app.st();
-        let mut i = st.ingest.clone();
-        i.runs = st.runs.len() as u64;
-        i.cases = st.runs.values().map(|r| r.cases.len() as u64).sum();
-        i
-    };
+    let ingest = ingest::view(&app);
     Ok(json!({
         "config": cfg,
         "data_dir": app.dir.to_string_lossy(),
@@ -114,7 +105,10 @@ async fn configure(app: Arc<App>, v: Value) -> R<Value> {
 }
 
 async fn ingest_now(app: Arc<App>, _: Value) -> R<Value> {
-    Ok(json!({"started": ingest::start(&app)}))
+    Ok(match ingest::start(&app) {
+        Ok(()) => json!({"started": true, "reason": null}),
+        Err(reason) => json!({"started": false, "reason": reason}),
+    })
 }
 
 #[derive(Deserialize)]
@@ -229,6 +223,7 @@ struct StartArg {
     opportunity_id: Option<String>,
     objective: Option<String>,
     notes: Option<String>,
+    origin: Option<String>,
 }
 
 async fn fixes_start(app: Arc<App>, v: Value) -> R<Value> {
@@ -239,6 +234,7 @@ async fn fixes_start(app: Arc<App>, v: Value) -> R<Value> {
             opportunity_id: a.opportunity_id,
             objective: a.objective,
             notes: a.notes,
+            origin: a.origin,
         },
     )?;
     Ok(json!({"fix": f}))

@@ -8,9 +8,9 @@ import {
   ListItem,
   ShadcnTextarea,
   Skeleton,
+  StatusDot,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { formatRelative } from '@iii-dev/console-ui/format'
 import { Lightbulb } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { EvalApi } from './api'
@@ -21,26 +21,28 @@ import {
   fmtNum,
   fmtShare,
   GROUP_HINT,
-  ago,
   fmtFixed,
   GROUP_LABEL,
   groupOpportunities,
   impactLabel,
+  quotaLine,
+  readingView,
+  shortTitle,
 } from './model'
 import { ErrorPanel, ExtLink, Facts, OppChip, Section, Split, useAct, useLoad } from './shared'
 import type { Opportunity } from './types'
 
 export interface Nav {
   openFix: (id: string) => void
+  openOpportunity: (id: string) => void
   openCase: (key: string) => void
 }
 
-export function OpportunitiesTab({ api, narrow, nav }: { api: EvalApi; narrow: boolean; nav: Nav }) {
+export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { api: EvalApi; narrow: boolean; nav: Nav; selected: string | null; setSelected: (id: string | null) => void }) {
   const watchUntil = useRef(0)
-  const cfg = useLoad(api.config, [], (d) => (d?.ingest.running || Date.now() < watchUntil.current ? 2000 : false))
+  const cfg = useLoad(api.config, [], (d) => (d?.ingest.state === 'reading' || Date.now() < watchUntil.current ? 2000 : false))
   const opps = useLoad(api.opportunities, [])
   const read = useAct()
-  const [selected, setSelected] = useState<string | null>(null)
 
   // A finished read changes the data under the list.
   const finished = cfg.data?.ingest.last_finished_at ?? null
@@ -51,11 +53,16 @@ export function OpportunitiesTab({ api, narrow, nav }: { api: EvalApi; narrow: b
   }, [finished])
 
   const ingest = cfg.data?.ingest
-  const reading = Boolean(ingest?.running)
+  const view = ingest ? readingView(ingest) : null
+  const blocked = view?.blocked ?? null
+  const reading = ingest?.state === 'reading'
+  const [notStarted, setNotStarted] = useState<string | null>(null)
   const readNow = async () => {
     watchUntil.current = Date.now() + 8000
-    const ok = await read.act('read', api.ingest)
-    if (ok) cfg.reload()
+    setNotStarted(null)
+    const res = await read.act('read', api.ingest)
+    if (res && !res.started) setNotStarted(res.reason ?? 'The read did not start.')
+    if (res) cfg.reload()
   }
 
   const win = opps.data?.window
@@ -79,17 +86,17 @@ export function OpportunitiesTab({ api, narrow, nav }: { api: EvalApi; narrow: b
             <Skeleton className="eval-ui-skel-line" />
           )}
         </p>
-        <p className="eval-ui-hint">
-          {reading
-            ? 'Reading campaigns from GitHub now…'
-            : ingest
-              ? `${ingest.last_finished_at ? `Last read ${ago(formatRelative(ingest.last_finished_at))}` : 'Not read yet'}. Campaigns are also read automatically on a schedule (see Settings).`
-              : cfg.error
-                ? 'Last read time unavailable.'
-                : ' '}
-        </p>
+        {view ? (
+          <p className="eval-ui-status">
+            <StatusDot tone={view.tone} pulse={reading} aria-hidden />
+            <span className="eval-ui-wrap">{view.text}</span>
+          </p>
+        ) : (
+          <p className="eval-ui-hint">{cfg.error ? 'Reading state unavailable.' : ' '}</p>
+        )}
+        {ingest?.state !== 'paused' && quotaLine(ingest?.quota ?? null) ? <p className="eval-ui-hint">{quotaLine(ingest?.quota ?? null)}</p> : null}
       </div>
-      <Button variant="primary" onClick={readNow} disabled={reading || read.busy === 'read'}>
+      <Button variant="primary" onClick={readNow} disabled={blocked !== null || read.busy === 'read'} title={blocked ?? undefined}>
         {reading ? 'Reading…' : 'Read now'}
       </Button>
     </header>
@@ -99,9 +106,7 @@ export function OpportunitiesTab({ api, narrow, nav }: { api: EvalApi; narrow: b
     <>
       {read.error ? <ErrorPanel headline="Could not start reading" message={read.error} /> : null}
       {cfg.error && !cfg.data ? <ErrorPanel headline="Could not read the ingest state" message={cfg.error} onRetry={cfg.reload} /> : null}
-      {ingest?.last_error ? (
-        <StatusPanel variant="warn" headline="The last read had an error" detail={<span className="eval-ui-wrap">{ingest.last_error}</span>} />
-      ) : null}
+      {notStarted ? <StatusPanel variant="info" headline="The read did not start" detail={<span className="eval-ui-wrap">{notStarted}</span>} /> : null}
     </>
   )
 
@@ -129,7 +134,7 @@ export function OpportunitiesTab({ api, narrow, nav }: { api: EvalApi; narrow: b
           icon={Lightbulb}
           title="No campaigns read yet"
           description="Opportunities come from the Harness E2E campaigns that run in CI. Read them to find calls that fail and tokens that are wasted."
-          action={{ label: 'Read now', onClick: readNow }}
+          action={blocked ? undefined : { label: 'Read now', onClick: readNow }}
         />
       )
   } else {
@@ -145,7 +150,7 @@ export function OpportunitiesTab({ api, narrow, nav }: { api: EvalApi; narrow: b
               <ListItem
                 key={o.id}
                 selected={o.id === selected}
-                label={o.title}
+                label={shortTitle(o.title)}
                 description={
                   <span className="eval-ui-row-meta">
                     <span>{impactLabel(o.impact)} (estimate)</span>

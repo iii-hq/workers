@@ -434,3 +434,36 @@
 [data-iii-ui="eval"] .eval-ui-form .eval-ui-actions {
   justify-content: flex-end;
 }
+[data-iii-ui="eval"] .eval-ui-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+}
+[data-iii-ui="eval"] .eval-ui-health {
+  align-items: flex-start;
+}
+[data-iii-ui="eval"] .eval-ui-health .iii-ui-status-dot {
+  margin-top: 6px;
+}
+[data-iii-ui="eval"] .eval-ui-health__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+[data-iii-ui="eval"] .eval-ui-health__text span {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui="eval"] .eval-ui-textlink {
+  height: auto;
+  padding: 0 4px;
+  text-align: left;
+  white-space: normal;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+[data-iii-ui="eval"] .eval-ui-settings {
+  padding-bottom: 72px;
+}

@@ -260,6 +260,7 @@ fn start(env: &Env) -> String {
     fix::start(
         &env.app,
         StartReq {
+            origin: None,
             opportunity_id: None,
             objective: Some("Reduce tokens in the shell scenario".into()),
             notes: Some("keep it small".into()),
@@ -372,7 +373,10 @@ async fn improved_fix_is_pushed_proven_and_opened_as_a_draft_pr() {
         );
         assert_eq!(
             (suite["repetitions"].as_u64(), suite["id"].as_str()),
-            (Some(2), Some(format!("eval-{id}").as_str()))
+            (
+                Some(2),
+                Some(format!("eval-{}", id.replace('_', "-")).as_str())
+            )
         );
         let stack: serde_yaml_ng::Value =
             serde_yaml_ng::from_str(d["stack"].as_str().unwrap()).unwrap();
@@ -572,16 +576,34 @@ async fn ingest_stops_below_the_api_reserve_and_says_when_it_resumes() {
     let mut cfg = env.app.cfg();
     cfg.ingest.api_reserve = 5000; // the fake reports 4900 left
     env.app.set_config(cfg).unwrap();
-    assert!(eval::ingest::start(&env.app));
+    assert!(eval::ingest::start(&env.app).is_ok());
     let start = Instant::now();
     while env.app.st().ingest.running {
         assert!(start.elapsed() < Duration::from_secs(20));
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let err = env.app.st().ingest.last_error.clone().unwrap();
+    let i = eval::ingest::view(&env.app);
     let at = &eval::store::iso(1_796_900_000)[11..16];
-    assert!(err.starts_with("GitHub API limit reached"), "{err}");
-    assert!(err.ends_with(&format!("resumes after {at} UTC")), "{err}");
+    // a pause is not an error
+    assert_eq!((i.state.as_str(), i.last_error.is_none()), ("paused", true));
+    assert_eq!(
+        i.message,
+        format!(
+            "Paused until {at} UTC: 4,900 GitHub API calls left this hour, below the 5,000 kept for other tools."
+        )
+    );
+    assert_eq!(
+        i.paused_until.as_deref(),
+        Some(eval::store::iso(1_796_900_000).as_str())
+    );
+    assert_eq!(
+        i.next_at, i.paused_until,
+        "the next read waits for the reset"
+    );
+    let q = i.quota.unwrap();
+    assert_eq!((q.remaining, q.limit, q.reserve), (4900, 5000, 5000));
+    // a manual read during the pause starts nothing and says why
+    assert_eq!(eval::ingest::start(&env.app).unwrap_err(), i.message);
     assert!(
         calls(&env)
             .iter()
