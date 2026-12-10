@@ -144,6 +144,7 @@ import {
   ALL_HARNESS_CAPABILITIES,
   DEFAULT_HARNESS_ID,
   harnessEntry,
+  harnessSwitchBlock,
   refreshHarnessCatalog,
   useHarnessCatalog,
 } from '@/lib/harnesses'
@@ -295,6 +296,7 @@ import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
+import { useHarnessSwitch } from './use-harness-switch'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -1594,10 +1596,21 @@ export function ChatView({
       )
     },
   })
+  const harnessSwitch = useHarnessSwitch({
+    backend,
+    sessionId: conversation.id,
+    catalog: harnessCatalog,
+    onSwitched: (to) => conversationsCtx?.setHarness(conversation.id, to),
+    onNotice: (text) => {
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
+      announcer.announceAssertive(text)
+    },
+  })
   // Synchronous send guard covers the check, confirmation and compaction.
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
-  // only (see `executionBlocked`), plus a model switch in flight.
-  submitBlockedRef.current = executionBlocked || modelSwitch.pending
+  // only (see `executionBlocked`), plus a model or harness switch in flight.
+  submitBlockedRef.current =
+    executionBlocked || modelSwitch.pending || harnessSwitch.pending
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -3029,6 +3042,11 @@ export function ChatView({
               break
             }
             case 'stop-reason': {
+              // The chat moved to another harness: its notice replaces the failure card.
+              if (event.code === 'harness_mismatch') {
+                void harnessSwitch.followMove(event.message ?? '')
+                break
+              }
               // The reader stopped this turn themselves: the composer already
               // said so by returning to Send, and a card restating it under
               // the partial reply is noise.
@@ -3161,6 +3179,7 @@ export function ChatView({
       markQuoteSent,
       sideLocked,
       sideLockedModel,
+      harnessSwitch.followMove,
     ],
   )
 
@@ -4002,7 +4021,7 @@ export function ChatView({
     conversation.hydrated !== false &&
     !harnessBlocked &&
     (!conversationsCtx || modelOptions.length > 0 || !harnessControls.model)
-  // Fixed once the conversation has a message (D5), as the profile is.
+  // The profile, and a draft's harness, are fixed once the conversation has a message (D5); a started chat's harness moves only through harness::switch.
   const selectionLocked =
     streamingIndicator ||
     harnessBlocked ||
@@ -4010,25 +4029,45 @@ export function ChatView({
       (sessionHydrating ||
         conversation.started === true ||
         conversation.messages.length > 0))
+  const draftHarness = conversation.draft === true
   const harnessPicker =
     harnessUi && conversationsCtx ? (
       <HarnessPicker
         catalog={harnessCatalog}
         value={harnessId}
-        locked={selectionLocked || conversation.draft !== true}
-        disabled={readOnly}
-        onOpen={() => void refreshHarnessCatalog()}
-        onChange={(next) =>
-          conversationsCtx.setHarness(
-            conversation.id,
-            next,
-            // iii starts where a new chat does; another harness's list is
-            // read once it is picked, and the person chooses from it.
-            next === DEFAULT_HARNESS_ID
-              ? conversationsCtx.newChatModel()
-              : null,
-          )
+        locked={draftHarness && selectionLocked}
+        disabled={readOnly || harnessSwitch.pending}
+        // Idle reads isStreaming and serverWorking, not streamingIndicator,
+        // which turns false at Stop while the harness still runs the turn.
+        switchBlock={
+          draftHarness
+            ? undefined
+            : (entry) =>
+                harnessSwitchBlock(
+                  harnessCatalog,
+                  {
+                    harness: conversation.harness,
+                    legacyHarness: conversation.legacyHarness,
+                    parentId: conversation.parentId,
+                    idle: !isStreaming && !serverWorking,
+                  },
+                  entry,
+                )
         }
+        onOpen={() => void refreshHarnessCatalog()}
+        onChange={(next) => {
+          if (draftHarness)
+            conversationsCtx.setHarness(
+              conversation.id,
+              next,
+              // iii starts where a new chat does; another harness's list is
+              // read once it is picked, and the person chooses from it.
+              next === DEFAULT_HARNESS_ID
+                ? conversationsCtx.newChatModel()
+                : null,
+            )
+          else void harnessSwitch.request(harnessEntry(harnessCatalog, next))
+        }}
       />
     ) : undefined
   // Profiles and kits hold only on iii (D2): a harness without them has no
@@ -4442,6 +4481,7 @@ export function ChatView({
         </ChatFileNavigation>
         <LiveRegion announcement={announcer.announcement} />
         {modelSwitch.dialog}
+        {harnessSwitch.dialog}
         {readOnly ? (
           <footer className={footerPad}>
             <div className="mx-auto max-w-[760px]">
@@ -4613,6 +4653,7 @@ export function ChatView({
                 modelPickerOpenRequest={modelPickerOpenRequest}
                 modelLocked={
                   modelSwitch.pending ||
+                  harnessSwitch.pending ||
                   (!importedAwaitingSetup && (modelLocked || sessionHydrating))
                 }
                 functionEntries={functionEntries}
@@ -4687,7 +4728,9 @@ export function ChatView({
                 isStreaming={streamingIndicator}
                 queueWhileStreaming={!!backend.queueMessage}
                 blocked={harnessBlocked}
-                submitBlocked={submitBlocked || modelSwitch.pending}
+                submitBlocked={
+                  submitBlocked || modelSwitch.pending || harnessSwitch.pending
+                }
                 // An Enter while the transcript still loads (a side chat
                 // just opened) waits for it instead of doing nothing.
                 holdSubmit={sessionHydrating}
