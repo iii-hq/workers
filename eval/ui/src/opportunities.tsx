@@ -30,8 +30,10 @@ import {
   quotaLine,
   readingView,
   shortTitle,
+  splitList,
 } from './model'
 
+import { ScenarioField } from './fixes'
 import { ErrorPanel, ExtLink, Facts, OppChip, Section, Split, useAct, useLoad } from './shared'
 import type { Opportunity } from './types'
 
@@ -254,10 +256,15 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
 
 function OpportunityDetail({ api, o, nav, onChanged }: { api: EvalApi; o: Opportunity; nav: Nav; onChanged: () => void }) {
   const [notes, setNotes] = useState('')
+  const [scenarios, setScenarios] = useState('')
   const a = useAct()
+  // the per-scenario rates come with the single opportunity only
+  const one = useLoad(() => api.opportunity(o.id), [o.id])
+  const rates = one.data?.opportunity.scenario_rates ?? []
 
   const fix = async () => {
-    const res = await a.act('fix', () => api.startFix({ opportunity_id: o.id, ...(notes.trim() ? { notes: notes.trim() } : {}) }))
+    const named = splitList(scenarios)
+    const res = await a.act('fix', () => api.startFix({ opportunity_id: o.id, ...(notes.trim() ? { notes: notes.trim() } : {}), ...(named.length ? { scenarios: named } : {}) }))
     if (res) {
       onChanged()
       nav.openFix(res.fix.id)
@@ -335,6 +342,14 @@ function OpportunityDetail({ api, o, nav, onChanged }: { api: EvalApi; o: Opport
           value={notes}
           placeholder="Where to look, what to avoid, constraints…"
           onChange={(e) => setNotes(e.target.value)}
+        />
+        <ScenarioField
+          id={`scenarios-${o.id}`}
+          value={scenarios}
+          onChange={setScenarios}
+          rates={rates}
+          placeholder=""
+          empty="the choice to Claude Code, or else where the pattern is most frequent"
         />
         <div className="eval-ui-actions">
           <Button variant="primary" onClick={fix} disabled={a.busy !== null || o.status === 'dismissed' || o.status === 'fixing'}>

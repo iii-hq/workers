@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   canOpenPrAnyway,
   splitList,
+  scenarioWarnings,
   configPatch,
   ago,
   fixStateLine,
@@ -351,5 +352,21 @@ describe('splitList', () => {
   it('splits a comma-separated field and drops blanks', () => {
     expect(splitList(' a, b ,, c ')).toEqual(['a', 'b', 'c'])
     expect(splitList('  ')).toEqual([])
+  })
+})
+
+describe('scenarioWarnings', () => {
+  const rates = [
+    { scenario: 'dispatch_pipeline', rate: 0.47, cases: 15 },
+    { scenario: 'state_machine_canvas_build', rate: 0.05, cases: 21 },
+  ]
+  it('warns about rare and unknown scenarios before a proof is spent', () => {
+    expect(scenarioWarnings(['dispatch_pipeline'], rates)).toEqual([])
+    const w = scenarioWarnings(['state_machine_canvas_build', 'nope'], rates)
+    expect(w[0]).toContain("nope isn't among the opportunity's scenarios")
+    expect(w[1]).toContain('state_machine_canvas_build (5% of 21)')
+  })
+  it('says nothing without rates', () => {
+    expect(scenarioWarnings(['x'], [])).toEqual([])
   })
 })

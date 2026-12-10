@@ -194,7 +194,9 @@ fn find_opp(app: &App, id: &str) -> R<Opportunity> {
 
 async fn opps_get(app: Arc<App>, v: Value) -> R<Value> {
     let a: IdArg = arg(v)?;
-    Ok(json!({"opportunity": find_opp(&app, &a.id)?}))
+    let mut o = find_opp(&app, &a.id)?;
+    o.scenario_rates = crate::proof::scenario_rates(&app, &o);
+    Ok(json!({ "opportunity": o }))
 }
 
 async fn opps_dismiss(app: Arc<App>, v: Value) -> R<Value> {
@@ -224,6 +226,9 @@ struct StartArg {
     objective: Option<String>,
     notes: Option<String>,
     origin: Option<String>,
+    /// Scenarios the proof must use ([] or absent = let Claude Code or eval pick).
+    #[serde(default)]
+    scenarios: Vec<String>,
 }
 
 async fn fixes_start(app: Arc<App>, v: Value) -> R<Value> {
@@ -235,6 +240,7 @@ async fn fixes_start(app: Arc<App>, v: Value) -> R<Value> {
             objective: a.objective,
             notes: a.notes,
             origin: a.origin,
+            scenarios: a.scenarios,
         },
     )?;
     Ok(json!({"fix": f}))
@@ -264,7 +270,7 @@ struct RetryArg {
     id: String,
     from: String,
     notes: Option<String>,
-    /// For a retry from proving: run the proof on these scenarios ([] = let eval pick).
+    /// Run the next proof on these scenarios ([] = let Claude Code or eval pick).
     scenarios: Option<Vec<String>>,
 }
 

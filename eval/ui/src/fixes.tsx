@@ -32,8 +32,8 @@ import { useEffect, useState } from 'react'
 import type { EvalApi } from './api'
 import {
   ago,
-  attemptNumber,
   splitList,
+  scenarioWarnings,
   canOpenPrAnyway,
   fmtDateTime,
   fmtNum,
@@ -64,7 +64,7 @@ import {
   verdictSentence,
 } from './model'
 import { ErrorPanel, ExtLink, Facts, FixChip, Section, Split, useAct, useLoad, VerdictChip } from './shared'
-import type { Attempt, Fix, MetricComparison, ProofSide, ScenarioProof, Verdict } from './types'
+import type { Attempt, Fix, MetricComparison, ProofSide, ScenarioProof, ScenarioRate, Verdict } from './types'
 
 export function FixesTab({
   api,
@@ -261,7 +261,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
       <div className="eval-ui-chips">
         <FixChip status={fix.status} />
         {fix.verdict ? <VerdictChip verdict={fix.verdict} /> : null}
-        {fix.attempts.length ? <Chip tone="neutral">Attempt {fix.attempt || attemptNumber(fix.proof, fix.attempts.length + 1)}</Chip> : null}
+        {fix.attempt > 1 ? <Chip tone="neutral">Attempt {fix.attempt}</Chip> : null}
       </div>
       <h2 className="eval-ui-title">{fix.objective}</h2>
       <p className="eval-ui-prose">{fix.stage_detail}</p>
@@ -293,13 +293,13 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
               options={options.map((o) => ({ value: o, label: `From ${RETRY_LABEL[o]}` }))}
               onChange={setFrom}
             />
-            <Button variant="secondary" onClick={() => run('retry', () => api.retryFix(fix.id, retryFrom, retryFrom === 'coding' ? retryNotes.trim() || undefined : undefined, retryFrom === 'proving' && retryScenarios.trim() ? splitList(retryScenarios) : undefined))} disabled={a.busy !== null}>
+            <Button variant="secondary" onClick={() => run('retry', () => api.retryFix(fix.id, retryFrom, retryFrom === 'coding' ? retryNotes.trim() || undefined : undefined, retryFrom !== 'pull_request' && retryScenarios.trim() ? splitList(retryScenarios) : undefined))} disabled={a.busy !== null}>
               Retry
             </Button>
           </span>
         ) : null}
         {canOpenPrAnyway(fix) ? (
-          <Button variant="primary" onClick={openPr} disabled={a.busy !== null}>Open PR anyway</Button>
+          <Button variant="secondary" onClick={openPr} disabled={a.busy !== null}>Open PR anyway</Button>
         ) : null}
       </div>
       {options.length && retryFrom === 'coding' ? (
@@ -315,21 +315,22 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
           <p className="eval-ui-hint">Tell Claude Code what to do differently (the previous attempt, its commits and the proof result are passed along).</p>
         </div>
       ) : null}
-      {options.length && retryFrom === 'proving' ? (
-        <div className="eval-ui-form eval-ui-retry-notes">
-          <label className="eval-ui-label" htmlFor={`retry-sc-${fix.id}`}>Scenarios for the proof (optional)</label>
-          <Input id={`retry-sc-${fix.id}`} value={retryScenarios} preserveCase placeholder={fix.requested_scenarios.join(', ') || 'state_machine_canvas_build, onboarding_tour'} onChange={setRetryScenarios} />
-          <p className="eval-ui-hint">
-            Comma-separated, from the opportunity&rsquo;s scenarios. Empty keeps {fix.requested_scenarios.length ? `the ones ${fix.requested_by ?? 'someone'} named` : 'eval\'s choice: where the pattern is most frequent'}.
-          </p>
-        </div>
+      {options.length && retryFrom !== 'pull_request' ? (
+        <ScenarioField
+          id={`retry-sc-${fix.id}`}
+          value={retryScenarios}
+          onChange={setRetryScenarios}
+          rates={fix.scenario_rates ?? []}
+          placeholder={fix.requested_scenarios.join(', ')}
+          empty={fix.requested_scenarios.length ? `the ones ${fix.requested_by ?? 'someone'} named` : retryFrom === 'coding' ? 'the choice to Claude Code, or else where the pattern is most frequent' : "eval's choice: where the pattern is most frequent"}
+        />
       ) : null}
       {dialog}
       {fix.verdict ? <StatusPanel variant={VERDICT_PANEL[fix.verdict]} headline={verdictSentence(fix) ?? ''} /> : null}
 
       {fix.attempts.length ? (
-        <Section title="Earlier attempts" hint="Each retry moves its result here. Newest first.">
-          {fix.attempts.map((at, i) => <AttemptEntry key={i} at={at} n={at.number ?? attemptNumber(at.proof, i + 1)} />).reverse()}
+        <Section title="Earlier attempts" hint={historyHint(fix)}>
+          {fix.attempts.map((at, i) => <AttemptEntry key={i} at={at} />).reverse()}
         </Section>
       ) : null}
 
@@ -448,14 +449,44 @@ function Timeline({ fix }: { fix: Fix }) {
   )
 }
 
-function AttemptEntry({ at, n }: { at: Attempt; n: number }) {
+/** Newest first, and an honest count when older attempts were never recorded. */
+function historyHint(fix: Fix): string {
+  const missing = fix.attempt - 1 - fix.attempts.length
+  return missing > 0
+    ? `Each retry moves its result here. Newest first. ${missing} of the ${fix.attempt - 1} earlier attempts ${missing === 1 ? 'is' : 'are'} not here: ${missing === 1 ? 'it' : 'they'} ran before eval kept a history.`
+    : 'Each retry moves its result here. Newest first.'
+}
+
+/** Scenarios for the next proof, with how often the pattern shows in each in
+ *  CI, and a warning before a proof is spent where it can't show anything. */
+export function ScenarioField({ id, value, onChange, rates, placeholder, empty }: { id: string; value: string; onChange: (v: string) => void; rates: ScenarioRate[]; placeholder: string; empty: string }) {
+  const warn = scenarioWarnings(splitList(value), rates)
+  return (
+    <div className="eval-ui-form eval-ui-retry-notes">
+      <label className="eval-ui-label" htmlFor={id}>Scenarios for the proof (optional)</label>
+      <Input id={id} value={value} preserveCase placeholder={placeholder || rates.slice(0, 2).map((r) => r.scenario).join(', ')} onChange={onChange} />
+      <p className="eval-ui-hint">Comma-separated. Empty leaves {empty}.</p>
+      {rates.length ? (
+        <p className="eval-ui-hint">
+          Pattern in CI:{' '}
+          {[...rates].sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0)).map((r, i) => (
+            <span key={r.scenario}>{i ? ' · ' : ''}<code>{r.scenario}</code> {pct0(r.rate)} of {r.cases}</span>
+          ))}
+        </p>
+      ) : null}
+      {warn.map((w) => <p key={w} className="eval-ui-hint eval-ui-flag" role="status">{w}</p>)}
+    </div>
+  )
+}
+
+function AttemptEntry({ at }: { at: Attempt }) {
   const reason = at.error?.message ?? at.verdict_reason
   const p = at.proof
   return (
     <details className="eval-ui-details eval-ui-attempt">
       <summary>
         <span className="eval-ui-inline">
-          <strong>Attempt {n}</strong>
+          <strong>{at.number ? `Attempt ${at.number}` : 'Earlier attempt (not numbered)'}</strong>
           {at.error ? <Chip tone={at.error.stage === 'cancelled' ? 'neutral' : 'danger'}>{at.error.stage === 'cancelled' ? 'cancelled' : `failed at ${at.error.stage}`}</Chip> : at.verdict ? <VerdictChip verdict={at.verdict} /> : null}
           <span className="eval-ui-hint">{at.ended_at ? fmtDateTime(at.ended_at) : ''}</span>
         </span>
@@ -678,6 +709,18 @@ function ScenarioTable({ rows }: { rows: ScenarioProof[] }) {
           </Table>
         </TableFrame>
       </TableViewport>
+      {rows.some((r) => r.control.values?.length || r.candidate.values?.length) ? (
+        <details className="eval-ui-details">
+          <summary>Per-case values by scenario</summary>
+          {rows.map((r) => (
+            <div key={r.scenario} className="eval-ui-values">
+              <strong>{r.scenario}</strong>
+              <span>Control: <code>{(r.control.values ?? []).map((v) => fmtMean(v)).join(', ') || '—'}</code></span>
+              <span>Candidate: <code>{(r.candidate.values ?? []).map((v) => fmtMean(v)).join(', ') || '—'}</code></span>
+            </div>
+          ))}
+        </details>
+      ) : null}
       {rows.map((r) => {
         const n = scenarioNotes(r)
         return n.weak || n.common ? (

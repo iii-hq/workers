@@ -196,6 +196,7 @@ export interface Opportunity {
   status: OpportunityStatus
   dismissed_reason: string | null
   fix_ids: string[]
+  scenario_rates?: ScenarioRate[] // eval::opportunities::get only
 }
 
 export interface OpportunitiesResponse {
@@ -251,8 +252,15 @@ export interface ScenarioProof {
   scenario: string
   baseline_rate: number | null // share of this scenario's CI cases in the window where the opportunity's pattern occurred (null without an opportunity)
   baseline_cases: number // CI cases of this scenario in the window
-  control: { n: number; passed: number; mean: number | null } // mean of the main metric
-  candidate: { n: number; passed: number; mean: number | null }
+  control: { n: number; passed: number; mean: number | null; values?: number[] } // mean of the main metric; values per case, in run order
+  candidate: { n: number; passed: number; mean: number | null; values?: number[] }
+}
+
+// How often an opportunity's pattern shows in CI per scenario, to name proof scenarios before spending.
+export interface ScenarioRate {
+  scenario: string
+  rate: number | null // share of the scenario's CI cases in the window that show the pattern
+  cases: number
 }
 
 export interface Guardrail {
@@ -313,6 +321,7 @@ export interface Fix {
   requested_scenarios: string[] // scenarios the next proof should run, when someone named them ([] = eval picks where the pattern is most frequent)
   requested_by: string | null // "Claude Code" (a `Proof scenarios:` line in its answer) or "you" (retry from proving)
   diff_note: string | null // e.g. "222 files: 13 change code; 209 are tests, golden files, lockfiles or docs.", only when most of the diff is not code (eval::fixes::get only)
+  scenario_rates?: ScenarioRate[] // per scenario of the opportunity, how often the pattern shows in CI (eval::fixes::get only)
 }
 
 /** One earlier attempt of a fix. A retry, from coding or from proving, moves the fix's current result here. */

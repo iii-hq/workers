@@ -382,6 +382,9 @@ pub struct Opportunity {
     pub status: OppStatus,
     pub dismissed_reason: Option<String>,
     pub fix_ids: Vec<String>,
+    /// Per scenario, how often the pattern shows in CI (`opportunities::get` only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenario_rates: Vec<ScenarioRate>,
 }
 
 #[derive(Serialize)]
@@ -470,6 +473,9 @@ pub struct SideCount {
     pub n: u64,
     pub passed: u64,
     pub mean: Option<f64>,
+    /// The metric per case of this scenario, in run order.
+    #[serde(default)]
+    pub values: Vec<f64>,
 }
 
 /// Per proof scenario: did it exercise the pattern, and how each side did.
@@ -590,6 +596,18 @@ pub struct Fix {
     /// "Claude Code" or "you".
     #[serde(default)]
     pub requested_by: Option<String>,
+    /// How often the pattern shows in CI per scenario of the opportunity,
+    /// so scenarios can be named before a proof is spent (view only).
+    #[serde(default)]
+    pub scenario_rates: Vec<ScenarioRate>,
+}
+
+/// The share of a scenario's CI cases in the window that show the pattern.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ScenarioRate {
+    pub scenario: String,
+    pub rate: Option<f64>,
+    pub cases: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

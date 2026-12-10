@@ -277,7 +277,7 @@ pub fn compare(
         guard("mean score", score(ctrl), score(cand)),
     ];
 
-    let (verdict, reason) = decide(
+    let (verdict, mut reason) = decide(
         &main,
         &guardrails,
         ctrl.len(),
@@ -285,6 +285,11 @@ pub fn compare(
         expected,
         complete,
     );
+    if verdict != Verdict::Inconclusive
+        && let Some(t) = secondary_moves(&secondary)
+    {
+        reason += &t;
+    }
     Outcome {
         comparison: main,
         secondary,
@@ -297,7 +302,7 @@ pub fn compare(
 /// The rule the verdict follows, in one sentence, from the real thresholds.
 pub fn rule(metric: &str) -> String {
     format!(
-        "Improved when {metric} per case drops by at least {IMPROVE_PCT:.0}% with p ≤ {ALPHA:.2} (Mann-Whitney, two-sided) and pass rate and mean score stay within one case of the control; a regression when it rises with p ≤ {ALPHA:.2} or a guardrail fails; inconclusive when either side is missing cases."
+        "Improved when {metric} per case drops by at least {IMPROVE_PCT:.0}% with p ≤ {ALPHA:.2} (Mann-Whitney, two-sided) and pass rate and mean score stay within one case of the control; a regression when it rises with p ≤ {ALPHA:.2} or a guardrail fails; inconclusive when either side is missing cases or every case has the same value on both sides."
     )
 }
 
@@ -341,6 +346,9 @@ fn decide(
                 .map_or("n/a".to_string(), |d| format!("{d:+.0}%"))
         )
     };
+    if flat(main) {
+        return (Verdict::Inconclusive, flat_reason(main));
+    }
     if p <= ALPHA && km > cm {
         (Verdict::Regression, sentence("rose", "."))
     } else if p <= ALPHA && main.delta_pct.is_some_and(|d| d <= -IMPROVE_PCT) {
@@ -349,11 +357,76 @@ fn decide(
             sentence("dropped", ", and pass rate and mean score held."),
         )
     } else {
+        let lean = match main.delta_pct {
+            Some(d) if d >= 10.0 => {
+                format!(" The candidate leaned the wrong way ({d:+.0}%), not significantly.")
+            }
+            _ => String::new(),
+        };
         (
             Verdict::NoChange,
-            sentence("did not change significantly", ".") + &detectable(main),
+            sentence("did not change significantly", ".") + &lean + &detectable(main),
         )
     }
+}
+
+/// Every case had one same value on both sides: the cases never met the change.
+pub fn flat(c: &MetricComparison) -> bool {
+    let (a, b) = (&c.control, &c.candidate);
+    a.n > 0
+        && b.n > 0
+        && a.sd.is_some_and(|s| s < 1e-9)
+        && b.sd.is_some_and(|s| s < 1e-9)
+        && a.mean
+            .zip(b.mean)
+            .is_some_and(|(x, y)| (x - y).abs() < 1e-9)
+}
+
+/// Other metrics that moved at p ≤ ALPHA, so a side effect is not missed.
+fn secondary_moves(secondary: &[MetricComparison]) -> Option<String> {
+    let moved: Vec<String> = secondary
+        .iter()
+        .filter(|c| c.p_value.is_some_and(|p| p <= ALPHA))
+        .filter_map(|c| {
+            c.delta_pct
+                .map(|d| format!("{} {d:+.0}% (p={:.3})", c.name, c.p_value.unwrap_or(1.0)))
+        })
+        .collect();
+    (!moved.is_empty()).then(|| {
+        format!(
+            " Other metrics that moved: {}; they don't decide the verdict.",
+            moved.join(", ")
+        )
+    })
+}
+
+/// Earlier attempts that already proved the same candidate commit: every extra
+/// look at one change makes a chance "improved" more likely.
+pub fn repeat_note(attempts: &[Attempt], head: &str) -> Option<String> {
+    let seen: Vec<String> = attempts
+        .iter()
+        .filter(|a| {
+            a.proof.as_ref().is_some_and(|p| p.candidate.commit == head)
+                && a.comparison.as_ref().is_some_and(|c| c.candidate.n > 0)
+        })
+        .map(|a| {
+            let p = a
+                .comparison
+                .as_ref()
+                .and_then(|c| c.p_value)
+                .map_or(String::new(), |p| format!(", p={p:.3}"));
+            a.number.map_or(format!("an earlier attempt{p}"), |n| {
+                format!("attempt {n}{p}")
+            })
+        })
+        .collect();
+    (!seen.is_empty()).then(|| {
+        format!(
+            " This is not the first proof of commit {}: {} proved it too. Each extra proof of the same change makes a chance \"improved\" more likely, so read a p-value near {ALPHA:.2} with care.",
+            &head[..head.len().min(9)],
+            seen.join("; ")
+        )
+    })
 }
 
 /// How big a change this sample could have shown: the minimum detectable
@@ -416,6 +489,7 @@ pub fn scenario_rows(
             n: mine.len() as u64,
             passed: mine.iter().filter(|c| c.passed).count() as u64,
             mean: mean(&vals),
+            values: vals,
         }
     };
     scenarios
@@ -454,6 +528,18 @@ pub fn scenario_rows(
         .collect()
 }
 
+/// How often the pattern shows in CI in each of the opportunity's scenarios.
+pub fn scenario_rates(app: &App, o: &Opportunity) -> Vec<ScenarioRate> {
+    scenario_rows(app, &o.scenarios, Some(o), &[], &[])
+        .into_iter()
+        .map(|r| ScenarioRate {
+            scenario: r.scenario,
+            rate: r.baseline_rate,
+            cases: r.baseline_cases,
+        })
+        .collect()
+}
+
 fn stored_cases(app: &App, s: &ProofSide) -> Vec<Case> {
     let st = app.st();
     s.gh_run_id
@@ -462,9 +548,20 @@ fn stored_cases(app: &App, s: &ProofSide) -> Vec<Case> {
         .unwrap_or_default()
 }
 
+/// The reason of a proof whose cases all had one value on both sides.
+pub fn flat_reason(main: &MetricComparison) -> String {
+    format!(
+        "{} was {:.2} in every case on both sides, so these cases don't exercise the change and the proof can't say whether it works. Prove it on scenarios where the pattern occurs, or judge the change by review.",
+        main.name,
+        main.control.mean.unwrap_or(0.0)
+    )
+}
+
 /// Fill what an older stored proof lacks, for serving only: the rule, the
-/// sd/values and the by-scenario rows. The verdict and guardrails stay as stored.
-pub fn refresh(app: &App, fix: &mut Fix, opp: Option<&Opportunity>) {
+/// sd/values, the by-scenario rows and the reason's tail (criteria that moved,
+/// earlier proofs of the same commit). A no_change whose cases never varied is
+/// served as inconclusive, as a new proof would decide it; guardrails stay as stored.
+pub fn refresh(app: &App, fix: &mut Fix, opp: Option<&Opportunity>, attempts: &[Attempt]) {
     let Some(p) = fix.proof.as_mut() else { return };
     if p.rule.is_empty() {
         let name = p
@@ -482,10 +579,10 @@ pub fn refresh(app: &App, fix: &mut Fix, opp: Option<&Opportunity>) {
     if ctrl.is_empty() && cand.is_empty() {
         return;
     }
-    if p.by_scenario
-        .iter()
-        .all(|r| r.control.n == 0 && r.candidate.n == 0)
-    {
+    if p.by_scenario.iter().all(|r| {
+        (r.control.n == 0 && r.candidate.n == 0)
+            || (r.control.values.is_empty() && r.control.mean.is_some())
+    }) {
         p.by_scenario = scenario_rows(app, &p.scenarios, opp, &ctrl, &cand);
     }
     if p.comparison
@@ -505,19 +602,30 @@ pub fn refresh(app: &App, fix: &mut Fix, opp: Option<&Opportunity>) {
         p.comparison = Some(out.comparison);
         p.secondary = out.secondary;
     }
-    // proofs from before a no_change said what it could have detected
-    if fix.verdict == Some(Verdict::NoChange)
-        && let (Some(r), Some(c)) = (fix.verdict_reason.as_mut(), p.comparison.as_ref())
-        && !r.contains("would reliably show")
-        && !r.contains("don't exercise the change")
-    {
-        r.push_str(&detectable(c));
+    let Some(r) = fix.verdict_reason.as_mut() else {
+        return;
+    };
+    // the tail is derived again from the cases, so older wording goes
+    for mark in [" Criteria that moved", " This is not the first proof"] {
+        if let Some(i) = r.find(mark) {
+            r.truncate(i);
+        }
     }
-    // proofs from before the reason named the criteria that moved
-    if let Some(r) = fix.verdict_reason.as_mut()
-        && !r.contains(" Criteria that moved:")
-        && let Some(t) = criteria_moves(&ctrl, &cand)
+    if fix.verdict == Some(Verdict::NoChange)
+        && let Some(c) = p.comparison.as_ref()
     {
+        if flat(c) {
+            fix.verdict = Some(Verdict::Inconclusive);
+            *r = flat_reason(c);
+        } else if !r.contains("would reliably show") && !r.contains("don't exercise the change") {
+            // proofs from before a no_change said what it could have detected
+            r.push_str(&detectable(c));
+        }
+    }
+    if let Some(t) = criteria_moves(&ctrl, &cand) {
+        r.push_str(&t);
+    }
+    if let Some(t) = repeat_note(attempts, &p.candidate.commit) {
         r.push_str(&t);
     }
 }
@@ -535,7 +643,7 @@ pub fn affects_build(path: &str) -> bool {
 /// The worker dirs to build from each side's commit, and the changed ones left
 /// as released: the model's own provider, which harness-e2e adds as a package
 /// and refuses to see pinned.
-fn dirs_touched(rec: &FixRec, model: &str) -> (Vec<String>, Vec<String>) {
+pub(crate) fn dirs_touched(rec: &FixRec, model: &str) -> (Vec<String>, Vec<String>) {
     let wt = rec.fix.worktree.clone().unwrap_or_default();
     let own_provider = format!("provider-{}", model.split('/').next().unwrap_or(model));
     let (mut dirs, mut skipped) = (vec!["harness".to_string()], vec![]);
@@ -561,7 +669,7 @@ fn dirs_touched(rec: &FixRec, model: &str) -> (Vec<String>, Vec<String>) {
 }
 
 /// The stack to dispatch: the one chosen when the proof started (older proofs: the configured one).
-fn stack_name(p: &Proof, cfg: &Config) -> String {
+pub(crate) fn stack_name(p: &Proof, cfg: &Config) -> String {
     if p.stack.is_empty() {
         cfg.proof.stack.clone()
     } else {
@@ -1159,6 +1267,9 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
     if let Some(t) = criteria_moves(&ctrl, &cand) {
         out.reason += &t;
     }
+    if let Some(t) = repeat_note(&rec.attempts, &p.candidate.commit) {
+        out.reason += &t;
+    }
     let known: Vec<f64> = ctrl
         .iter()
         .chain(cand.iter())
@@ -1206,17 +1317,24 @@ fn criteria_moves(ctrl: &[Case], cand: &[Case]) -> Option<String> {
                 return None;
             }
             let side = if fb > fa { &b } else { &a };
-            let example = side.get(key).and_then(|e| e.1.as_deref()).map_or(String::new(), |s| {
-                // a summary is "probe: value; probe: value": keep every probe's name
-                s.split("; ")
-                    .map(|p| crate::measure::truncate(p, 80))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            });
+            // a summary is "probe: value; probe: value": keep every probe's
+            // name; raw JSON evidence says nothing in one line, so it is left out
+            let example = side
+                .get(key)
+                .and_then(|e| e.1.as_deref())
+                .filter(|s| !s.trim_start().starts_with(['{', '[']))
+                .map_or(String::new(), |s| {
+                    let t = s
+                        .split("; ")
+                        .map(|p| crate::measure::truncate(p, 80))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    format!(" ({t})")
+                });
             Some((
                 fa.abs_diff(fb),
                 format!(
-                    "`{}` in {} failed in {fb} of {} candidate and {fa} of {} control cases ({example})",
+                    "`{}` in {} failed in {fb} of {} candidate and {fa} of {} control cases{example}",
                     key.1,
                     key.0,
                     n(cand, &key.0),
@@ -1229,7 +1347,7 @@ fn criteria_moves(ctrl: &[Case], cand: &[Case]) -> Option<String> {
     moves.truncate(3);
     (!moves.is_empty()).then(|| {
         format!(
-            " Criteria that moved: {}.",
+            " Criteria that moved (exploratory: many criteria are compared, so one can move by chance): {}.",
             moves
                 .into_iter()
                 .map(|m| m.1)
@@ -1319,11 +1437,13 @@ mod tests {
                 n: 5,
                 passed: 5,
                 mean: Some(c),
+                values: vec![],
             },
             candidate: SideCount {
                 n: 5,
                 passed: 5,
                 mean: Some(k),
+                values: vec![],
             },
         };
         let t = scenario_split(&[row("a", 220.0, 0.0), row("b", 546.0, 725.6)]).unwrap();
@@ -1417,6 +1537,13 @@ mod tests {
         let (c, b): (Vec<&Case>, Vec<&Case>) = (ctrl.iter().collect(), better.iter().collect());
         let o = compare(None, &c, &b, 5, true);
         assert_eq!(o.verdict, Verdict::Improved, "{}", o.reason);
+        // a side effect at p ≤ 0.10 is named even though it doesn't decide
+        assert!(
+            o.reason
+                .contains("Other metrics that moved: call_errors -100%"),
+            "{}",
+            o.reason
+        );
         assert!(o.comparison.delta_pct.unwrap() < -40.0);
         assert!(o.comparison.p_value.unwrap() < 0.02);
         assert_eq!(
@@ -1432,6 +1559,16 @@ mod tests {
 
         let same = compare(None, &c, &c, 5, true);
         assert_eq!(same.verdict, Verdict::NoChange);
+        // the same value in every case on both sides: the cases can't show it
+        let flat: Vec<Case> = (0..5).map(|_| case(true, 90.0, 1000, 2)).collect();
+        let f: Vec<&Case> = flat.iter().collect();
+        let o = compare(None, &f, &f, 5, true);
+        assert_eq!(o.verdict, Verdict::Inconclusive);
+        assert!(
+            o.reason.contains("don't exercise the change"),
+            "{}",
+            o.reason
+        );
 
         // a guardrail beyond one case turns an improvement into a regression
         let worse_pass: Vec<Case> = (0..5).map(|i| case(i < 3, 90.0, 500, 0)).collect();

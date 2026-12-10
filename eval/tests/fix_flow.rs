@@ -265,6 +265,7 @@ fn start(env: &Env) -> String {
             opportunity_id: None,
             objective: Some("Reduce tokens in the shell scenario".into()),
             notes: Some("keep it small".into()),
+            scenarios: vec![],
         },
     )
     .unwrap()
