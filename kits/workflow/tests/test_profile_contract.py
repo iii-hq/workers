@@ -1125,7 +1125,7 @@ class ProfileContractTests(unittest.TestCase):
         head, body = self.core[len("---\n"):].split("\n---\n", 1)
         self.assertIn("extends: iii", head.splitlines())
         # 0.2.0: the lean core; what it does not hold is a module or the program, loaded on demand.
-        self.assertLessEqual(len(body), 13000)
+        self.assertLessEqual(len(body), 13500)
         self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])
 
     def test_the_core_loads_the_program_alone_on_its_triggers(self):
@@ -1760,6 +1760,14 @@ class ProfileContractTests(unittest.TestCase):
                                      "`critic=on votes=<2 to 5, else 3>` or `design=on judges=on`"])
         self.assertIn("- `none`", review)
         self.assertIn("- **Review:**", self.section(self.core, "Alone"))
+
+    def test_a_delivery_that_runs_is_checked_running(self):
+        # Measured on the application-build suite: every session that lost points had not opened its page in a browser.
+        self.assertHasAll(self.core, [
+            "What the goal delivers to run (a worker's functions, a page a person sees) is also checked running, when "
+            "this session can start it: call its functions, and open its page in a real browser and use it as its user "
+            'would (`engine::functions::list {"prefix":"browser::"}` finds the browser); then stop what you started.',
+            "A passing test does not show that a page works; what you could not run goes under Not checked."])
 
     def test_no_wake_is_left_armed_at_the_report(self):
         # A timer left armed after the final report keeps an unattended session waiting until it times out.
