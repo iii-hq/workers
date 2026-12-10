@@ -612,6 +612,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "acp-client::",
             // The hand-off text is for the worker that opens an agent session.
             crate::handoff::HANDOFF_PREFIX,
+            // An import with `continue_in` makes the ADE call `<ns>::harness::adopt` one hop later.
+            "ade::conversations::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
@@ -3227,6 +3229,8 @@ pub(crate) mod tests {
         "harness::switch",
         "harness::handoff::render",
         "harness::handoff::later",
+        // It reaches a foreign harness's adopt one hop later.
+        "ade::conversations::import",
     ];
 
     pub(crate) fn disconnected_deps() -> Deps {
