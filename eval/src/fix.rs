@@ -851,7 +851,11 @@ async fn finish(app: &Arc<App>, id: &str, force_pr: bool) -> S<()> {
 }
 
 async fn open_pull_request(app: &Arc<App>, id: &str, rec: &FixRec, cfg: &Config) -> S<()> {
-    let (title, body) = pr_text(rec, cfg);
+    // the same text the page previews, with an older proof filled in
+    let (title, body) = match view(app, id).ok().and_then(|f| f.pr_preview) {
+        Some(p) => (p.title, p.body),
+        None => pr_text(rec, cfg),
+    };
     let body_file = app.dir.join("tmp").join(format!("{id}-pr.md"));
     crate::store::write_atomic(&body_file, body.as_bytes())?;
     let (head, file) = (
@@ -909,11 +913,23 @@ fn fmt_opt(v: Option<f64>) -> String {
 
 /// The exact title and body the PR stage sends.
 pub fn pr_text(rec: &FixRec, cfg: &Config) -> (String, String) {
-    let title = format!(
-        "eval: {}",
-        truncate(&rec.fix.objective.replace('\n', " "), 72)
-    );
-    (title, pr_body(rec, cfg))
+    (pr_title(&rec.fix), pr_body(rec, cfg))
+}
+
+/// The commit title when there is one commit, else the objective cut at a word.
+fn pr_title(fix: &Fix) -> String {
+    if let [one] = fix.commits.as_slice() {
+        return one.title.clone();
+    }
+    let o = fix.objective.replace('\n', " ");
+    if o.chars().count() <= 72 {
+        return format!("eval: {o}");
+    }
+    let cut: String = o.chars().take(70).collect();
+    format!(
+        "eval: {}…",
+        cut.rsplit_once(' ').map_or(cut.as_str(), |(a, _)| a)
+    )
 }
 
 /// The fix as the page gets it from `eval::fixes::get`: an old proof filled in
@@ -1072,6 +1088,26 @@ fn pr_body(rec: &FixRec, cfg: &Config) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pr_title_uses_the_commit_or_cuts_the_objective_at_a_word() {
+        let mut f: Fix = serde_json::from_value(serde_json::json!({
+            "id": "fx_1", "opportunity_id": null, "notes": null, "status": "done",
+            "stage_detail": "", "created_at": "", "updated_at": "", "base_sha": null,
+            "branch": null, "worktree": null, "claude": ClaudeInfo::default(), "commits": [],
+            "diff_stat": null, "changed_paths": [], "proof": null, "verdict": null,
+            "verdict_reason": null, "pull_request": null, "error": null,
+            "objective": "The cached prefix (system prompt or tools) changes mid-session in 119 of 187 cases of 7 scenarios"
+        }))
+        .unwrap();
+        let t = pr_title(&f);
+        assert!(t.ends_with("mid-session in 119…"), "{t}");
+        f.commits = vec![CommitInfo {
+            sha: "a".into(),
+            title: "fix(harness): freeze it".into(),
+        }];
+        assert_eq!(pr_title(&f), "fix(harness): freeze it");
+    }
 
     #[test]
     fn the_previous_attempt_reaches_the_next_briefing() {
