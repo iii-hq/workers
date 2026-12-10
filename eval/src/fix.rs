@@ -836,7 +836,10 @@ async fn code(app: &Arc<App>, id: &str) -> S<()> {
         }
         r.fix.claude.ended_at = Some(now_iso());
         r.fix.claude.summary = summary.clone();
-        let named = summary.as_deref().map(requested_scenarios).unwrap_or_default();
+        let named = summary
+            .as_deref()
+            .map(requested_scenarios)
+            .unwrap_or_default();
         if !named.is_empty() {
             r.fix.requested_scenarios = named;
             r.fix.requested_by = Some("Claude Code".into());
@@ -1354,7 +1357,9 @@ mod tests {
     #[test]
     fn a_proof_scenarios_line_names_the_scenarios() {
         assert_eq!(
-            requested_scenarios("Fixed it.\n\n**Proof scenarios:** `state_machine_canvas_build`, onboarding_tour.\n"),
+            requested_scenarios(
+                "Fixed it.\n\n**Proof scenarios:** `state_machine_canvas_build`, onboarding_tour.\n"
+            ),
             vec!["state_machine_canvas_build", "onboarding_tour"]
         );
         assert!(requested_scenarios("No scenario line here.").is_empty());

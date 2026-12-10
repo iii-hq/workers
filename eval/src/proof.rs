@@ -368,6 +368,10 @@ fn detectable(main: &MetricComparison) -> String {
     if n < 2.0 {
         return String::new();
     }
+    if sc < 1e-9 && sk < 1e-9 {
+        // a constant metric: nothing to size, and nothing the change touched
+        return " Every case had the same value on each side, so these cases don't exercise the change: prove it on scenarios where it acts.".into();
+    }
     let mde = 2.487 * ((sc * sc + sk * sk) / 2.0).sqrt() * (2.0 / n).sqrt();
     let rel = c
         .mean
@@ -1291,6 +1295,12 @@ mod tests {
             t.contains("about 390.6") && t.contains("102% of the control"),
             "{t}"
         );
+        let flat = MetricComparison {
+            control: side(1.0, 0.0),
+            candidate: side(1.0, 0.0),
+            ..m.clone()
+        };
+        assert!(detectable(&flat).contains("don't exercise the change"));
         // 2 · (2.487 · 351.2 / 20.2)² ≈ 3739.6 → 3740
         assert!(
             t.contains("(-20.20 per case)") && t.contains("about 3740 cases per side"),
