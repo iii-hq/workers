@@ -573,6 +573,24 @@ fn draw_hints(frame: &mut Frame<'_>, area: Rect, app: &App, split: bool) {
 
 // ------------------------------------------------------------------ chat
 
+/// The connect card's title and shortcuts. Enter and Esc act on it only
+/// while the field has the focus (see `on_key`); with the transcript or the
+/// sidebar focused they do something else, so the card names the key that
+/// brings the field back instead.
+fn connect_hint(missing: bool, focus: Focus) -> (&'static str, &'static str) {
+    let title = if missing {
+        "Connect a model"
+    } else {
+        "Model router unavailable"
+    };
+    let hint = match (focus, missing) {
+        (Focus::Composer, true) => "Enter connect provider · Esc browse sessions",
+        (Focus::Composer, false) => "Enter retry · Esc browse sessions",
+        _ => "i back to the field",
+    };
+    (title, hint)
+}
+
 fn draw_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App, focused: bool) {
     let main = if app.show_sidebar && area.width >= SIDEBAR_MIN_WIDTH {
         let sidebar_width = (area.width / 4).clamp(28, 44);
@@ -639,13 +657,10 @@ fn draw_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App, focused: bool) {
                 connect,
             ),
             ModelStatus::Missing | ModelStatus::Unavailable => {
-                let (title, action) = if app.connection.status == ModelStatus::Missing {
-                    ("Connect a model", "Enter connect provider")
-                } else {
-                    ("Model router unavailable", "Enter retry")
-                };
+                let (title, hint) =
+                    connect_hint(app.connection.status == ModelStatus::Missing, app.focus);
                 frame.render_widget(
-                    Paragraph::new(format!("{action} · Esc browse sessions"))
+                    Paragraph::new(hint)
                         .wrap(Wrap { trim: false })
                         .block(popup_block(title)),
                     connect,
@@ -2455,6 +2470,32 @@ mod tests {
     use super::*;
     use crate::model::{Entry, build_items};
     use serde_json::json;
+
+    #[test]
+    fn connect_card_offers_enter_and_esc_only_from_the_field() {
+        assert_eq!(
+            connect_hint(true, Focus::Composer),
+            (
+                "Connect a model",
+                "Enter connect provider · Esc browse sessions"
+            )
+        );
+        assert_eq!(
+            connect_hint(false, Focus::Composer),
+            (
+                "Model router unavailable",
+                "Enter retry · Esc browse sessions"
+            )
+        );
+    }
+
+    #[test]
+    fn connect_card_points_back_to_the_field_from_the_transcript_and_sidebar() {
+        for focus in [Focus::Transcript, Focus::Sidebar] {
+            assert_eq!(connect_hint(true, focus).1, "i back to the field");
+            assert_eq!(connect_hint(false, focus).1, "i back to the field");
+        }
+    }
 
     #[test]
     fn tool_ticks_update_the_cached_heading_until_its_result_arrives() {
