@@ -245,13 +245,13 @@ import {
   filesystemDecisionText,
 } from './approval-announcements'
 import { ByAgentPill } from './ByAgentPill'
-import { BackgroundCallsContext } from './background/background-context'
 import { isAcpHarness } from './background/background-items'
 import {
-  backgroundCallsOf,
-  ConversationBackground,
-} from './background/ConversationBackground'
-import { useBackgroundTray } from './background/use-background-tray'
+  BackgroundStoreContext,
+  useBackgroundStore,
+} from './background/background-store'
+import { ConversationBackground } from './background/ConversationBackground'
+import { useShowBackgroundCall } from './background/use-show-background-call'
 import {
   type AsideRequest,
   type AsideTab,
@@ -986,8 +986,10 @@ export function ChatView({
 
   // Claude Code's background shells and monitors, as acp-client follows them
   // (acp-agents §3, §4): the tray above the composer, the chip on the call
-  // that started a shell, the live card under a Monitor call.
-  const backgroundTray = useBackgroundTray({
+  // that started a shell, the live card under a Monitor call. A store outside
+  // React's tree: this view holds it and never redraws on a notice; the tray,
+  // each chip and each card read their own slice.
+  const backgroundStore = useBackgroundStore({
     sessionId: conversation.id,
     enabled:
       realBackend &&
@@ -996,35 +998,6 @@ export function ChatView({
       conversation.draft !== true &&
       isAcpHarness(conversation.harness),
   })
-  // Not the tray's clock: the call rows must not redraw every second.
-  const {
-    available: backgroundAvailable,
-    byToolCallId: backgroundByCall,
-    events: backgroundEvents,
-    stopError: backgroundStopError,
-    openView: openBackgroundView,
-    stop: stopBackground,
-  } = backgroundTray
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the fields `backgroundCallsOf` reads, not the whole controller.
-  const backgroundCalls = useMemo(
-    () => backgroundCallsOf(backgroundTray),
-    [
-      backgroundAvailable,
-      backgroundByCall,
-      backgroundEvents,
-      backgroundStopError,
-      openBackgroundView,
-      stopBackground,
-    ],
-  )
-  const showBackgroundCall = useCallback((toolCallId: string) => {
-    const call = messagesRef.current.find(
-      (message) =>
-        message.role === 'function-call' &&
-        message.functionCallId === toolCallId,
-    )
-    if (call) setQuoteFocusId(call.id)
-  }, [])
 
   // Driver-owned session status from session-manager (status-changed events);
   // covers reloads and turns observed from another tab. Local isStreaming
@@ -3530,6 +3503,21 @@ export function ChatView({
   const chatFocusIdRef = useRef<number | null>(null)
   chatFocusIdRef.current = chatFocus?.id ?? null
 
+  /* "Show in transcript" from a background item's view (acp-agents §3.3):
+     its call, on a loaded page or one above, or a sub-agent's transcript. */
+  const loadOlderForBackground = useMemo(() => {
+    const load = conversationsCtx?.loadOlderMessages
+    return load ? () => load(conversation.id) : undefined
+  }, [conversationsCtx?.loadOlderMessages, conversation.id])
+  const showBackgroundCall = useShowBackgroundCall({
+    messages: conversation.messages,
+    hasMore: conversation.history?.hasMore === true,
+    loadingOlder: loadingOlderHistory,
+    loadOlder: loadOlderForBackground,
+    openConversation: conversationsCtx?.openConversationInPanel,
+    focus: setQuoteFocusId,
+  })
+
   /* "Show in conversation" from the context pane (chat-projects §1.3.6): a
      loaded row is landed on at once; an entry above the loaded window asks
      for the pages back to it (the older-pages read), once, then lands. */
@@ -4396,7 +4384,7 @@ export function ChatView({
                 <SideChatRepliesContext.Provider value={sideRepliesValue}>
                   <LockedAccountContext.Provider value={lockedAccount}>
                     <ReplyHarnessContext.Provider value={replyHarness}>
-                      <BackgroundCallsContext.Provider value={backgroundCalls}>
+                      <BackgroundStoreContext.Provider value={backgroundStore}>
                         <MessageList
                           messages={shownMessages}
                           header={
@@ -4460,7 +4448,7 @@ export function ChatView({
                             asideEnabled ? showObservers : undefined
                           }
                         />
-                      </BackgroundCallsContext.Provider>
+                      </BackgroundStoreContext.Provider>
                     </ReplyHarnessContext.Provider>
                   </LockedAccountContext.Provider>
                 </SideChatRepliesContext.Provider>
@@ -4501,7 +4489,7 @@ export function ChatView({
                 />
               ) : null}
               <ConversationBackground
-                tray={backgroundTray}
+                store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
               {queuedStrip.length > 0 ? (

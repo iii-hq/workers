@@ -4,11 +4,11 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '@/types/chat'
-import {
-  type BackgroundCalls,
-  BackgroundCallsContext,
-} from './background/background-context'
 import type { BackgroundItem } from './background/background-items'
+import {
+  BackgroundStore,
+  BackgroundStoreContext,
+} from './background/background-store'
 import { MessageList } from './MessageList'
 
 const T0 = 1_765_357_200_000
@@ -58,14 +58,11 @@ function shell(state: BackgroundItem['state']): BackgroundItem {
   }
 }
 
-function calls(item: BackgroundItem): BackgroundCalls {
-  return {
-    byToolCallId: new Map([[item.toolCallId, item]]),
-    events: () => [],
-    stopError: () => undefined,
-    open: vi.fn(),
-    stop: vi.fn(async () => {}),
-  }
+/** A store holding one item, no engine behind it. */
+function calls(item: BackgroundItem): BackgroundStore {
+  const store = new BackgroundStore('s_1')
+  store.seed({ items: [item] })
+  return store
 }
 
 let container: HTMLDivElement
@@ -86,10 +83,10 @@ afterEach(async () => {
 })
 
 describe('background calls in a folded batch', () => {
-  const view = (value: BackgroundCalls | null) => (
-    <BackgroundCallsContext.Provider value={value}>
+  const view = (value: BackgroundStore | null) => (
+    <BackgroundStoreContext.Provider value={value}>
       <MessageList messages={[started, later, reply]} />
-    </BackgroundCallsContext.Provider>
+    </BackgroundStoreContext.Provider>
   )
   const call = '[data-message-id="fc_dev"]'
 
@@ -128,13 +125,13 @@ describe('a placeholder kept in sight by its running shell', () => {
     resultEntryId: 'e_dev_result',
     createdAt: 1,
   } as Message
-  const view = (value: BackgroundCalls, load: (ids: string[]) => undefined) => (
-    <BackgroundCallsContext.Provider value={value}>
+  const view = (value: BackgroundStore, load: (ids: string[]) => undefined) => (
+    <BackgroundStoreContext.Provider value={value}>
       <MessageList
         messages={[placeholder, later, reply]}
         onLoadActivityEntries={load}
       />
-    </BackgroundCallsContext.Provider>
+    </BackgroundStoreContext.Provider>
   )
 
   it('fetches its entry once while the shell runs', async () => {

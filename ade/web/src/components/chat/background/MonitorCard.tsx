@@ -1,4 +1,10 @@
-import { Activity, ArrowDown, ChevronRight, Square } from 'lucide-react'
+import {
+  Activity,
+  ArrowDown,
+  ChevronRight,
+  LoaderCircle,
+  Square,
+} from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { JumpPill } from '@/components/ui/JumpPill'
@@ -58,6 +64,7 @@ export function MonitorCard({
   item,
   events,
   now,
+  skewMs = 0,
   stopError,
   onOpen,
   onStop,
@@ -66,12 +73,15 @@ export function MonitorCard({
   events: readonly MonitorEvent[]
   /** The clock to read; unset, the card keeps its own while it runs. */
   now?: number
+  /** The worker's clock minus this tab's, for the card's own clock. */
+  skewMs?: number
   stopError?: string
   onOpen: (id: string) => void
   onStop: (id: string) => void
 }) {
   const live = isLive(item)
-  const clock = useClock(live && now === undefined)
+  const stopping = item.state === 'stopping'
+  const clock = useClock(live && now === undefined, skewMs)
   const at = now ?? clock
   const title = itemTitle(item)
   const source = itemSource(item)
@@ -130,9 +140,7 @@ export function MonitorCard({
             {[
               source,
               plural(count, 'event'),
-              item.state === 'stopping'
-                ? 'Stopping…'
-                : formatClock(at - item.startedAtMs),
+              formatClock(at - item.startedAtMs),
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -146,22 +154,35 @@ export function MonitorCard({
         >
           Open
         </Button>
-        {item.state === 'stopping' ? null : (
-          <Button
-            variant="ghost"
-            size="sm"
-            data-monitor-action="stop"
-            aria-label={`Stop the monitor ${title}`}
-            onClick={() => onStop(item.id)}
-          >
+        {/* One button in both states, so focus stays on it while it stops. */}
+        <Button
+          variant="ghost"
+          size="sm"
+          data-monitor-action="stop"
+          aria-label={
+            stopping
+              ? `Stopping the monitor ${title}`
+              : `Stop the monitor ${title}`
+          }
+          aria-disabled={stopping || undefined}
+          aria-busy={stopping || undefined}
+          onClick={stopping ? undefined : () => onStop(item.id)}
+        >
+          {stopping ? (
+            <LoaderCircle
+              aria-hidden="true"
+              data-icon="inline-start"
+              className="animate-spin motion-reduce:animate-none"
+            />
+          ) : (
             <Square
               aria-hidden="true"
               data-icon="inline-start"
               className="fill-current"
             />
-            Stop
-          </Button>
-        )}
+          )}
+          {stopping ? 'Stopping…' : 'Stop'}
+        </Button>
       </div>
       {stopError ? (
         <p role="alert" className="px-3 pb-1.5 text-xs text-alert">

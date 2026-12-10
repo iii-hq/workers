@@ -1,4 +1,4 @@
-import { ChevronUp, Square } from 'lucide-react'
+import { ChevronUp, LoaderCircle, Square } from 'lucide-react'
 import { useState } from 'react'
 import {
   Popover,
@@ -214,6 +214,7 @@ function BackgroundRow({
 }) {
   const title = itemTitle(item)
   const live = isLive(item)
+  const stopping = item.state === 'stopping'
   return (
     <li
       className="flex min-w-0 flex-col rounded-lg"
@@ -249,22 +250,28 @@ function BackgroundRow({
           </span>
         </button>
         {live ? (
-          item.state === 'stopping' ? (
-            <span
-              className="flex h-8 shrink-0 items-center px-2 text-xs text-ink-faint"
-              data-background-stopping=""
-            >
-              Stopping…
-            </span>
-          ) : (
-            <IconButton
-              label={`Stop ${itemName(item)}`}
-              data-background-stop={item.id}
-              onClick={() => onStop(item.id)}
-            >
+          // One button in both states, so focus stays on it while it stops.
+          <IconButton
+            label={
+              stopping
+                ? `Stopping ${itemName(item)}…`
+                : `Stop ${itemName(item)}`
+            }
+            data-background-stop={item.id}
+            data-background-stopping={stopping ? '' : undefined}
+            aria-disabled={stopping || undefined}
+            aria-busy={stopping || undefined}
+            onClick={stopping ? undefined : () => onStop(item.id)}
+          >
+            {stopping ? (
+              <LoaderCircle
+                aria-hidden="true"
+                className="size-4 animate-spin motion-reduce:animate-none"
+              />
+            ) : (
               <Square aria-hidden="true" className="size-4 fill-current" />
-            </IconButton>
-          )
+            )}
+          </IconButton>
         ) : null}
       </div>
       {stopError ? (

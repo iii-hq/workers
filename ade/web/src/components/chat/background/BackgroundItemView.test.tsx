@@ -170,26 +170,103 @@ describe("a shell's output", () => {
     expect(document.body.textContent).toContain('no such item')
   })
 
-  it('Stop asks the agent; a stopping item says "Stopping…"', async () => {
-    const file = shellFile('ready\n')
-    const props = await render({ readShell: file.readShell })
-    await act(() =>
-      document.body
-        .querySelector<HTMLButtonElement>('[data-background-action="stop"]')
-        ?.click(),
-    )
-    expect(props.onStop).toHaveBeenCalledWith('b1')
-    await render({ ...props, item: item({ state: 'stopping' }) })
-    expect(
-      document.body.querySelector('[data-background-action="stop"]'),
-    ).toBeNull()
-    expect(
-      document.body.querySelector('[data-background-stopping]')?.textContent,
-    ).toBe('Stopping…')
+  it('tries a failed first read again, and shows the output once it comes', async () => {
+    vi.useFakeTimers()
+    try {
+      const file = shellFile('ready\n')
+      let failing = true
+      const readShell = vi.fn(async (id: string, after?: number) => {
+        if (failing) throw { code: 'timeout', message: 'no answer' }
+        return file.readShell(id, after)
+      })
+      await act(async () => {
+        root.render(
+          <BackgroundItemView
+            item={item()}
+            now={NOW}
+            events={[]}
+            onStop={vi.fn()}
+            onClose={vi.fn()}
+            readShell={readShell}
+          />,
+        )
+      })
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      expect(document.body.textContent).toContain('no answer')
+      failing = false
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(output()).toBe('ready\n')
+      expect(readShell).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
-  it('Show in transcript lands on the call and closes the view', async () => {
-    const onShowInTranscript = vi.fn()
+  it('reads the tail when the item ends, even at the same bytes as a read that failed', async () => {
+    const file = shellFile('ready\n')
+    let failing = false
+    const readShell = vi.fn(async (id: string, after?: number) => {
+      if (failing) throw { code: 'timeout', message: 'no answer' }
+      return file.readShell(id, after)
+    })
+    const props = await render({ readShell })
+    // The output notice's read fails...
+    failing = true
+    const bytes = file.append('[exited with code 0]\n')
+    await render({ ...props, readShell, item: item({ bytes }) })
+    expect(output()).toBe('ready\n')
+    // ...and the `exited` notice carries the same bytes: the state reads it.
+    failing = false
+    await render({
+      ...props,
+      readShell,
+      item: item({ bytes, state: 'exited', exitCode: 0 }),
+    })
+    expect(output()).toBe('ready\n[exited with code 0]\n')
+  })
+
+  it('reads on from next at once after a reconnect (epoch), not after its backoff', async () => {
+    const file = shellFile('ready\n')
+    let failing = false
+    const readShell = vi.fn(async (id: string, after?: number) => {
+      if (failing) throw { code: 'disconnected', message: 'no engine' }
+      return file.readShell(id, after)
+    })
+    const props = await render({ readShell, epoch: 0 })
+    // Output while the tab is away: its read fails, the retry waits 1 s.
+    failing = true
+    const bytes = file.append('GET / 200\n')
+    await render({ ...props, readShell, item: item({ bytes }), epoch: 0 })
+    expect(output()).toBe('ready\n')
+    // Back: the same bytes, a new epoch, and the read goes now.
+    failing = false
+    await render({ ...props, readShell, item: item({ bytes }), epoch: 1 })
+    expect(output()).toBe('ready\nGET / 200\n')
+  })
+
+  it('Stop asks the agent; while it stops, the same button says "Stopping…", busy, and asks nothing', async () => {
+    const file = shellFile('ready\n')
+    const props = await render({ readShell: file.readShell })
+    const stop = document.body.querySelector<HTMLButtonElement>(
+      '[data-background-action="stop"]',
+    )
+    await act(() => stop?.click())
+    expect(props.onStop).toHaveBeenCalledWith('b1')
+    stop?.focus()
+    await render({ ...props, item: item({ state: 'stopping' }) })
+    const busy = document.body.querySelector<HTMLButtonElement>(
+      '[data-background-action="stop"]',
+    )
+    expect(busy).toBe(stop)
+    expect(document.activeElement).toBe(stop)
+    expect(busy?.textContent).toBe('Stopping…')
+    expect(busy?.getAttribute('aria-busy')).toBe('true')
+    await act(() => busy?.click())
+    expect(props.onStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('Show in transcript closes the view once the transcript landed on the call', async () => {
+    const onShowInTranscript = vi.fn(async () => 'shown' as const)
     const file = shellFile('ready\n')
     const props = await render({
       readShell: file.readShell,
@@ -202,8 +279,36 @@ describe("a shell's output", () => {
         )
         ?.click(),
     )
-    expect(onShowInTranscript).toHaveBeenCalledWith('toolu_1')
+    expect(onShowInTranscript).toHaveBeenCalledWith(props.item)
     expect(props.onClose).toHaveBeenCalled()
+  })
+
+  it("Show in transcript keeps the view open, saying so, when the call can't be found", async () => {
+    let answer: (found: 'missing') => void = () => {}
+    const onShowInTranscript = vi.fn(
+      () => new Promise<'missing'>((resolve) => (answer = resolve)),
+    )
+    const file = shellFile('ready\n')
+    const props = await render({
+      readShell: file.readShell,
+      onShowInTranscript,
+    })
+    const button = () =>
+      document.body.querySelector<HTMLButtonElement>(
+        '[data-background-action="show-in-transcript"]',
+      )
+    await act(() => button()?.click())
+    expect(button()?.textContent).toBe('Finding its call…')
+    expect(button()?.getAttribute('aria-busy')).toBe('true')
+    await act(() => button()?.click())
+    expect(onShowInTranscript).toHaveBeenCalledTimes(1)
+    await act(async () => answer('missing'))
+    expect(props.onClose).not.toHaveBeenCalled()
+    expect(
+      document.body.querySelector('[data-background-call-missing]')
+        ?.textContent,
+    ).toBe("Its call isn't in this conversation's transcript.")
+    expect(button()?.textContent).toBe('Show in transcript')
   })
 })
 

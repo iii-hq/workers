@@ -71,6 +71,17 @@ export interface BackgroundNotice {
   next?: number
   /** A stop the agent refused: the item runs again. */
   stopError?: string
+  /** The worker's clock when it sent this (W1's `now_ms`). */
+  nowMs?: number
+}
+
+/** `list`'s answer. */
+export interface BackgroundListAnswer {
+  items: BackgroundItem[]
+  /** Items running again after a stop that failed, and why (`stop_error`). */
+  stopErrors: Record<string, string>
+  /** The worker's clock when it answered (W1's `now_ms`). */
+  nowMs?: number
 }
 
 export interface ShellRead {
@@ -167,13 +178,26 @@ export function parseBackgroundItem(raw: unknown): BackgroundItem | null {
   return item
 }
 
-/** `list`'s answer, oldest first. */
+/** `list`'s items, oldest first. */
 export function parseBackgroundList(raw: unknown): BackgroundItem[] {
-  const items = record(raw)?.items
-  if (!Array.isArray(items)) return []
-  return items
-    .map(parseBackgroundItem)
-    .filter((item): item is BackgroundItem => item !== null)
+  return parseBackgroundListAnswer(raw).items
+}
+
+/** `list`'s whole answer: the items, their stop errors, the worker's clock. */
+export function parseBackgroundListAnswer(raw: unknown): BackgroundListAnswer {
+  const o = record(raw)
+  const answer: BackgroundListAnswer = { items: [], stopErrors: {} }
+  const nowMs = count(o?.now_ms)
+  if (nowMs !== undefined) answer.nowMs = nowMs
+  if (!Array.isArray(o?.items)) return answer
+  for (const row of o.items) {
+    const item = parseBackgroundItem(row)
+    if (!item) continue
+    answer.items.push(item)
+    const stopError = text(record(row)?.stop_error)
+    if (stopError) answer.stopErrors[item.id] = stopError
+  }
+  return answer
 }
 
 export function parseMonitorEvent(raw: unknown): MonitorEvent | null {
@@ -210,6 +234,8 @@ export function parseBackgroundNotice(raw: unknown): BackgroundNotice | null {
   if (next !== undefined) notice.next = next
   const stopError = text(o.stop_error)
   if (stopError) notice.stopError = stopError
+  const nowMs = count(o.now_ms)
+  if (nowMs !== undefined) notice.nowMs = nowMs
   return notice
 }
 
@@ -247,8 +273,8 @@ export function isLive(item: Pick<BackgroundItem, 'state'>): boolean {
 
 /**
  * What the tray lists (§3.2): what runs, and what ended in the last minute,
- * oldest first. `now` is the browser's clock against the worker's
- * `ended_at_ms`: the two run on one host in the usual set-up.
+ * oldest first. `now` is the worker's clock as the tab reads it (the store's
+ * `now()`: this tab's clock plus the offset from the worker's `now_ms`).
  */
 export function trayItems(
   items: readonly BackgroundItem[],
@@ -414,11 +440,13 @@ export function itemMeta(item: BackgroundItem, now: number): string {
     item.kind === 'monitor'
       ? plural(item.eventCount ?? 0, 'event')
       : (itemSource(item) ?? itemName(item))
-  // A stopping item keeps its clock: the row says "Stopping…" where its
-  // Stop button was.
-  const tail = isLive(item)
-    ? formatClock(now - item.startedAtMs)
-    : itemOutcome(item)
+  // A stopping item keeps its clock after the words.
+  const tail =
+    item.state === 'stopping'
+      ? `Stopping… · ${formatClock(now - item.startedAtMs)}`
+      : isLive(item)
+        ? formatClock(now - item.startedAtMs)
+        : itemOutcome(item)
   return tail ? `${head} · ${tail}` : head
 }
 
@@ -434,6 +462,69 @@ export function upsertItem(
   const next = items.slice()
   next[index] = item
   return next
+}
+
+/** Ended: `exited`, `stopped` or `lost`, for good. */
+export function isEnded(item: Pick<BackgroundItem, 'state'>): boolean {
+  return !isLive(item)
+}
+
+/**
+ * One notice over the item this tab holds. Notices arrive at least once and
+ * in no set order, so a late one must not undo a newer state:
+ * - an ended item never runs again (a `running` output notice that lost the
+ *   race with the `exited` one);
+ * - "Stopping…" holds against a late `output`, `events` or `added` notice;
+ *   only a `state` notice (a stop given back) runs it again;
+ * - `bytes`, the event count and the last line never go back; output that
+ *   comes after the end (a `[killed]` read late) still moves them on.
+ * A fresh `list` is the only thing that replaces an item outright.
+ */
+export function mergeNotice(
+  current: BackgroundItem | undefined,
+  notice: Pick<BackgroundNotice, 'change' | 'item'>,
+): BackgroundItem {
+  const incoming = notice.item
+  if (!current) return incoming
+  // The counts and the last line go with the most output seen.
+  const ahead = incoming.bytes > current.bytes
+  const counts = (base: BackgroundItem): BackgroundItem => {
+    const merged: BackgroundItem = {
+      ...base,
+      bytes: Math.max(incoming.bytes, current.bytes),
+    }
+    if (incoming.eventCount !== undefined || current.eventCount !== undefined)
+      merged.eventCount = Math.max(
+        incoming.eventCount ?? 0,
+        current.eventCount ?? 0,
+      )
+    const lastLine = ahead
+      ? (incoming.lastLine ?? current.lastLine)
+      : (current.lastLine ?? incoming.lastLine)
+    if (lastLine === undefined) delete merged.lastLine
+    else merged.lastLine = lastLine
+    return merged
+  }
+  if (isEnded(current)) {
+    // The ending stands against a live notice; a `state` notice may still
+    // correct how it ended.
+    if (isLive(incoming) || notice.change !== 'state') return counts(current)
+    return counts(incoming)
+  }
+  if (
+    current.state === 'stopping' &&
+    incoming.state === 'running' &&
+    notice.change !== 'state'
+  ) {
+    return counts({
+      ...incoming,
+      state: 'stopping',
+      ...(current.stopRequestedAtMs !== undefined
+        ? { stopRequestedAtMs: current.stopRequestedAtMs }
+        : {}),
+    })
+  }
+  return counts(incoming)
 }
 
 /**

@@ -1,4 +1,4 @@
-import { ArrowDown, Copy, ListEnd, Square } from 'lucide-react'
+import { ArrowDown, Copy, ListEnd, LoaderCircle, Square } from 'lucide-react'
 import {
   type ReactNode,
   useCallback,
@@ -44,6 +44,20 @@ import './background.css'
 const KEEP_OUTPUT_CHARS = 512 * 1024
 /** Within this many pixels of the end, the pane follows new output. */
 const FOLLOW_SLACK_PX = 12
+/** A failed read tries again after 1 s, 2 s, 4 s… up to this. */
+const RETRY_MAX_MS = 30_000
+/** An ended shell's output is tried this many times (it may be gone). */
+const ENDED_READ_TRIES = 4
+
+/**
+ * Lands on the call that started an item: `shown` (the transcript scrolled
+ * to it, loading older pages if it had to), `opened` (a sub-agent's call:
+ * its transcript opened), `missing` (not found: the view stays open and says
+ * so).
+ */
+export type ShowInTranscript = (
+  item: BackgroundItem,
+) => Promise<'shown' | 'opened' | 'missing'>
 
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`
@@ -68,12 +82,14 @@ export interface BackgroundItemViewProps {
   /** The item open, or null: the view is closed. */
   item: BackgroundItem | null
   now: number
+  /** Counts reconnects: an open shell reads on from its `next`. */
+  epoch?: number
   events: readonly MonitorEvent[]
   stopError?: string
   onStop: (id: string) => void
   onClose: () => void
   /** Lands on the call that started it; absent when the transcript can't. */
-  onShowInTranscript?: (toolCallId: string) => void
+  onShowInTranscript?: ShowInTranscript
   readShell: (id: string, after?: number) => Promise<ShellRead>
 }
 
@@ -152,6 +168,7 @@ function StatusLine({ item, now }: { item: BackgroundItem; now: number }) {
 
 function ViewBody({
   item,
+  epoch = 0,
   events,
   stopError,
   onStop,
@@ -161,31 +178,60 @@ function ViewBody({
 }: BackgroundItemViewProps & { item: BackgroundItem }) {
   const source = itemSource(item)
   const live = isLive(item)
+  const stopping = item.state === 'stopping'
+  // One button in both states, so focus stays on it while it stops.
   const stop = live ? (
-    item.state === 'stopping' ? (
-      <span className="text-xs text-ink-faint" data-background-stopping="">
-        Stopping…
-      </span>
-    ) : (
-      <Button
-        variant="secondary"
-        size="sm"
-        data-background-action="stop"
-        onClick={() => onStop(item.id)}
-      >
+    <Button
+      variant="secondary"
+      size="sm"
+      data-background-action="stop"
+      data-background-stopping={stopping ? '' : undefined}
+      aria-disabled={stopping || undefined}
+      aria-busy={stopping || undefined}
+      onClick={stopping ? undefined : () => onStop(item.id)}
+    >
+      {stopping ? (
+        <LoaderCircle
+          aria-hidden="true"
+          data-icon="inline-start"
+          className="animate-spin motion-reduce:animate-none"
+        />
+      ) : (
         <Square
           aria-hidden="true"
           data-icon="inline-start"
           className="fill-current"
         />
-        Stop
-      </Button>
-    )
+      )}
+      {stopping ? 'Stopping…' : 'Stop'}
+    </Button>
   ) : null
+  const [finding, setFinding] = useState<FindState>('idle')
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const showInTranscript = onShowInTranscript
     ? () => {
-        onShowInTranscript(item.toolCallId)
-        onClose()
+        if (finding === 'finding') return
+        setFinding('finding')
+        onShowInTranscript(item).then(
+          (result) => {
+            if (!mountedRef.current) return
+            if (result === 'missing') {
+              setFinding('missing')
+              return
+            }
+            setFinding('idle')
+            onClose()
+          },
+          () => {
+            if (mountedRef.current) setFinding('missing')
+          },
+        )
       }
     : undefined
   return (
@@ -211,14 +257,17 @@ function ViewBody({
         <ShellOutput
           key={item.id}
           item={item}
+          epoch={epoch}
           readShell={readShell}
           onShowInTranscript={showInTranscript}
+          finding={finding}
         />
       ) : (
         <MonitorFeed
           key={item.id}
           events={events}
           onShowInTranscript={showInTranscript}
+          finding={finding}
         />
       )}
     </>
@@ -245,16 +294,20 @@ function useFollow(dependency: unknown) {
   return { ref, following, setFollowing, onScroll }
 }
 
+type FindState = 'idle' | 'finding' | 'missing'
+
 function ViewFooter({
   following,
   onFollow,
   copyText,
   onShowInTranscript,
+  finding = 'idle',
 }: {
   following: boolean
   onFollow: () => void
   copyText: string
   onShowInTranscript?: () => void
+  finding?: FindState
 }) {
   const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
   useEffect(() => {
@@ -306,10 +359,21 @@ function ViewFooter({
           variant="ghost"
           size="sm"
           data-background-action="show-in-transcript"
-          onClick={onShowInTranscript}
+          aria-disabled={finding === 'finding' || undefined}
+          aria-busy={finding === 'finding' || undefined}
+          onClick={finding === 'finding' ? undefined : onShowInTranscript}
         >
-          Show in transcript
+          {finding === 'finding' ? 'Finding its call…' : 'Show in transcript'}
         </Button>
+      ) : null}
+      {finding === 'missing' ? (
+        <p
+          role="status"
+          className="text-xs text-ink-faint"
+          data-background-call-missing=""
+        >
+          Its call isn't in this conversation's transcript.
+        </p>
       ) : null}
     </div>
   )
@@ -328,11 +392,15 @@ interface ShellOutputState {
 
 /**
  * A shell's output, live: its last 64 KiB at first, then every byte from
- * `next` as the item's `bytes` grows (each `output` notice carries it).
+ * `next` as the item's `bytes` grows (each `output` notice carries it). It
+ * reads again when the item's state changes (its tail may come with the
+ * `exited` notice at the same `bytes`) and after a reconnect (`epoch`), and
+ * a read that fails tries again with backoff (an ended shell a few times).
  */
 export function useShellOutput(
   item: BackgroundItem,
   readShell: BackgroundItemViewProps['readShell'],
+  epoch = 0,
 ): ShellOutputState {
   const [state, setState] = useState<ShellOutputState>({
     text: '',
@@ -343,9 +411,15 @@ export function useShellOutput(
   })
   const id = item.id
   const busyRef = useRef(false)
+  const againRef = useRef(false)
+  const loadedRef = useRef(false)
   const nextRef = useRef(0)
+  const failuresRef = useRef(0)
+  const retryRef = useRef<number | null>(null)
   const bytesRef = useRef(item.bytes)
   bytesRef.current = item.bytes
+  const liveRef = useRef(isLive(item))
+  liveRef.current = isLive(item)
   const readRef = useRef(readShell)
   readRef.current = readShell
   const mountedRef = useRef(true)
@@ -353,15 +427,23 @@ export function useShellOutput(
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      if (retryRef.current !== null) window.clearTimeout(retryRef.current)
+      retryRef.current = null
     }
   }, [])
 
-  useEffect(() => {
+  const pump = useCallback(async (): Promise<void> => {
+    if (busyRef.current) {
+      againRef.current = true
+      return
+    }
     busyRef.current = true
-    readRef
-      .current(id)
-      .then((answer) => {
+    againRef.current = false
+    try {
+      if (!loadedRef.current) {
+        const answer = await readRef.current(id)
         if (!mountedRef.current) return
+        loadedRef.current = true
         nextRef.current = answer.next
         setState({
           text: answer.text,
@@ -370,30 +452,12 @@ export function useShellOutput(
           loaded: true,
           error: null,
         })
-      })
-      .catch((err) => {
-        if (mountedRef.current)
-          setState((prev) => ({ ...prev, loaded: true, error: errText(err) }))
-      })
-      .finally(() => {
-        busyRef.current = false
-      })
-  }, [id])
-
-  // Read on while there is more than this view holds; a burst that grows
-  // while a read is out is read in the same loop.
-  const pump = useCallback(async (): Promise<void> => {
-    if (busyRef.current) return
-    busyRef.current = true
-    let stalled = false
-    try {
+      }
+      // Read on while there is more than this view holds.
       for (let i = 0; i < 16 && bytesRef.current > nextRef.current; i++) {
         const answer = await readRef.current(id, nextRef.current)
         if (!mountedRef.current) return
-        if (answer.next <= nextRef.current) {
-          stalled = true
-          break
-        }
+        if (answer.next <= nextRef.current) break
         nextRef.current = answer.next
         setState((prev) => {
           const joined = prev.text + answer.text
@@ -408,36 +472,58 @@ export function useShellOutput(
           }
         })
       }
-    } catch {
-      // The next notice tries again.
-      stalled = true
+      failuresRef.current = 0
+    } catch (err) {
+      if (!mountedRef.current) return
+      failuresRef.current += 1
+      // The first read says why it failed; a later one keeps what is shown.
+      if (!loadedRef.current) {
+        const error = errText(err)
+        setState((prev) => ({ ...prev, loaded: true, error }))
+      }
+      if (liveRef.current || failuresRef.current < ENDED_READ_TRIES) {
+        const delay = Math.min(
+          RETRY_MAX_MS,
+          1000 * 2 ** (failuresRef.current - 1),
+        )
+        if (retryRef.current !== null) window.clearTimeout(retryRef.current)
+        retryRef.current = window.setTimeout(() => {
+          retryRef.current = null
+          void pump()
+        }, delay)
+      }
+      return
     } finally {
       busyRef.current = false
     }
-    // Bytes that came while the last read was out, after its check.
-    if (!stalled && mountedRef.current && bytesRef.current > nextRef.current)
-      await pump()
+    // Something changed while the read was out: once more.
+    if (againRef.current && mountedRef.current) void pump()
   }, [id])
 
   const bytes = item.bytes
+  const itemState = item.state
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `bytes`, the state and `epoch` are when to read again; `pump` reads them through refs.
   useEffect(() => {
-    if (!state.loaded || state.error) return
-    if (bytes > state.next) void pump()
-  }, [bytes, state.loaded, state.error, state.next, pump])
+    void pump()
+  }, [pump, bytes, itemState, epoch])
 
   return state
 }
 
 function ShellOutput({
   item,
+  epoch,
   readShell,
   onShowInTranscript,
+  finding,
 }: {
   item: BackgroundItem
+  epoch: number
   readShell: BackgroundItemViewProps['readShell']
   onShowInTranscript?: () => void
+  finding: FindState
 }) {
-  const output = useShellOutput(item, readShell)
+  const output = useShellOutput(item, readShell, epoch)
   const { ref, following, setFollowing, onScroll } = useFollow(output.text)
   let body: ReactNode
   if (output.error) {
@@ -496,6 +582,7 @@ function ShellOutput({
         onFollow={() => setFollowing(true)}
         copyText={output.text}
         onShowInTranscript={onShowInTranscript}
+        finding={finding}
       />
     </>
   )
@@ -506,9 +593,11 @@ function ShellOutput({
 function MonitorFeed({
   events,
   onShowInTranscript,
+  finding,
 }: {
   events: readonly MonitorEvent[]
   onShowInTranscript?: () => void
+  finding: FindState
 }) {
   const [query, setQuery] = useState('')
   const needle = query.trim().toLowerCase()
@@ -575,6 +664,7 @@ function MonitorFeed({
           .map((event) => `${formatEventTime(event.atMs)} ${event.line}`)
           .join('\n')}
         onShowInTranscript={onShowInTranscript}
+        finding={finding}
       />
     </>
   )

@@ -74,8 +74,7 @@ import type {
   FunctionCallMessage,
   Message as MessageType,
 } from '@/types/chat'
-import { useBackgroundCalls } from './background/background-context'
-import { isLive } from './background/background-items'
+import { useLiveBackgroundCalls } from './background/background-store'
 import { ConversationSkeleton } from './ConversationSkeleton'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
@@ -2077,7 +2076,9 @@ function FunctionCallGroup({
   onLoadActivityEntries,
   onShowObservers,
 }: FunctionCallGroupProps) {
-  const backgroundCalls = useBackgroundCalls()
+  // Only the set of calls whose item runs: a notice that changes nothing
+  // there does not redraw the group.
+  const liveBackgroundCalls = useLiveBackgroundCalls()
   // A batch observed live opens in full: its rows arrive one by one and the
   // reader watches them settle. Once the agent moves past it, and for a settled
   // batch from the transcript, it folds to its latest call (plus anything a
@@ -2140,10 +2141,8 @@ function FunctionCallGroup({
     if (awaitingQuestionIds?.has(call.id)) return true
     // A call whose shell or monitor still runs keeps its chip or live card
     // in sight in a folded batch (acp-agents §3.4, §4).
-    const background = call.functionCallId
-      ? backgroundCalls?.byToolCallId.get(call.functionCallId)
-      : undefined
-    if (background && isLive(background)) return true
+    if (call.functionCallId && liveBackgroundCalls.has(call.functionCallId))
+      return true
     // Observe receipts stay visible as durable activity receipts without
     // opting the engine renderer into the richer `display` presentation.
     if (call.functionId === 'harness::observe') return true
@@ -2214,14 +2213,17 @@ function FunctionCallGroup({
     for (const id of ids) requestedEntryIdsRef.current.add(id)
     return onLoadActivityEntries(ids)
   }
-  // A placeholder the folded batch keeps in sight for another reason than a
-  // `display` renderer (MessageList fetches those): a call whose background
-  // shell or monitor still runs, a waiting question. Fetched once, so the
-  // row shows its title and command, not a bare function id.
+  // A placeholder the folded batch keeps in sight because its background
+  // shell or monitor still runs: fetched once, so the row shows its title
+  // and command, not a bare function id. (The batch's last call stays the
+  // lazy skeleton it always was; `display` placeholders MessageList fetches.)
   const keptUnloaded = expanded
     ? []
     : collapsedItems.flatMap((item) =>
-        item.kind === 'function-call' && item.message.unloaded
+        item.kind === 'function-call' &&
+        item.message.unloaded &&
+        item.message.functionCallId !== undefined &&
+        liveBackgroundCalls.has(item.message.functionCallId)
           ? [item.message]
           : [],
       )

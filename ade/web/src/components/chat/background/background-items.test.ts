@@ -297,8 +297,9 @@ describe('the tray', () => {
 
   it("gives a row its command and clock, or a monitor's events", () => {
     expect(itemMeta(item(), T0 + 252_000)).toBe('npm run dev · 4:12')
+    // The row's button turns into a spinner; the words say it, the clock runs on.
     expect(itemMeta(item({ state: 'stopping' }), T0 + 252_000)).toBe(
-      'npm run dev · 4:12',
+      'npm run dev · Stopping… · 4:12',
     )
     expect(itemMeta(item({ kind: 'monitor', eventCount: 1 }), T0 + 5_000)).toBe(
       '1 event · 0:05',

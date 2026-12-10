@@ -5,11 +5,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BackgroundCallAttachment } from './BackgroundCallAttachment'
 import { BackgroundList, BackgroundTray } from './BackgroundTray'
-import {
-  type BackgroundCalls,
-  BackgroundCallsContext,
-} from './background-context'
 import type { BackgroundItem, MonitorEvent } from './background-items'
+import { BackgroundStore, BackgroundStoreContext } from './background-store'
 
 const T0 = 1_765_357_200_000
 const NOW = T0 + 252_000
@@ -136,7 +133,7 @@ describe('BackgroundTray on a phone', () => {
     }))
   })
 
-  it("opens a sheet, and a tap on the row keeps the composer's caret", async () => {
+  it("cancels the row's pointerdown (so the tap does not take the composer's caret) and opens the sheet on click", async () => {
     await act(() =>
       root.render(
         <BackgroundTray
@@ -205,7 +202,7 @@ describe('BackgroundList', () => {
     ).toContain('7 events · 4:12')
   })
 
-  it('Stop asks once; a stopping row says "Stopping…"; a refused one says why', async () => {
+  it('Stop asks; a stopping row says "Stopping…" on a busy button that ignores clicks; a refused one says why', async () => {
     const onStop = vi.fn()
     await act(() =>
       root.render(
@@ -224,15 +221,44 @@ describe('BackgroundList', () => {
     expect(stop?.getAttribute('aria-label')).toBe('Stop shell 1')
     await act(() => stop?.click())
     expect(onStop).toHaveBeenCalledWith('b1')
+    const stopping = container.querySelector<HTMLButtonElement>(
+      '[data-background-stop="b2"]',
+    )
+    expect(stopping?.getAttribute('aria-label')).toBe('Stopping shell 2…')
+    expect(stopping?.getAttribute('aria-disabled')).toBe('true')
+    expect(stopping?.getAttribute('aria-busy')).toBe('true')
+    expect(stopping?.hasAttribute('data-background-stopping')).toBe(true)
+    await act(() => stopping?.click())
+    await act(() => stopping?.click())
+    expect(onStop).toHaveBeenCalledTimes(1)
     expect(
-      container.querySelector(
-        '[data-background-row="b2"] [data-background-stopping]',
-      )?.textContent,
-    ).toBe('Stopping…')
+      container.querySelector('[data-background-row="b2"]')?.textContent,
+    ).toContain('npm run dev · Stopping… · 4:12')
     expect(
       container.querySelector('[data-background-row="b1"] [role="alert"]')
         ?.textContent,
     ).toBe("Couldn't stop it: the agent refused")
+  })
+
+  it('keeps keyboard focus on Stop while the item stops (the same button, now busy)', async () => {
+    const draw = (state: BackgroundItem['state']) =>
+      root.render(
+        <BackgroundList
+          items={[item({ state })]}
+          now={NOW}
+          onOpen={vi.fn()}
+          onStop={vi.fn()}
+          stopError={none}
+        />,
+      )
+    await act(() => draw('running'))
+    const stop = container.querySelector<HTMLButtonElement>(
+      '[data-background-stop="b1"]',
+    )
+    stop?.focus()
+    await act(() => draw('stopping'))
+    expect(container.querySelector('[data-background-stop="b1"]')).toBe(stop)
+    expect(document.activeElement).toBe(stop)
   })
 })
 
@@ -242,17 +268,18 @@ describe('BackgroundCallAttachment', () => {
     atMs: T0 + seq * 1000,
     line,
   })
-  function calls(
-    items: BackgroundItem[],
-    events: MonitorEvent[] = [],
-  ): BackgroundCalls {
-    return {
-      byToolCallId: new Map(items.map((i) => [i.toolCallId, i])),
-      events: () => events,
-      stopError: () => undefined,
-      open: vi.fn(),
-      stop: vi.fn(async () => {}),
-    }
+  /** A store holding these items, no engine behind it; stop and open spied. */
+  function storeOf(items: BackgroundItem[], events: MonitorEvent[] = []) {
+    const store = new BackgroundStore('s_1')
+    store.seed({
+      items,
+      events: Object.fromEntries(items.map((i) => [i.id, events])),
+    })
+    const stop = vi.fn(async (_id: string) => {})
+    const open = vi.fn((_id: string) => {})
+    store.stop = stop
+    store.openView = open
+    return { store, stop, open }
   }
 
   it('draws nothing outside a followed conversation, or for another call', async () => {
@@ -262,21 +289,21 @@ describe('BackgroundCallAttachment', () => {
     expect(container.innerHTML).toBe('')
     await act(() =>
       root.render(
-        <BackgroundCallsContext.Provider value={calls([item()])}>
+        <BackgroundStoreContext.Provider value={storeOf([item()]).store}>
           <BackgroundCallAttachment functionCallId="toolu_other" />
-        </BackgroundCallsContext.Provider>,
+        </BackgroundStoreContext.Provider>,
       ),
     )
     expect(container.innerHTML).toBe('')
   })
 
   it("puts the shell's chip under its call, which opens its output", async () => {
-    const value = calls([item({ n: 2 })])
+    const { store, open } = storeOf([item({ n: 2 })])
     await act(() =>
       root.render(
-        <BackgroundCallsContext.Provider value={value}>
+        <BackgroundStoreContext.Provider value={store}>
           <BackgroundCallAttachment functionCallId="toolu_1" />
-        </BackgroundCallsContext.Provider>,
+        </BackgroundStoreContext.Provider>,
       ),
     )
     const chip = container.querySelector<HTMLButtonElement>(
@@ -285,19 +312,19 @@ describe('BackgroundCallAttachment', () => {
     expect(chip?.textContent).toBe('Running in background · shell 2')
     expect(chip?.dataset.tone).toBe('live')
     await act(() => chip?.click())
-    expect(value.open).toHaveBeenCalledWith('b1')
+    expect(open).toHaveBeenCalledWith('b1')
   })
 
   it('puts the live monitor card under the Monitor call: its last events, Open and Stop', async () => {
-    const value = calls(
+    const { store, stop, open } = storeOf(
       [monitor],
       [ev(1, 'build started'), ev(2, 'rollout 1/3 healthy')],
     )
     await act(() =>
       root.render(
-        <BackgroundCallsContext.Provider value={value}>
+        <BackgroundStoreContext.Provider value={store}>
           <BackgroundCallAttachment functionCallId="toolu_m" />
-        </BackgroundCallsContext.Provider>,
+        </BackgroundStoreContext.Provider>,
       ),
     )
     const card = container.querySelector('[data-monitor-card="m1"]')
@@ -313,13 +340,38 @@ describe('BackgroundCallAttachment', () => {
         .querySelector<HTMLButtonElement>('[data-monitor-action="stop"]')
         ?.click(),
     )
-    expect(value.stop).toHaveBeenCalledWith('m1')
+    expect(stop).toHaveBeenCalledWith('m1')
     await act(() =>
       container
         .querySelector<HTMLButtonElement>('[data-monitor-action="open"]')
         ?.click(),
     )
-    expect(value.open).toHaveBeenCalledWith('m1')
+    expect(open).toHaveBeenCalledWith('m1')
+  })
+
+  it("keeps the card's Stop button (busy, focused) while the monitor stops", async () => {
+    const { store, stop } = storeOf([monitor])
+    await act(() =>
+      root.render(
+        <BackgroundStoreContext.Provider value={store}>
+          <BackgroundCallAttachment functionCallId="toolu_m" />
+        </BackgroundStoreContext.Provider>,
+      ),
+    )
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-monitor-action="stop"]',
+    )
+    button?.focus()
+    await act(() => store.seed({ items: [{ ...monitor, state: 'stopping' }] }))
+    const busy = container.querySelector<HTMLButtonElement>(
+      '[data-monitor-action="stop"]',
+    )
+    expect(busy).toBe(button)
+    expect(document.activeElement).toBe(button)
+    expect(busy?.textContent).toBe('Stopping…')
+    expect(busy?.getAttribute('aria-disabled')).toBe('true')
+    await act(() => busy?.click())
+    expect(stop).not.toHaveBeenCalled()
   })
 
   it('folds an ended monitor to one line', async () => {
@@ -332,11 +384,11 @@ describe('BackgroundCallAttachment', () => {
     }
     await act(() =>
       root.render(
-        <BackgroundCallsContext.Provider
-          value={calls([ended], [ev(34, 'rollout 3/3 healthy · done')])}
+        <BackgroundStoreContext.Provider
+          value={storeOf([ended], [ev(34, 'rollout 3/3 healthy · done')]).store}
         >
           <BackgroundCallAttachment functionCallId="toolu_m" />
-        </BackgroundCallsContext.Provider>,
+        </BackgroundStoreContext.Provider>,
       ),
     )
     const card = container.querySelector('[data-monitor-card="m1"]')
