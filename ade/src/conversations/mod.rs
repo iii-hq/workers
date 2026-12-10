@@ -337,6 +337,7 @@ mod tests {
                 source: Source::Codex,
                 title: "Imported context".into(),
                 cwd: Some("/external/project".into()),
+                launch_cwd: None,
                 created_at: 1,
                 updated_at: 2,
                 message_count: 1,
@@ -349,6 +350,7 @@ mod tests {
                 1,
             )],
             warnings: vec![],
+            folders: Vec::new(),
         };
         let first = import_transcript(&iii, history()).await.unwrap();
         let second = import_transcript(&iii, history()).await.unwrap();
