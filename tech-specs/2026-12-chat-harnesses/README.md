@@ -38,8 +38,9 @@ delegation between harnesses.
 
 Goals (part 1, M1):
 
-- A session records its harness, fixed at creation, and `session::list`
-  filters on it, old sessions included.
+- A session records its harness, set at creation and changed only by
+  `harness::switch` (H1), and `session::list` filters on it, old sessions
+  included.
 - One catalogue of harnesses, with a state and the composer controls each
   supports, that any agent worker can join by describing itself.
 - The model list belongs to the harness: the Chat's model picker reads the
@@ -95,10 +96,10 @@ Non-goals (later parts):
 
 | # | Decision | Why |
 |---|---|---|
-| H1 | A session's harness is a top-level `SessionMeta.harness` (a string), set by `session::create` / `session::ensure` only when they create the session, copied by `fork`, never changed. | Like `kind`: what runs a conversation cannot change under it (app D5), and a typed field is what `session::list` can filter on. |
+| H1 | A session's harness is a top-level `SessionMeta.harness` (a string), set by `session::create` / `session::ensure` only when they create the session, copied by `fork`, and changed only by `session::set-harness`, which `harness::switch` calls between turns after the old agent released the chat. | A send never changes what runs a conversation (app D5); moving it is one explicit operation that first ends the old harness's turn state. A typed field is what `session::list` can filter on. |
 | H2 | A session without `harness` runs in the harness its `metadata.agent` names, else in `iii`. session-manager, the harness and every client read it the same way. | Every session written before the field is iii's, except those the agent workers wrote, which already say which worker they are. Nothing migrates. |
 | H3 | A harness id is a worker name: lowercase ASCII letters, digits and `-`, starting with a letter, at most 64 characters. `iii` is the harness worker's own loop. An agent worker uses the id it writes as `metadata.agent` (`claude-code`, not `claude`). | One id across the session, the catalogue and the message; display names live in the catalogue. |
-| H4 | An answer's harness is its session's. The assistant message's existing `agent` field names the agent worker that produced it (absent on iii's turns); `model` and `provider` stay as they are. No new per-message stamp. | A conversation runs in one harness (H1), so a stamp per message would only repeat it. The footer "iii · Claude Opus 5.5" is the session's harness and the message's model. |
+| H4 | An answer's harness is the one that wrote it. The assistant message's existing `agent` field names the agent worker that produced it (absent on iii's turns); `model` and `provider` stay as they are. No new per-message stamp. | After `harness::switch` a chat holds replies of more than one harness, and `agent` already tells them apart; a reply whose `agent` differs from the chat's harness names that harness in its footer. |
 | H5 | The catalogue is `harness::harnesses::list` (internal), hosted by the harness worker: `iii` built in and first, then each harness an agent worker describes with `<namespace>::harness::describe`. | The harness worker is the one the Chat already talks to; a describe function per worker lets a harness join or leave with its worker, with no central list. |
 | H6 | A harness's state is `ready`, `sign_in`, `install` or `soon`; only `ready` can start a conversation; a state the catalogue does not know reads as `soon`. | The four states the selector draws (canvas, Main board). A newer state never makes an older client offer something it cannot run. |
 | H7 | A harness's capabilities are the composer controls it supports, each a boolean: `model`, `effort`, `profiles`, `attachments`, `compact`, `stop`. A control not named is not supported. `switch_from` and `switch_to` (`harness::switch`: a chat can leave or enter the harness between turns) are capabilities too, not composer controls. | The composer is drawn from data (app D10): a new harness needs no client change, and a new control never shows on a harness that does not say it supports it. Where the models come from is not a capability: it is always the harness (H11). |
@@ -121,7 +122,7 @@ only serves Claude models on the subscription's sign-in. Its id stays
 type SessionMeta = {
   // …
   kind: SessionKind;
-  harness?: string;   // "iii", "claude-code"; fixed at creation (H1)
+  harness?: string;   // "iii", "claude-code"; set at creation, changed only by harness::switch (H1)
   metadata?: Record<string, unknown>;
 };
 
@@ -423,6 +424,9 @@ describe function:
 { session_id, turn_id, question_id, answers, answer_text, dismissed } -> { delivered: boolean }
 // answers is [] for a dismissal. Only delivered: true settles the card as answered; false, an error or a
 // timeout settles it as not delivered. It never falls back to a send.
+
+// <ns>::harness::release: give up the chat before harness::switch moves it, within 15 s; busy answers at once
+{ session_id } -> { status: "released" } | { status: "busy", reason: "turn" | "subagent" }
 ```
 
 ### 8. What the harness worker registers
@@ -451,11 +455,14 @@ describe function:
 // null: nothing on the path before before_entry_id. count is rendered items; the ids are entry ids.
 // No caller check (session::messages returns the same data) and no session lock.
 // Fails only when session::messages fails; an unreadable ask store renders "no recorded answer".
+
+// harness::switch (internal): move a chat to another harness between turns
+{ session_id, harness } -> { session_id, from, to }   // target_unavailable, target_cannot_switch {session_id, to}; switch_refused {reason, session_id, from, to}
 ```
 
 The engine gives no worker identity a function can trust
 (`_caller_worker_id` is a connection id), so these two checks and H18 are the
-whole guard. All three request types accept the keys the engine injects
+whole guard. All four request types accept the keys the engine injects
 (`_caller_worker_id`).
 
 ### 9. The turn record, and how a turn ends

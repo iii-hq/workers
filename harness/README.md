@@ -1717,7 +1717,9 @@ A send is refused before anything is written, `harness/rejected` with a
   `<namespace>::harness::turn` is not registered or its worker is gone.
 - `harness_mismatch` `{ session_id, harness, requested }`: the request names
   another harness than the session's (its `harness`, else its
-  `metadata.agent`).
+  `metadata.agent`). Its message says the chat's harness can be switched
+  from the harness selector (`harness::switch`), or, for an iii chat, to
+  start a new chat.
 - `unsupported_by_harness` `{ harness, what }`: `harness::retry` or
   `harness::compact` (`/compact`) on a session another harness runs.
 
@@ -1748,8 +1750,45 @@ These internal functions serve the owning worker:
   `handoff_budget_bytes` (`harness-chat`) are kept. It fails only when the
   transcript cannot be read.
 
-An answer's harness is its session's: the assistant message's `agent` names
-the agent worker that produced it, and is absent on this worker's turns.
+An answer's harness is the one that wrote it: the assistant message's
+`agent` names the agent worker that produced it, and is absent on this
+worker's turns. After a switch, a chat holds replies of both harnesses.
+
+### Switching a chat's harness
+
+`harness::switch { session_id, harness }` (internal) answers
+`{ session_id, from, to }`. Phase 1 moves a chat only from a harness that
+advertises `switch_from` (or one no longer listed) to one that advertises
+`switch_to`; iii, legacy, read-only and sub-agent chats are refused.
+
+Before the session lock, refused with `{ session_id, to }`:
+
+- `target_unavailable`: the target is unknown, not ready, or its worker is
+  not running.
+- `target_cannot_switch`: the target is iii, or does not advertise
+  `switch_to`.
+
+Under the lock, `switch_refused { reason, session_id, from, to }`:
+
+- `same_harness`: the chat already runs in the target.
+- `not_switchable`: an iii, legacy, read-only or sub-agent chat.
+- `source_cannot_switch`: the chat's harness does not advertise
+  `switch_from`.
+- `turn_running`: a turn is running.
+- `queued_messages`: messages wait in the queue.
+- `open_card`: a question card is open.
+- `armed_wake`: an observer, wake or child report can still fire; the
+  first three are named.
+- `subagent_working`: a sub-agent of the chat is still working.
+- `agent_busy`: the old agent's worker answered busy.
+- `release_failed`: the release call failed or timed out.
+
+Then, in order: `<namespace>::harness::release` (15 s; skipped for a
+harness not listed whose worker registers no release), forget the turn
+record, `session::set-harness` with
+`unset: ["model","thinking_level","speed"]`, the `harness_switch { from, to }`
+custom entry. A crash between steps leaves a chat that still sends. Callers
+give the call a timeout above the 15 s release (the ADE uses 60 s).
 
 ## Observable functions
 

@@ -187,9 +187,9 @@ pub struct SendRequest {
     pub options: Option<SendOptions>,
     /// The harness that runs the conversation (`harness::harnesses::list`).
     /// Omit it to run in the session's own harness, else in `iii`, this
-    /// worker's own loop; a conversation keeps the harness it started in.
-    /// Another described harness runs in its worker, which writes the
-    /// replies. Refused with `unsupported_harness` when nobody describes the
+    /// worker's own loop; only `harness::switch` moves a conversation to
+    /// another harness. Another described harness runs in its worker, which
+    /// writes the replies. Refused with `unsupported_harness` when nobody describes the
     /// id, `harness_unavailable` when its worker is not running,
     /// `harness_mismatch` when the session runs in another harness, and
     /// `unsupported_by_harness` for `/compact` outside `iii`.

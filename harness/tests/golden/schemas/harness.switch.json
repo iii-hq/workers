@@ -1,0 +1,46 @@
+{
+  "function_id": "harness::switch",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "harness": {
+        "description": "The harness to move it to: an id from harness::harnesses::list.",
+        "type": "string"
+      },
+      "session_id": {
+        "description": "The chat to move.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "harness",
+      "session_id"
+    ],
+    "title": "SwitchRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "from": {
+        "description": "The harness the chat ran in.",
+        "type": "string"
+      },
+      "session_id": {
+        "description": "The chat to move.",
+        "type": "string"
+      },
+      "to": {
+        "description": "The harness it runs in now.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "from",
+      "session_id",
+      "to"
+    ],
+    "title": "SwitchResponse",
+    "type": "object"
+  }
+}

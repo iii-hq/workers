@@ -759,6 +759,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::handoff::RENDER_DESC,
         |d, r| async move { crate::handoff::render(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        switch::SWITCH_ID,
+        switch::SWITCH_DESC,
+        |d, r| async move { switch::handle(&d, r).await },
+    );
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
         iii,
@@ -925,6 +932,7 @@ mod tests {
             "harness::turn::report",
             "harness::ask::open",
             "harness::handoff::render",
+            "harness::switch",
         ] {
             assert_eq!(
                 seen.get(id),
