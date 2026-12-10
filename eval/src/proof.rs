@@ -314,6 +314,10 @@ pub fn compare(
         ("input_tokens", "uncached input tokens/case", |c| {
             c.metrics.input_uncached as f64
         }),
+        // a smaller prompt mostly lands here: the stable prefix is cached
+        ("cached_input_tokens", "cache-read input tokens/case", |c| {
+            c.metrics.cache_read as f64
+        }),
         ("output_tokens", "output tokens/case", |c| {
             c.metrics.output as f64
         }),
@@ -2152,7 +2156,13 @@ mod tests {
                 .iter()
                 .map(|s| s.name.as_str())
                 .collect::<Vec<_>>(),
-            ["input_tokens", "output_tokens", "call_errors", "steps"]
+            [
+                "input_tokens",
+                "cached_input_tokens",
+                "output_tokens",
+                "call_errors",
+                "steps"
+            ]
         );
         // one value in every case of each side: a size, not a sample
         let fixed_ctrl: Vec<Case> = (0..5).map(|_| case(true, 90.0, 622, 0)).collect();
@@ -2243,8 +2253,8 @@ mod tests {
         assert_eq!(o.comparison.delta_pct, Some(-100.0));
         assert_eq!(
             o.secondary.len(),
-            5,
-            "tokens, its input/output split, call_errors and steps stay as secondary"
+            6,
+            "tokens, its uncached/cached input and output split, call_errors and steps stay as secondary"
         );
     }
 

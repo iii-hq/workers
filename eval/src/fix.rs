@@ -613,7 +613,7 @@ fn previous_attempt(a: &Attempt, n: u64) -> String {
             fmt_opt(c.candidate.mean),
             c.candidate.n,
             c.delta_pct.map_or("-".into(), |d| format!("{d:+.1}%")),
-            fmt_opt(c.p_value)
+            fmt_p(c)
         );
     }
     for s in &a.by_scenario {
@@ -1137,6 +1137,16 @@ async fn open_pull_request(app: &Arc<App>, id: &str, rec: &FixRec, cfg: &Config)
     Ok(())
 }
 
+/// A comparison's p, or why it has none: one value in every case of each
+/// side is a size, not a sample.
+fn fmt_p(c: &MetricComparison) -> String {
+    if crate::proof::deterministic(c) {
+        "none (no spread)".into()
+    } else {
+        fmt_opt(c.p_value)
+    }
+}
+
 fn fmt_opt(v: Option<f64>) -> String {
     v.map_or("-".into(), |v| format!("{v:.2}"))
 }
@@ -1402,7 +1412,7 @@ fn history(rec: &FixRec) -> String {
                     fmt_opt(c.control.mean),
                     fmt_opt(c.candidate.mean),
                     c.delta_pct.map_or("-".into(), |d| format!("{d:+.0}%")),
-                    fmt_opt(c.p_value),
+                    fmt_p(c),
                     c.candidate.n
                 ),
                 (None, Some(v), _) if a.proof.is_none() => format!("{v:?} without a proof"),
