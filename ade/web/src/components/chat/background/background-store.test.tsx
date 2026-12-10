@@ -283,6 +283,29 @@ describe('BackgroundStore', () => {
     expect(items(store)[0].state).toBe('exited')
   })
 
+  it("compares acp-client's revs (epoch << 24 | counter) as plain numbers, across a worker restart", async () => {
+    // The epoch is the minutes since 1970 (or one above the last worker's):
+    // about 2^49 today, exact as a JSON number up to 2^53.
+    const base = (epoch: number) => epoch * 2 ** 24
+    const before = base(29_421_000)
+    const after = base(29_421_007)
+    expect(Number.isSafeInteger(after + 2 ** 24 - 1)).toBe(true)
+    const fake = fakeClient({
+      [BACKGROUND_LIST_FN]: () => ({ items: [wire({ rev: before + 3 })] }),
+    })
+    const store = started(fake)
+    await settle()
+    const notice = (extra: Record<string, unknown>) =>
+      fake.emit({ ...wire(extra), session_id: 's_1', change: 'state' })
+    notice({ rev: before + 2, state: 'stopping' })
+    expect(items(store)[0]).toMatchObject({ state: 'running', rev: before + 3 })
+    // The next worker's first change is above anything the last one gave.
+    notice({ rev: after + 1, state: 'lost' })
+    expect(items(store)[0]).toMatchObject({ state: 'lost', rev: after + 1 })
+    notice({ rev: before + 4, state: 'running' })
+    expect(items(store)[0].state).toBe('lost')
+  })
+
   it('"Stopping…" holds against a late output notice; a state notice gives it back', async () => {
     const fake = fakeClient({
       [BACKGROUND_LIST_FN]: () => ({ items: [wire()] }),
