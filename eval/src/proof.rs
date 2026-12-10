@@ -447,10 +447,7 @@ fn decide(
     if p <= ALPHA && km > cm {
         (Verdict::Regression, sentence("rose", "."))
     } else if p <= ALPHA && main.delta_pct.is_some_and(|d| d <= -IMPROVE_PCT) {
-        (
-            Verdict::Improved,
-            sentence("dropped", &guard_tail(guards)),
-        )
+        (Verdict::Improved, sentence("dropped", &guard_tail(guards)))
     } else {
         let lean = match main.delta_pct {
             Some(d) if d >= 10.0 => {
@@ -508,8 +505,7 @@ fn secondary_moves(secondary: &[MetricComparison]) -> Option<String> {
             } else {
                 format!("p={:.3}", c.p_value.unwrap_or(1.0))
             };
-            c.delta_pct
-                .map(|d| format!("{} {d:+.0}% ({p})", c.name))
+            c.delta_pct.map(|d| format!("{} {d:+.0}% ({p})", c.name))
         })
         .collect();
     (!moved.is_empty()).then(|| {
