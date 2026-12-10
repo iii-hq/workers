@@ -1242,7 +1242,7 @@ pub async fn inject(
     .map(|(outcome, _)| outcome)
 }
 
-fn is_read_only(metadata: &serde_json::Map<String, Value>) -> bool {
+pub(crate) fn is_read_only(metadata: &serde_json::Map<String, Value>) -> bool {
     metadata.get("read_only").and_then(Value::as_bool) == Some(true)
 }
 

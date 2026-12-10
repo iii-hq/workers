@@ -10,32 +10,40 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 #[derive(Default)]
-struct Data {
-    state: BTreeMap<(String, String), Value>,
-    messages: BTreeMap<String, Vec<Value>>,
-    calls: Vec<(String, Value)>,
+pub(crate) struct Data {
+    pub(crate) state: BTreeMap<(String, String), Value>,
+    pub(crate) messages: BTreeMap<String, Vec<Value>>,
+    pub(crate) calls: Vec<(String, Value)>,
     /// `session::get` answers null: the session does not exist.
-    gone: bool,
+    pub(crate) gone: bool,
     /// The stored `harness` `session::get` answers; unset, it is absent.
-    harness: Value,
+    pub(crate) harness: Value,
     /// The stored `harness` `session::ensure` answers; unset, `harness`.
-    ensured_harness: Value,
+    pub(crate) ensured_harness: Value,
     /// `acp-fake::harness::turn` answers an error.
-    fail_turn: bool,
+    pub(crate) fail_turn: bool,
     /// The ids `engine::functions::list` answers.
-    registry: Vec<String>,
+    pub(crate) registry: Vec<String>,
     /// The session is `working` (`session::get`, `session::list`).
-    working: bool,
+    pub(crate) working: bool,
     /// The metadata `session::get` answers; unset, `{}`.
-    metadata: Value,
+    pub(crate) metadata: Value,
     /// A compare-and-set of the foreign turn record answers an error.
-    fail_record_swap: bool,
+    pub(crate) fail_record_swap: bool,
     /// `session::append` answers an error.
-    fail_append: bool,
+    pub(crate) fail_append: bool,
     /// `session::messages` answers an error.
-    fail_messages: bool,
+    pub(crate) fail_messages: bool,
     /// Listing the ask store answers an error.
-    fail_ask_list: bool,
+    pub(crate) fail_ask_list: bool,
+    /// Describe answers by namespace, in place of the built-in ones.
+    pub(crate) describe: BTreeMap<String, Value>,
+    /// What `*::harness::release` answers; unset, `{"status":"released"}`.
+    pub(crate) release: Value,
+    pub(crate) fail_release: bool,
+    pub(crate) fail_set_harness: bool,
+    /// The rows `session::list` answers for a `metadata.parent_session_id` filter.
+    pub(crate) children: Vec<Value>,
 }
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -53,6 +61,38 @@ impl Data {
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
         match function {
+            f if f
+                .strip_suffix("::harness::describe")
+                .is_some_and(|ns| self.describe.contains_key(ns)) =>
+            {
+                Ok(self.describe[f.strip_suffix("::harness::describe").unwrap()].clone())
+            }
+            f if f.ends_with("::harness::release") && self.fail_release => {
+                Err("release crashed".into())
+            }
+            f if f.ends_with("::harness::release") => Ok(if self.release.is_null() {
+                json!({"status":"released"})
+            } else {
+                self.release.clone()
+            }),
+            "session::set-harness" if self.fail_set_harness => Err("store unavailable".into()),
+            "session::set-harness" => {
+                self.harness = p["harness"].clone();
+                Ok(json!({"meta":{"session_id":session}}))
+            }
+            "session::list" if p["metadata"]["parent_session_id"].is_string() => Ok(json!({
+                "sessions": self
+                    .children
+                    .iter()
+                    .filter(|c| c["metadata"]["parent_session_id"] == p["metadata"]["parent_session_id"])
+                    .collect::<Vec<_>>()
+            })),
+            "acp-two::harness::describe" => Ok(
+                json!({"id":"acp-two","name":"Two","worker":"two","state":"ready",
+                "capabilities":{"switch_from":true,"switch_to":true}}),
+            ),
+            "acp-two::harness::turn" => Ok(json!({"accepted":true})),
+            "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             "state::set" => {
                 self.state
@@ -134,9 +174,10 @@ impl Data {
                 }
                 Ok(json!({"entry_id":id}))
             }
-            "acp-fake::harness::describe" => {
-                Ok(json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready"}))
-            }
+            "acp-fake::harness::describe" => Ok(
+                json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+                "capabilities":{"switch_from":true,"switch_to":true}}),
+            ),
             "acp-fake::harness::turn" if self.fail_turn => Err("no agent here".into()),
             "acp-fake::harness::turn" => Ok(json!({"accepted":true})),
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
@@ -151,9 +192,9 @@ impl Data {
         }
     }
 }
-struct Stack {
-    deps: Deps,
-    data: Arc<Mutex<Data>>,
+pub(crate) struct Stack {
+    pub(crate) deps: Deps,
+    pub(crate) data: Arc<Mutex<Data>>,
     server: tokio::task::JoinHandle<()>,
 }
 impl Drop for Stack {
@@ -162,8 +203,19 @@ impl Drop for Stack {
         self.server.abort();
     }
 }
+pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
+    "acp-fake::harness::describe",
+    "acp-fake::harness::turn",
+    "acp-fake::harness::cancel",
+    "acp-fake::harness::release",
+    "acp-two::harness::describe",
+    "acp-two::harness::turn",
+    "acp-two::harness::cancel",
+    "acp-two::harness::release",
+    "session::set-harness",
+];
 impl Stack {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data::default()));
@@ -255,7 +307,19 @@ impl Stack {
         .await;
         self
     }
-    fn calls(&self, function: &str) -> Vec<Value> {
+    pub(crate) async fn with_registry(self, ids: &[&str]) -> Self {
+        crate::discovery::apply_with_internal(
+            &self.deps.functions,
+            vec![],
+            Some(ids.iter().map(|id| id.to_string()).collect()),
+        )
+        .await;
+        self
+    }
+    pub(crate) async fn with_switch_workers(self) -> Self {
+        self.with_registry(&SWITCH_REGISTRY).await
+    }
+    pub(crate) fn calls(&self, function: &str) -> Vec<Value> {
         self.data
             .lock()
             .unwrap()
@@ -265,7 +329,7 @@ impl Stack {
             .map(|(_, p)| p.clone())
             .collect()
     }
-    fn appended(&self, session: &str) -> Vec<Value> {
+    pub(crate) fn appended(&self, session: &str) -> Vec<Value> {
         self.data
             .lock()
             .unwrap()
@@ -274,16 +338,16 @@ impl Stack {
             .cloned()
             .unwrap_or_default()
     }
-    async fn record(&self, session: &str) -> ExtTurnRecord {
+    pub(crate) async fn record(&self, session: &str) -> ExtTurnRecord {
         get_record(&self.deps, session).await.unwrap().unwrap()
     }
 }
 
-fn request(value: Value) -> SendRequest {
+pub(crate) fn request(value: Value) -> SendRequest {
     serde_json::from_value(value).unwrap()
 }
 
-fn foreign_session(stack: &Stack) {
+pub(crate) fn foreign_session(stack: &Stack) {
     stack.data.lock().unwrap().harness = json!("acp-fake");
 }
 
@@ -711,11 +775,11 @@ fn the_foreign_context_meter_never_goes_below_zero() {
     );
 }
 
-fn report_req(value: Value) -> TurnReportRequest {
+pub(crate) fn report_req(value: Value) -> TurnReportRequest {
     serde_json::from_value(value).unwrap()
 }
 
-async fn start(stack: &Stack, text: &str) -> String {
+pub(crate) async fn start(stack: &Stack, text: &str) -> String {
     handle(
         &stack.deps,
         request(json!({ "session_id": "s1", "message": text })),
@@ -976,7 +1040,7 @@ fn the_report_request_tolerates_engine_keys() {
     assert_eq!(progress.error_kind, Some(ErrorKind::AuthRequired));
 }
 
-fn stop_req(turn_id: Option<&str>) -> StopRequest {
+pub(crate) fn stop_req(turn_id: Option<&str>) -> StopRequest {
     StopRequest {
         session_id: "s1".into(),
         turn_id: turn_id.map(str::to_string),

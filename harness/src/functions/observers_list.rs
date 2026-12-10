@@ -206,7 +206,7 @@ fn disposed_record(binding: &Binding, fired_at: i64) -> fired::ObserverFired<'_>
     )
 }
 
-fn binding_label(binding: &Binding) -> Option<&str> {
+pub(crate) fn binding_label(binding: &Binding) -> Option<&str> {
     binding
         .dedup_key
         .as_ref()

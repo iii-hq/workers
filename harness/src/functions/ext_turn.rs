@@ -1429,4 +1429,4 @@ pub async fn refuse_unsupported(
 
 #[cfg(test)]
 #[path = "ext_turn_tests.rs"]
-mod tests;
+pub(crate) mod tests;

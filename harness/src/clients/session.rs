@@ -55,6 +55,9 @@ pub struct SessionLink {
     pub parent_turn_id: Option<String>,
     /// The child's session status as listed (`working`, `done`, …).
     pub status: Option<String>,
+    /// `metadata.read_only` is true: an agent's own sub-agent, which its
+    /// worker answers for.
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -630,6 +633,7 @@ impl SessionClient {
                         .and_then(Value::as_str)
                         .map(str::to_string),
                     status: meta.status,
+                    read_only: metadata.get("read_only").and_then(Value::as_bool) == Some(true),
                 });
             }
 

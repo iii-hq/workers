@@ -271,7 +271,7 @@ pub async fn list(
 /// the ones that failed or timed out, with the registry snapshot they were
 /// found in. The snapshot is read before the calls, so a registry change
 /// during them leaves the routes remembered from them stale.
-async fn describe_all(deps: &Deps) -> (Arc<FunctionsSnapshot>, Vec<(String, Value)>) {
+pub(crate) async fn describe_all(deps: &Deps) -> (Arc<FunctionsSnapshot>, Vec<(String, Value)>) {
     let snapshot = deps.functions().await;
     let describers = describe_functions(&snapshot);
     let calls = describers
@@ -368,7 +368,7 @@ pub fn catalogue<'a>(
     }
 }
 
-fn namespace_of(function_id: &str) -> &str {
+pub(crate) fn namespace_of(function_id: &str) -> &str {
     function_id
         .strip_suffix(DESCRIBE_SUFFIX)
         .unwrap_or(function_id)
@@ -677,7 +677,7 @@ async fn call_for_models(deps: &Deps, function_id: &str) -> Result<Value, Harnes
 
 /// The described harness `harness` names, with its describe function: the
 /// one the catalogue lists for the id.
-fn find_described(
+pub(crate) fn find_described(
     harness: &str,
     described: impl IntoIterator<Item = (String, Value)>,
 ) -> Option<(String, HarnessEntry)> {

@@ -28,6 +28,7 @@ pub mod spawn;
 pub mod status;
 pub mod stop;
 pub mod sweep_pending;
+pub mod switch;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
