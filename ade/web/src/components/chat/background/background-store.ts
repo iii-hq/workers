@@ -188,9 +188,16 @@ export class BackgroundStore {
   /**
    * Stops this tab asked for: "Stopping…" holds against a `list` that says
    * running until a `state` notice with another state, the stop's refusal,
-   * or the check two minutes on.
+   * a `list` that tells its outcome, or the check two minutes on.
    */
   private readonly stopHolds = new Set<string>()
+  /**
+   * Per held stop the worker took (its call answered), `listsAsked` then: a
+   * `list` asked after it saw the item `stopping` or what came of it.
+   */
+  private readonly stopsTaken = new Map<string, number>()
+  /** `list` calls asked so far. */
+  private listsAsked = 0
   /** The `list` in flight (one at a time), and whether another was asked for. */
   private listing: Promise<void> | null = null
   private listAgain = false
@@ -326,7 +333,13 @@ export class BackgroundStore {
     this.timers.clear()
     // Their checks were timers; a restart lists afresh.
     this.stopHolds.clear()
+    this.stopsTaken.clear()
     for (const sync of this.monitors.values()) sync.reading = false
+  }
+
+  private releaseStop(id: string): void {
+    this.stopHolds.delete(id)
+    this.stopsTaken.delete(id)
   }
 
   private later(ms: number, fn: () => void): void {
@@ -387,6 +400,7 @@ export class BackgroundStore {
   private async listOnce(): Promise<boolean> {
     const client = this.client
     if (!client) return false
+    const order = ++this.listsAsked
     const asked = new Set<string>()
     this.noticedSince = asked
     let answer: ReturnType<typeof parseBackgroundListAnswer>
@@ -434,11 +448,22 @@ export class BackgroundStore {
     }
     let items = mergeListed(this.snapshot.items, answer.items, kept)
     // A stop this tab asked for keeps its "Stopping…" over a list that
-    // still says running (answered before the worker took it, or while the
-    // agent works on it); an ending ends the hold.
+    // still says running (answered before the worker took it); an ending
+    // ends the hold, and so does a list asked after the worker took it that
+    // has the item running with a stop error: the stop failed (the worker
+    // clears the error when it takes a stop, so it is this stop's).
     for (const id of this.stopHolds) {
       const item = items.find((i) => i.id === id)
-      if (item && isEnded(item)) this.stopHolds.delete(id)
+      const taken = this.stopsTaken.get(id)
+      if (item && isEnded(item)) this.releaseStop(id)
+      else if (
+        item?.state === 'running' &&
+        !kept.has(id) &&
+        answer.stopErrors[id] !== undefined &&
+        taken !== undefined &&
+        order > taken
+      )
+        this.releaseStop(id)
       else if (item?.state === 'running')
         items = upsertItem(items, { ...item, state: 'stopping' })
     }
@@ -475,7 +500,7 @@ export class BackgroundStore {
       this.applied.set(incoming.id, stamp)
       // The stop's outcome: running again (with its error) or ended.
       if (notice.change === 'state' && incoming.state !== 'stopping')
-        this.stopHolds.delete(incoming.id)
+        this.releaseStop(incoming.id)
     }
     const merged = mergeNotice(current, notice, stale)
     const patch: Partial<BackgroundSnapshot> = {}
@@ -626,15 +651,16 @@ export class BackgroundStore {
         session_id: this.sessionId,
         id,
       })
+      if (this.stopHolds.has(id)) this.stopsTaken.set(id, this.listsAsked)
       // The worker gives a stop nothing ended back after 120 s; if that
       // notice is lost, this list brings it.
       this.later(STOP_CHECK_MS, () => {
-        this.stopHolds.delete(id)
+        this.releaseStop(id)
         if (this.item(id)?.state === 'stopping') void this.list()
       })
     } catch (err) {
       // Refused: running again, unless a notice moved it meanwhile.
-      this.stopHolds.delete(id)
+      this.releaseStop(id)
       const now = this.item(id)
       this.set({
         items:

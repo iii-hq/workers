@@ -495,6 +495,68 @@ describe('BackgroundStore', () => {
     expect(items(store)[0].state).toBe('running')
   })
 
+  it('a list asked after the worker took the stop that finds it running with a stop error ends the hold; its late notice changes nothing', async () => {
+    let listed = { items: [wire({ rev: 1 })] }
+    const fake = fakeClient({
+      [BACKGROUND_LIST_FN]: () => listed,
+      [BACKGROUND_STOP_FN]: () => ({
+        id: 'b1',
+        state: 'stopping',
+        via: 'turn',
+      }),
+    })
+    const store = started(fake)
+    await settle()
+    await store.stop('b1')
+    expect(items(store)[0].state).toBe('stopping')
+    // The refusal reaches this tab first through a reconnect's list.
+    listed = { items: [wire({ rev: 3, stop_error: 'TaskStop failed' })] }
+    fake.setConnection('reconnecting')
+    fake.setConnection('connected')
+    await settle()
+    expect(items(store)[0].state).toBe('running')
+    expect(store.getSnapshot().stopErrors.b1).toBe('TaskStop failed')
+    // The same rev's notice comes after it: stale, and nothing moves.
+    fake.emit({
+      ...wire({ rev: 3, stop_error: 'TaskStop failed' }),
+      session_id: 's_1',
+      change: 'state',
+    })
+    expect(items(store)[0].state).toBe('running')
+    expect(store.getSnapshot().stopErrors.b1).toBe('TaskStop failed')
+  })
+
+  it("a list asked before the worker took the stop keeps the hold, an earlier attempt's error too", async () => {
+    let answerList: (value: unknown) => void = () => {}
+    let round = 0
+    const fake = fakeClient({
+      [BACKGROUND_LIST_FN]: () => {
+        round += 1
+        if (round === 1) return { items: [wire({ rev: 4 })] }
+        return new Promise((resolve) => {
+          answerList = resolve
+        })
+      },
+      [BACKGROUND_STOP_FN]: () => ({
+        id: 'b1',
+        state: 'stopping',
+        via: 'turn',
+      }),
+    })
+    const store = started(fake)
+    await settle()
+    // A reconnect's list goes out, then the stop is asked and taken.
+    fake.setConnection('reconnecting')
+    fake.setConnection('connected')
+    await settle()
+    await store.stop('b1')
+    // The list was answered before the worker took the stop.
+    answerList({ items: [wire({ rev: 4, stop_error: 'An earlier stop' })] })
+    await settle()
+    expect(items(store)[0].state).toBe('stopping')
+    expect(store.getSnapshot().stopErrors.b1).toBeUndefined()
+  })
+
   it('says why a stop was refused without the transport\'s "handler error: "', async () => {
     const fake = fakeClient({
       [BACKGROUND_LIST_FN]: () => ({ items: [wire()] }),
