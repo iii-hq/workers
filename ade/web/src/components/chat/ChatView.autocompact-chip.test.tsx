@@ -272,6 +272,17 @@ it("reads the running turn's snapshot, and the resolution once it ends", async (
   expect(chip()?.textContent).toBe('Auto-compact 200k')
 })
 
+it('reads the context again when the chat moves to another harness', async () => {
+  const contextUsage = vi.fn(async () => ONE_MILLION)
+  backend = {
+    ...backendFor(ONE_MILLION),
+    contextUsage,
+  } as unknown as ChatBackend
+  await open({ ...chat, harness: 'codex' }, ONE_MILLION)
+  await open({ ...chat, harness: 'claude-code' }, ONE_MILLION)
+  expect(contextUsage).toHaveBeenCalledTimes(2)
+})
+
 // Opened as a chat of its own (not beside its conversation), a side chat
 // has the header: the chip and the meter follow its conversation.
 describe("a side chat whose conversation isn't loaded here", () => {

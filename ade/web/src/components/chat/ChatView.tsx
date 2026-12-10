@@ -1656,6 +1656,7 @@ export function ChatView({
     id: string
     report: ContextUsageReport
   } | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a harness switch re-reads the meter
   useEffect(() => {
     const contextUsage = backend.contextUsage
     if (
@@ -1680,6 +1681,7 @@ export function ChatView({
     conversation.id,
     conversation.draft,
     conversation.hydrated,
+    conversation.harness,
     streamingIndicator,
   ])
   const reportedContext =
