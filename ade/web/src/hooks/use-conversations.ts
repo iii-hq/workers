@@ -900,6 +900,9 @@ function conversationFromMeta(
     systemPrompt,
     agentProfile,
     harness: sessionHarnessId(meta),
+    ...(!meta.harness?.trim() && sessionHarnessId(meta)
+      ? { legacyHarness: true as const }
+      : {}),
     skills,
     legacySkillMigration,
     started,

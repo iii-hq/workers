@@ -94,9 +94,9 @@ export type SessionMeta = {
    */
   kind?: SessionKind
   /**
-   * The harness that runs the session (`iii`, `claude-code`), fixed at
-   * creation (session-manager 1.4.0). Absent from older sessions and older
-   * session-managers: read `metadata.agent`, else `iii` (`sessionHarnessId`).
+   * The harness that runs the session (`iii`, `claude-code`), set at
+   * creation (session-manager 1.4.0) and changed only by `harness::switch`.
+   * Absent from older sessions and older session-managers: read `metadata.agent`, else `iii` (`sessionHarnessId`).
    */
   harness?: string
   /** App-defined; console keys coexist with harness linkage/presentation. */

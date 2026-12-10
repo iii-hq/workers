@@ -275,6 +275,27 @@ describe('draftSaveIsRedundant', () => {
 })
 
 describe('mergeConversationMeta', () => {
+  it('marks a session whose harness comes only from the legacy agent field', () => {
+    expect(
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({ metadata: { agent: 'claude-code' } }),
+      ).legacyHarness,
+    ).toBe(true)
+    expect(
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({
+          harness: 'claude-code',
+          metadata: { agent: 'claude-code' },
+        }),
+      ).legacyHarness,
+    ).toBeUndefined()
+    expect(
+      mergeConversationMeta(undefined, sessionMeta({})).legacyHarness,
+    ).toBeUndefined()
+  })
+
   it('restores the parked composer draft from SessionMeta.draft', () => {
     const next = mergeConversationMeta(
       undefined,

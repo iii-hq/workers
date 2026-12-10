@@ -681,6 +681,11 @@ export interface Conversation {
    * it through `conversationHarnessId`.
    */
   harness?: string
+  /**
+   * The session names no harness of its own; `harness` came from
+   * `metadata.agent`. Such a chat cannot be switched.
+   */
+  legacyHarness?: true
   /** Undefined/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
   /**
