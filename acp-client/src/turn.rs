@@ -398,12 +398,22 @@ impl Turn {
         match opened {
             Ok((acp_session_id, values, new)) => {
                 // The note goes with the first prompt of a new agent session,
-                // or with the first prompt that carries the owed earlier
-                // messages. A slash command leaves both to the next prompt.
-                let iii_note = self.row.context_owed
+                // with the first prompt from here to an adopted one, or with
+                // the first prompt that carries the owed earlier messages. A
+                // slash command leaves them to the next prompt.
+                let wants_note = self.row.context_owed || self.row.adopted;
+                // Asked only when a note could go out: a missing `iii` warns.
+                let iii_ok = wants_note
                     && engine_url.is_some()
                     && self.iii_on_path(agent_path.as_deref(), cwd);
-                let note_owed = new && iii_note;
+                let iii_note = self.row.context_owed && iii_ok;
+                // An adopted session never got the note: its first prompt from here carries it.
+                let note_owed = iii_ok
+                    && if new {
+                        self.row.context_owed
+                    } else {
+                        self.row.adopted
+                    };
                 let host = self.manager.host().clone();
                 let (session_id, harness) = (&self.req.session_id, self.entry.harness_id());
                 let batch = self.timings().stream_batch;
@@ -535,6 +545,7 @@ impl Turn {
             self.row.context_owed = true;
             let entry_id = &self.req.user_entry_id;
             self.row.context_before = (!entry_id.is_empty()).then(|| entry_id.clone());
+            self.row.adopted = false;
             self.save().await;
         }
         Ok((id, values, new.is_some()))
@@ -914,8 +925,16 @@ impl Turn {
             Err(error @ RpcError::Remote { .. }) => !error.is_auth_required(),
             Err(RpcError::Closed) => false,
         };
-        if sent_context && read {
-            self.row.context_paid();
+        // An adopted session is settled once a prompt from here reached it
+        // with nothing left to tell it; a slash command keeps the note owed.
+        let settled = self.row.adopted && !live.note_owed;
+        if read && (sent_context || settled) {
+            if sent_context {
+                self.row.context_paid();
+            }
+            if settled {
+                self.row.adopted = false;
+            }
             self.save().await;
         }
         // The reader hands over every update that came before the answer

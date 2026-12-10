@@ -333,8 +333,8 @@ pub(crate) struct Live {
     /// Of the entry the process was started with: a built-in gets its row's `iii_cli_env`.
     pub(crate) builtin: bool,
     pub(crate) cwd: String,
-    /// The session was opened new with the iii note's conditions met, and no
-    /// prompt has carried the note yet.
+    /// The session was opened new, or an adopted one was resumed, with the
+    /// iii note's conditions met, and no prompt has carried the note yet.
     pub(crate) note_owed: bool,
     /// The note's conditions held when the process started: a prompt that
     /// carries the earlier messages carries the note too.
