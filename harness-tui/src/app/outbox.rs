@@ -231,8 +231,6 @@ struct Submission {
     text: String,
     /// It failed while quitting: settled, and kept as a draft.
     failed: bool,
-    /// `harness::send` was issued for it: the engine may have it.
-    on_wire: bool,
 }
 
 /// Messages handed to a send (skills resolving, a permission-mode write,
@@ -253,18 +251,7 @@ impl Submissions {
             session_id: session_id.to_string(),
             text: text.to_string(),
             failed: false,
-            on_wire: false,
         });
-    }
-
-    /// `harness::send` was issued for it: whatever the answer, or none, the
-    /// engine may have it.
-    pub(crate) fn on_wire(&mut self, message_id: &str) {
-        for submission in &mut self.list {
-            if submission.message_id == message_id {
-                submission.on_wire = true;
-            }
-        }
     }
 
     /// It went out, or its conversation is gone: nothing to keep.
@@ -303,34 +290,17 @@ impl Submissions {
         self.list.iter().any(|s| !s.failed)
     }
 
-    /// The conversation and text of every message that did not go out, and
-    /// its key when `harness::send` was issued: a resend must keep it, so
-    /// the engine can tell it is the same message if it had it.
-    pub(crate) fn left(&self) -> impl Iterator<Item = (&str, &str, Option<&str>)> {
-        self.list.iter().map(|s| {
-            (
-                s.session_id.as_str(),
-                s.text.as_str(),
-                s.on_wire.then_some(s.message_id.as_str()),
-            )
-        })
+    /// The conversation and text of every message that did not go out.
+    pub(crate) fn left(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.list
+            .iter()
+            .map(|s| (s.session_id.as_str(), s.text.as_str()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Outbox, Submissions, retry_key};
-
-    #[test]
-    fn a_message_left_after_its_send_was_issued_keeps_its_key() {
-        let mut sends = Submissions::default();
-        sends.submitted("a", "m1", "resolving its skills");
-        sends.submitted("a", "m2", "sent, no answer yet");
-        sends.on_wire("m2");
-        sends.quit();
-        let keys: Vec<_> = sends.left().map(|(_, _, key)| key).collect();
-        assert_eq!(keys, vec![None, Some("m2")]);
-    }
 
     #[test]
     fn quitting_keeps_what_did_not_go_out_and_drops_what_did() {
@@ -354,10 +324,7 @@ mod tests {
                 true,
                 true,
                 false,
-                vec![
-                    ("b", "failed while quitting", None),
-                    ("a", "never answered", None)
-                ]
+                vec![("b", "failed while quitting"), ("a", "never answered")]
             )
         );
     }

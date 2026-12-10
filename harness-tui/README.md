@@ -146,7 +146,9 @@ to the same change.
 Text and pasted images stay with their conversation when you switch sessions.
 An existing session saves its draft after a short typing pause. Leaving or
 quitting a new conversation with unsent text saves it in the conversation
-list. Opening the session again restores the draft.
+list. Opening the session again restores the draft. A message whose reply was
+lost when you quit is saved as a draft too: sending it again after reopening
+can deliver it twice.
 
 Select a message in the transcript and press `s` to ask a side question
 with the history up to that message. From the composer, `:side` uses the

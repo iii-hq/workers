@@ -10,7 +10,6 @@ mod keys;
 mod modes;
 mod outbox;
 mod paste;
-mod pending;
 pub(crate) mod preview;
 mod sessions;
 pub(crate) mod workspace;
@@ -1776,9 +1775,6 @@ impl App {
         // A mode picked for a new conversation never applies to an existing
         // one: it keeps its own settings.
         self.pending_mode = None;
-        // Unless its first message was kept at quit with a choice not
-        // confirmed yet: that choice still applies.
-        self.restore_pending_mode(&session_id);
         self.view = View::Chat;
         self.focus = Focus::Composer;
         self.load_tail(false);
@@ -1934,12 +1930,6 @@ impl App {
         // The draft of a failed send to this conversation, sent again
         // unchanged, keeps its key: taken here, on the draft's own path.
         let key = draft_key(&mut self.field, self.current.as_deref(), &text);
-        if key.is_none()
-            && let Some(id) = self.current.clone()
-        {
-            // A new message: a key kept at quit matches nothing sent now.
-            self.change_pending(|pending| pending.drop_key(&id));
-        }
         self.send_text(text, key);
     }
 
@@ -2136,7 +2126,6 @@ impl App {
             return;
         }
         self.mode_writes.clear_choice(&session_id);
-        self.change_pending(|pending| pending.drop_mode(&session_id));
         self.notify(
             "Permission choice cleared: held messages go out under the engine's mode",
             Tone::Info,
@@ -2415,15 +2404,7 @@ impl App {
     }
 
     /// Phase two of a send: `harness::send`.
-    fn send_prepared(
-        &mut self,
-        session_id: String,
-        message_id: String,
-        text: String,
-        request: Value,
-    ) {
-        // From here the engine may have it, whatever the answer.
-        self.submissions.on_wire(&message_id);
+    fn send_prepared(&self, session_id: String, message_id: String, text: String, request: Value) {
         let engine = self.engine.clone();
         self.spawn(async move {
             let result = engine
@@ -3271,7 +3252,6 @@ impl App {
                 self.mode_writes.forget(&session_id);
                 self.parked.remove(&session_id);
                 self.submissions.forget(&session_id);
-                self.change_pending(|pending| pending.remove(&session_id));
                 if is_current {
                     if let Some(parent) = parent {
                         self.open_session(parent);
@@ -3595,9 +3575,6 @@ impl App {
                 match result {
                     Ok(()) => {
                         self.submissions.settled(&message_id);
-                        self.change_pending(|pending| {
-                            pending.confirmed(&session_id, &message_id, &text)
-                        });
                         self.on_sent(session_id.clone(), &message_id, text, Ok(()));
                         // The first message went out under the chosen mode:
                         // the held ones follow, one at a time, in order.
