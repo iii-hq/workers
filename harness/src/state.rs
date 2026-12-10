@@ -278,11 +278,27 @@ pub async fn put_terminal_turn(
 /// error but a timeout) returns as it is, with no read. A timeout reads the
 /// record back once through `read_back`: it is a success when the stored
 /// record equals `record` in the form the store keeps ([`stored_form`]), and
-/// the original error otherwise (no record, a different one, or a failed read).
+/// the original error otherwise (no record, a different one, a failed read,
+/// or a `record` that does not survive the store's round trip).
 pub(crate) async fn confirm_terminal_write<F, Fut>(
     record: &TurnRecord,
     written: Result<(), HarnessError>,
     read_back: F,
+) -> Result<(), HarnessError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<TurnRecord>, HarnessError>>,
+{
+    settle_terminal_write(record, written, read_back, stored_form).await
+}
+
+/// [`confirm_terminal_write`], with `expected` computing the stored form of
+/// the written record.
+async fn settle_terminal_write<F, Fut>(
+    record: &TurnRecord,
+    written: Result<(), HarnessError>,
+    read_back: F,
+    expected: fn(&TurnRecord) -> Option<Value>,
 ) -> Result<(), HarnessError>
 where
     F: FnOnce() -> Fut,
@@ -293,7 +309,10 @@ where
         other => return other,
     };
     let confirmed = match read_back().await {
-        Ok(Some(stored)) => stored_form(&stored).is_some_and(|s| Some(s) == stored_form(record)),
+        Ok(Some(stored)) => match (stored_form(&stored), expected(record)) {
+            (Some(stored), Some(expected)) => stored == expected,
+            _ => false,
+        },
         Ok(None) => false,
         Err(read_error) => {
             tracing::warn!(session_id = %record.session_id, error = %read_error, "could not read back a timed-out terminal write");
@@ -308,12 +327,23 @@ where
 }
 
 /// A turn record as the store keeps it, serialized: prompt texts moved to
-/// their refs ([`dehydrate`]) and the fields serde never writes (such as
-/// `recall_context`) gone. `None` when it does not serialize.
+/// their refs ([`dehydrate`]), then put through the same steps as a write
+/// and its readback ([`stored_round_trip`]), so the fields serde never
+/// writes (such as `recall_context`) and the optional fields set to `null`
+/// (read back as absent) are gone. `None` when it does not survive that.
 fn stored_form(record: &TurnRecord) -> Option<Value> {
     let mut stored = record.clone();
     dehydrate(&mut stored);
-    serde_json::to_value(&stored).ok()
+    stored_round_trip(serde_json::to_value(&stored).ok()?)
+}
+
+/// A serialized turn record after the store's round trip: refs moved into
+/// their text fields ([`refs_to_stored`]), parsed back ([`parse_stored_turn`])
+/// and serialized again. `None` when it does not parse to a record.
+fn stored_round_trip(mut value: Value) -> Option<Value> {
+    refs_to_stored(&mut value);
+    let parsed = parse_stored_turn(&mut value).ok()??;
+    serde_json::to_value(&parsed).ok()
 }
 
 /// Frozen prompt and skill-index bodies, content-addressed: the key is
@@ -1493,6 +1523,84 @@ mod tests {
         let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
         assert_eq!(outcome, Ok(()));
         assert_eq!(reads, 1);
+    }
+
+    /// What the store holds after `put_turn` writes `record`, read back as
+    /// `get_turn_unhydrated` does.
+    fn stored_readback(record: &TurnRecord) -> TurnRecord {
+        let mut stored = record.clone();
+        dehydrate(&mut stored);
+        let mut value = serde_json::to_value(&stored).unwrap();
+        refs_to_stored(&mut value);
+        parse_stored_turn(&mut value).unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn terminal_write_confirms_a_record_whose_result_is_null() {
+        let mut record = failed_turn();
+        record.result = Some(Value::Null);
+        let readback = stored_readback(&record);
+        assert_eq!(
+            readback.result, None,
+            "the store reads a null result back as absent"
+        );
+
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_write_confirms_a_record_with_null_option_metadata() {
+        let mut record = failed_turn();
+        record.options.metadata = Some(Value::Null);
+        let readback = stored_readback(&record);
+        assert_eq!(
+            readback.options.metadata, None,
+            "the store reads null metadata back as absent"
+        );
+
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_write_confirms_a_record_with_null_held_arguments() {
+        let mut record = failed_turn();
+        let mut call: crate::types::turn::CallCheckpoint =
+            serde_json::from_value(json!({ "state": "done" })).unwrap();
+        call.held_arguments = Some(Value::Null);
+        record.calls.insert("call_1".into(), call);
+        let readback = stored_readback(&record);
+        assert_eq!(
+            readback.calls["call_1"].held_arguments, None,
+            "the store reads null held arguments back as absent"
+        );
+
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_write_keeps_the_error_when_the_record_does_not_round_trip() {
+        let record = failed_turn();
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let outcome = settle_terminal_write(
+            &record,
+            Err(timed_out()),
+            || {
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let readback = Ok(Some(record.clone()));
+                async move { readback }
+            },
+            // The written record's own round trip fails.
+            |_| None,
+        )
+        .await;
+        assert_eq!(outcome, Err(timed_out()));
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
