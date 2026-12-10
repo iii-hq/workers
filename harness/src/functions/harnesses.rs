@@ -47,10 +47,10 @@ pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, capabilities: \
-     { model, effort, profiles, attachments, compact, stop, switch_from, switch_to } }] }. iii (this worker's own loop) comes \
-     first, then every harness an agent worker describes with `<namespace>::harness::describe`. Only \
-     `ready` harnesses can start a conversation; one with `model` lists its models in \
-     harness::harnesses::models.";
+     { model, effort, profiles, attachments, compact, stop, switch_from, switch_to } }] }. iii \
+     (this worker's own loop) comes first, then every harness an agent worker describes with \
+     `<namespace>::harness::describe`. Only `ready` harnesses can start a conversation; one with \
+     `model` lists its models in harness::harnesses::models.";
 
 pub const MODELS_ID: &str = "harness::harnesses::models";
 pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat conversation in a harness can \

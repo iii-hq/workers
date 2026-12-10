@@ -41,7 +41,7 @@ pub struct SwitchRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct SwitchResponse {
-    /// The chat to move.
+    /// The chat that moved.
     pub session_id: String,
     /// The harness the chat ran in.
     pub from: String,
@@ -274,7 +274,9 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         ));
     }
     let now = AgentMessage::now_ms();
-    // A spent wake still stored may be claimed and waiting on this lock to deliver.
+    // A spent wake still stored may be claimed and waiting on this lock to
+    // deliver. So may an expired one: its fire was claimed before the
+    // deadline, and the delivery marks it in flight until it is retired.
     let mut wakes: Vec<_> = deps
         .bindings()
         .await
@@ -282,7 +284,9 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         .await?
         .into_iter()
         .filter(|b| {
-            b.observer_id.is_some() && !matches!(b.lifecycle.expires_at, Some(at) if now >= at)
+            b.observer_id.is_some()
+                && (deps.deliveries.contains(&b.id)
+                    || !matches!(b.lifecycle.expires_at, Some(at) if now >= at))
         })
         .collect();
     if !wakes.is_empty() {
@@ -320,7 +324,8 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         ));
     }
     let release = format!("{from}{RELEASE_SUFFIX}");
-    if source.is_some() || registered(&snapshot, &release) {
+    let releases = source.is_some() || registered(&snapshot, &release);
+    if releases {
         match call_release(deps, &release, id).await {
             Ok(Released::Released) => {}
             Ok(Released::Busy(reason)) if reason == "subagent" => {
@@ -347,8 +352,30 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             }
         }
     }
-    super::ext_turn::forget(deps, id).await?;
-    session.set_harness(id, to, &CLEARED_META_KEYS).await?;
+    // From here a failure leaves the chat on the old harness: say so to the person.
+    let tail = if releases {
+        format!(
+            "{from_name} already ended its agent session for this chat. The chat is still in {from_name}, and its next message starts a new agent session there with the earlier messages as text. Try the switch again."
+        )
+    } else {
+        format!("The chat is still in {from_name}. Try the switch again.")
+    };
+    if let Err(error) = super::ext_turn::forget(deps, id).await {
+        tracing::warn!(session_id = id, %error, "harness switch: turn record not cleared");
+        return Err(HarnessError::State(format!(
+            "The switch to {to_name} did not finish: the harness could not clear its record of the chat's last turn. {tail}"
+        )));
+    }
+    if let Err(error) = session.set_harness(id, to, &CLEARED_META_KEYS).await {
+        tracing::warn!(session_id = id, %error, "harness switch: new harness not saved");
+        let detail = match &error {
+            HarnessError::Dependency(text) => text.clone(),
+            other => other.to_string(),
+        };
+        return Err(HarnessError::Dependency(format!(
+            "The switch to {to_name} did not finish: the new harness could not be saved ({detail}). {tail}"
+        )));
+    }
     if let Err(error) = session
         .append_custom(
             id,

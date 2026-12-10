@@ -1784,6 +1784,13 @@ Under the lock, `switch_refused { reason, session_id, from, to }`:
 - `agent_busy`: the old agent's worker answered busy.
 - `release_failed`: the release call failed or timed out.
 
+Other failures are not refusals and carry no `extra`:
+`harness/invalid_request` (no such chat, or it is being deleted),
+`harness/dependency` (session-manager does not register
+`session::set-harness`, or that call failed) and `harness/state` (the
+harness could not clear its record of the chat's last turn). A client shows
+their text as is.
+
 Then, in order: `<namespace>::harness::release` (15 s; skipped for a
 harness not listed whose worker registers no release), forget the turn
 record, `session::set-harness` with

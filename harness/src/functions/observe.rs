@@ -598,7 +598,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || is_foreign_harness_control(function_id)
         || function_id == crate::functions::ext_turn::REPORT_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
-        // Moving a chat to another harness is the person's call from the harness selector.
+        // Moving a chat to another harness is the person's call from the
+        // harness selector.
         || function_id == crate::functions::switch::SWITCH_ID
         || [
             "harness::state::",
@@ -615,9 +616,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         .any(|prefix| function_id.starts_with(prefix))
 }
 
-/// `<ns>::harness::turn|cancel|answer|release`: what this harness calls in the worker
-/// that runs a foreign conversation. This harness's own `harness::turn` has no
-/// namespace before it, so it never matches.
+/// `<ns>::harness::turn|cancel|answer|release`: what this harness calls in
+/// the worker that runs a foreign conversation. This harness's own
+/// `harness::turn` has no namespace before it, so it never matches.
 fn is_foreign_harness_control(function_id: &str) -> bool {
     use crate::functions::harnesses::{ANSWER_SUFFIX, CANCEL_SUFFIX, RELEASE_SUFFIX, TURN_SUFFIX};
     [TURN_SUFFIX, CANCEL_SUFFIX, ANSWER_SUFFIX, RELEASE_SUFFIX]

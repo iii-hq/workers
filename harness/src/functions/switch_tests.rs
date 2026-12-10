@@ -9,6 +9,12 @@ use crate::functions::ext_turn::{self, ExtTurnRecord, swap_record};
 use crate::types::turn::TurnStatus;
 use serde_json::{Value, json};
 
+/// The end of a failure after `acp-fake` released the chat.
+const RELEASED_TAIL: &str = "Fake already ended its agent session for this chat. The chat is still in Fake, and its next message starts a new agent session there with the earlier messages as text. Try the switch again.";
+/// The mock's `session::set-harness` failure, as the session client reports it.
+const SET_HARNESS_ERROR: &str =
+    "session::set-harness: remote error (offline_denied): store unavailable";
+
 fn req(to: &str) -> SwitchRequest {
     serde_json::from_value(json!({ "session_id": "s1", "harness": to })).unwrap()
 }
@@ -395,6 +401,42 @@ async fn placeholders_and_expired_wakes_do_not_block() {
     handle(&stack.deps, req("acp-two")).await.unwrap();
 }
 
+// Prevents: a wake claimed before its deadline, whose delivery waits on the
+// lock, landing in the new agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_wake_whose_delivery_is_in_flight_blocks() {
+    let stack = switch_stack().await;
+    let mut expired = wake("old", 2);
+    expired.lifecycle.expires_at = Some(1);
+    arm(&stack, &expired).await;
+    let in_flight = stack.deps.deliveries.enter(&expired.id);
+    assert_eq!(refusal(&stack, "acp-two").await["reason"], "armed_wake");
+    untouched(&stack);
+    drop(in_flight);
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+}
+
+// Prevents: the checks read before a turn, a delivery or a send holding the
+// session lock is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_switch_waits_for_the_session_lock() {
+    let stack = switch_stack().await;
+    let guard = stack.deps.locks.guard("s1").await;
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            handle(&stack.deps, req("acp-two"))
+        )
+        .await
+        .is_err(),
+        "the switch ran without the session lock"
+    );
+    assert!(stack.calls("session::get").is_empty());
+    untouched(&stack);
+    drop(guard);
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+}
+
 // Prevents: a claimed wake whose delivery waits on the lock, or a recurring
 // observer, landing in the new agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -549,8 +591,10 @@ async fn a_switch_that_dies_after_the_release_leaves_the_chat_on_the_old_harness
         handle(&stack.deps, req("acp-two"))
             .await
             .unwrap_err()
-            .code(),
-        "harness/state"
+            .to_string(),
+        format!(
+            "harness/state: The switch to Two did not finish: the harness could not clear its record of the chat's last turn. {RELEASED_TAIL}"
+        )
     );
     assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
     assert!(
@@ -575,8 +619,10 @@ async fn a_switch_that_dies_after_forget_leaves_the_chat_on_the_old_harness() {
         handle(&stack.deps, req("acp-two"))
             .await
             .unwrap_err()
-            .code(),
-        "harness/dependency"
+            .to_string(),
+        format!(
+            "harness/dependency: The switch to Two did not finish: the new harness could not be saved ({SET_HARNESS_ERROR}). {RELEASED_TAIL}"
+        )
     );
     assert!(
         ext_turn::get_record(&stack.deps, "s1")
@@ -594,6 +640,25 @@ async fn a_switch_that_dies_after_forget_leaves_the_chat_on_the_old_harness() {
     stack.data.lock().unwrap().fail_set_harness = false;
     start(&stack, "again").await;
     assert_eq!(stack.record("s1").await.harness, "acp-fake");
+}
+
+// Prevents: a person told an agent session ended when no release was called.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_move_from_an_unlisted_agent_says_nothing_was_released() {
+    let stack = switch_stack().await;
+    stack.data.lock().unwrap().harness = json!("acp-gone");
+    stack.data.lock().unwrap().fail_set_harness = true;
+    assert_eq!(
+        handle(&stack.deps, req("acp-two"))
+            .await
+            .unwrap_err()
+            .to_string(),
+        format!(
+            "harness/dependency: The switch to Two did not finish: the new harness could not be saved ({SET_HARNESS_ERROR}). The chat is still in acp-gone. Try the switch again."
+        )
+    );
+    assert_eq!(stack.data.lock().unwrap().harness, json!("acp-gone"));
+    assert!(stack.calls("acp-gone::harness::release").is_empty());
 }
 
 // Crash prefix: moved, divider lost.

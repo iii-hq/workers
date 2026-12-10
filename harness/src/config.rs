@@ -213,7 +213,8 @@ pub struct WorkerConfig {
     #[serde(skip, default = "default_folder_preload")]
     pub folder_preload: Vec<String>,
 
-    /// [`ChatEntry::handoff_budget_bytes`], filled from the chat entry. Never in this entry, as `default_model`.
+    /// [`ChatEntry::handoff_budget_bytes`], filled from the chat entry. Never
+    /// in this entry, as `default_model`.
     #[serde(skip, default = "default_handoff_budget_bytes")]
     pub handoff_budget_bytes: usize,
 }
@@ -245,7 +246,10 @@ pub struct ChatEntry {
     )]
     pub folder_preload: Vec<String>,
 
-    /// Bytes of earlier conversation (harness::handoff::render) an agent session that starts on a chat with history gets as text. Message texts over a quarter of it and results over an eighth (at most 8 KiB) keep their head and tail. Left out while it is the default.
+    /// Bytes of earlier conversation (harness::handoff::render) an agent
+    /// session that starts on a chat with history gets as text. Message texts
+    /// over a quarter of it and results over an eighth (at most 8 KiB) keep
+    /// their head and tail. Left out while it is the default.
     #[serde(
         default = "default_handoff_budget_bytes",
         skip_serializing_if = "is_default_handoff_budget_bytes"

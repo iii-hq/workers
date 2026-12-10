@@ -27,7 +27,7 @@
         "type": "string"
       },
       "session_id": {
-        "description": "The chat to move.",
+        "description": "The chat that moved.",
         "type": "string"
       },
       "to": {
