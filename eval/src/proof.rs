@@ -509,6 +509,7 @@ pub fn refresh(app: &App, fix: &mut Fix, opp: Option<&Opportunity>) {
     if fix.verdict == Some(Verdict::NoChange)
         && let (Some(r), Some(c)) = (fix.verdict_reason.as_mut(), p.comparison.as_ref())
         && !r.contains("would reliably show")
+        && !r.contains("don't exercise the change")
     {
         r.push_str(&detectable(c));
     }
