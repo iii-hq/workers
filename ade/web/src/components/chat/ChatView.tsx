@@ -635,8 +635,16 @@ export function ChatView({
   ])
   // Each answer's footer reads "<harness> · <model>" (D7, D13).
   const replyHarness = useMemo<ReplyHarness | null>(
-    () => (harnessUi ? { name: harness.name, modelOptions } : null),
-    [harnessUi, harness.name, modelOptions],
+    () =>
+      harnessUi
+        ? {
+            id: harnessId,
+            name: harness.name,
+            modelOptions,
+            catalog: harnessCatalog,
+          }
+        : null,
+    [harnessUi, harnessId, harness.name, modelOptions, harnessCatalog],
   )
   const harnessSendRef = useRef<{ harness?: string; compact: boolean }>({
     compact: true,

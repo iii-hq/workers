@@ -937,7 +937,7 @@ function ReplyFooter({
       <span className="chat-reply-meta" data-reply-meta="">
         {replyHarness ? (
           <>
-            <Hint label="The chat's harness and this reply's model" side="top">
+            <Hint label="The harness and model of this reply" side="top">
               <span data-reply-runs="">
                 {replyRunsLabel(replyHarness, message)}
               </span>
