@@ -599,8 +599,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::functions::ext_turn::REPORT_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         // Moving a chat to another harness is the person's call from the
-        // harness selector.
+        // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
+        || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
             "provider::openai-codex::login::",
@@ -3428,6 +3429,7 @@ pub(crate) mod tests {
             "harness::ask::open",
             "acp-client::agents::probe",
             "claude::harness::release",
+            "session::set-harness",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }

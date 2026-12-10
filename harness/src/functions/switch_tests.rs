@@ -573,7 +573,9 @@ async fn a_release_that_fails_refuses_and_the_chat_stays() {
     assert!(
         message.starts_with("Fake did not let go of this chat (")
             && message.contains("release crashed")
-            && message.ends_with("). Nothing changed; try again in a moment."),
+            && message.ends_with(
+                "). It may already have ended its agent session for this chat; the chat is still in Fake. Try the switch again."
+            ),
         "{message}"
     );
     not_moved(&stack);

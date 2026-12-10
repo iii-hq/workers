@@ -1726,7 +1726,7 @@ A send is refused before anything is written, `harness/rejected` with a
 An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`,
 `::answer` or `::release`, `harness::turn::report`, `harness::ask::open`,
-`harness::switch` or `harness::handoff::*`.
+`harness::switch`, `session::set-harness` or `harness::handoff::*`.
 
 These internal functions serve the owning worker:
 
@@ -1745,11 +1745,11 @@ These internal functions serve the owning worker:
   from_entry_id, to_entry_id } | null }`, or `null` when nothing comes
   before it; `count` is rendered items, the ids are entry ids. It keeps
   messages, notifications, replies and calls with their harness, card
-  answers, notices, errors and harness switches; it drops thinking,
-  images and progress. Long items keep their head and tail; the items up
-  to the person's first message and the newest that fit
-  `handoff_budget_bytes` (`harness-chat`) are kept. It fails only when the
-  transcript cannot be read.
+  answers, notices (not acp-client's `no_resume` and `context_deferred`),
+  errors and harness switches; it drops thinking, images and progress. Long
+  items keep their head and tail; the items up to the person's first
+  message and the newest that fit `handoff_budget_bytes` (`harness-chat`)
+  are kept. It fails only when the transcript cannot be read.
 
 An answer's harness is the one that wrote it: the assistant message's
 `agent` names the agent worker that produced it, and is absent on this
@@ -1782,7 +1782,9 @@ Under the lock, `switch_refused { reason, session_id, from, to }`:
   first three are named.
 - `subagent_working`: a sub-agent of the chat is still working.
 - `agent_busy`: the old agent's worker answered busy.
-- `release_failed`: the release call failed or timed out.
+- `release_failed`: the release call failed or timed out. The old agent
+  may already have ended its agent session for the chat; the chat is still
+  in the old harness, and the switch can be tried again.
 
 Other failures are not refusals and carry no `extra`:
 `harness/invalid_request` (no such chat, or it is being deleted),

@@ -26,8 +26,12 @@ pub const KEPT_CUSTOM_TYPES: [&str; 3] = ["notice", "error", SWITCH_ENTRY];
 
 const ESCAPED_CLOSE_TAG: &str = "<\\/earlier_conversation>";
 const ASK_FUNCTION: &str = "harness::ask";
-/// The most bytes of a call's compact JSON input that are rendered.
+/// The most bytes of a call's compact JSON input, its title or a card
+/// question that are rendered.
 const INPUT_CAP: usize = 1024;
+/// acp-client's notices about the agent session itself ("does not remember
+/// the earlier messages"): inside the block they deny the context they sit in.
+const AGENT_SESSION_NOTICES: [&str; 2] = ["no_resume", "context_deferred"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Handoff {
@@ -111,6 +115,31 @@ fn cut(text: &str, max: usize) -> String {
         tail - head,
         &text[tail..]
     )
+}
+
+/// `text` up to `INPUT_CAP` bytes, cut on a character boundary, then `…`.
+fn capped(text: &str) -> String {
+    if text.len() <= INPUT_CAP {
+        return text.to_string();
+    }
+    format!("{}…", &text[..text.floor_char_boundary(INPUT_CAP)])
+}
+
+/// `text` with a backslash after the `<` of every `</earlier_conversation`,
+/// in any ASCII case, so no item can close the block.
+fn escape_close_tags(text: &str) -> String {
+    let opening = &CLOSE_TAG[..CLOSE_TAG.len() - 1];
+    // ASCII lower-casing keeps byte offsets.
+    let lowered = text.to_ascii_lowercase();
+    let mut escaped = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in lowered.match_indices(opening) {
+        escaped.push_str(&text[from..at]);
+        escaped.push_str(&ESCAPED_CLOSE_TAG[..2]); // `<\`
+        from = at + 1;
+    }
+    escaped.push_str(&text[from..]);
+    escaped
 }
 
 /// The entries before `before_entry_id` (the whole path when it is not on
@@ -200,7 +229,7 @@ fn items(
         let mut push = |text: String, person: bool| {
             items.push(Item {
                 entry_id: id.clone(),
-                text: text.replace(CLOSE_TAG, ESCAPED_CLOSE_TAG),
+                text: escape_close_tags(&text),
                 person,
             });
         };
@@ -240,7 +269,7 @@ fn items(
                         continue;
                     };
                     let text = if function_id == ASK_FUNCTION {
-                        card(provider, id, call_id, arguments, answers)
+                        card(provider, id, call_id, arguments, answers, limits)
                     } else {
                         let result = results.get(call_id.as_str()).copied();
                         call(provider, id, function_id, arguments, result, limits)
@@ -248,7 +277,12 @@ fn items(
                     push(text, false);
                 }
             }
-            (None, Some(custom)) if KEPT_CUSTOM_TYPES.contains(&custom.custom_type.as_str()) => {
+            (None, Some(custom))
+                if KEPT_CUSTOM_TYPES.contains(&custom.custom_type.as_str())
+                    && !(custom.custom_type == "notice"
+                        && AGENT_SESSION_NOTICES
+                            .contains(&custom.data["reason"].as_str().unwrap_or_default())) =>
+            {
                 let field = |key: &str| {
                     custom.data[key]
                         .as_str()
@@ -265,7 +299,7 @@ fn items(
                     format!(
                         "[{}] {id}: {}",
                         custom.custom_type,
-                        message.unwrap_or_default()
+                        cut(&message.unwrap_or_default(), limits.text)
                     )
                 };
                 push(text, false);
@@ -282,16 +316,17 @@ fn card(
     call_id: &str,
     arguments: &Value,
     answers: &HashMap<String, String>,
+    limits: Limits,
 ) -> String {
     let mut lines = vec![format!("[card {provider}] {entry_id}")];
     for question in arguments["questions"].as_array().into_iter().flatten() {
         let question = question["question"].as_str().unwrap_or_default();
-        lines.push(format!("question: {question}"));
+        lines.push(format!("question: {}", capped(question)));
     }
     let answer = answers
         .get(call_id)
         .map_or("no recorded answer", String::as_str);
-    lines.push(format!("answer: {answer}"));
+    lines.push(format!("answer: {}", cut(answer, limits.text)));
     lines.join("\n")
 }
 
@@ -308,7 +343,7 @@ fn call(
         format!("function: {function_id}"),
     ];
     if let Some(title) = arguments["title"].as_str().filter(|t| !t.is_empty()) {
-        lines.push(format!("title: {title}"));
+        lines.push(format!("title: {}", capped(title)));
     }
     let input = match &arguments["input"] {
         Value::Null => {
@@ -324,12 +359,7 @@ fn call(
     };
     if !(input.is_null() || input.as_object().is_some_and(|map| map.is_empty())) {
         let input = serde_json::to_string(&input).unwrap_or_default();
-        if input.len() > INPUT_CAP {
-            let input = &input[..input.floor_char_boundary(INPUT_CAP)];
-            lines.push(format!("input: {input}…"));
-        } else {
-            lines.push(format!("input: {input}"));
-        }
+        lines.push(format!("input: {}", capped(&input)));
     }
     match result {
         None => lines.push("result: none recorded".to_string()),

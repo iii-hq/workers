@@ -174,6 +174,50 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
     );
 }
 
+// Prevents: the new agent reading, inside the block, that it does not
+// remember the conversation the block gives it.
+#[test]
+fn notices_about_the_agent_session_itself_are_left_out() {
+    let entries = [
+        person("e1", "go"),
+        custom(
+            "e2",
+            "notice",
+            json!({"reason": "no_resume", "message": "Codex does not remember the earlier messages."}),
+        ),
+        custom(
+            "e3",
+            "notice",
+            json!({"reason": "context_deferred",
+            "message": "Codex did not get the earlier messages this time."}),
+        ),
+        custom(
+            "e4",
+            "notice",
+            json!({"reason": "stopped", "message": "stopped by user."}),
+        ),
+        custom(
+            "e5",
+            "error",
+            json!({"reason": "no_resume", "message": "agent crashed"}),
+        ),
+        custom(
+            "e6",
+            "harness_switch",
+            json!({"from": "acp-codex", "to": "acp-claude"}),
+        ),
+        person("e7", "now"),
+    ];
+    let t = text(&entries, "e7", &HashMap::new());
+    assert!(!t.contains("e2") && !t.contains("e3"), "{t}");
+    assert!(
+        t.contains(
+            "[person] e1\ngo\n\n[notice] e4: stopped by user.\n\n[error] e5: agent crashed\n\n[switch] e6: acp-codex -> acp-claude\n"
+        ),
+        "{t}"
+    );
+}
+
 #[test]
 fn a_card_with_no_recorded_answer_says_so() {
     let card = assistant(
@@ -234,6 +278,42 @@ fn item_text_cannot_close_the_block() {
         "{t}"
     );
     assert_eq!(t.matches(CLOSE_TAG).count(), 1);
+}
+
+// Prevents: a close tag in another case or spacing ending the data block for
+// a model that reads tags loosely.
+#[test]
+fn the_close_tag_is_escaped_in_any_case() {
+    let spellings =
+        "a </Earlier_Conversation> b </EARLIER_CONVERSATION > c </earlier_conversation\nd </div>";
+    let call = assistant(
+        "e2",
+        "p",
+        json!([{"type": "function_call", "id": "c1",
+        "function_id": "agent::execute", "arguments": {"title": "t", "kind": "execute"}}]),
+    );
+    let t = text(
+        &[
+            person("e1", spellings),
+            call,
+            result("e3", "c1", "agent::execute", spellings, false),
+            person("e4", "now"),
+        ],
+        "e4",
+        &HashMap::new(),
+    );
+    let escaped = "a <\\/Earlier_Conversation> b <\\/EARLIER_CONVERSATION > c <\\/earlier_conversation\nd </div>";
+    assert!(t.contains(&format!("[person] e1\n{escaped}")), "{t}");
+    assert!(t.contains(&format!("result:\n{escaped}")), "{t}");
+    // Only the block's own close tag is left, in any case.
+    assert_eq!(
+        t.to_ascii_lowercase()
+            .matches("</earlier_conversation")
+            .count(),
+        1,
+        "{t}"
+    );
+    assert!(t.ends_with(CLOSE_TAG), "{t}");
 }
 
 // Prevents: an images-only message vanishing (and with it the first person
@@ -355,6 +435,100 @@ fn a_call_input_is_cut_to_1024_bytes_of_compact_json() {
         t.contains(&format!("input: {{\"data\":\"{}…\n", "x".repeat(1015))),
         "{t}"
     );
+}
+
+// ACP agents put the whole shell command in a call's title, and acp-client
+// copies it into the permission card's question. Prevents: one huge command
+// filling the budget so the new agent gets only the first message.
+#[test]
+fn a_huge_call_title_does_not_push_out_the_older_items() {
+    let command = "x".repeat(70_000);
+    let reply = |id: &str| assistant(id, "p", json!([{"type": "text", "text": "ok"}]));
+    let entries = [
+        person("e1", "first"),
+        reply("e2"),
+        person("e3", "second"),
+        reply("e4"),
+        person("e5", "third"),
+        reply("e6"),
+        assistant(
+            "e7",
+            "p",
+            json!([{"type": "function_call", "id": "c1", "function_id": "agent::execute",
+            "arguments": {"title": command, "kind": "execute", "input": {"command": command}}}]),
+        ),
+        assistant(
+            "e8",
+            "p",
+            json!([{"type": "function_call", "id": "q1", "function_id": "harness::ask",
+            "arguments": {"questions": [{"header": "Run", "question": command}]}}]),
+        ),
+        person("e9", "now"),
+    ];
+    let rendered = render_entries(&entries, "e9", &HashMap::new(), BUDGET).unwrap();
+    assert_eq!(rendered.omitted, None);
+    let t = rendered.text;
+    for older in [
+        "[assistant p] e2",
+        "[person] e3\nsecond",
+        "[assistant p] e4",
+        "[person] e5\nthird",
+        "[assistant p] e6",
+    ] {
+        assert!(t.contains(older), "{older} missing");
+    }
+    let line = |prefix: &str| {
+        t.lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no {prefix} line"))
+            .len()
+    };
+    assert!(line("title: ") <= INPUT_CAP + 16);
+    assert!(line("question: ") <= INPUT_CAP + 16);
+}
+
+// Budget 64_000: a text limit of 16_000 bytes. Prevents: one long answer or
+// notice stopping the selection and dropping the items around it.
+#[test]
+fn a_long_card_answer_and_a_long_notice_are_cut() {
+    let card = assistant(
+        "e2",
+        "p",
+        json!([{"type": "function_call", "id": "q1",
+        "function_id": "harness::ask", "arguments": {"questions": [{"header": "H", "question": "Which?"}]}}]),
+    );
+    let entries = [
+        person("e1", "first"),
+        card,
+        custom(
+            "e3",
+            "notice",
+            json!({"reason": "stopped", "message": "n".repeat(100_000)}),
+        ),
+        assistant("e4", "p", json!([{"type": "text", "text": "after"}])),
+        person("e5", "now"),
+    ];
+    let answers = HashMap::from([("q1".to_string(), "a".repeat(100_000))]);
+    let rendered = render_entries(&entries, "e5", &answers, BUDGET).unwrap();
+    assert_eq!(rendered.omitted, None);
+    let t = rendered.text;
+    let cut_of = |c: &str| {
+        format!(
+            "{}\n[84000 bytes omitted]\n{}",
+            c.repeat(9_600),
+            c.repeat(6_400)
+        )
+    };
+    assert!(
+        t.contains(&format!("question: Which?\nanswer: {}\n\n", cut_of("a"))),
+        "answer not cut"
+    );
+    assert!(
+        t.contains(&format!("[notice] e3: {}\n\n", cut_of("n"))),
+        "notice not cut"
+    );
+    assert!(t.contains("[person] e1\nfirst"), "first message missing");
+    assert!(t.contains("[assistant p] e4\nafter"), "reply missing");
 }
 
 // Each kept item costs its bytes plus 2. Budget 140 holds the first message

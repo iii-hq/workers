@@ -346,13 +346,14 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
                 return Err(refuse(
                     "release_failed",
                     format!(
-                        "{from_name} did not let go of this chat ({detail}). Nothing changed; try again in a moment."
+                        "{from_name} did not let go of this chat ({detail}). It may already have ended its agent session for this chat; the chat is still in {from_name}. Try the switch again."
                     ),
                 ));
             }
         }
     }
-    // From here a failure leaves the chat on the old harness: say so to the person.
+    // From here a failure leaves the chat on the old harness: say so to the
+    // person.
     let tail = if releases {
         format!(
             "{from_name} already ended its agent session for this chat. The chat is still in {from_name}, and its next message starts a new agent session there with the earlier messages as text. Try the switch again."
