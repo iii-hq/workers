@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use acp_client::background::{ListRequest, STEER_METHOD, StopRequest};
 use acp_client::config::check_agent;
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
@@ -442,4 +443,89 @@ async fn stop_and_card_answers_reach_the_other_agents_turn() {
         .unwrap();
     assert_eq!(cancelling, json!({"cancelling": true}));
     assert_eq!(s.completed("s1", "t2").await["status"], "cancelled");
+}
+
+const SHELL: &str = "b00000001";
+
+/// A turn whose Bash call leaves a shell in the background, as Claude Code
+/// reports it. No `.output` file is ever written: it runs until its process goes.
+fn leaves_a_shell() -> Value {
+    let meta = json!({"claudeCode": {"toolName": "Bash"}});
+    let input = json!({"command": "sleep 600", "run_in_background": true});
+    let response = json!({"stdout": "", "backgroundTaskId": SHELL});
+    let hook = json!({"claudeCode": {"toolName": "Bash", "toolResponse": response}});
+    json!({"prompts": [{"updates": [
+        {"sessionUpdate": "tool_call", "toolCallId": "toolu_1", "status": "pending", "title": "Terminal", "kind": "execute", "rawInput": {}, "_meta": meta},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "rawInput": input, "_meta": meta},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "_meta": hook},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "status": "completed", "rawOutput": "", "_meta": meta},
+    ]}]})
+}
+
+/// The agent's `TMPDIR` in a temp folder, so no file of this machine is read.
+fn tmpdir_env(tmp: &tempfile::TempDir) -> Value {
+    json!({"env": {"TMPDIR": tmp.path().to_str().unwrap()}})
+}
+
+/// The state of `id` in `acp-client::background::list {all: true}` of s1
+/// (registered on the iii client, not the fake host: the handler is this call).
+async fn background_state(s: &Started, id: &str) -> Option<String> {
+    let req = ListRequest {
+        session_id: "s1".into(),
+        all: true,
+    };
+    let answer = s.manager.background_list(req).await.unwrap();
+    let items = answer["items"].as_array().unwrap();
+    let item = items.iter().find(|i| i["id"] == id)?;
+    item["state"].as_str().map(str::to_string)
+}
+
+async fn shell_running(s: &Started) {
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    turn_over(s, "s1").await;
+    assert_eq!(background_state(s, SHELL).await.as_deref(), Some("running"));
+}
+
+#[tokio::test]
+async fn a_release_ends_the_background_items_as_lost() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = boot(leaves_a_shell(), tmpdir_env(&tmp), fast_run()).await;
+    shell_running(&s).await;
+
+    // A running background item does not hold the release up.
+    assert_eq!(release(&s, "s1").await, json!({"status": "released"}));
+    assert_eq!(live_sessions(&s).await, 0);
+    eventually("the shell is lost", || async {
+        background_state(&s, SHELL).await.as_deref() == Some("lost")
+    })
+    .await;
+    let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
+    assert_eq!(row["agent"], "fake");
+    assert!(row.get("acp_session_id").is_none(), "{row}");
+}
+
+#[tokio::test]
+async fn another_agents_turn_ends_the_earlier_agents_background_items() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = boot(leaves_a_shell(), tmpdir_env(&tmp), fast_run()).await;
+    s.add_agent("other").await;
+    shell_running(&s).await;
+    s.agent.rewrite(says("ok"));
+
+    // The release was skipped: the row still names the earlier agent.
+    s.turn_for("other", "s1", "t2", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    eventually("the earlier agent's shell is lost", || async {
+        background_state(&s, SHELL).await.as_deref() == Some("lost")
+    })
+    .await;
+    let stop = StopRequest {
+        session_id: "s1".into(),
+        id: SHELL.into(),
+    };
+    let refused = s.manager.background_stop(stop).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(logged(&s, STEER_METHOD).is_empty());
+    assert_eq!(turn_harnesses(&s), ["acp-fake", "acp-other"]);
 }
