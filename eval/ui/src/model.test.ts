@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   canOpenPrAnyway,
+  splitList,
   configPatch,
   ago,
   fixStateLine,
@@ -63,6 +64,8 @@ const fix = (over: Partial<Fix> = {}): Fix => ({
   attempts: [],
   attempt: 1,
   briefing: null,
+  requested_scenarios: [],
+  requested_by: null,
   diff_note: null,
   ...over,
 })
@@ -341,5 +344,12 @@ describe('attemptNumber', () => {
   })
   it('falls back to the position without a proof', () => {
     expect(attemptNumber(null, 2)).toBe(2)
+  })
+})
+
+describe('splitList', () => {
+  it('splits a comma-separated field and drops blanks', () => {
+    expect(splitList(' a, b ,, c ')).toEqual(['a', 'b', 'c'])
+    expect(splitList('  ')).toEqual([])
   })
 })

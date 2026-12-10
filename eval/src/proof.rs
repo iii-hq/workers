@@ -629,6 +629,7 @@ async fn scenarios_for(app: &App, cfg: &Config, rec: &FixRec) -> R<(Vec<String>,
             cfg.proof.max_scenarios as usize,
             &available,
             &cfg.proof.stack,
+            &rec.fix.requested_scenarios,
         ));
     }
     let plan: Value = serde_json::from_str(
@@ -663,6 +664,7 @@ fn pick_scenarios(
     max: usize,
     available: &BTreeSet<String>,
     default: &str,
+    requested: &[String],
 ) -> (Vec<String>, String) {
     let st = app.st();
     let mut ranked: Vec<(String, f64, f64, String)> = o
@@ -711,6 +713,15 @@ fn pick_scenarios(
             .total_cmp(&(a.1 * 10.0).round())
             .then(a.2.total_cmp(&b.2))
     });
+    // named scenarios (by Claude Code or the user) go first, in their order,
+    // as long as they are the opportunity's
+    let named: Vec<_> = requested
+        .iter()
+        .filter_map(|n| ranked.iter().find(|r| &r.0 == n).cloned())
+        .collect();
+    if !named.is_empty() {
+        ranked = named;
+    }
     let pairs: Vec<(String, String)> = ranked.into_iter().map(|r| (r.0, r.3)).collect();
     let (stack, kept) = keep_one_stack(&pairs, max);
     (
@@ -833,6 +844,28 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
             by_scenario: vec![],
             cost_usd: None,
         };
+        if !rec.fix.requested_scenarios.is_empty() {
+            let left: Vec<&str> = rec
+                .fix
+                .requested_scenarios
+                .iter()
+                .filter(|n| !proof.scenarios.contains(n))
+                .map(String::as_str)
+                .collect();
+            proof.rule += &format!(
+                " Scenarios named by {}: {}{}.",
+                rec.fix.requested_by.as_deref().unwrap_or("someone"),
+                rec.fix.requested_scenarios.join(", "),
+                if left.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " ({} left out: not among the opportunity's scenarios, past proof.max_scenarios, or on another stack)",
+                        left.join(", ")
+                    )
+                }
+            );
+        }
         let (pinned, skipped) = dirs_touched(&rec, &proof.model);
         proof.rule = format!(
             "{} Both sides run on stacks/{stack}.yaml{}, with {} built from each side's commit{}.",

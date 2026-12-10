@@ -179,6 +179,9 @@ export function proofAttempt(request: string | null | undefined): number | null 
 }
 
 /** The attempt number the Runs tab shows for a fix's proof (`-a<N>-` in the request), else the position after the earlier attempts. */
+/** "a, b ,, c" → ["a", "b", "c"]: a comma-separated field. */
+export const splitList = (s: string): string[] => s.split(',').map((x) => x.trim()).filter(Boolean)
+
 export function attemptNumber(proof: Fix['proof'], fallback: number): number {
   return proofAttempt(proof?.control.request) ?? fallback
 }

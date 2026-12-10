@@ -1068,6 +1068,8 @@ mod tests {
                 diff_note: None,
                 attempt: 0,
                 briefing: None,
+                requested_scenarios: vec![],
+                requested_by: None,
                 error: None,
             },
             attempts: vec![],

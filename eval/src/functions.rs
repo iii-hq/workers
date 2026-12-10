@@ -264,11 +264,13 @@ struct RetryArg {
     id: String,
     from: String,
     notes: Option<String>,
+    /// For a retry from proving: run the proof on these scenarios ([] = let eval pick).
+    scenarios: Option<Vec<String>>,
 }
 
 async fn fixes_retry(app: Arc<App>, v: Value) -> R<Value> {
     let a: RetryArg = arg(v)?;
-    Ok(json!({"fix": fix::retry(&app, &a.id, &a.from, a.notes)?}))
+    Ok(json!({"fix": fix::retry(&app, &a.id, &a.from, a.notes, a.scenarios)?}))
 }
 
 async fn fixes_open_pr(app: Arc<App>, v: Value) -> R<Value> {

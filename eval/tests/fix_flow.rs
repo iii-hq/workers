@@ -29,7 +29,7 @@ def now(): return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 if a[:1] == ["api"]:
     p = a[1]
     if p == "user": print("tester")
-    elif p == "rate_limit": print(json.dumps({"resources": {"core": {"remaining": 4900, "reset": 1796900000}}}))
+    elif p == "rate_limit": print(json.dumps({"resources": {"core": {"remaining": 4900, "reset": 4102444800}}}))
     elif p.endswith("stacks/default.yaml"): sys.stdout.write(open("@STACK@").read())
     elif p.endswith("config/test-plan.json"):
         print(json.dumps({"suites": [{"id": "pr", "scenarios": ["minimal_path", "persistent_state"]}]}))
@@ -563,7 +563,7 @@ async fn a_failed_pr_keeps_the_proof_and_retries_from_pull_request() {
     assert!(f.proof.is_some() && f.pull_request.is_none());
 
     std::fs::remove_file(env.dir.join("fake/fail-pr")).unwrap();
-    fix::retry(&env.app, &id, "pull_request", None).unwrap();
+    fix::retry(&env.app, &id, "pull_request", None, None).unwrap();
     let f = wait_terminal(&env.app, &id).await;
     assert_eq!(f.status, FixStatus::Done, "{:?}", f.error);
     assert_eq!(f.pull_request.unwrap().number, 77);
@@ -584,7 +584,7 @@ async fn ingest_stops_below_the_api_reserve_and_says_when_it_resumes() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let i = eval::ingest::view(&env.app);
-    let at = &eval::store::iso(1_796_900_000)[11..16];
+    let at = &eval::store::iso(4_102_444_800)[11..16];
     // a pause is not an error
     assert_eq!((i.state.as_str(), i.last_error.is_none()), ("paused", true));
     assert_eq!(
@@ -595,7 +595,7 @@ async fn ingest_stops_below_the_api_reserve_and_says_when_it_resumes() {
     );
     assert_eq!(
         i.paused_until.as_deref(),
-        Some(eval::store::iso(1_796_900_000).as_str())
+        Some(eval::store::iso(4_102_444_800).as_str())
     );
     assert_eq!(
         i.next_at, i.paused_until,
@@ -715,7 +715,7 @@ async fn a_retry_keeps_commits_the_failed_session_made() {
     let f = wait_terminal(&env.app, &id).await;
     assert_eq!(f.status, FixStatus::Failed);
     assert!(f.commits.is_empty(), "eval never recorded them");
-    fix::retry(&env.app, &id, "coding", None).unwrap();
+    fix::retry(&env.app, &id, "coding", None, None).unwrap();
     let f = wait_terminal(&env.app, &id).await;
     let saw = std::fs::read_to_string(env.dir.join("fake/second-saw")).unwrap();
     assert_eq!(saw.trim(), "harness: stop repeating calls");

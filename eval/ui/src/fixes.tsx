@@ -2,6 +2,7 @@ import {
   Button,
   Chip,
   Dialog,
+  Input,
   DialogContent,
   DialogDescription,
   DialogTitle,
@@ -32,6 +33,7 @@ import type { EvalApi } from './api'
 import {
   ago,
   attemptNumber,
+  splitList,
   canOpenPrAnyway,
   fmtDateTime,
   fmtNum,
@@ -212,6 +214,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
   const { confirm, dialog } = useConfirm()
   const [from, setFrom] = useState<RetryFrom | null>(null)
   const [retryNotes, setRetryNotes] = useState('')
+  const [retryScenarios, setRetryScenarios] = useState('')
   const cfg = useLoad(api.config, [])
   const opps = useLoad(api.opportunities, [])
   const repo = cfg.data?.config.workers_repo ?? null
@@ -290,7 +293,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
               options={options.map((o) => ({ value: o, label: `From ${RETRY_LABEL[o]}` }))}
               onChange={setFrom}
             />
-            <Button variant="secondary" onClick={() => run('retry', () => api.retryFix(fix.id, retryFrom, retryFrom === 'coding' ? retryNotes.trim() || undefined : undefined))} disabled={a.busy !== null}>
+            <Button variant="secondary" onClick={() => run('retry', () => api.retryFix(fix.id, retryFrom, retryFrom === 'coding' ? retryNotes.trim() || undefined : undefined, retryFrom === 'proving' && retryScenarios.trim() ? splitList(retryScenarios) : undefined))} disabled={a.busy !== null}>
               Retry
             </Button>
           </span>
@@ -310,6 +313,15 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
             onChange={(e) => setRetryNotes(e.target.value)}
           />
           <p className="eval-ui-hint">Tell Claude Code what to do differently (the previous attempt, its commits and the proof result are passed along).</p>
+        </div>
+      ) : null}
+      {options.length && retryFrom === 'proving' ? (
+        <div className="eval-ui-form eval-ui-retry-notes">
+          <label className="eval-ui-label" htmlFor={`retry-sc-${fix.id}`}>Scenarios for the proof (optional)</label>
+          <Input id={`retry-sc-${fix.id}`} value={retryScenarios} preserveCase placeholder={fix.requested_scenarios.join(', ') || 'state_machine_canvas_build, onboarding_tour'} onChange={setRetryScenarios} />
+          <p className="eval-ui-hint">
+            Comma-separated, from the opportunity&rsquo;s scenarios. Empty keeps {fix.requested_scenarios.length ? `the ones ${fix.requested_by ?? 'someone'} named` : 'eval\'s choice: where the pattern is most frequent'}.
+          </p>
         </div>
       ) : null}
       {dialog}
@@ -334,7 +346,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
             ['Change', fix.diff_note ? <>{fix.diff_stat ?? 'unknown'}<br /><span className="eval-ui-hint">{fix.diff_note}</span></> : fix.diff_stat ?? (fix.commits.length ? 'unknown' : '—')],
           ]}
         />
-        {fix.claude.summary ? <p className="eval-ui-prose eval-ui-summary-text">{fix.claude.summary}</p> : null}
+        {fix.claude.summary ? <div className="eval-ui-prose eval-ui-md eval-ui-summary-text"><Markdown>{fix.claude.summary}</Markdown></div> : null}
         <Briefing text={fix.briefing} />
         <h4 className="eval-ui-subtitle">Commits</h4>
         {fix.commits.length ? (
@@ -466,7 +478,7 @@ function AttemptEntry({ at, n }: { at: Attempt; n: number }) {
           {at.commits.map((c) => <li key={c.sha}><code>{shortSha(c.sha)}</code> <span>{c.title}</span></li>)}
         </ul>
       ) : null}
-      {at.summary ? <p className="eval-ui-prose eval-ui-summary-text">{at.summary}</p> : null}
+      {at.summary ? <div className="eval-ui-prose eval-ui-md eval-ui-summary-text"><Markdown>{at.summary}</Markdown></div> : null}
       <Briefing text={at.briefing} />
     </details>
   )

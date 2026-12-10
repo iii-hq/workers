@@ -583,6 +583,13 @@ pub struct Fix {
     /// What Claude Code was told in the current attempt; set only by eval::fixes::get.
     #[serde(default)]
     pub briefing: Option<String>,
+    /// Scenarios the next proof should run, when someone named them: Claude Code
+    /// (a `Proof scenarios:` line) or the user (retry from proving).
+    #[serde(default)]
+    pub requested_scenarios: Vec<String>,
+    /// "Claude Code" or "you".
+    #[serde(default)]
+    pub requested_by: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

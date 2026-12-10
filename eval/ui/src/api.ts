@@ -32,8 +32,8 @@ export function createEvalApi(host: Pick<Host, 'iii'>) {
     startFix: (input: { opportunity_id?: string; objective?: string; notes?: string }) =>
       call<FixResponse>('eval::fixes::start', { ...input, origin: 'console' }),
     cancelFix: (id: string) => call<FixResponse>('eval::fixes::cancel', { id }),
-    retryFix: (id: string, from: RetryFrom, notes?: string) =>
-      call<FixResponse>('eval::fixes::retry', { id, from, ...(notes ? { notes } : {}) }),
+    retryFix: (id: string, from: RetryFrom, notes?: string, scenarios?: string[]) =>
+      call<FixResponse>('eval::fixes::retry', { id, from, ...(notes ? { notes } : {}), ...(scenarios ? { scenarios } : {}) }),
     openPr: (id: string) => call<FixResponse>('eval::fixes::open-pr', { id }),
   }
 }

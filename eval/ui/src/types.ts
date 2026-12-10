@@ -310,6 +310,8 @@ export interface Fix {
   attempts: Attempt[] // earlier attempts, oldest first (eval::fixes::get only; [] in the list)
   attempt: number // the current attempt's number, as its proof requests carry it (-a<N>-); eval::fixes::get only, 0 in the list
   briefing: string | null // what Claude Code was told in the current attempt (eval::fixes::get only)
+  requested_scenarios: string[] // scenarios the next proof should run, when someone named them ([] = eval picks where the pattern is most frequent)
+  requested_by: string | null // "Claude Code" (a `Proof scenarios:` line in its answer) or "you" (retry from proving)
   diff_note: string | null // e.g. "222 files: 13 change code; 209 are tests, golden files, lockfiles or docs.", only when most of the diff is not code (eval::fixes::get only)
 }
 
