@@ -613,3 +613,49 @@ async fn ingest_stops_below_the_api_reserve_and_says_when_it_resumes() {
     );
     std::fs::remove_dir_all(&env.dir).ok();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unfinished_edits_become_a_wip_commit_without_build_output() {
+    let dir = std::env::temp_dir().join(format!("eval-wip-{}", short_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wt = dir.as_path();
+    let sh = |c: &str| {
+        assert!(
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(c)
+                .current_dir(wt)
+                .status()
+                .unwrap()
+                .success(),
+            "{c}"
+        );
+    };
+    sh(
+        "git init -q && git config user.email t@t && git config user.name t && echo a > a.rs && git add a.rs && git commit -qm base",
+    );
+    assert!(
+        !fix::save_wip(wt).await.unwrap(),
+        "a clean tree commits nothing"
+    );
+    sh(
+        "echo b >> a.rs && echo new > new.rs && mkdir -p target-x && head -c 10 /dev/zero > target-x/big.bin && head -c 2000000 /dev/zero > huge.bin",
+    );
+    assert!(fix::save_wip(wt).await.unwrap());
+    let out = std::process::Command::new("git")
+        .args(["show", "--name-only", "--format=%s", "HEAD"])
+        .current_dir(wt)
+        .output()
+        .unwrap();
+    let shown = String::from_utf8(out.stdout).unwrap();
+    assert!(shown.starts_with("wip(eval):"), "{shown}");
+    assert!(
+        shown.contains("a.rs") && shown.contains("new.rs"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("target-x") && !shown.contains("huge.bin"),
+        "{shown}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
