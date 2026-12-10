@@ -72,8 +72,32 @@ pub(super) async fn signed_in(engine: &Engine) -> Vec<String> {
         .collect()
 }
 
+/// What one worker needs from the Compose project before it can register.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// Not declared: `compose::add` declares and starts it.
+    Add,
+    /// Declared but not running. `compose::add` leaves a declared container
+    /// as it is, so only `compose::up` brings it back.
+    Start,
+    /// Declared and running, or on its way up: nothing to ask Compose.
+    Running,
+}
+
+fn step(project: &Value, worker: &str) -> Step {
+    let declared = project["containers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| c["container"] == worker);
+    match declared.map(|c| c["state"].as_str()) {
+        None => Step::Add,
+        Some(Some("starting" | "ready" | "restarting")) => Step::Running,
+        Some(_) => Step::Start,
+    }
+}
+
 async fn add_workers(engine: &Engine, workers: &[String]) -> Result<()> {
-    let worker = workers.join(", ");
     let list = engine
         .call("compose::list", json!({}))
         .await
@@ -91,12 +115,43 @@ async fn add_workers(engine: &Engine, workers: &[String]) -> Result<()> {
         [p] => *p,
         [] if projects.len() == 1 => &projects[0],
         _ => bail!(
-            "Could not identify the Compose project for llm-router. Add {worker} to that project and retry."
+            "Could not identify the Compose project for llm-router. Add {} to that project and retry.",
+            workers.join(", ")
         ),
     };
     let file = project["file"]
         .as_str()
         .context("Compose did not report a project file")?;
+    let (mut missing, mut stopped) = (Vec::new(), Vec::new());
+    for worker in workers {
+        match step(project, worker) {
+            Step::Add => missing.push(worker.clone()),
+            Step::Start => stopped.push(worker.as_str()),
+            Step::Running => {}
+        }
+    }
+    if !missing.is_empty() {
+        compose_add(engine, file, &missing).await?;
+    }
+    for container in stopped {
+        let started = engine
+            .call_with_timeout(
+                "compose::up",
+                json!({"file":file,"container":container}),
+                300_000,
+            )
+            .await
+            .with_context(|| format!("Could not start {container} in the Compose project"))?;
+        ensure!(
+            started["status"] != "failed",
+            "Compose could not start {container}. Check the project's Compose logs."
+        );
+    }
+    Ok(())
+}
+
+async fn compose_add(engine: &Engine, file: &str, workers: &[String]) -> Result<()> {
+    let worker = workers.join(", ");
     let accepted = engine
         .call_with_timeout(
             "compose::add",
@@ -319,6 +374,40 @@ mod tests {
             json!({"providers":{"alpha":{"api_url":"local","api_key":"secret://KEY"},"other":{"api_key":"env://OTHER"}},"routing":{"retries":3}})
         );
         assert!(set_reference(&mut json!({"providers":[]}), "alpha", "KEY").is_err());
+    }
+
+    fn project(states: &[(&str, &str)]) -> Value {
+        let containers: Vec<_> = states
+            .iter()
+            .map(|(container, state)| json!({"container":container,"state":state}))
+            .collect();
+        json!({"file":"worker-compose.yaml","containers":containers})
+    }
+
+    #[test]
+    fn declared_but_stopped_worker_is_started_not_added_again() {
+        let project = project(&[("provider-openai", "stopped"), ("provider-xai", "failed")]);
+        assert_eq!(step(&project, "provider-openai"), Step::Start);
+        assert_eq!(step(&project, "provider-xai"), Step::Start);
+    }
+
+    #[test]
+    fn undeclared_worker_is_added() {
+        let project = project(&[("llm-router", "ready")]);
+        assert_eq!(step(&project, "provider-openai"), Step::Add);
+        assert_eq!(step(&json!({}), "provider-openai"), Step::Add);
+    }
+
+    #[test]
+    fn declared_and_running_worker_needs_neither() {
+        let project = project(&[
+            ("provider-openai", "ready"),
+            ("provider-xai", "starting"),
+            ("provider-zai", "restarting"),
+        ]);
+        for worker in ["provider-openai", "provider-xai", "provider-zai"] {
+            assert_eq!(step(&project, worker), Step::Running);
+        }
     }
 
     #[test]
