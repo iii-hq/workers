@@ -276,6 +276,9 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
             {currentOpp ? <><br />Now: <Button variant="ghost" size="sm" className="eval-ui-textlink" onClick={() => openOpportunity(currentOpp.id)}>{currentOpp.metric.cases_affected} of {currentOpp.metric.cases_total} cases</Button></> : null}
           </>] as [string, React.ReactNode]] : []),
           ...(fix.notes ? [['Your note', <span className="eval-ui-wrap">{fix.notes}</span>] as [string, React.ReactNode]] : []),
+          ...(fix.targeted?.spec && fix.targeted.status === 'ready' ? [['Targeted scenario', <span className="eval-ui-wrap">
+            <code>{fix.targeted.spec.id}</code> ({(fix.targeted.sha256 ?? '').slice(0, 19)}…), frozen when the fix started: Claude Code reads it as a reproduction and the proof reads the metric on it as <code>spec_1</code>.
+          </span>] as [string, React.ReactNode]] : []),
           ['Claude Code cost', `${fmtUsd(fix.claude.cost_usd)} (notional: the subscription is not billed per token)`],
           ['Proof cost', fix.proof ? (fix.proof.cost_usd === null && fix.verdict === null ? 'known once the runs are read' : `${fmtUsd(fix.proof.cost_usd)} (model cost of both E2E sides)`) : !isActive(fix) && fix.commits.length === 0 ? 'No proof: Claude Code made no change' : 'none yet'],
         ]}

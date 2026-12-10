@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::gh::{self, git};
 use crate::measure::truncate;
@@ -542,6 +542,14 @@ fn briefing(rec: &FixRec, cfg: &Config, cases_dir: &std::path::Path) -> String {
             );
         }
         b += "\nThe full transcripts are local JSON files (`{messages: [entry]}`; assistant entries carry `usage` and `origin.req` with the system and tools sha). Read them to see what happened around each entry: the excerpts alone are rarely enough.\n";
+    }
+    if let Some((t, spec)) = crate::proof::ready_spec(rec.spec.as_ref()) {
+        b += &format!(
+            "\n## Targeted scenario (read-only reproduction)\nA separate session wrote this harness-e2e scenario from the evidence above, before your work, and it was run on the current Harness: {detail}\nThe proof runs it as `spec_1` ({sha}) on the base commit and on yours, and reads the metric on it, so it is how your change is judged. Read it to see the pattern happen. Don't change it and don't tune your change to its wording: a change that only helps this prompt won't hold in CI. If it misses the cause, say so in your final answer.\n```json\n{spec}\n```\n",
+            detail = t.detail,
+            sha = t.sha256.as_deref().unwrap_or("?"),
+            spec = serde_json::to_string_pretty(spec).unwrap_or_default(),
+        );
     }
     if let Some(a) = rec.attempts.last() {
         b += &previous_attempt(a, a.number.unwrap_or(rec.attempts.len() as u64));
@@ -1255,13 +1263,34 @@ fn pr_verdict_sentence(fix: &Fix) -> String {
 /// was pinned. The run's "Resolve the dispatch" step prints the stack it ran.
 fn reproduce(rec: &FixRec, p: &Proof, cfg: &Config) -> String {
     let fix = &rec.fix;
-    let suite = crate::proof::suite_json(
-        &fix.id,
-        &p.scenarios,
-        p.repetitions,
-        &format!("eval proof {}", fix.id),
-        &fix.objective,
-    );
+    let targeted = crate::proof::ready_spec(rec.spec.as_ref())
+        .filter(|_| p.scenarios.first().map(String::as_str) == Some(crate::spec::SCENARIO_ID));
+    let suite = match targeted {
+        Some((_, spec)) => {
+            let mut s = crate::spec::suite(
+                &fix.id,
+                spec,
+                &p.scenarios[1..],
+                p.repetitions,
+                &fix.objective,
+            );
+            s["label"] = json!(format!("eval proof {}", fix.id));
+            s
+        }
+        None => crate::proof::suite_json(
+            &fix.id,
+            &p.scenarios,
+            p.repetitions,
+            &format!("eval proof {}", fix.id),
+            &fix.objective,
+        ),
+    };
+    let git_ref = match targeted {
+        Some(_) if !cfg.proof.spec_workflow_ref.is_empty() => {
+            format!(" --ref {}", cfg.proof.spec_workflow_ref)
+        }
+        _ => String::new(),
+    };
     let e2e = match (&p.control.e2e_sha, &p.candidate.e2e_sha) {
         (Some(a), Some(b)) if a == b => format!(" at harness-e2e commit `{a}`"),
         (Some(a), Some(b)) => {
@@ -1281,6 +1310,9 @@ fn reproduce(rec: &FixRec, p: &Proof, cfg: &Config) -> String {
         rk = p.candidate.request,
         branch = fix.branch.clone().unwrap_or_default(),
     );
+    if targeted.is_some() {
+        b += "\nThis proof carried a targeted scenario: the suite's `specs` hold it, each stack pins the harness-e2e runner that runs it by commit, and the dispatch takes the workflow from the ref that knows `specs`.\n";
+    }
     match (&p.control.stack, &p.candidate.stack) {
         (Some(c), Some(k)) => {
             for (name, y) in [("control", c), ("candidate", k)] {
@@ -1307,10 +1339,43 @@ fn reproduce(rec: &FixRec, p: &Proof, cfg: &Config) -> String {
         }
     }
     b += &format!(
-        "\n```sh\nfor side in control candidate; do\n  gh workflow run {wf} -R {repo} \\\n    -f model={model} -f request=repro-$side \\\n    -f stack=\"$(cat $side-stack.yaml)\" \\\n    -f suite='{suite}'\ndone\n```\n",
+        "\n```sh\nfor side in control candidate; do\n  gh workflow run {wf} -R {repo}{git_ref} \\\n    -f model={model} -f request=repro-$side \\\n    -f stack=\"$(cat $side-stack.yaml)\" \\\n    -f suite='{suite}'\ndone\n```\n",
         wf = cfg.e2e_workflow,
         repo = cfg.e2e_repo,
         model = p.model,
+    );
+    b
+}
+
+/// The targeted scenario a proof read its metric on: who wrote it, from what,
+/// and what it did on the control before the fix existed.
+fn targeted_section(t: &TargetedScenario, spec: &Value) -> String {
+    let mut b = format!(
+        "\n## Targeted scenario\nThe proof reads its metric on `spec_1`: **{}**{} (`{}`). A separate Claude Code session wrote it from the opportunity's evidence alone, before the fix, with read-only tools; the fixing session got it as a reproduction it could not change. {}\n",
+        spec["id"].as_str().unwrap_or("?"),
+        spec["title"]
+            .as_str()
+            .map_or(String::new(), |x| format!(", {x}")),
+        t.sha256.as_deref().unwrap_or("?"),
+        spec["purpose"].as_str().unwrap_or_default(),
+    );
+    if let Some(p) = &t.probe {
+        b += &format!(
+            "\nProbe on the control alone ({}, {} repetitions): values [{}], mean {}, sd {}. The baseline of its row below is this probe, not CI.\n",
+            p.url.as_deref().unwrap_or(&p.request),
+            p.repetitions,
+            p.values
+                .iter()
+                .map(|x| format!("{x}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            fmt_opt(p.mean),
+            fmt_opt(p.sd),
+        );
+    }
+    b += &format!(
+        "\n<details><summary>The scenario as sent</summary>\n\n```json\n{}\n```\n</details>\n",
+        serde_json::to_string_pretty(spec).unwrap_or_default()
     );
     b
 }
@@ -1419,6 +1484,9 @@ fn pr_body(rec: &FixRec, cfg: &Config) -> String {
             .clone()
             .unwrap_or_else(|| "(no summary)".into())
     );
+    if let Some((t, spec)) = crate::proof::ready_spec(rec.spec.as_ref()) {
+        b += &targeted_section(t, spec);
+    }
     match &fix.proof {
         None => b += "\n## Proof\nNot run yet.\n",
         Some(p) => {

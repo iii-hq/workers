@@ -21,7 +21,14 @@ export interface Config {
     api_reserve: number // stop a read while fewer GitHub API calls than this are left (the quota is the whole account's)
     max_downloads: number // artifact downloads per read
   }
-  proof: { repetitions: number; model: string; stack: string; max_scenarios: number }
+  proof: {
+    repetitions: number
+    model: string
+    stack: string
+    max_scenarios: number
+    spec_runner_commit: string // the harness-e2e commit that runs targeted scenarios; empty runs the stack's own
+    spec_workflow_ref: string // the harness-e2e ref a targeted dispatch takes its workflow from; empty is the default branch
+  }
   fix: { claude_bin: string; model: string | null; max_minutes: number; max_concurrent: number; min_free_gb: number }
   pull_request: { enabled: boolean; draft: boolean }
 }
@@ -197,6 +204,37 @@ export interface Opportunity {
   dismissed_reason: string | null
   fix_ids: string[]
   scenario_rates?: ScenarioRate[] // eval::opportunities::get only
+  targeted?: TargetedScenario | null // eval::opportunities::get only
+}
+
+/** The control alone on a targeted scenario: does it provoke the pattern, and how much does the metric spread. */
+export interface Probe {
+  request: string
+  repetitions: number
+  gh_run_id?: number | null
+  url?: string | null
+  status: string // dispatching | queued | in_progress | completed | not_found
+  values: number[] // the opportunity's metric per case
+  passed: number
+  rate?: number | null // share of cases where the pattern shows
+  mean?: number | null
+  sd?: number | null
+  repetitions_needed?: number | null // per side, to show the pattern halved
+}
+
+/** A harness-e2e scenario written for one opportunity by a session that does not fix it, probed on the control, frozen by hash in a fix. */
+export interface TargetedScenario {
+  opportunity_id: string
+  status: 'writing' | 'probing' | 'ready' | 'unusable' | 'failed'
+  detail: string
+  notes?: string | null
+  spec?: { id: string; title?: string; purpose?: string; prompt: string; followups?: string[]; agent?: string; checks?: { id: string; description: string }[] } | null
+  sha256?: string | null
+  summary?: string | null
+  cost_usd?: number | null
+  probe?: Probe | null
+  created_at: Iso
+  updated_at: Iso
 }
 
 export interface OpportunitiesResponse {
@@ -329,6 +367,7 @@ export interface Fix {
   requested_by: string | null // "Claude Code" (a `Proof scenarios:` line in its answer) or "you" (retry from proving)
   diff_note: string | null // e.g. "222 files: 13 change code; 209 are tests, golden files, lockfiles or docs.", only when most of the diff is not code (eval::fixes::get only)
   scenario_rates?: ScenarioRate[] // per scenario of the opportunity, how often the pattern shows in CI (eval::fixes::get only)
+  targeted?: TargetedScenario | null // the targeted scenario frozen when the fix started (eval::fixes::get only)
 }
 
 /** One earlier attempt of a fix. A retry, from coding or from proving, moves the fix's current result here. */

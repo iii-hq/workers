@@ -793,6 +793,62 @@ fn flat_rows_reason(name: &str, rows: &[ScenarioProof]) -> String {
     )
 }
 
+/// The targeted scenario a fix froze, when it is ready to prove on.
+pub fn ready_spec(t: Option<&TargetedScenario>) -> Option<(&TargetedScenario, &Value)> {
+    let t = t.filter(|t| t.status == "ready")?;
+    Some((t, t.spec.as_ref()?))
+}
+
+/// The targeted scenario has no CI history: its row's baseline is the probe.
+pub fn probe_row(rows: &mut [ScenarioProof], t: Option<&TargetedScenario>) {
+    let Some(p) = t.and_then(|t| t.probe.as_ref()) else {
+        return;
+    };
+    for r in rows
+        .iter_mut()
+        .filter(|r| r.scenario == crate::spec::SCENARIO_ID)
+    {
+        r.baseline_rate = p.rate;
+        r.baseline_cases = p.values.len() as u64;
+        r.ci_mean = p.mean;
+        r.ci_sd = p.sd;
+    }
+}
+
+/// With a targeted scenario the verdict reads its cases alone, at the
+/// repetitions the probe asked for; the CI scenarios beside it are guardrails:
+/// pass rate and mean score over every case. Pooling them into the metric
+/// would dilute the one place the pattern reliably shows.
+pub fn compare_targeted(
+    opp: Option<(Kind, &str, &str, &str)>,
+    ctrl: &[&Case],
+    cand: &[&Case],
+    repetitions: usize,
+    complete: bool,
+) -> Outcome {
+    fn only<'a>(cases: &[&'a Case]) -> Vec<&'a Case> {
+        cases
+            .iter()
+            .copied()
+            .filter(|c| c.scenario_id == crate::spec::SCENARIO_ID)
+            .collect()
+    }
+    let mut out = compare(opp, &only(ctrl), &only(cand), repetitions, complete);
+    out.guardrails = compare(opp, ctrl, cand, 0, complete).guardrails;
+    if out.verdict != Verdict::Inconclusive
+        && let Some(g) = out.guardrails.iter().find(|g| !g.ok)
+    {
+        out.verdict = Verdict::Regression;
+        out.reason = format!(
+            "Guardrail \"{}\" got worse over the targeted scenario and the CI scenarios beside it ({:.2} to {:.2}).",
+            g.name,
+            g.control.unwrap_or(0.0),
+            g.candidate.unwrap_or(0.0)
+        );
+    }
+    out
+}
+
 /// Fill what an older stored proof lacks, for serving only: the rule, the
 /// sd/values, the by-scenario rows and the reason's tail (criteria that moved,
 /// earlier proofs of the same commit). A no_change whose cases never varied is
@@ -820,6 +876,7 @@ pub fn refresh(app: &App, fix: &mut Fix, opp: Option<&Opportunity>, attempts: &[
             || (r.control.values.is_empty() && r.control.mean.is_some())
     }) {
         p.by_scenario = scenario_rows(app, &p.scenarios, opp, &ctrl, &cand);
+        probe_row(&mut p.by_scenario, fix.targeted.as_ref());
     }
     if p.comparison
         .as_ref()
@@ -1191,9 +1248,29 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
             .last()
             .map(|c| c.sha.clone())
             .ok_or_else(|| Stop::Failed("no commit to prove".into()))?;
-        let (scenarios, stack) = scenarios_for(app, &cfg, &rec).await?;
+        let (mut scenarios, stack) = scenarios_for(app, &cfg, &rec).await?;
         let from_ci = stack != cfg.proof.stack;
         let attempt = rec.attempt.max(1);
+        let targeted = ready_spec(rec.spec.as_ref());
+        let mut repetitions = cfg.proof.repetitions;
+        if let Some((t, _)) = targeted {
+            // the targeted scenario carries the metric; one or two CI
+            // scenarios ride along as guardrails
+            let guards = (cfg.proof.max_scenarios as usize)
+                .saturating_sub(1)
+                .clamp(1, 2);
+            scenarios.truncate(guards);
+            scenarios.insert(0, crate::spec::SCENARIO_ID.to_string());
+            repetitions = t
+                .probe
+                .as_ref()
+                .and_then(|p| p.repetitions_needed)
+                .unwrap_or(crate::spec::PROBE_REPETITIONS)
+                .clamp(
+                    crate::spec::PROBE_REPETITIONS,
+                    crate::spec::MAX_PROOF_REPETITIONS,
+                );
+        }
         let mut proof = Proof {
             rule: rule(
                 rec.opp
@@ -1203,7 +1280,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
             suite_id: format!("eval-{id}"),
             stack: stack.clone(),
             scenarios,
-            repetitions: cfg.proof.repetitions,
+            repetitions,
             model: cfg.proof.model.clone(),
             control: new_side(request(id, attempt, Side::Control), base),
             candidate: new_side(request(id, attempt, Side::Candidate), head),
@@ -1255,13 +1332,26 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
             }
         );
         proof.by_scenario = scenario_rows(app, &proof.scenarios, rec.opp.as_ref(), &[], &[]);
+        probe_row(&mut proof.by_scenario, rec.spec.as_ref());
         // a proof where the pattern is rare everywhere can't show the change:
         // don't spend it unless the user named those scenarios knowingly
         let metric = rec
             .opp
             .as_ref()
             .map_or("tokens", |o| o.metric.name.as_str());
-        if let Some(why) = rare_everywhere(&proof.by_scenario)
+        if let Some((t, spec)) = targeted {
+            let p = t.probe.clone().unwrap_or_default();
+            proof.rule += &format!(
+                " The metric is read on the targeted scenario {} alone (`{}`, {}): written before the fix by a separate session from the opportunity's evidence, and probed on the control, where {metric} was {:.2} per case (sd {:.2}, {} cases), so {repetitions} repetitions per side can show it halved. {} run beside it as guardrails: pass rate and mean score over every case.",
+                crate::spec::SCENARIO_ID,
+                spec["id"].as_str().unwrap_or("?"),
+                t.sha256.as_deref().unwrap_or("?"),
+                p.mean.unwrap_or(0.0),
+                p.sd.unwrap_or(0.0),
+                p.values.len(),
+                proof.scenarios[1..].join(", "),
+            );
+        } else if let Some(why) = rare_everywhere(&proof.by_scenario)
             .filter(|_| rec.fix.requested_by.as_deref() != Some("you"))
             .or_else(|| underpowered(&proof.by_scenario, proof.repetitions, metric))
         {
@@ -1275,7 +1365,9 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
             })?;
             return Ok(());
         }
-        if let Some((mde, mean, _)) = power(&proof.by_scenario, proof.repetitions) {
+        if targeted.is_none()
+            && let Some((mde, mean, _)) = power(&proof.by_scenario, proof.repetitions)
+        {
             proof.rule += &format!(
                 " Before the runs, from the CI spread: this proof can reliably show a drop of about {mde:.2} per case ({:.0}% of the CI mean) or more.",
                 mde / mean * 100.0
@@ -1333,38 +1425,41 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                     y
                 }
             };
-            let stack = pin_stack(
+            let mut stack = pin_stack(
                 &yaml,
                 &cfg.workers_repo,
                 &s.commit,
                 &dirs_touched(&rec, &proof.model).0,
             )?;
-            let suite = suite_json(
-                id,
-                &proof.scenarios,
-                proof.repetitions,
-                &format!("eval proof {id}"),
-                &rec.fix.objective,
-            )
+            let suite = match ready_spec(rec.spec.as_ref()).filter(|_| {
+                proof.scenarios.first().map(String::as_str) == Some(crate::spec::SCENARIO_ID)
+            }) {
+                Some((_, spec)) => {
+                    stack = crate::spec::pin_runner(&stack, &cfg.proof.spec_runner_commit)?;
+                    let mut s = crate::spec::suite(
+                        id,
+                        spec,
+                        &proof.scenarios[1..],
+                        proof.repetitions,
+                        &rec.fix.objective,
+                    );
+                    s["label"] = json!(format!("eval proof {id}"));
+                    s
+                }
+                None => suite_json(
+                    id,
+                    &proof.scenarios,
+                    proof.repetitions,
+                    &format!("eval proof {id}"),
+                    &rec.fix.objective,
+                ),
+            }
             .to_string();
             dispatched = Some(stack.clone());
+            let args = crate::spec::dispatch_args(&cfg, &suite, &stack, &s.request);
             gh::gh(
                 &app.gh_bin,
-                &[
-                    "workflow",
-                    "run",
-                    &cfg.e2e_workflow,
-                    "-R",
-                    &cfg.e2e_repo,
-                    "-f",
-                    &format!("suite={suite}"),
-                    "-f",
-                    &format!("stack={stack}"),
-                    "-f",
-                    &format!("model={}", cfg.proof.model),
-                    "-f",
-                    &format!("request={}", s.request),
-                ],
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
             )
             .await?;
         }
@@ -1534,9 +1629,16 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
         )
     });
     let (cr, kr): (Vec<&Case>, Vec<&Case>) = (ctrl.iter().collect(), cand.iter().collect());
-    let mut out = compare(metric, &cr, &kr, expected, complete);
-    let rows = scenario_rows(app, &p.scenarios, rec.opp.as_ref(), &ctrl, &cand);
-    if out.verdict == Verdict::NoChange && flat_rows(&rows) {
+    let targeted = p.scenarios.first().map(String::as_str) == Some(crate::spec::SCENARIO_ID)
+        && ready_spec(rec.spec.as_ref()).is_some();
+    let mut out = if targeted {
+        compare_targeted(metric, &cr, &kr, p.repetitions as usize, complete)
+    } else {
+        compare(metric, &cr, &kr, expected, complete)
+    };
+    let mut rows = scenario_rows(app, &p.scenarios, rec.opp.as_ref(), &ctrl, &cand);
+    probe_row(&mut rows, rec.spec.as_ref());
+    if !targeted && out.verdict == Verdict::NoChange && flat_rows(&rows) {
         out.verdict = Verdict::Inconclusive;
         out.reason = flat_rows_reason(&out.comparison.name, &rows);
     }
@@ -1907,6 +2009,37 @@ mod tests {
             started_at: None,
             completed_at: None,
         }
+    }
+
+    #[test]
+    fn a_targeted_proof_reads_the_metric_on_its_scenario_and_guards_on_every_case() {
+        let at = |sc: &str, passed: bool, tokens: u64| {
+            let mut c = case(passed, 100.0, tokens, 0);
+            c.scenario_id = sc.into();
+            c
+        };
+        // spec_1 halves; the CI scenario beside it rises, and doesn't count
+        let side = |spec: u64, ci: u64| -> Vec<Case> {
+            (0..3)
+                .map(|i| at("spec_1", true, spec + i))
+                .chain((0..3).map(|i| at("minimal_path", true, ci + i)))
+                .collect()
+        };
+        let (ctrl, cand) = (side(1000, 100), side(500, 900));
+        fn refs(v: &[Case]) -> Vec<&Case> {
+            v.iter().collect()
+        }
+        let out = compare_targeted(None, &refs(&ctrl), &refs(&cand), 3, true);
+        assert_eq!(out.comparison.candidate.n, 3);
+        assert_eq!(out.verdict, Verdict::Improved, "{}", out.reason);
+        // a guardrail scenario failing in the candidate is a regression
+        let mut worse = cand.clone();
+        for c in worse.iter_mut().filter(|c| c.scenario_id == "minimal_path") {
+            c.passed = false;
+        }
+        let out = compare_targeted(None, &refs(&ctrl), &refs(&worse), 3, true);
+        assert_eq!(out.verdict, Verdict::Regression);
+        assert!(out.reason.contains("pass rate"), "{}", out.reason);
     }
 
     #[test]

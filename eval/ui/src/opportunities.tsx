@@ -33,11 +33,13 @@ import {
   shortTitle,
   splitList,
   firstParagraph,
+  probeLine,
+  wantsTargeted,
 } from './model'
 
 import { ScenarioField } from './fixes'
 import { ErrorPanel, ExtLink, Facts, OppChip, Section, Split, useAct, useLoad } from './shared'
-import type { Fix, Opportunity } from './types'
+import type { Fix, Opportunity, ScenarioRate, TargetedScenario } from './types'
 
 export interface Nav {
   openFix: (id: string) => void
@@ -260,13 +262,79 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
 const DISMISS_REASONS = ['Model or provider cause', 'By design', 'Test fixture or noise', 'Not worth fixing'] as const
 type DismissReason = (typeof DISMISS_REASONS)[number]
 
+function targetedBusy(t: TargetedScenario | null | undefined): boolean {
+  return t?.status === 'writing' || t?.status === 'probing'
+}
+
+const TARGETED_STATUS: Record<TargetedScenario['status'], string> = {
+  writing: 'Being written',
+  probing: 'Running on the control',
+  ready: 'Ready: the next fix proves on it',
+  unusable: 'Does not provoke the pattern',
+  failed: 'Failed',
+}
+
+/** A harness-e2e scenario aimed at this opportunity: offered when the CI scenarios can't show the effect. */
+function TargetedSection({ api, o, t, rates, onChanged }: { api: EvalApi; o: Opportunity; t: TargetedScenario | null; rates: ScenarioRate[]; onChanged: () => void }) {
+  const [notes, setNotes] = useState('')
+  const a = useAct()
+  if (!t && !wantsTargeted(rates)) return null
+  const write = async () => {
+    const res = await a.act('write', () => api.writeScenario(o.id, notes.trim() || undefined))
+    if (res) {
+      setNotes('')
+      onChanged()
+    }
+  }
+  const probe = probeLine(t?.probe)
+  return (
+    <Section
+      title="Targeted scenario"
+      hint="The CI scenarios can't show this effect well. A separate Claude Code session can write a harness-e2e scenario from the evidence alone, run it on the current Harness to check it provokes the pattern, and the next fix then proves its change there. The fixing session reads it but can't change it."
+    >
+      {a.error ? <ErrorPanel headline="That did not work" message={a.error} /> : null}
+      {t ? (
+        <Facts
+          rows={[
+            ['Status', TARGETED_STATUS[t.status] ?? t.status],
+            ['Detail', <span className="eval-ui-wrap">{t.detail}</span>],
+            ...(t.spec ? [['Scenario', <><code>{t.spec.id}</code>{t.spec.title ? ` · ${t.spec.title}` : ''}</>] as [string, React.ReactNode]] : []),
+            ...(t.spec?.purpose ? [['Purpose', <span className="eval-ui-wrap">{t.spec.purpose}</span>] as [string, React.ReactNode]] : []),
+            ...(t.sha256 ? [['Hash', <code>{t.sha256.slice(0, 19)}…</code>] as [string, React.ReactNode]] : []),
+            ...(t.probe ? [['Probe', <>{t.probe.url ? <ExtLink href={t.probe.url}>Run on GitHub</ExtLink> : <code>{t.probe.request}</code>} {probe ?? t.probe.status}</>] as [string, React.ReactNode]] : []),
+            ...(t.summary ? [['Why it provokes it', <span className="eval-ui-wrap">{firstParagraph(t.summary)}</span>] as [string, React.ReactNode]] : []),
+          ]}
+        />
+      ) : null}
+      {targetedBusy(t) ? null : (
+        <>
+          <label className="eval-ui-label" htmlFor={`spec-notes-${o.id}`}>Notes for the scenario author (optional)</label>
+          <ShadcnTextarea
+            id={`spec-notes-${o.id}`}
+            rows={2}
+            value={notes}
+            placeholder="What the scenario should do, what it got wrong last time…"
+            onChange={(e) => setNotes(e.target.value)}
+          />
+          <div className="eval-ui-actions">
+            <Button variant={t?.status === 'ready' ? 'secondary' : 'primary'} onClick={write} disabled={a.busy !== null || o.status === 'dismissed'}>
+              {a.busy === 'write' ? 'Starting…' : t ? 'Write it again' : 'Write a targeted scenario'}
+            </Button>
+          </div>
+        </>
+      )}
+    </Section>
+  )
+}
+
 function OpportunityDetail({ api, o, nav, onChanged, fixes, maxScenarios }: { api: EvalApi; o: Opportunity; nav: Nav; onChanged: () => void; fixes: Record<string, Fix>; maxScenarios?: number }) {
   const [notes, setNotes] = useState('')
   const [scenarios, setScenarios] = useState('')
   const [why, setWhy] = useState<DismissReason>(DISMISS_REASONS[0])
   const a = useAct()
-  // the per-scenario rates come with the single opportunity only
-  const one = useLoad(() => api.opportunity(o.id), [o.id])
+  // the per-scenario rates and the targeted scenario come with the single
+  // opportunity only; poll while a scenario is being written or probed
+  const one = useLoad(() => api.opportunity(o.id), [o.id], (d) => (targetedBusy(d?.opportunity.targeted) ? 15_000 : false))
   const rates = one.data?.opportunity.scenario_rates ?? []
 
   const fix = async () => {
@@ -356,6 +424,8 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes, maxScenarios }: { ap
           </ul>
         )}
       </Section>
+
+      <TargetedSection api={api} o={o} t={one.data?.opportunity.targeted ?? null} rates={rates} onChanged={one.reload} />
 
       <Section
         title="Fix with Claude Code"

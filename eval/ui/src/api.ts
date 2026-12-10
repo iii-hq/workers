@@ -9,6 +9,7 @@ import type {
   Opportunity,
   RunSource,
   RunsListResponse,
+  TargetedScenario,
 } from './types'
 import type { RetryFrom } from './model'
 
@@ -36,6 +37,8 @@ export function createEvalApi(host: Pick<Host, 'iii'>) {
     retryFix: (id: string, from: RetryFrom, notes?: string, scenarios?: string[]) =>
       call<FixResponse>('eval::fixes::retry', { id, from, ...(notes ? { notes } : {}), ...(scenarios ? { scenarios } : {}) }),
     openPr: (id: string) => call<FixResponse>('eval::fixes::open-pr', { id }),
+    writeScenario: (opportunity_id: string, notes?: string) =>
+      call<{ scenario: TargetedScenario }>('eval::scenarios::write', { opportunity_id, ...(notes ? { notes } : {}) }),
   }
 }
 

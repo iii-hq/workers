@@ -516,7 +516,7 @@ export function resumeCommand(fix: Pick<Fix, 'worktree' | 'claude'>): string | n
 
 // ---------- settings ----------
 
-export type FieldKind = 'text' | 'int' | 'bool' | 'list' | 'nullable'
+export type FieldKind = 'text' | 'optional' | 'int' | 'bool' | 'list' | 'nullable'
 
 export interface FieldDef {
   id: string
@@ -543,6 +543,8 @@ export const FIELDS: FieldDef[] = [
   { id: 'proof.max_scenarios', path: ['proof', 'max_scenarios'], kind: 'int', section: 'Proof', label: 'Scenarios per proof', description: 'A proof runs at most this many of the scenarios where the pattern was seen: the most affected first, cheaper ones among equals.' },
   { id: 'proof.model', path: ['proof', 'model'], kind: 'text', section: 'Proof', label: 'Model', description: 'provider/model both sides run with.' },
   { id: 'proof.stack', path: ['proof', 'stack'], kind: 'text', section: 'Proof', label: 'Stack', description: 'Name of the stacks/<name>.yaml file in the E2E repository.' },
+  { id: 'proof.spec_runner_commit', path: ['proof', 'spec_runner_commit'], kind: 'optional', section: 'Proof', label: 'Targeted scenario runner commit', description: 'The harness-e2e commit that runs targeted scenarios, pinned in the stack of their probes and proofs. Empty runs the version the stack names.' },
+  { id: 'proof.spec_workflow_ref', path: ['proof', 'spec_workflow_ref'], kind: 'optional', section: 'Proof', label: 'Targeted scenario workflow ref', description: 'The harness-e2e branch or tag a dispatch with a targeted scenario runs its workflow from. Empty uses the default branch.' },
   { id: 'fix.claude_bin', path: ['fix', 'claude_bin'], kind: 'text', section: 'Claude Code', label: 'Claude Code command', description: 'The executable that runs the official Claude Code CLI.' },
   { id: 'fix.model', path: ['fix', 'model'], kind: 'nullable', section: 'Claude Code', label: 'Model', description: 'Empty uses the CLI default.' },
   { id: 'fix.max_minutes', path: ['fix', 'max_minutes'], kind: 'int', section: 'Claude Code', label: 'Time limit (minutes)', description: 'Claude Code is stopped after this long. A stopped session keeps its worktree and branch, and nothing is billed beyond the subscription.' },
@@ -587,6 +589,8 @@ function fromForm1(f: FieldDef, v: FormValue): { value: unknown } | { error: str
       const s = String(v).trim()
       return s ? { value: s } : { error: 'Required.' }
     }
+    case 'optional':
+      return { value: String(v).trim() }
   }
 }
 
@@ -628,6 +632,21 @@ export function scenarioWarnings(names: string[], rates: { scenario: string; rat
   const blind = rates.filter((r) => names.includes(r.scenario) && (r.detectable_drop ?? 0) >= 1)
   if (blind.length) out.push(`In ${blind.map((r) => r.scenario).join(', ')} the metric varies so much in CI that, alone and at the configured repetitions, even removing it entirely would not reliably show: name more scenarios or raise proof.repetitions.`)
   return out
+}
+
+/** Whether the CI scenarios can't show the effect, so a targeted scenario is worth writing: the pattern is rare in all of them, or no proof at the configured repetitions could show it halved. */
+export function wantsTargeted(rates: ScenarioRate[]): boolean {
+  const known = rates.filter((r) => r.rate != null)
+  if (known.length && known.every((r) => (r.rate ?? 0) < 0.1)) return true
+  const p = combinedPower(defaultProofScenarios(rates), rates)
+  return p ? p.drop > 0.5 : rates.length > 0
+}
+
+/** One line for a targeted scenario's probe: what it showed on the control. */
+export function probeLine(p: { values: number[]; mean?: number | null; sd?: number | null; rate?: number | null; repetitions_needed?: number | null } | null | undefined): string | null {
+  if (!p || !p.values.length) return null
+  const shows = p.values.filter((v) => v > 0).length
+  return `On the control: the pattern in ${shows} of ${p.values.length} cases, mean ${(p.mean ?? 0).toFixed(2)}, sd ${(p.sd ?? 0).toFixed(2)}${p.repetitions_needed ? `; ${Math.min(p.repetitions_needed, 10)} repetitions per side show it halved` : ''}.`
 }
 
 /** The first paragraph of a Claude Code summary, without Markdown emphasis, at most 400 characters. */

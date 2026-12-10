@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  probeLine,
+  wantsTargeted,
   smokeNote,
   canOpenPrAnyway,
   splitList,
@@ -229,7 +231,7 @@ describe('config patch', () => {
     e2e_repo: 'iii-hq/harness-e2e',
     e2e_workflow: 'exact-stack-e2e.yml',
     ingest: { enabled: true, every_minutes: 30, days: 7, max_runs: 60, suites: [], api_reserve: 2000, max_downloads: 400 },
-    proof: { repetitions: 5, model: 'deepseek/deepseek-flash', stack: 'default', max_scenarios: 2 },
+    proof: { repetitions: 5, model: 'deepseek/deepseek-flash', stack: 'default', max_scenarios: 2, spec_runner_commit: '', spec_workflow_ref: '' },
     fix: { claude_bin: 'claude', model: null, max_minutes: 60, max_concurrent: 1, min_free_gb: 40 },
     pull_request: { enabled: true, draft: true },
   }
@@ -419,5 +421,23 @@ describe('smokeNote', () => {
     expect(smokeNote([{ name: 'pass rate', candidate: 1, ok: true }], 10)).toContain('about 30% of cases')
     expect(smokeNote([{ name: 'pass rate', candidate: 0.8, ok: true }], 10)).toBeNull()
     expect(smokeNote([], 10)).toBeNull()
+  })
+})
+
+describe('targeted scenarios', () => {
+  const rate = (scenario: string, r: number, mean: number, sd: number) => ({ scenario, rate: r, cases: 20, ci_mean: mean, ci_sd: sd, repetitions: 5, detectable_drop: null })
+  it('offers one when CI cannot show the effect', () => {
+    // rare in every scenario
+    expect(wantsTargeted([rate('a', 0.05, 0.1, 0.4), rate('b', 0.02, 0.05, 0.2)])).toBe(true)
+    // frequent and steady: a proof on CI scenarios can show it
+    expect(wantsTargeted([rate('a', 0.9, 10, 1)])).toBe(false)
+    // frequent but spread so wide that halving does not show
+    expect(wantsTargeted([rate('a', 0.5, 1, 3)])).toBe(true)
+  })
+  it('says what the probe saw', () => {
+    expect(probeLine({ values: [3, 0, 2], mean: 1.67, sd: 1.53, repetitions_needed: 13 })).toBe(
+      'On the control: the pattern in 2 of 3 cases, mean 1.67, sd 1.53; 10 repetitions per side show it halved.',
+    )
+    expect(probeLine({ values: [] })).toBeNull()
   })
 })
