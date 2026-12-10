@@ -5,7 +5,7 @@ import {
   useMemo,
   useSyncExternalStore,
 } from 'react'
-import { errText } from '@/lib/errors'
+import { errText, isFunctionNotFound } from '@/lib/errors'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import {
   appendEvents,
@@ -15,6 +15,7 @@ import {
   BACKGROUND_STOP_FN,
   type BackgroundItem,
   type BackgroundNotice,
+  isEnded,
   isLive,
   type MonitorEvent,
   mergeListed,
@@ -24,6 +25,7 @@ import {
   parseMonitorRead,
   parseShellRead,
   type ShellRead,
+  stopReason,
   upsertItem,
 } from './background-items'
 
@@ -41,6 +43,8 @@ export type BackgroundClient = Pick<
  * notice must not leave "Stopping…" on screen.
  */
 export const STOP_CHECK_MS = 125_000
+/** A failing `list` is tried this many times, then waits for a reconnect. */
+export const LIST_TRIES = 6
 /** Failed reads and lists try again after 1 s, 2 s, 4 s… up to this. */
 export const RETRY_MAX_MS = 30_000
 /** An ended monitor's events are tried this many times (the worker may have lost them). */
@@ -181,6 +185,15 @@ export class BackgroundStore {
   private readonly monitors = new Map<string, MonitorSync>()
   /** Stops whose call is still out. */
   private readonly stopsOut = new Set<string>()
+  /**
+   * Stops this tab asked for: "Stopping…" holds against a `list` that says
+   * running until a `state` notice with another state, the stop's refusal,
+   * or the check two minutes on.
+   */
+  private readonly stopHolds = new Set<string>()
+  /** The `list` in flight (one at a time), and whether another was asked for. */
+  private listing: Promise<void> | null = null
+  private listAgain = false
   private listFailures = 0
 
   constructor(sessionId: string, options: BackgroundStoreOptions = {}) {
@@ -311,6 +324,8 @@ export class BackgroundStore {
     for (const cleanup of this.cleanups.splice(0)) cleanup()
     for (const timer of this.timers) clearTimeout(timer)
     this.timers.clear()
+    // Their checks were timers; a restart lists afresh.
+    this.stopHolds.clear()
     for (const sync of this.monitors.values()) sync.reading = false
   }
 
@@ -325,6 +340,7 @@ export class BackgroundStore {
 
   /** Back after a drop: what changed meanwhile, and what each feed missed. */
   private reconnected(): void {
+    this.listFailures = 0
     this.set({ epoch: this.snapshot.epoch + 1 })
     void this.list().then(() => {
       for (const item of this.snapshot.items)
@@ -343,9 +359,34 @@ export class BackgroundStore {
 
   /* ── list and notices ─────────────────────────────────────────────── */
 
-  private async list(): Promise<void> {
+  /**
+   * Lists the conversation's items. One `list` at a time: asked for while one
+   * is out, it runs once more after it, so an answer from before a reconnect
+   * never lands after a newer one.
+   */
+  private list(): Promise<void> {
+    if (this.listing) {
+      this.listAgain = true
+      return this.listing
+    }
+    const run = async () => {
+      try {
+        do {
+          this.listAgain = false
+          if (!(await this.listOnce())) break
+        } while (this.listAgain && this.running)
+      } finally {
+        this.listing = null
+      }
+    }
+    this.listing = run()
+    return this.listing
+  }
+
+  /** One `list` call; false when it failed. */
+  private async listOnce(): Promise<boolean> {
     const client = this.client
-    if (!client) return
+    if (!client) return false
     const asked = new Set<string>()
     this.noticedSince = asked
     let answer: ReturnType<typeof parseBackgroundListAnswer>
@@ -356,14 +397,22 @@ export class BackgroundStore {
           all: true,
         }),
       )
-    } catch {
+    } catch (err) {
+      if (isFunctionNotFound(err)) {
+        // acp-client is not there (removed, or not up yet): no tray and no
+        // chips until a reconnect or a refresh lists again.
+        this.set({ available: false, items: [] })
+        return false
+      }
+      // Tried `LIST_TRIES` times, it waits for a reconnect.
       this.listFailures += 1
-      this.later(backoff(this.listFailures), () => void this.list())
-      return
+      if (this.listFailures < LIST_TRIES)
+        this.later(backoff(this.listFailures), () => void this.list())
+      return false
     } finally {
       if (this.noticedSince === asked) this.noticedSince = null
     }
-    if (!this.running) return
+    if (!this.running) return false
     this.listFailures = 0
     this.sampleClock(answer.nowMs)
     // A listed item stands unless what was applied comes after it: a higher
@@ -384,24 +433,26 @@ export class BackgroundStore {
       else this.applied.set(item.id, { rev: item.rev, nowMs: listedAt })
     }
     let items = mergeListed(this.snapshot.items, answer.items, kept)
-    // A stop whose call is still out keeps its "Stopping…" over a list
-    // that was answered before the worker took it.
-    for (const id of this.stopsOut) {
+    // A stop this tab asked for keeps its "Stopping…" over a list that
+    // still says running (answered before the worker took it, or while the
+    // agent works on it); an ending ends the hold.
+    for (const id of this.stopHolds) {
       const item = items.find((i) => i.id === id)
-      if (item?.state === 'running')
+      if (item && isEnded(item)) this.stopHolds.delete(id)
+      else if (item?.state === 'running')
         items = upsertItem(items, { ...item, state: 'stopping' })
     }
     let stopErrors = this.snapshot.stopErrors
     // acp-client keeps a failed stop's error on the item until its state
     // changes: `list` says which items have one.
     for (const item of answer.items) {
-      if (kept.has(item.id)) continue
+      if (kept.has(item.id) || this.stopHolds.has(item.id)) continue
       const stopError = answer.stopErrors[item.id]
       stopErrors = stopError
         ? { ...stopErrors, [item.id]: stopError }
         : without(stopErrors, item.id)
     }
-    this.set({ items, stopErrors })
+    this.set({ items, stopErrors, available: true })
     for (const item of answer.items) {
       if (item.kind !== 'monitor') continue
       const sync = this.monitorSync(item.id)
@@ -409,6 +460,7 @@ export class BackgroundStore {
       if (!sync.read || sync.synced < (item.eventCount ?? 0))
         this.readMonitor(item.id)
     }
+    return true
   }
 
   private onNotice(notice: BackgroundNotice): void {
@@ -421,6 +473,9 @@ export class BackgroundStore {
     if (!stale) {
       this.noticedSince?.add(incoming.id)
       this.applied.set(incoming.id, stamp)
+      // The stop's outcome: running again (with its error) or ended.
+      if (notice.change === 'state' && incoming.state !== 'stopping')
+        this.stopHolds.delete(incoming.id)
     }
     const merged = mergeNotice(current, notice, stale)
     const patch: Partial<BackgroundSnapshot> = {}
@@ -561,6 +616,7 @@ export class BackgroundStore {
     if (!client || !item || item.state !== 'running' || this.stopsOut.has(id))
       return
     this.stopsOut.add(id)
+    this.stopHolds.add(id)
     this.set({
       items: upsertItem(this.snapshot.items, { ...item, state: 'stopping' }),
       stopErrors: without(this.snapshot.stopErrors, id),
@@ -570,18 +626,25 @@ export class BackgroundStore {
         session_id: this.sessionId,
         id,
       })
+      // The worker gives a stop nothing ended back after 120 s; if that
+      // notice is lost, this list brings it.
       this.later(STOP_CHECK_MS, () => {
+        this.stopHolds.delete(id)
         if (this.item(id)?.state === 'stopping') void this.list()
       })
     } catch (err) {
-      // Running again, unless a notice moved it meanwhile.
+      // Refused: running again, unless a notice moved it meanwhile.
+      this.stopHolds.delete(id)
       const now = this.item(id)
       this.set({
         items:
           now?.state === 'stopping'
             ? upsertItem(this.snapshot.items, { ...now, state: 'running' })
             : this.snapshot.items,
-        stopErrors: { ...this.snapshot.stopErrors, [id]: errText(err) },
+        stopErrors: {
+          ...this.snapshot.stopErrors,
+          [id]: stopReason(errText(err)),
+        },
       })
     } finally {
       this.stopsOut.delete(id)

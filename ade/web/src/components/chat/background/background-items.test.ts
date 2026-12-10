@@ -3,6 +3,7 @@ import {
   appendEvents,
   type BackgroundItem,
   chipLabel,
+  collapseCarriageReturns,
   formatClock,
   formatSpan,
   isAcpHarness,
@@ -21,6 +22,7 @@ import {
   parseMonitorRead,
   parseShellRead,
   type StoppedBy,
+  stopReason,
   trayItems,
   traySummary,
 } from './background-items'
@@ -376,6 +378,34 @@ describe("acp-client's additions (W1: transcript_session_id, stopped_by, now_ms,
         now_ms: 5,
       })?.nowMs,
     ).toBe(5)
+  })
+})
+
+describe('what a shell and a stop say (parity with the apps)', () => {
+  it("collapses a progress bar's carriage returns to the last frame", () => {
+    expect(collapseCarriageReturns('plain\nlines')).toBe('plain\nlines')
+    expect(
+      collapseCarriageReturns(
+        'npm ci\n\r[==   ] 20%\r[==== ] 80%\r[=====] 100%\ndone\n',
+      ),
+    ).toBe('npm ci\n[=====] 100%\ndone\n')
+    // CRLF ends a line as LF does; a frame not yet overwritten stays.
+    expect(collapseCarriageReturns('one\r\ntwo\r\n')).toBe('one\ntwo\n')
+    expect(collapseCarriageReturns('\x1b[32m40%\x1b[0m\r')).toBe(
+      '\x1b[32m40%\x1b[0m',
+    )
+  })
+
+  it('drops the transport\'s "handler error: " from a stop\'s reason', () => {
+    expect(stopReason('handler error: TaskStop failed')).toBe('TaskStop failed')
+    expect(
+      stopReason(
+        'invocation_failed: handler error: The agent could not be asked to stop it: x',
+      ),
+    ).toBe('The agent could not be asked to stop it: x')
+    expect(stopReason('Nothing ended it within 120 s of the stop.')).toBe(
+      'Nothing ended it within 120 s of the stop.',
+    )
   })
 })
 

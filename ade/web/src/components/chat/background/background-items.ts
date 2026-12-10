@@ -484,6 +484,18 @@ export function chipLabel(item: BackgroundItem): string {
 
 /** A row's second line: the command (or how many events) and the clock or outcome. */
 export function itemMeta(item: BackgroundItem, now: number): string {
+  const { head, tail } = itemMetaParts(item, now)
+  return tail ? `${head} · ${tail}` : head
+}
+
+/**
+ * `itemMeta` in its two parts, so the row can paint the status (`tail`) in
+ * its tone: red for a nonzero exit or lost, as the apps do.
+ */
+export function itemMetaParts(
+  item: BackgroundItem,
+  now: number,
+): { head: string; tail: string | null } {
   const head =
     item.kind === 'monitor'
       ? plural(item.eventCount ?? 0, 'event')
@@ -495,7 +507,37 @@ export function itemMeta(item: BackgroundItem, now: number): string {
       : isLive(item)
         ? formatClock(now - item.startedAtMs)
         : itemOutcome(item)
-  return tail ? `${head} · ${tail}` : head
+  return { head, tail }
+}
+
+/**
+ * A shell's output as a terminal shows it after carriage returns: on each
+ * line, only what the last `\r` began (a progress bar's latest frame). A
+ * `\r` right before the newline (CRLF) ends the line as `\n` does.
+ */
+export function collapseCarriageReturns(text: string): string {
+  if (!text.includes('\r')) return text
+  return text
+    .split('\n')
+    .map((line) => {
+      if (!line.includes('\r')) return line
+      const frames = line.split('\r')
+      for (let i = frames.length - 1; i >= 0; i -= 1)
+        if (frames[i] !== '') return frames[i]
+      return ''
+    })
+    .join('\n')
+}
+
+/**
+ * Why a stop failed, as the worker said it: without the transport's
+ * "handler error: " (or its code) in front, so the row reads "Couldn't stop
+ * it: <reason>", as the apps do.
+ */
+export function stopReason(message: string): string {
+  return message
+    .replace(/^(?:invocation_failed:\s*)?handler error:\s*/i, '')
+    .trim()
 }
 
 /* ── merging ─────────────────────────────────────────────────────────── */

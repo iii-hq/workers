@@ -14,6 +14,7 @@ import {
   type BackgroundClient,
   BackgroundStore,
   BackgroundStoreContext,
+  LIST_TRIES,
   STOP_CHECK_MS,
   useBackgroundItemOfCall,
   useBackgroundStore,
@@ -369,6 +370,147 @@ describe('BackgroundStore', () => {
     expect(round).toBe(2)
     expect(items(store)[0].state).toBe('stopped')
     store.dispose()
+  })
+
+  it('keeps one list in flight: a reconnect during it lists once more after it, and an old answer never lands last', async () => {
+    const pending: Array<(answer: unknown) => void> = []
+    const fake = fakeClient({
+      [BACKGROUND_LIST_FN]: () =>
+        new Promise((resolve) => {
+          pending.push(resolve)
+        }),
+    })
+    const store = started(fake)
+    await settle()
+    const lists = () =>
+      fake.calls.filter((c) => c.fn === BACKGROUND_LIST_FN).length
+    expect(lists()).toBe(1)
+    // Two reconnects while the first list is out: no second call yet.
+    fake.setConnection('reconnecting')
+    fake.setConnection('connected')
+    fake.setConnection('reconnecting')
+    fake.setConnection('connected')
+    await settle()
+    expect(lists()).toBe(1)
+    // The first (old) answer lands, then the one asked again.
+    pending[0]({ items: [wire({ state: 'running', rev: 1 })] })
+    await settle()
+    expect(lists()).toBe(2)
+    pending[1]({
+      items: [wire({ state: 'exited', exit_code: 0, ended_at_ms: T0, rev: 5 })],
+    })
+    await settle()
+    expect(lists()).toBe(2)
+    expect(items(store)[0].state).toBe('exited')
+  })
+
+  it(`stops a failing list after ${LIST_TRIES} tries until a reconnect`, async () => {
+    vi.useFakeTimers()
+    let fail = true
+    const fake = fakeClient({
+      [BACKGROUND_LIST_FN]: () => {
+        if (fail) throw new Error('timeout')
+        return { items: [wire()] }
+      },
+    })
+    const store = started(fake)
+    await drain()
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    const lists = () =>
+      fake.calls.filter((c) => c.fn === BACKGROUND_LIST_FN).length
+    expect(lists()).toBe(LIST_TRIES)
+    expect(store.getSnapshot().available).toBe(true)
+    fail = false
+    fake.setConnection('reconnecting')
+    fake.setConnection('connected')
+    await drain()
+    expect(lists()).toBe(LIST_TRIES + 1)
+    expect(items(store).map((i) => i.id)).toEqual(['b1'])
+    store.dispose()
+  })
+
+  it('turns the tray and the chips off when the engine says list does not exist', async () => {
+    vi.useFakeTimers()
+    let missing = false
+    const fake = fakeClient({
+      [BACKGROUND_LIST_FN]: () => {
+        if (missing)
+          throw {
+            code: 'function_not_found',
+            message: 'Function acp-client::background::list not found',
+          }
+        return { items: [wire()] }
+      },
+    })
+    const store = started(fake)
+    await drain()
+    expect(store.getSnapshot().available).toBe(true)
+    expect(store.getSnapshot().liveCallIds.size).toBe(1)
+    missing = true
+    fake.setConnection('reconnecting')
+    fake.setConnection('connected')
+    await drain()
+    expect(store.getSnapshot().available).toBe(false)
+    expect(items(store)).toEqual([])
+    expect(store.getSnapshot().byToolCallId.size).toBe(0)
+    // No retry ladder for a missing worker.
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(fake.calls.filter((c) => c.fn === BACKGROUND_LIST_FN).length).toBe(2)
+    store.dispose()
+  })
+
+  it('holds "Stopping…" after the stop call returns, over a list that still says running, until a state notice', async () => {
+    let listed = { items: [wire({ rev: 1 })] }
+    const fake = fakeClient({
+      [BACKGROUND_LIST_FN]: () => listed,
+      [BACKGROUND_STOP_FN]: () => ({ id: 'b1', state: 'stopping' }),
+    })
+    const store = started(fake)
+    await settle()
+    await store.stop('b1')
+    // The stop call is back; a list answered before the worker took it.
+    listed = { items: [wire({ rev: 1 })] }
+    fake.setConnection('reconnecting')
+    fake.setConnection('connected')
+    await settle()
+    expect(items(store)[0].state).toBe('stopping')
+    // The worker's own `stopping` keeps it; its outcome ends the hold.
+    fake.emit({
+      ...wire({ rev: 2, state: 'stopping' }),
+      session_id: 's_1',
+      change: 'state',
+    })
+    expect(items(store)[0].state).toBe('stopping')
+    fake.emit({
+      ...wire({ rev: 3, stop_error: 'TaskStop failed' }),
+      session_id: 's_1',
+      change: 'state',
+    })
+    expect(items(store)[0].state).toBe('running')
+    expect(store.getSnapshot().stopErrors.b1).toBe('TaskStop failed')
+    listed = { items: [wire({ rev: 3, stop_error: 'TaskStop failed' })] }
+    fake.setConnection('reconnecting')
+    fake.setConnection('connected')
+    await settle()
+    expect(items(store)[0].state).toBe('running')
+  })
+
+  it('says why a stop was refused without the transport\'s "handler error: "', async () => {
+    const fake = fakeClient({
+      [BACKGROUND_LIST_FN]: () => ({ items: [wire()] }),
+      [BACKGROUND_STOP_FN]: () => {
+        throw new Error(
+          'handler error: The agent could not be asked to stop it: TaskStop failed',
+        )
+      },
+    })
+    const store = started(fake)
+    await settle()
+    await store.stop('b1')
+    expect(items(store)[0].state).toBe('running')
+    expect(store.getSnapshot().stopErrors.b1).toBe(
+      'The agent could not be asked to stop it: TaskStop failed',
+    )
   })
 
   it("carries a failed stop's error from list (W1), and drops it once the item ended", async () => {
