@@ -515,7 +515,10 @@ fn dirs_touched(rec: &FixRec, model: &str) -> (Vec<String>, Vec<String>) {
     let wt = rec.fix.worktree.clone().unwrap_or_default();
     let own_provider = format!("provider-{}", model.split('/').next().unwrap_or(model));
     let (mut dirs, mut skipped) = (vec!["harness".to_string()], vec![]);
-    for p in rec.fix.changed_paths.iter().filter(|p| affects_build(p)) {
+    // a lockfile alone doesn't pin a worker: a change in a shared crate
+    // touches every lockfile, and pinning adds the worker to the stack
+    let code = |p: &&String| affects_build(p) && !p.ends_with("Cargo.lock");
+    for p in rec.fix.changed_paths.iter().filter(code) {
         if let Some((top, _)) = p.split_once('/')
             && !dirs.iter().chain(&skipped).any(|d| d == top)
             && std::path::Path::new(&wt)
