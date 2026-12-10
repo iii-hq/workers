@@ -338,6 +338,11 @@ fn caveat(
             "Fails in almost every case of this scenario: likely a bar no model meets today or a scenario baseline, not a Harness regression.",
         );
     }
+    if kind == Kind::CriterionFailure && scenarios.len() == 1 {
+        return say(
+            "A check of one scenario only: the failure may come from the model or that scenario's task, not the Harness. Read the evidence before fixing.",
+        );
+    }
     if share >= 0.99 {
         return say(
             "Present in nearly every case: this is how the Harness works today. Worth it only if the text can be made smaller or moved into the cached prefix.",
