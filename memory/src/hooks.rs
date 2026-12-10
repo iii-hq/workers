@@ -2034,7 +2034,8 @@ fn newest_lines(body: &str, budget: usize) -> String {
 }
 
 /// The one appended `<memory>` message: bulleted memory texts, each dated
-/// when its fact was last stated ([`memory_line`]), the `pinned` ones first
+/// when its fact was last stated ([`memory_line`]) unless that is the recall
+/// day the header names, the `pinned` ones first
 /// (their own cap chose them), then `memories` under a 4-chars-per-token
 /// budget counted over the whole rendered line, plus the ids of the memories
 /// that made the cut. A memory too long for what is left is skipped, not a
@@ -2063,12 +2064,39 @@ pub(crate) fn memories_message(
     if lines.is_empty() {
         return None;
     }
+    // The budget above counts the dated line; the rendered one drops a date
+    // that only repeats the header's day.
+    let today = format!(" ({})", local_date(now, "%Y-%m-%d"));
+    let lines: Vec<&str> = lines
+        .iter()
+        .map(|line| undated_line(line, &today))
+        .collect();
+    // "undated = stated that day": an undated line was last stated on the
+    // recall day the header names (not "today": the block is replayed).
     let body = format!(
-        "<memory bank=\"{bank}\">\nRelevant remembered memories (\"the user\" is the person you are talking to; recalled {}; each dated when last stated; verify anything surprising):\n{}\n</memory>",
+        "<memory bank=\"{bank}\">\nMemories recalled {} (\"the user\" = who you are talking to; undated = stated that day; verify anything surprising):\n{}\n</memory>",
         local_date(now, "%Y-%m-%d %A"),
         lines.join("\n")
     );
     Some((body, ids))
+}
+
+/// A [`memory_line`] without its ` (YYYY-MM-DD)` suffix when that is
+/// `today` (` (YYYY-MM-DD)` of the recall day); any other line unchanged. A
+/// text that itself ends in a date keeps the suffix, so [`strip_line_date`]
+/// still reads the text back whole.
+fn undated_line<'a>(line: &'a str, today: &str) -> &'a str {
+    let Some(undated) = line.strip_suffix(today) else {
+        return line;
+    };
+    // Invariant: every line is a [`memory_line`], so it opens with the
+    // 2-byte "- " and the text follows it. Checked without slicing, so a
+    // line breaking it can never panic: it is just kept dated.
+    debug_assert!(line.starts_with("- "), "{line}");
+    match undated.strip_prefix("- ") {
+        Some(text) if strip_line_date(text) == text => undated,
+        _ => line,
+    }
 }
 
 /// A memory's `<memory>` line: `- text (YYYY-MM-DD)`, dated when last stated.
@@ -6097,9 +6125,69 @@ Formal."
         // Memories say "The user …": the model must know that is who it is
         // talking to, not a third party.
         assert!(
-            body.contains("\"the user\" is the person you are talking to"),
+            body.contains("\"the user\" = who you are talking to"),
             "{body}"
         );
+        assert!(body.contains("verify anything surprising"), "{body}");
+        // An undated line is explicitly the recall day's, not unknown.
+        assert!(body.contains("undated = stated that day"), "{body}");
+    }
+
+    #[test]
+    fn undated_line_needs_the_dash_prefix_and_todays_date() {
+        let today = " (2026-12-09)";
+        // Every rendered line carries the "- " prefix the text slice relies on.
+        assert_eq!(
+            undated_line("- Port is 8080. (2026-12-09)", today),
+            "- Port is 8080."
+        );
+        assert_eq!(
+            undated_line("- Old. (2025-01-02)", today),
+            "- Old. (2025-01-02)"
+        );
+        assert_eq!(
+            undated_line("- Shipped (2025-01-02) (2026-12-09)", today),
+            "- Shipped (2025-01-02) (2026-12-09)"
+        );
+        // Multi-byte text right after the prefix stays on a char boundary.
+        assert_eq!(undated_line("- é (2026-12-09)", today), "- é");
+        let ms = vec![memory("fp1", "first"), memory("fp2", "second")];
+        let (body, _) = memories_message("b", &[], &ms, 1_200, NOW).unwrap();
+        let items: Vec<&str> = body
+            .lines()
+            .skip(2)
+            .take_while(|l| *l != "</memory>")
+            .collect();
+        assert_eq!(items.len(), 2, "{body}");
+        assert!(items.iter().all(|l| l.starts_with("- ")), "{body}");
+    }
+
+    #[test]
+    fn memories_message_drops_only_a_date_equal_to_the_recall_day() {
+        let at = |id: &str, text: &str, t: u64| Memory {
+            created_at: t,
+            updated_at: t,
+            ..memory(id, text)
+        };
+        let ms = vec![
+            at("fp1", "Port is 8080.", NOW),
+            at("fp2", "Old fact.", 1),
+            at("fp3", "Shipped on (2025-01-02)", NOW),
+        ];
+        let (body, ids) = memories_message("b", &[], &ms, 1_200, NOW).unwrap();
+        let (today, old) = (local_date(NOW, "%Y-%m-%d"), local_date(1, "%Y-%m-%d"));
+        assert!(body.contains("\n- Port is 8080.\n"), "{body}");
+        assert!(body.contains(&format!("\n- Old fact. ({old})\n")), "{body}");
+        // A text ending in a date keeps the suffix so it reads back whole.
+        assert!(
+            body.contains(&format!("- Shipped on (2025-01-02) ({today})")),
+            "{body}"
+        );
+        assert_eq!(ids, vec!["fp1", "fp2", "fp3"]);
+        // Every line reads back to its memory's text: dedup still holds.
+        let window = json!([{ "role": "user", "content": body }]);
+        let seen = injected_in_window(Some(&window));
+        assert!(unseen(ms, &seen).is_empty(), "{seen:?}");
     }
 
     #[test]
