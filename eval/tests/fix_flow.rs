@@ -409,7 +409,14 @@ async fn improved_fix_is_pushed_proven_and_opened_as_a_draft_pr() {
         (c.control.mean, c.candidate.mean),
         (Some(1025.0), Some(125.0))
     );
-    assert!((c.p_value.unwrap() - 2.0 / 70.0).abs() < 1e-9);
+    // two scenarios: ranked within each (van Elteren); 2 v 2 fully separated in
+    // both → z = 0.8 / √0.1333 ≈ 2.191, p ≈ 0.0285
+    assert!(c.test.starts_with("van Elteren"), "{}", c.test);
+    assert!(
+        (c.p_value.unwrap() - 0.0285).abs() < 1e-3,
+        "{:?}",
+        c.p_value
+    );
     assert!(p.guardrails.iter().all(|g| g.ok));
     assert!((p.cost_usd.unwrap() - 0.08).abs() < 1e-9);
     assert_eq!(f.verdict, Some(Verdict::Improved));

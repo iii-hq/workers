@@ -378,3 +378,9 @@ describe('firstParagraph', () => {
     expect(firstParagraph('word '.repeat(200)).length).toBeLessThanOrEqual(400)
   })
 })
+
+describe('fmtMean of an empty sum', () => {
+  it('reads -0 as 0', () => {
+    expect(fmtMean(-0)).toBe('0')
+  })
+})

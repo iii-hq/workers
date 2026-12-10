@@ -1204,7 +1204,6 @@ fn pr_verdict_sentence(fix: &Fix) -> String {
 /// was pinned. The run's "Resolve the dispatch" step prints the stack it ran.
 fn reproduce(rec: &FixRec, p: &Proof, cfg: &Config) -> String {
     let fix = &rec.fix;
-    let (pinned, _) = crate::proof::dirs_touched(rec, &p.model);
     let suite = crate::proof::suite_json(
         &fix.id,
         &p.scenarios,
@@ -1212,22 +1211,57 @@ fn reproduce(rec: &FixRec, p: &Proof, cfg: &Config) -> String {
         &format!("eval proof {}", fix.id),
         &fix.objective,
     );
-    let stack = crate::proof::stack_name(p, cfg);
-    format!(
-        "\n### Reproduce\nEach side is one dispatch of `{wf}` on `{repo}`. The stack is `stacks/{stack}.yaml` from harness-e2e main, with the container of each worker built from source ({dirs}) set to `{{worker: package://<dir>, repository: {workers}, commit: <sha>, path: <dir>}}` and its `version` removed. The `<sha>` is `{base}` for the control and `{head}` for the candidate. The candidate commit lives on branch `{branch}`, not on main, so harness-e2e marks that run as pinned outside the default branch. Each run's \"Resolve the dispatch\" step prints the exact stack it ran.\n\n```sh\ngh workflow run {wf} -R {repo} \\\n  -f model={model} -f request=repro-control \\\n  -f stack=\"$(cat control-stack.yaml)\" \\\n  -f suite='{suite}'\n```\nThen the same with `candidate-stack.yaml` and `request=repro-candidate`.\n",
+    let e2e = match (&p.control.e2e_sha, &p.candidate.e2e_sha) {
+        (Some(a), Some(b)) if a == b => format!(" at harness-e2e commit `{a}`"),
+        (Some(a), Some(b)) => {
+            format!(" (harness-e2e commit `{a}` for the control, `{b}` for the candidate)")
+        }
+        _ => String::new(),
+    };
+    let test = p
+        .comparison
+        .as_ref()
+        .map_or("Mann-Whitney U, two-sided".to_string(), |c| c.test.clone());
+    let mut b = format!(
+        "\n### Reproduce\nEach side is one dispatch of `{wf}` on `{repo}`{e2e}, with any new `request` id (this proof used `{rc}` and `{rk}`). eval reads each case's `results.json` and `transcript.json` from the run artifacts the same way it reads CI campaigns (`eval/src/measure.rs`), and the test is {test} (`eval/src/proof.rs`). Workers the stack doesn't build from a commit run at the version it names, so `latest` may have moved since. The candidate commit lives on branch `{branch}`, not on main, so harness-e2e marks that run as pinned outside the default branch.\n",
         wf = cfg.e2e_workflow,
         repo = cfg.e2e_repo,
-        dirs = pinned
-            .iter()
-            .map(|d| format!("`{d}`"))
-            .collect::<Vec<_>>()
-            .join(", "),
-        workers = cfg.workers_repo,
-        base = p.control.commit,
-        head = p.candidate.commit,
+        rc = p.control.request,
+        rk = p.candidate.request,
         branch = fix.branch.clone().unwrap_or_default(),
+    );
+    match (&p.control.stack, &p.candidate.stack) {
+        (Some(c), Some(k)) => {
+            for (name, y) in [("control", c), ("candidate", k)] {
+                b += &format!(
+                    "\n<details><summary>{name}-stack.yaml (the exact stack dispatched)</summary>\n\n```yaml\n{}\n```\n</details>\n",
+                    y.trim_end()
+                );
+            }
+        }
+        _ => {
+            let (pinned, _) = crate::proof::dirs_touched(rec, &p.model);
+            b += &format!(
+                "\nThis proof is older than eval keeping the stacks it dispatched. Each was `stacks/{stack}.yaml` from harness-e2e main, with the container of each worker built from source ({dirs}) set to `{{worker: package://<dir>, repository: {workers}, commit: <sha>, path: <dir>}}` and its `version` removed: `<sha>` is `{base}` for the control and `{head}` for the candidate. Each run's \"Resolve the dispatch\" step prints the exact stack it ran.\n",
+                stack = crate::proof::stack_name(p, cfg),
+                dirs = pinned
+                    .iter()
+                    .map(|d| format!("`{d}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                workers = cfg.workers_repo,
+                base = p.control.commit,
+                head = p.candidate.commit,
+            );
+        }
+    }
+    b += &format!(
+        "\n```sh\nfor side in control candidate; do\n  gh workflow run {wf} -R {repo} \\\n    -f model={model} -f request=repro-$side \\\n    -f stack=\"$(cat $side-stack.yaml)\" \\\n    -f suite='{suite}'\ndone\n```\n",
+        wf = cfg.e2e_workflow,
+        repo = cfg.e2e_repo,
         model = p.model,
-    )
+    );
+    b
 }
 
 /// Every proved attempt before this one, so a reviewer sees how many looks
@@ -1583,6 +1617,7 @@ mod tests {
                     mean: Some(725.6),
                     values: vec![],
                 },
+                p_value: None,
             }],
         };
         let b = previous_attempt(&a, 1);
@@ -1611,6 +1646,8 @@ mod tests {
             conclusion: None,
             cases,
             failure: None,
+            stack: None,
+            e2e_sha: None,
         };
         let stat = |mean: f64, n: u64, sd: f64| SideStat {
             mean: Some(mean),

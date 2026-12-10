@@ -207,7 +207,7 @@ async fn opps_dismiss(app: Arc<App>, v: Value) -> R<Value> {
         Some(
             a.reason
                 .filter(|r| !r.trim().is_empty())
-                .unwrap_or_else(|| "descartada".into()),
+                .unwrap_or_else(|| "Dismissed.".into()),
         ),
     )?;
     Ok(json!({"opportunity": find_opp(&app, &a.id)?}))

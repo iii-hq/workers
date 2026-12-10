@@ -438,6 +438,12 @@ pub struct ProofSide {
     /// Why the run failed before any case ran: the first error line of its log.
     #[serde(default)]
     pub failure: Option<String>,
+    /// The exact stack YAML dispatched, so the run can be repeated.
+    #[serde(default)]
+    pub stack: Option<String>,
+    /// The harness-e2e commit the run's workflow ran at.
+    #[serde(default)]
+    pub e2e_sha: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -486,6 +492,9 @@ pub struct ScenarioProof {
     pub baseline_cases: u64,
     pub control: SideCount,
     pub candidate: SideCount,
+    /// Mann-Whitney between the two sides of this scenario alone.
+    #[serde(default)]
+    pub p_value: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

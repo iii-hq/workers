@@ -299,7 +299,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
           </span>
         ) : null}
         {canOpenPrAnyway(fix) ? (
-          <Button variant="secondary" onClick={openPr} disabled={a.busy !== null}>Open PR anyway</Button>
+          <Button variant="ghost" onClick={openPr} disabled={a.busy !== null} title="The proof did not show an improvement: a PR would rest on review alone.">Open PR anyway</Button>
         ) : null}
       </div>
       {options.length && retryFrom === 'coding' ? (
@@ -328,7 +328,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
       {dialog}
       {fix.verdict ? <StatusPanel variant={VERDICT_PANEL[fix.verdict]} headline={verdictSentence(fix) ?? ''} /> : null}
 
-      {fix.attempts.length ? (
+      {fix.attempt > 1 ? (
         <Section title="Earlier attempts" hint={historyHint(fix)}>
           {fix.attempts.map((at, i) => <AttemptEntry key={i} at={at} />).reverse()}
         </Section>
@@ -451,10 +451,12 @@ function Timeline({ fix }: { fix: Fix }) {
 
 /** Newest first, and an honest count when older attempts were never recorded. */
 function historyHint(fix: Fix): string {
-  const missing = fix.attempt - 1 - fix.attempts.length
-  return missing > 0
-    ? `Each retry moves its result here. Newest first. ${missing} of the ${fix.attempt - 1} earlier attempts ${missing === 1 ? 'is' : 'are'} not here: ${missing === 1 ? 'it' : 'they'} ran before eval kept a history.`
-    : 'Each retry moves its result here. Newest first.'
+  const earlier = fix.attempt - 1
+  const missing = earlier - fix.attempts.length
+  const base = 'Each retry moves its result here. Newest first.'
+  if (missing <= 0) return base
+  if (missing === earlier) return `${base} ${earlier === 1 ? 'The earlier attempt ran' : `The ${earlier} earlier attempts ran`} before eval kept a history, so ${earlier === 1 ? 'it is' : 'they are'} not here.`
+  return `${base} ${missing} of the ${earlier} earlier attempts ${missing === 1 ? 'is' : 'are'} not here: ${missing === 1 ? 'it' : 'they'} ran before eval kept a history.`
 }
 
 /** Scenarios for the next proof, with how often the pattern shows in each in
@@ -498,6 +500,7 @@ function AttemptEntry({ at }: { at: Attempt }) {
       {p ? (
         <Facts
           rows={[
+            ['Scenarios', <span className="eval-ui-mono-list">{p.scenarios.map((s) => <code key={s}>{s}</code>)}</span>],
             ['Size', `${p.scenarios.length} scenario${p.scenarios.length === 1 ? '' : 's'} × ${p.repetitions} repetitions × 2 sides`],
             ['Control run', p.control.url ? <ExtLink href={p.control.url}>{sideStatus(p.control)}</ExtLink> : sideStatus(p.control)],
             ['Candidate run', p.candidate.url ? <ExtLink href={p.candidate.url}>{sideStatus(p.candidate)}</ExtLink> : sideStatus(p.candidate)],
@@ -692,6 +695,7 @@ function ScenarioTable({ rows }: { rows: ScenarioProof[] }) {
                 <TableHead>Pattern in CI</TableHead>
                 <TableHead>Control passed, mean</TableHead>
                 <TableHead>Candidate passed, mean</TableHead>
+                <TableHead>p in this scenario</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -703,6 +707,7 @@ function ScenarioTable({ rows }: { rows: ScenarioProof[] }) {
                   </TableCell>
                   <TableCell className="eval-ui-num">{r.control.passed}/{r.control.n}, {fmtMean(r.control.mean)}</TableCell>
                   <TableCell className="eval-ui-num">{r.candidate.passed}/{r.candidate.n}, {fmtMean(r.candidate.mean)}</TableCell>
+                  <TableCell className="eval-ui-num">{fmtP(r.p_value ?? null)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>

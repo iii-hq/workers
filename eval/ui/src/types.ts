@@ -224,10 +224,12 @@ export interface ProofSide {
   commit: string
   gh_run_id: number | null
   url: string | null
-  status: 'dispatching' | 'queued' | 'in_progress' | 'completed' | 'not_found'
+  status: 'dispatching' | 'queued' | 'in_progress' | 'completed' | 'not_found' | 'not dispatched'
   conclusion: string | null
   cases: number // ingested cases
   failure: string | null // why the run failed before any case ran (first error line of its GitHub log)
+  stack?: string | null // the exact stack YAML dispatched
+  e2e_sha?: string | null // the harness-e2e commit the run's workflow ran at
 }
 
 export interface SideStats {
@@ -254,6 +256,7 @@ export interface ScenarioProof {
   baseline_cases: number // CI cases of this scenario in the window
   control: { n: number; passed: number; mean: number | null; values?: number[] } // mean of the main metric; values per case, in run order
   candidate: { n: number; passed: number; mean: number | null; values?: number[] }
+  p_value?: number | null // Mann-Whitney between the two sides of this scenario alone
 }
 
 // How often an opportunity's pattern shows in CI per scenario, to name proof scenarios before spending.

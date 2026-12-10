@@ -62,6 +62,9 @@ pub struct GhRun {
     pub conclusion: Option<String>,
     pub status: Option<String>,
     pub created_at: String,
+    /// The harness-e2e commit the run's workflow ran at.
+    #[serde(default)]
+    pub head_sha: Option<String>,
 }
 
 pub async fn list_runs(app: &App, cfg: &Config, extra: &[&str]) -> R<Vec<GhRun>> {
@@ -73,7 +76,7 @@ pub async fn list_runs(app: &App, cfg: &Config, extra: &[&str]) -> R<Vec<GhRun>>
         "--workflow",
         &cfg.e2e_workflow,
         "--json",
-        "databaseId,displayTitle,conclusion,status,createdAt",
+        "databaseId,displayTitle,conclusion,status,createdAt,headSha",
     ];
     args.extend_from_slice(extra);
     Ok(serde_json::from_str(&gh::gh(&app.gh_bin, &args).await?)?)
@@ -562,7 +565,7 @@ pub fn spawn_loop(app: Arc<App>) {
     });
 }
 
-const MEASURE_VERSION: &str = "4";
+const MEASURE_VERSION: &str = "5";
 
 /// When the measurement changed, redo it from the kept results.json and
 /// transcript.json: no GitHub calls. Runs once per version, marked in the data dir.

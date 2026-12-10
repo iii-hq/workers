@@ -25,7 +25,7 @@ export function createEvalApi(host: Pick<Host, 'iii'>) {
       call<RunsListResponse>('eval::runs::list', opts),
     runCase: (key: string) => call<CaseResponse>('eval::runs::case', { key }),
     opportunities: () => call<OpportunitiesResponse>('eval::opportunities::list'),
-    dismiss: (id: string) => call<{ opportunity: Opportunity }>('eval::opportunities::dismiss', { id }),
+    dismiss: (id: string, reason?: string) => call<{ opportunity: Opportunity }>('eval::opportunities::dismiss', { id, ...(reason ? { reason } : {}) }),
     restore: (id: string) => call<{ opportunity: Opportunity }>('eval::opportunities::restore', { id }),
     fixes: () => call<FixesListResponse>('eval::fixes::list'),
     fix: (id: string) => call<FixResponse>('eval::fixes::get', { id }),

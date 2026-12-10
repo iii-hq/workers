@@ -2,6 +2,7 @@ import {
   Button,
   Chip,
   SegmentedControl,
+  Select,
   EmptyState,
   List,
   ListGroupLabel,
@@ -255,9 +256,14 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
   )
 }
 
+/** Why an opportunity leaves the ranked list; the reason stays on it. */
+const DISMISS_REASONS = ['Model or provider cause', 'By design', 'Test fixture or noise', 'Not worth fixing'] as const
+type DismissReason = (typeof DISMISS_REASONS)[number]
+
 function OpportunityDetail({ api, o, nav, onChanged, fixes }: { api: EvalApi; o: Opportunity; nav: Nav; onChanged: () => void; fixes: Record<string, Fix> }) {
   const [notes, setNotes] = useState('')
   const [scenarios, setScenarios] = useState('')
+  const [why, setWhy] = useState<DismissReason>(DISMISS_REASONS[0])
   const a = useAct()
   // the per-scenario rates come with the single opportunity only
   const one = useLoad(() => api.opportunity(o.id), [o.id])
@@ -272,7 +278,7 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes }: { api: EvalApi; o:
     }
   }
   const toggle = async () => {
-    const res = await a.act('toggle', () => (o.status === 'dismissed' ? api.restore(o.id) : api.dismiss(o.id)))
+    const res = await a.act('toggle', () => (o.status === 'dismissed' ? api.restore(o.id) : api.dismiss(o.id, why)))
     if (res) onChanged()
   }
 
@@ -376,7 +382,15 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes }: { api: EvalApi; o:
             {a.busy === 'fix' ? 'Starting…' : 'Fix with Claude Code'}
           </Button>
           {o.status === 'dismissed' ? null : (
-            <Button variant="secondary" onClick={toggle} disabled={a.busy !== null}>Dismiss</Button>
+            <span className="eval-ui-retry">
+              <Select<DismissReason>
+                aria-label="Dismiss because"
+                value={why}
+                options={DISMISS_REASONS.map((r) => ({ value: r, label: r }))}
+                onChange={setWhy}
+              />
+              <Button variant="secondary" onClick={toggle} disabled={a.busy !== null}>Dismiss</Button>
+            </span>
           )}
         </div>
         {o.status === 'fixing' ? <p className="eval-ui-hint">A fix is already running for this opportunity.</p> : null}

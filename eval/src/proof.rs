@@ -112,6 +112,54 @@ fn phi(z: f64) -> f64 {
 /// Two-sided Mann-Whitney U p-value. Exact (permutation of the midranks)
 /// up to 24 observations, normal approximation with tie and continuity
 /// correction beyond. `None` when a side is empty.
+/// Van Elteren's stratified Wilcoxon test, two-sided, normal approximation:
+/// rank sums within each stratum (scenario), weighted by 1/(n+1), so scenarios
+/// with different baselines are not pooled into one ranking. One stratum is
+/// plain Mann-Whitney (exact for small samples).
+pub fn van_elteren(strata: &[(Vec<f64>, Vec<f64>)]) -> Option<f64> {
+    let used: Vec<&(Vec<f64>, Vec<f64>)> = strata
+        .iter()
+        .filter(|(a, b)| !a.is_empty() && !b.is_empty())
+        .collect();
+    match used.as_slice() {
+        [] => return None,
+        [(a, b)] => return mann_whitney(a, b),
+        _ => {}
+    }
+    let (mut t, mut e, mut v) = (0.0, 0.0, 0.0);
+    for (a, b) in used {
+        let mut all: Vec<(f64, bool)> = a
+            .iter()
+            .map(|x| (*x, true))
+            .chain(b.iter().map(|x| (*x, false)))
+            .collect();
+        all.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let n = all.len();
+        let (mut w, mut ties, mut i) = (0.0, 0.0, 0);
+        while i < n {
+            let mut j = i;
+            while j + 1 < n && all[j + 1].0 == all[i].0 {
+                j += 1;
+            }
+            let rank = (i + j + 2) as f64 / 2.0;
+            w += rank * all[i..=j].iter().filter(|x| x.1).count() as f64;
+            let k = (j - i + 1) as f64;
+            ties += k * k * k - k;
+            i = j + 1;
+        }
+        let (n1, n2, nf) = (a.len() as f64, b.len() as f64, n as f64);
+        let weight = 1.0 / (nf + 1.0);
+        t += weight * w;
+        e += weight * n1 * (nf + 1.0) / 2.0;
+        v += weight * weight * n1 * n2 / 12.0 * ((nf + 1.0) - ties / (nf * (nf - 1.0)));
+    }
+    if v <= 0.0 {
+        return Some(1.0);
+    }
+    let z = (t - e).abs() / v.sqrt();
+    Some((2.0 * (1.0 - phi(z))).min(1.0))
+}
+
 pub fn mann_whitney(a: &[f64], b: &[f64]) -> Option<f64> {
     let (n1, n2) = (a.len(), b.len());
     if n1 == 0 || n2 == 0 {
@@ -227,7 +275,32 @@ pub fn compare(
             .collect::<Vec<f64>>()
     };
     let (name, unit) = opp.map_or(("tokens", "tokens/case"), |(_, _, n, u)| (n, u));
-    let main = comparison(name, unit, &values(ctrl), &values(cand));
+    // several scenarios have different baselines: test within each, combined
+    let scenarios: BTreeSet<&str> = ctrl
+        .iter()
+        .chain(cand.iter())
+        .map(|c| c.scenario_id.as_str())
+        .collect();
+    let stratify = |m: &mut MetricComparison, f: &dyn Fn(&Case) -> Option<f64>| {
+        if scenarios.len() < 2 {
+            return;
+        }
+        let side = |cases: &[&Case], sc: &str| -> Vec<f64> {
+            cases
+                .iter()
+                .filter(|c| c.scenario_id == sc)
+                .filter_map(|c| f(c))
+                .collect()
+        };
+        let strata: Vec<(Vec<f64>, Vec<f64>)> = scenarios
+            .iter()
+            .map(|sc| (side(ctrl, sc), side(cand, sc)))
+            .collect();
+        m.p_value = van_elteren(&strata);
+        m.test = "van Elteren (Mann-Whitney within each scenario), two-sided".into();
+    };
+    let mut main = comparison(name, unit, &values(ctrl), &values(cand));
+    stratify(&mut main, &|c| case_metric(sel, c));
     let all = |cases: &[&Case], f: &dyn Fn(&Case) -> f64| {
         cases.iter().map(|c| f(c)).collect::<Vec<f64>>()
     };
@@ -244,7 +317,9 @@ pub fn compare(
         ("steps", "steps/case", |c| c.metrics.steps as f64),
     ] {
         if n != name {
-            secondary.push(comparison(n, u, &all(ctrl, &f), &all(cand, &f)));
+            let mut m = comparison(n, u, &all(ctrl, &f), &all(cand, &f));
+            stratify(&mut m, &|c| Some(f(c)));
+            secondary.push(m);
         }
     }
     // Guardrails: no worse than the control, with a tolerance of one case.
@@ -302,7 +377,7 @@ pub fn compare(
 /// The rule the verdict follows, in one sentence, from the real thresholds.
 pub fn rule(metric: &str) -> String {
     format!(
-        "Improved when {metric} per case drops by at least {IMPROVE_PCT:.0}% with p ≤ {ALPHA:.2} (Mann-Whitney, two-sided) and pass rate and mean score stay within one case of the control; a regression when it rises with p ≤ {ALPHA:.2} or a guardrail fails; inconclusive when either side is missing cases or every case has the same value on both sides."
+        "Improved when {metric} per case drops by at least {IMPROVE_PCT:.0}% with p ≤ {ALPHA:.2} (Mann-Whitney, two-sided; with several scenarios, van Elteren: ranked within each scenario) and pass rate and mean score stay within one case of the control; a regression when it rises with p ≤ {ALPHA:.2} or a guardrail fails; inconclusive when either side is missing cases or every case has the same value on both sides."
     )
 }
 
@@ -415,9 +490,16 @@ pub fn repeat_note(attempts: &[Attempt], head: &str) -> Option<String> {
                 .as_ref()
                 .and_then(|c| c.p_value)
                 .map_or(String::new(), |p| format!(", p={p:.3}"));
-            a.number.map_or(format!("an earlier attempt{p}"), |n| {
-                format!("attempt {n}{p}")
-            })
+            let when = a.ended_at.as_deref().map_or(String::new(), |t| {
+                format!(
+                    " (ended {} UTC)",
+                    t.get(..16).unwrap_or(t).replace('T', " ")
+                )
+            });
+            a.number
+                .map_or(format!("an earlier attempt{when}{p}"), |n| {
+                    format!("attempt {n}{when}{p}")
+                })
         })
         .collect();
     (!seen.is_empty()).then(|| {
@@ -470,6 +552,32 @@ fn detectable(main: &MetricComparison) -> String {
     )
 }
 
+/// Why a proof isn't worth running: the pattern shows in under 10% of the
+/// CI cases of every scenario it would use.
+pub fn rare_everywhere(rows: &[ScenarioProof]) -> Option<String> {
+    let rare = !rows.is_empty()
+        && rows
+            .iter()
+            .all(|r| r.baseline_rate.is_some_and(|x| x < 0.1));
+    rare.then(|| {
+        let each: Vec<String> = rows
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {:.0}% of {}",
+                    r.scenario,
+                    r.baseline_rate.unwrap_or(0.0) * 100.0,
+                    r.baseline_cases
+                )
+            })
+            .collect();
+        format!(
+            "Not proved, to save the E2E: the pattern shows in under 10% of the CI cases of every scenario the proof would use ({}), so the runs would very likely see no difference. Retry from the proof naming scenarios where it occurs, or judge the change by review.",
+            each.join(", ")
+        )
+    })
+}
+
 /// Per proof scenario: how often the pattern occurred in the window's CI cases
 /// (same matching as `pick_scenarios`) and how each side did. Sides may be empty.
 pub fn scenario_rows(
@@ -517,12 +625,15 @@ pub fn scenario_rows(
                     .count();
                 n as f64 / ci.len().max(1) as f64
             });
+            let (control, candidate) = (side(ctrl, sc), side(cand, sc));
+            let p_value = mann_whitney(&control.values, &candidate.values);
             ScenarioProof {
                 scenario: sc.clone(),
                 baseline_rate: hit,
                 baseline_cases: ci.len() as u64,
-                control: side(ctrl, sc),
-                candidate: side(cand, sc),
+                control,
+                candidate,
+                p_value,
             }
         })
         .collect()
@@ -644,10 +755,25 @@ pub fn refresh(app: &App, fix: &mut Fix, opp: Option<&Opportunity>, attempts: &[
         } else if flat_rows(&p.by_scenario) {
             fix.verdict = Some(Verdict::Inconclusive);
             *r = flat_rows_reason(&c.name, &p.by_scenario);
-        } else if !r.contains("would reliably show") && !r.contains("don't exercise the change") {
-            // proofs from before a no_change said what it could have detected
-            r.push_str(&detectable(c));
+        } else {
+            if let Some(d) = c.delta_pct.filter(|d| *d >= 10.0)
+                && !r.contains("leaned the wrong way")
+            {
+                r.push_str(&format!(
+                    " The candidate leaned the wrong way ({d:+.0}%), not significantly."
+                ));
+            }
+            if !r.contains("would reliably show") && !r.contains("don't exercise the change") {
+                // proofs from before a no_change said what it could have detected
+                r.push_str(&detectable(c));
+            }
         }
+    }
+    if fix.verdict != Some(Verdict::Inconclusive)
+        && !r.contains("Other metrics that moved")
+        && let Some(t) = secondary_moves(&p.secondary)
+    {
+        r.push_str(&t);
     }
     if let Some(t) = criteria_moves(&ctrl, &cand) {
         r.push_str(&t);
@@ -927,6 +1053,8 @@ fn new_side(request: String, commit: String) -> ProofSide {
         conclusion: None,
         cases: 0,
         failure: None,
+        stack: None,
+        e2e_sha: None,
     }
 }
 
@@ -1026,6 +1154,21 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
             }
         );
         proof.by_scenario = scenario_rows(app, &proof.scenarios, rec.opp.as_ref(), &[], &[]);
+        // a proof where the pattern is rare everywhere can't show the change:
+        // don't spend it unless the user named those scenarios knowingly
+        if let Some(why) = rare_everywhere(&proof.by_scenario)
+            && rec.fix.requested_by.as_deref() != Some("you")
+        {
+            for s in [&mut proof.control, &mut proof.candidate] {
+                s.status = "not dispatched".into();
+            }
+            app.update_fix(id, |r| {
+                r.fix.proof = Some(proof);
+                r.fix.verdict = Some(Verdict::Inconclusive);
+                r.fix.verdict_reason = Some(why);
+            })?;
+            return Ok(());
+        }
         app.update_fix(id, |r| r.fix.proof = Some(proof))?;
         rec = app.fix_rec(id)?;
     }
@@ -1063,6 +1206,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
             continue;
         }
         let runs = ingest::list_runs(app, &cfg, &["--limit", "100"]).await?;
+        let mut dispatched = None;
         if found_run(&runs, &s.request, &since).is_none() {
             let yaml = match &stack_yaml {
                 Some(y) => y.clone(),
@@ -1091,6 +1235,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                 &rec.fix.objective,
             )
             .to_string();
+            dispatched = Some(stack.clone());
             gh::gh(
                 &app.gh_bin,
                 &[
@@ -1116,6 +1261,13 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                 side_mut(p, side).status = "queued".into();
             }
         })?;
+        if let Some(y) = dispatched {
+            app.update_fix(id, |r| {
+                if let Some(p) = r.fix.proof.as_mut() {
+                    side_mut(p, side).stack = Some(y);
+                }
+            })?;
+        }
     }
 
     // Wait for both, ingest as they complete.
@@ -1177,6 +1329,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                     }
                 }
             }
+            let e2e_sha = g.head_sha.clone();
             let (run_id, url, conclusion) = (
                 g.database_id,
                 format!(
@@ -1194,6 +1347,9 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                     s.conclusion = conclusion;
                     s.cases = cases;
                     s.failure = failure;
+                    if e2e_sha.is_some() {
+                        s.e2e_sha = e2e_sha;
+                    }
                 }
             })?;
         }
@@ -1476,6 +1632,7 @@ mod tests {
                 mean: None,
                 values: k,
             },
+            p_value: None,
         };
         let flat = [
             row("memory_session_repeat", vec![0.0; 5], vec![0.0; 5]),
@@ -1489,6 +1646,38 @@ mod tests {
         let moved = [row("a", vec![2.0; 5], vec![2.0, 2.0, 1.0, 2.0, 2.0])];
         assert!(!flat_rows(&moved));
         assert!(!flat_rows(&[row("a", vec![], vec![])]));
+    }
+
+    #[test]
+    fn a_proof_is_not_spent_where_the_pattern_is_rare_everywhere() {
+        let row = |s: &str, rate: Option<f64>| ScenarioProof {
+            scenario: s.into(),
+            baseline_rate: rate,
+            baseline_cases: 21,
+            control: SideCount {
+                n: 0,
+                passed: 0,
+                mean: None,
+                values: vec![],
+            },
+            candidate: SideCount {
+                n: 0,
+                passed: 0,
+                mean: None,
+                values: vec![],
+            },
+            p_value: None,
+        };
+        let why = rare_everywhere(&[row("canvas", Some(0.05))]).unwrap();
+        assert!(why.contains("canvas 5% of 21"), "{why}");
+        assert!(
+            rare_everywhere(&[row("canvas", Some(0.05)), row("dispatch", Some(0.4))]).is_none()
+        );
+        assert!(
+            rare_everywhere(&[row("x", None)]).is_none(),
+            "no opportunity, no rate"
+        );
+        assert!(rare_everywhere(&[]).is_none());
     }
 
     #[test]
@@ -1509,6 +1698,7 @@ mod tests {
                 mean: Some(k),
                 values: vec![],
             },
+            p_value: None,
         };
         let t = scenario_split(&[row("a", 220.0, 0.0), row("b", 546.0, 725.6)]).unwrap();
         assert!(
@@ -1583,6 +1773,26 @@ mod tests {
         // exact 3 vs 3 with one overlap: U=1 -> p = 2 * (2/20)
         let p = mann_whitney(&[1.0, 2.0, 4.0], &[3.0, 5.0, 6.0]).unwrap();
         assert!((p - 0.2).abs() < 1e-12, "{p}");
+    }
+
+    #[test]
+    fn van_elteren_tests_within_each_scenario() {
+        let r = |lo: i32| (lo..lo + 5).map(f64::from).collect::<Vec<_>>();
+        // one stratum is plain Mann-Whitney
+        assert_eq!(van_elteren(&[(r(6), r(1))]), mann_whitney(&r(6), &r(1)));
+        // two scenarios, each fully separated, on very different baselines:
+        // per stratum W=40, E=27.5, var=22.92, weight 1/11 → z ≈ 3.693, p ≈ 0.00022
+        let strata = [(r(100), r(90)), (r(10), r(0))];
+        let p = van_elteren(&strata).unwrap();
+        assert!((p - 0.000222).abs() < 2e-5, "{p}");
+        let pooled = mann_whitney(&[r(100), r(10)].concat(), &[r(90), r(0)].concat()).unwrap();
+        assert!(p < pooled, "stratified {p} vs pooled {pooled}");
+        // no variation anywhere → 1
+        assert_eq!(
+            van_elteren(&[(vec![2.0; 5], vec![2.0; 5]), (vec![0.0; 5], vec![0.0; 5])]),
+            Some(1.0)
+        );
+        assert_eq!(van_elteren(&[(vec![], vec![1.0])]), None);
     }
 
     #[test]
@@ -1735,7 +1945,7 @@ mod tests {
     #[test]
     fn the_rule_states_the_real_thresholds() {
         let r = rule("prefix_changes");
-        assert!(r.starts_with("Improved when prefix_changes per case drops by at least 5% with p ≤ 0.10 (Mann-Whitney, two-sided) and pass rate and mean score stay within one case of the control"), "{r}");
+        assert!(r.starts_with("Improved when prefix_changes per case drops by at least 5% with p ≤ 0.10 (Mann-Whitney, two-sided; with several scenarios, van Elteren: ranked within each scenario) and pass rate and mean score stay within one case of the control"), "{r}");
     }
 
     #[test]

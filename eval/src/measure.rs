@@ -202,12 +202,18 @@ pub fn measure(
     let mut prefix_hits: Vec<(usize, usize)> = vec![]; // (hit index, step index)
     let mut notice_hits: Vec<(usize, u64)> = vec![]; // (hit index, steps before)
     let mut prev_prefix: Option<(String, String)> = None;
+    // a compaction rewrites the prompt by design: the next prefix change is not waste
+    let mut compacted = false;
     let (mut cost, mut cost_known) = (0.0, true);
     let mut harness_build: Option<String> = None;
     let mut first_entry: Option<String> = None;
 
     for e in entries {
         let id = e["entry_id"].as_str().map(str::to_string);
+        if e["custom"]["custom_type"] == "compaction" {
+            compacted = true;
+            continue;
+        }
         if let Some(c) = e["custom"]
             .as_object()
             .filter(|c| c["custom_type"] == "model_notice")
@@ -263,7 +269,7 @@ pub fn measure(
                         (req["system_sha"].as_str(), req["tools_sha"].as_str())
                     {
                         let now = (s.to_string(), t.to_string());
-                        if let Some(p) = prev_prefix.as_ref().filter(|p| **p != now) {
+                        if let Some(p) = prev_prefix.as_ref().filter(|p| **p != now && !compacted) {
                             let what = match (p.0 != now.0, p.1 != now.1) {
                                 (true, true) => "system prompt and tools",
                                 (true, false) => "system prompt",
@@ -293,6 +299,7 @@ pub fn measure(
                             });
                         }
                         prev_prefix = Some(now);
+                        compacted = false;
                     }
                     inputs.push(input);
                     m.steps += 1;
@@ -577,6 +584,22 @@ mod tests {
             690.0 * TOK_PER_CHAR * 9.0,
             "the notice sat before all 9 steps"
         );
+    }
+
+    #[test]
+    fn a_prefix_change_after_a_compaction_is_by_design() {
+        let step = |eid: &str, sys: &str| json!({"entry_id":eid,"message":{"role":"assistant","content":[],"usage":{"input":100,"output":10}},"origin":{"req":{"system_sha":sys,"tools_sha":"t"}}});
+        let t = json!({"messages":[
+            step("a1","s1"),
+            {"entry_id":"k1","custom":{"custom_type":"compaction","data":{}}},
+            step("a2","s2"),
+            step("a3","s3"),
+        ]});
+        let r = json!({"scenarios":[{"scenario_id":"sc"}],"passed":true});
+        let (c, hits) = measure(&r, &t, 1, "a", None);
+        assert_eq!(c.metrics.prefix_changes, 1, "only s2 → s3 counts");
+        let h = hits.iter().find(|h| h.kind == Kind::PrefixChange).unwrap();
+        assert_eq!(h.entry_id.as_deref(), Some("a3"));
     }
 
     #[test]

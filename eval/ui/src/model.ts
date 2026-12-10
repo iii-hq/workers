@@ -126,7 +126,8 @@ export function fmtMean(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return UNKNOWN
   const a = Math.abs(n)
   const d = a === 0 ? 0 : a < 10 ? 3 : a < 100 ? 2 : a < 1000 ? 1 : 0
-  return n.toLocaleString('en-US', { maximumFractionDigits: d })
+  // -0 (an empty sum) reads as 0
+  return (n === 0 ? 0 : n).toLocaleString('en-US', { maximumFractionDigits: d })
 }
 
 export const WEAK_BASELINE = 0.25
@@ -277,6 +278,8 @@ export function sideStatus(s: Pick<ProofSide, 'status' | 'conclusion' | 'failure
       return 'running'
     case 'not_found':
       return 'run not found'
+    case 'not dispatched':
+      return 'not dispatched: the pattern is rare in these scenarios'
     case 'completed':
       return s.conclusion === 'success' && !s.failure ? 'finished' : failed(s.failure)
   }
