@@ -83,9 +83,19 @@ pub struct SessionRow {
     /// the agent answered a prompt that carried them.
     #[serde(default)]
     pub context_owed: bool,
+    /// The user entry the owed earlier messages end before: that of the turn
+    /// that opened the agent session.
+    #[serde(default)]
+    pub context_before: Option<String>,
 }
 
 impl SessionRow {
+    /// Nothing is owed any more.
+    pub(crate) fn context_paid(&mut self) {
+        self.context_owed = false;
+        self.context_before = None;
+    }
+
     /// The row with its agent session forgotten; a turn being settled stays.
     pub(crate) fn released(self) -> SessionRow {
         SessionRow {
@@ -464,9 +474,8 @@ impl Manager {
     pub async fn release(&self, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
         let conv = {
             let mut convs = lock(&self.runs.conversations);
-            let busy = convs
-                .get(&req.session_id)
-                .is_some_and(|c| lock(&c.turn).is_some());
+            let held = convs.get(&req.session_id);
+            let busy = held.is_some_and(|c| lock(&c.turn).is_some());
             // Never waits: the turn's report needs the session lock the switch holds.
             if busy {
                 return Ok(ReleaseResponse::Busy {
@@ -474,9 +483,8 @@ impl Manager {
                 });
             }
             // A process still stopping is not checked: its sub-agents end as lost.
-            let working = convs
-                .get(&req.session_id)
-                .is_some_and(|c| lock(&c.live).as_ref().is_some_and(Parked::subagent_working));
+            let working =
+                held.is_some_and(|c| lock(&c.live).as_ref().is_some_and(Parked::subagent_working));
             if working {
                 return Ok(ReleaseResponse::Busy {
                     reason: BusyReason::Subagent,

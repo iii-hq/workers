@@ -395,9 +395,9 @@ impl Turn {
         };
         match opened {
             Ok((acp_session_id, values, new)) => {
-                // A reopened session has the note only if an earlier prompt
-                // carried it, or with the earlier messages it is still owed: a
-                // first slash command leaves it to the next prompt.
+                // The note goes with the first prompt of a new agent session,
+                // or with the first prompt that carries the owed earlier
+                // messages. A slash command leaves both to the next prompt.
                 let iii_note = self.row.context_owed
                     && engine_url.is_some()
                     && self.iii_on_path(agent_path.as_deref(), cwd);
@@ -512,6 +512,8 @@ impl Turn {
             self.row.fingerprint = fingerprint;
             self.row.cwd = cwd.to_string();
             self.row.context_owed = true;
+            let entry_id = &self.req.user_entry_id;
+            self.row.context_before = (!entry_id.is_empty()).then(|| entry_id.clone());
             self.save().await;
         }
         Ok((id, values, new.is_some()))
@@ -709,15 +711,22 @@ impl Turn {
         // A slash command would read the earlier messages as its argument:
         // they wait for the next message. Asked before the drain below, so
         // what the agent says meanwhile is between-turns output.
+        // They end before the turn that opened the agent session, which has
+        // what came after.
+        let before = self
+            .row
+            .context_before
+            .as_ref()
+            .unwrap_or(&self.req.user_entry_id);
         let (handoff, raced) = if !self.row.context_owed || slash {
             (None, None)
-        } else if self.req.user_entry_id.is_empty() {
+        } else if before.is_empty() {
             tracing::debug!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, "no user entry to render the earlier messages before");
             (None, None)
         } else {
             let host = self.manager.host().clone();
             let limit = self.timings().render_timeout;
-            let (session_id, entry_id) = (&self.req.session_id, &self.req.user_entry_id);
+            let (session_id, entry_id) = (&self.req.session_id, before);
             tokio::select! {
                 handoff = handoff::render(host.as_ref(), session_id, entry_id, limit) => (Some(handoff), None),
                 Some(event) = next_stop(events) => (None, Some(event)),
@@ -748,7 +757,7 @@ impl Turn {
         let (earlier, failed): (Option<Rendered>, Option<String>) = match handoff {
             Some(Handoff::Context(r)) => (Some(r), None),
             Some(Handoff::Nothing) => {
-                self.row.context_owed = false;
+                self.row.context_paid();
                 self.save().await;
                 (None, None)
             }
@@ -877,9 +886,15 @@ impl Turn {
             }
         };
         // The agent got the prompt, also when it refused it: a block too long
-        // for it must not come back on every turn.
-        if sent_context && matches!(answer, Ok(_) | Err(RpcError::Remote { .. })) {
-            self.row.context_owed = false;
+        // for it must not come back on every turn. A sign-in error came
+        // before the agent read anything, so the context stays owed.
+        let read = match &answer {
+            Ok(_) => true,
+            Err(error @ RpcError::Remote { .. }) => !error.is_auth_required(),
+            Err(RpcError::Closed) => false,
+        };
+        if sent_context && read {
+            self.row.context_paid();
             self.save().await;
         }
         // The reader hands over every update that came before the answer

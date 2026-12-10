@@ -102,6 +102,14 @@ fn owed(s: &Started) -> Value {
     s.host.state_value(SESSION_SCOPE, "s1").unwrap_or_default()["context_owed"].clone()
 }
 
+fn owed_before(s: &Started) -> Value {
+    s.host.state_value(SESSION_SCOPE, "s1").unwrap_or_default()["context_before"].clone()
+}
+
+fn render_before(entry_id: &str) -> Value {
+    json!({"session_id": "s1", "before_entry_id": entry_id})
+}
+
 #[tokio::test]
 async fn the_context_comes_after_the_note_and_before_the_message() {
     let path = path_folder(true);
@@ -177,10 +185,8 @@ async fn a_slash_command_defers_the_context_across_a_process_restart() {
     idle_stopped(&s).await;
     s.turn("s1", "t2", json!({})).await.unwrap();
     s.completed("s1", "t2").await;
-    assert_eq!(
-        renders(&s),
-        [json!({"session_id": "s1", "before_entry_id": "e_t2_user"})]
-    );
+    // The earlier messages end before the turn that opened the agent session.
+    assert_eq!(renders(&s), [render_before("e_t1_user")]);
     assert_eq!(
         prompts(&s),
         [
@@ -188,6 +194,68 @@ async fn a_slash_command_defers_the_context_across_a_process_restart() {
             json!([ctx("EARLIER"), hi()])
         ]
     );
+}
+
+// Prevents: rendering before the current turn, so the agent gets its own `/review` exchange back as another agent's conversation.
+#[tokio::test]
+async fn a_chat_that_starts_with_a_slash_command_gets_no_context_on_its_second_message() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    // Nothing comes before turn 1; turn 2 would be preceded by the `/review` exchange.
+    s.host.answer_with(RENDER, |p| {
+        Ok(match p["before_entry_id"].as_str() {
+            Some("e_t1_user") => Value::Null,
+            _ => earlier(),
+        })
+    });
+    s.turn("s1", "t1", says_text("/review")).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert_eq!(owed_before(&s), "e_t1_user");
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    assert_eq!(renders(&s), [render_before("e_t1_user")]);
+    assert_eq!(
+        prompts(&s),
+        [json!([{"type": "text", "text": "/review"}]), json!([hi()])]
+    );
+    let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
+    assert!(!transcript.contains("earlier messages"), "{transcript}");
+    eventually("nothing is owed", || async { owed(&s) == false }).await;
+    assert_eq!(owed_before(&s), Value::Null);
+}
+
+#[tokio::test]
+async fn a_context_deferred_by_a_failed_render_ends_before_the_turn_that_opened_the_session() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.host.answer_with(RENDER, |_| Err(BOOM.into()));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    s.host.answer_with(RENDER, |_| Ok(earlier()));
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    assert_eq!(
+        renders(&s),
+        [render_before("e_t1_user"), render_before("e_t1_user")]
+    );
+    assert_eq!(prompts(&s)[1], json!([ctx("EARLIER"), hi()]));
+}
+
+// Prevents: clearing the debt on an AUTH_REQUIRED answer, which the agent sends before it reads the prompt.
+#[tokio::test]
+async fn a_sign_in_error_keeps_the_context_owed() {
+    let error = json!({"code": -32000, "message": "Authentication required"});
+    let script = json!({"prompts": [{"error": error}, {"updates": [msg("ok")]}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.host.answer(RENDER, earlier());
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "failed");
+    assert_eq!(owed(&s), true);
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    assert_eq!(
+        prompts(&s),
+        [json!([ctx("EARLIER"), hi()]), json!([ctx("EARLIER"), hi()])]
+    );
+    eventually("nothing is owed", || async { owed(&s) == false }).await;
 }
 
 // Prevents: deferring only on a chat's first message, so a slash command sent while the context is still owed gets it as an argument.
