@@ -124,12 +124,21 @@ fn task_stop(call: &str, task: &str, result: Option<Result<&str, &str>>) -> Vec<
 }
 
 async fn list(s: &Started, all: bool) -> Vec<Value> {
+    list_in(s, "s1", all).await
+}
+
+/// `list` on `session`: the conversation's, or a sub-agent's.
+async fn list_in(s: &Started, session: &str, all: bool) -> Vec<Value> {
+    let answer = list_answer(s, session, all).await;
+    answer["items"].as_array().unwrap().clone()
+}
+
+async fn list_answer(s: &Started, session: &str, all: bool) -> Value {
     let req = ListRequest {
-        session_id: "s1".into(),
+        session_id: session.into(),
         all,
     };
-    let answer = s.manager.background_list(req).await.unwrap();
-    answer["items"].as_array().unwrap().clone()
+    s.manager.background_list(req).await.unwrap()
 }
 
 async fn item(s: &Started, id: &str) -> Option<Value> {
@@ -143,8 +152,17 @@ async fn state_of(s: &Started, id: &str) -> Option<String> {
 }
 
 async fn read(s: &Started, id: &str, after: Option<u64>) -> Result<Value, String> {
+    read_in(s, "s1", id, after).await
+}
+
+async fn read_in(
+    s: &Started,
+    session: &str,
+    id: &str,
+    after: Option<u64>,
+) -> Result<Value, String> {
     let req = ReadRequest {
-        session_id: "s1".into(),
+        session_id: session.into(),
         id: id.into(),
         after,
         limit: None,
@@ -153,11 +171,22 @@ async fn read(s: &Started, id: &str, after: Option<u64>) -> Result<Value, String
 }
 
 async fn stop(s: &Started, id: &str) -> Result<Value, String> {
+    stop_in(s, "s1", id).await
+}
+
+async fn stop_in(s: &Started, session: &str, id: &str) -> Result<Value, String> {
     let req = StopRequest {
-        session_id: "s1".into(),
+        session_id: session.into(),
         id: id.into(),
     };
     s.manager.background_stop(req).await
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
 }
 
 /// The payloads of `acp-client::background::on-changed` so far.
@@ -205,10 +234,16 @@ async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
     let s = &b.s;
     run_turn(s, "t1").await;
 
-    let items = list(s, false).await;
+    let before = now();
+    let answer = list_answer(s, "s1", false).await;
+    let server = answer["now_ms"].as_u64().unwrap();
+    assert!(server >= before && server <= now(), "the server's clock");
+    let items = answer["items"].as_array().unwrap().clone();
     assert_eq!(items.len(), 2, "{items:?}");
     let (shell, monitor) = (&items[0], &items[1]);
     assert_eq!(shell["id"], TICK);
+    assert_eq!(shell["transcript_session_id"], "s1");
+    assert!(shell.get("subagent_session_id").is_none());
     assert_eq!(shell["kind"], "shell");
     assert_eq!(shell["n"], 1);
     assert_eq!(shell["tool_call_id"], "toolu_01Xv8fwCk5H2sqXkQbk6Fw5v");
@@ -246,6 +281,9 @@ async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
     let shell = item(s, TICK).await.unwrap();
     assert_eq!(shell["last_line"], "tick 10");
     assert!(shell.get("exit_code").is_none(), "{shell}");
+    // Its `[killed]` came with no stop seen in these scenes, long before its
+    // deadline: nothing says why.
+    assert!(shell["stopped_by"].is_null(), "{shell}");
     assert!(shell["ended_at_ms"].as_u64().is_some());
     let text: String = (1..=10).map(|i| format!("tick {i}\n")).collect();
     assert_eq!(shell["bytes"], text.len());
@@ -291,6 +329,10 @@ async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
     assert_eq!(of(TICK, "added").len(), 1);
     assert_eq!(of(MONITOR, "added").len(), 1);
     assert!(notices.iter().all(|n| n["session_id"] == "s1"));
+    assert!(notices.iter().all(|n| {
+        let at = n["now_ms"].as_u64().unwrap();
+        at >= n["started_at_ms"].as_u64().unwrap() && at <= now()
+    }));
     assert!(!of(TICK, "output").is_empty());
     let ended = of(MONITOR, "state");
     assert_eq!(ended.last().unwrap()["state"], "exited");
@@ -369,6 +411,14 @@ async fn shells_a_steer_moved_and_a_taskstop_ended_are_read_as_the_real_run_left
     // TaskStop ended it first; its `[killed]` changes nothing.
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert_eq!(state_of(s, "bf7ub5vs7").await.as_deref(), Some("stopped"));
+    assert_eq!(item(s, "bf7ub5vs7").await.unwrap()["stopped_by"], "agent");
+    assert!(
+        item(s, "bkwix5n7o")
+            .await
+            .unwrap()
+            .get("stopped_by")
+            .is_none()
+    );
     assert_eq!(state_of(s, "b6v21932z").await.as_deref(), Some("running"));
 }
 
@@ -409,6 +459,10 @@ async fn stop_with_no_turn_running_asks_for_a_short_turn() {
         .map(|n| n["state"].as_str().unwrap())
         .collect();
     assert_eq!(states, ["stopping", "stopped"]);
+    assert_eq!(item(s, TICK).await.unwrap()["stopped_by"], "user");
+    assert_eq!(read(s, TICK, None).await.unwrap()["stopped_by"], "user");
+    let ended = last_state_notice(s, TICK).unwrap();
+    assert_eq!(ended["stopped_by"], "user");
     let stopping = notices.iter().find(|n| n["state"] == "stopping").unwrap();
     assert!(stopping["stop_requested_at_ms"].as_u64().is_some());
 
@@ -487,11 +541,22 @@ async fn a_failed_steer_gives_the_item_back_as_running() {
     })
     .await;
     let back = last_state_notice(s, TICK).unwrap();
+    let why = back["stop_error"].as_str().unwrap().to_string();
+    assert!(why.contains("Method not found"), "{why}");
+    // `list` and `read` carry it until the state changes again.
+    assert_eq!(item(s, TICK).await.unwrap()["stop_error"], why.as_str());
+    assert_eq!(
+        read(s, TICK, None).await.unwrap()["stop_error"],
+        why.as_str()
+    );
+    append(&b.file(TICK), b"\n[exited with code 0]\n");
+    until_state(s, TICK, "exited").await;
+    assert!(item(s, TICK).await.unwrap().get("stop_error").is_none());
     assert!(
-        back["stop_error"]
-            .as_str()
+        last_state_notice(s, TICK)
             .unwrap()
-            .contains("Method not found")
+            .get("stop_error")
+            .is_none()
     );
 }
 
@@ -524,9 +589,14 @@ async fn a_taskstop_that_fails_gives_the_item_back_with_the_reason() {
         "TaskStop failed: No task found with ID: bpn6s5zzb"
     );
     assert_eq!(state_of(s, TICK).await.as_deref(), Some("running"));
-    // A new stop is sent again, not answered `pending`.
+    let listed = item(s, TICK).await.unwrap();
+    assert_eq!(listed["stop_error"], back["stop_error"]);
+    // A new stop is sent again, not answered `pending`, and the old error goes.
     assert_eq!(stop(s, TICK).await.unwrap()["via"], "turn");
     assert_eq!(steers(s).len(), 2);
+    let again = item(s, TICK).await.unwrap();
+    assert_eq!(again["state"], "stopping");
+    assert!(again.get("stop_error").is_none(), "{again}");
 }
 
 #[tokio::test]
@@ -806,4 +876,135 @@ async fn the_boot_sweep_ends_the_items_a_stopped_worker_left_running() {
     let items = list(&s, false).await;
     let ids: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["b1", "b3"]);
+    // An open client is told: one `state` notice per item the sweep ended.
+    eventually("the sweep's notices", || async { notices(&s).len() == 2 }).await;
+    let notices = notices(&s);
+    let told: Vec<(&str, &str, &str)> = notices
+        .iter()
+        .map(|n| {
+            (
+                n["id"].as_str().unwrap(),
+                n["change"].as_str().unwrap(),
+                n["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(told, [("b1", "state", "lost"), ("b3", "state", "lost")]);
+    assert!(notices.iter().all(|n| n["session_id"] == "s1"
+        && n["transcript_session_id"] == "s1"
+        && n["now_ms"].is_u64()
+        && n["ended_at_ms"].is_u64()));
+}
+
+#[tokio::test]
+async fn a_kill_near_the_deadline_is_the_timeout_and_an_early_one_says_nothing() {
+    let b = bed(fast_run(), |_| {
+        let shell = |n: u32, timeout: u64| {
+            let input =
+                json!({"command": "sleep 600", "run_in_background": true, "timeout": timeout});
+            let hook = json!({"stdout": "", "backgroundTaskId": format!("b{n}")});
+            bash(&format!("toolu_{n}"), input, Some(hook), "")
+        };
+        let mut updates = shell(1, 1_000);
+        updates.extend(shell(2, 600_000));
+        turn_of(updates)
+    })
+    .await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    append(&b.file("b1"), b"\n[killed]\n");
+    append(&b.file("b2"), b"\n[killed]\n");
+    until_state(s, "b1", "stopped").await;
+    until_state(s, "b2", "stopped").await;
+    assert_eq!(item(s, "b1").await.unwrap()["stopped_by"], "timeout");
+    let early = item(s, "b2").await.unwrap();
+    assert!(early["stopped_by"].is_null(), "{early}");
+}
+
+#[tokio::test]
+async fn a_sub_agents_items_are_found_from_its_own_transcript() {
+    let child = "agent-1";
+    let b = bed(fast_run(), move |_| {
+        let input =
+            json!({"command": "sleep 600", "description": "Wait", "run_in_background": true});
+        let hook = json!({"stdout": "", "backgroundTaskId": "b7"});
+        let mut updates: Vec<Value> = bash("toolu_sub", input, Some(hook), "")
+            .into_iter()
+            .map(|mut u| {
+                u["session"] = json!(child);
+                u
+            })
+            .collect();
+        let input = json!({"command": "sleep 600", "run_in_background": true});
+        let hook = json!({"stdout": "", "backgroundTaskId": "b8"});
+        updates.extend(bash("toolu_own", input, Some(hook), ""));
+        json!({
+            "prompts": [{"updates": updates}],
+            "answers": {STEER_METHOD: {"result": {"outcome": "injected"}}},
+        })
+    })
+    .await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    let sub = acp_client::subagents::child_session_id("s1", child);
+
+    // The conversation lists both; each names its transcript.
+    let items = list(s, false).await;
+    let rows: Vec<(&str, &str)> = items
+        .iter()
+        .map(|i| {
+            (
+                i["id"].as_str().unwrap(),
+                i["transcript_session_id"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(rows, [("b7", sub.as_str()), ("b8", "s1")]);
+    assert_eq!(items[0]["subagent_session_id"], sub.as_str());
+    assert_eq!(items[0]["tool_call_id"], "toolu_sub");
+    // The sub-agent's session lists its own only, and reads and stops it.
+    let own = list_in(s, &sub, false).await;
+    let ids: Vec<&str> = own.iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["b7"]);
+    append(&b.file("b7"), b"waiting\n");
+    eventually("its output is read", || async {
+        read_in(s, &sub, "b7", Some(0))
+            .await
+            .is_ok_and(|r| r["text"] == "waiting\n")
+    })
+    .await;
+    let error = read_in(s, &sub, "b8", None).await.unwrap_err();
+    assert!(error.contains("no background task b8"), "{error}");
+    let error = stop_in(s, &sub, "b8").await.unwrap_err();
+    assert!(error.contains("no background task b8"), "{error}");
+    assert_eq!(stop_in(s, &sub, "b7").await.unwrap()["state"], "stopping");
+    // Its notices name the conversation and the transcript.
+    let added = notices(s)
+        .into_iter()
+        .find(|n| n["id"] == "b7" && n["change"] == "added")
+        .unwrap();
+    assert_eq!(
+        (
+            added["session_id"].as_str(),
+            added["transcript_session_id"].as_str()
+        ),
+        (Some("s1"), Some(sub.as_str()))
+    );
+    // A session nobody knows has nothing.
+    assert!(list_in(s, "s_unknown", true).await.is_empty());
+
+    // Once the worker forgets the conversation, the store still leads there.
+    let raw = RawConfig::from_value(&json!({"agents": {}, "auto_allow": false}));
+    s.manager.apply_config(raw).await;
+    eventually("the items are lost", || async {
+        list_in(s, &sub, true)
+            .await
+            .first()
+            .is_some_and(|i| i["state"] == "lost")
+    })
+    .await;
+    let kept = list_in(s, &sub, true).await;
+    let ids: Vec<&str> = kept.iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["b7"]);
+    assert_eq!(list_in(s, "s1", true).await.len(), 2);
 }

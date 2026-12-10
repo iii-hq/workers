@@ -182,6 +182,14 @@ impl Runs {
             .map(|c| c.background.clone())
     }
 
+    /// The background items of every conversation the worker knows.
+    pub(crate) fn backgrounds(&self) -> Vec<Arc<Background>> {
+        lock(&self.conversations)
+            .values()
+            .map(|c| c.background.clone())
+            .collect()
+    }
+
     /// The conversations of `key` with a process up or a turn running.
     pub(crate) fn live_sessions(&self, key: &str) -> usize {
         lock(&self.conversations)
@@ -474,7 +482,7 @@ impl Manager {
     /// task, because a report waits for the harness.
     pub async fn boot_sweep(self: &Arc<Self>) {
         // The agents that ran them stopped with the last worker.
-        crate::background::sweep(self.host().as_ref()).await;
+        crate::background::sweep(self.host().clone()).await;
         let rows = match state_list(self.host().as_ref(), SESSION_SCOPE).await {
             Ok(rows) => rows,
             Err(error) => {

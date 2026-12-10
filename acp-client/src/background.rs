@@ -110,6 +110,11 @@ const LINE_CHARS: usize = 200;
 const LABEL_CHARS: usize = 120;
 const STOP_ERROR_CHARS: usize = 300;
 const TASK_ID_MAX: usize = 64;
+/// A `[killed]` this close to the deadline, with no stop asked, is the
+/// timeout's: Claude Code's clock started a little before the worker's.
+const TIMEOUT_SLACK: Duration = Duration::from_secs(10);
+/// How long the boot sweep waits for an observer before its notices.
+const OBSERVERS_WAIT: Duration = Duration::from_secs(3);
 /// Tool calls remembered per conversation, for their input.
 const CALLS_KEPT: usize = 256;
 
@@ -541,6 +546,9 @@ struct Item {
     kind: Kind,
     n: u32,
     tool_call_id: String,
+    /// The iii session whose transcript holds the call: the conversation's,
+    /// or a sub-agent's.
+    transcript_session_id: String,
     subagent_session_id: Option<String>,
     command: Option<String>,
     ws_url: Option<String>,
@@ -548,6 +556,10 @@ struct Item {
     state: State,
     /// Only for `exited`; `None` when Claude Code wrote `unknown`.
     exit_code: Option<i64>,
+    /// Only for `stopped`: `user`, `agent` or `timeout`.
+    stopped_by: Option<&'static str>,
+    /// Why the last stop failed, until the state changes again.
+    stop_error: Option<String>,
     started_at_ms: u64,
     ended_at_ms: Option<u64>,
     deadline_ms: Option<u64>,
@@ -606,6 +618,7 @@ impl Item {
             "kind": self.kind.as_str(),
             "n": self.n,
             "tool_call_id": self.tool_call_id,
+            "transcript_session_id": self.transcript_session_id,
             "state": self.state.as_str(),
             "started_at_ms": self.started_at_ms,
             "bytes": self.bytes(),
@@ -630,6 +643,7 @@ impl Item {
             self.stop_requested_at_ms.map(Value::from),
         );
         put("last_line", self.last_line.clone().map(Value::from));
+        put("stop_error", self.stop_error.clone().map(Value::from));
         if self.kind == Kind::Monitor {
             put("event_count", Some(self.event_count.into()));
         }
@@ -637,6 +651,12 @@ impl Item {
             o.insert(
                 "exit_code".into(),
                 self.exit_code.map_or(Value::Null, Value::from),
+            );
+        }
+        if self.state == State::Stopped {
+            o.insert(
+                "stopped_by".into(),
+                self.stopped_by.map_or(Value::Null, Value::from),
             );
         }
         v
@@ -734,9 +754,34 @@ impl Item {
         }
         match ending {
             Ending::Exited(code) => self.end(State::Exited, code),
-            Ending::Killed => self.end(State::Stopped, None),
+            Ending::Killed => {
+                let by = self.killed_by(now_ms());
+                self.end(State::Stopped, None);
+                self.stopped_by = by;
+            }
         }
         Some("state")
+    }
+
+    /// Who a `[killed]` read at `now` came from. The file does not say, and
+    /// Claude Code tells only the model why it killed a task: with no stop
+    /// under way, a kill at the deadline is the timeout's, and any other
+    /// says nothing (a monitor's output limit cannot be told from a stop).
+    fn killed_by(&self, now: u64) -> Option<&'static str> {
+        if self.state == State::Stopping {
+            return Some(self.stopper());
+        }
+        self.deadline_ms
+            .is_some_and(|d| now + millis(TIMEOUT_SLACK) >= d)
+            .then_some("timeout")
+    }
+
+    /// Who asked for the stop under way.
+    fn stopper(&self) -> &'static str {
+        match self.stop_by_worker {
+            true => "user",
+            false => "agent",
+        }
     }
 
     /// Takes `data`, read from the file at `self.offset`; `eof` when it
@@ -887,14 +932,16 @@ impl Item {
         self.ended = Some(Instant::now());
         self.ended_at_ms = Some(now_ms());
         self.stop_asked = None;
+        self.stop_error = None;
     }
 
-    /// Running again after a stop that ended nothing.
-    fn resume(&mut self) {
+    /// Running again after a stop that ended nothing, and why.
+    fn resume(&mut self, error: String) {
         self.state = State::Running;
         self.stop_asked = None;
         self.stop_requested_at_ms = None;
         self.stop_by_worker = false;
+        self.stop_error = Some(error);
     }
 
     /// The output or events notice owed, once the last is old enough.
@@ -911,6 +958,7 @@ impl Item {
         let mut v = self.json();
         v["session_id"] = json!(session_id);
         v["change"] = json!(change);
+        v["now_ms"] = json!(now_ms());
         if self.kind == Kind::Monitor && !self.unsent.is_empty() {
             let from = self.unsent.len().saturating_sub(EVENTS_PER_NOTICE);
             let events: Vec<Value> = self.unsent[from..].iter().map(Event::json).collect();
@@ -962,11 +1010,15 @@ struct Inner {
     /// they began.
     open: HashMap<String, Instant>,
     polling: bool,
+    /// The sub-agent sessions the store already leads to this conversation.
+    linked: HashSet<String>,
 }
 
 enum Out {
     Notice(Value),
     Persist(Value),
+    /// The store's pointer from a sub-agent's session to the conversation.
+    Link(String),
 }
 
 /// One conversation's background items.
@@ -1054,6 +1106,14 @@ impl Background {
                                     tracing::warn!(%session_id, %error, "could not keep the background items");
                                 }
                             }
+                            Out::Link(child) => {
+                                let link = json!({"session_id": child, "root_session_id": session_id});
+                                if let Err(error) =
+                                    state_set(host.as_ref(), SCOPE, &child, link).await
+                                {
+                                    tracing::warn!(%session_id, %error, "could not keep a sub-agent's background link");
+                                }
+                            }
                         }
                     }
                 });
@@ -1085,13 +1145,17 @@ impl Background {
                 None
             }
         };
-        let mut items = stored_items(stored);
+        let mut items = stored_items(stored, &self.session_id);
         lose_stored(&mut items, now_ms());
         let mut inner = self.lock();
         if inner.loaded {
             return;
         }
         inner.loaded = true;
+        let children = items
+            .iter()
+            .filter_map(|v| v["subagent_session_id"].as_str().map(str::to_string));
+        inner.linked.extend(children);
         for item in &items {
             let kind = match item["kind"].as_str() {
                 Some("monitor") => Kind::Monitor,
@@ -1462,19 +1526,30 @@ impl Background {
         let path = roots
             .as_ref()
             .map(|roots| roots.formula.join(format!("{task}.output")));
+        let subagent_session_id = call
+            .child
+            .map(|child| child_session_id(&self.session_id, child));
+        if let Some(child) = &subagent_session_id
+            && inner.linked.insert(child.clone())
+        {
+            out.push(Out::Link(child.clone()));
+        }
         let mut item = Item {
             id: task.to_string(),
             kind,
             n,
             tool_call_id: call.id.to_string(),
-            subagent_session_id: call
-                .child
-                .map(|child| child_session_id(&self.session_id, child)),
+            transcript_session_id: subagent_session_id
+                .clone()
+                .unwrap_or_else(|| self.session_id.clone()),
+            subagent_session_id,
             command: text(input.get("command")),
             ws_url: text(input.pointer("/ws/url")),
             description: text(input.get("description")),
             state: State::Running,
             exit_code: None,
+            stopped_by: None,
+            stop_error: None,
             started_at_ms,
             ended_at_ms: None,
             deadline_ms: deadline.map(|d| started_at_ms + millis(d)),
@@ -1533,6 +1608,7 @@ impl Background {
         }
         item.state = State::Stopping;
         item.stop_requested_at_ms = Some(now_ms());
+        item.stop_error = None;
         out.push(Out::Notice(item.notice(&self.session_id, "state")));
     }
 
@@ -1544,7 +1620,9 @@ impl Background {
         if !item.state.is_live() {
             return false;
         }
+        let by = item.stopper();
         item.end(State::Stopped, None);
+        item.stopped_by = Some(by);
         out.push(Out::Notice(item.notice(&self.session_id, "state")));
         true
     }
@@ -1558,11 +1636,9 @@ impl Background {
         if item.state != State::Stopping {
             return;
         }
-        item.resume();
         let why = single_line(why, STOP_ERROR_CHARS);
-        let mut notice = item.notice(&self.session_id, "state");
-        notice["stop_error"] = json!(format!("TaskStop failed: {why}"));
-        out.push(Out::Notice(notice));
+        item.resume(format!("TaskStop failed: {why}"));
+        out.push(Out::Notice(item.notice(&self.session_id, "state")));
     }
 
     /// Reads what the items' files added, off the lock, then applies it. A
@@ -1606,13 +1682,11 @@ impl Background {
                 if item.state == State::Stopping
                     && item.stop_asked.is_some_and(|at| now >= at + STOP_WAIT)
                 {
-                    item.resume();
-                    let mut notice = item.notice(&self.session_id, "state");
-                    notice["stop_error"] = json!(format!(
+                    item.resume(format!(
                         "Nothing ended it within {} s of the stop.",
                         STOP_WAIT.as_secs()
                     ));
-                    out.push(Out::Notice(notice));
+                    out.push(Out::Notice(item.notice(&self.session_id, "state")));
                 }
                 if item.state.is_live()
                     && item
@@ -1653,18 +1727,39 @@ impl Background {
     }
 
     /// The items of `list`: what runs and what ended in the last minute, or
-    /// with `all` every item known, the store's too.
-    pub(crate) async fn list(&self, all: bool) -> Vec<Value> {
+    /// with `all` every item known, the store's too; with `only`, those whose
+    /// call is in that sub-agent's transcript.
+    pub(crate) async fn list(&self, all: bool, only: Option<&str>) -> Vec<Value> {
         if all {
             self.load().await;
         }
         let inner = self.lock();
-        let mut items: Vec<Value> = inner.items.iter().map(Item::json).collect();
+        let mut items: Vec<Value> = inner
+            .items
+            .iter()
+            .filter(|i| only.is_none_or(|t| i.transcript_session_id == t))
+            .map(Item::json)
+            .collect();
         if all {
-            items.extend(inner.stored.iter().cloned());
+            let stored = inner.stored.iter();
+            items.extend(
+                stored
+                    .filter(|v| only.is_none_or(|t| transcript_of(v, &self.session_id) == t))
+                    .cloned(),
+            );
         }
         drop(inner);
         listed(items, all, now_ms())
+    }
+
+    /// Whether `session_id` is a sub-agent's transcript with items here.
+    fn has_transcript(&self, session_id: &str) -> bool {
+        let inner = self.lock();
+        inner.linked.contains(session_id)
+            || inner
+                .items
+                .iter()
+                .any(|i| i.transcript_session_id == session_id)
     }
 
     /// Part of an item's output: bytes of a shell, events of a monitor.
@@ -1673,8 +1768,9 @@ impl Background {
         id: &str,
         after: Option<u64>,
         limit: Option<u64>,
+        only: Option<&str>,
     ) -> Result<Value, String> {
-        let (mut answer, plan) = self.plan_read(id, after, limit)?;
+        let (mut answer, plan) = self.plan_read(id, after, limit, only)?;
         let Some(plan) = plan else {
             return Ok(answer);
         };
@@ -1711,15 +1807,19 @@ impl Background {
         id: &str,
         after: Option<u64>,
         limit: Option<u64>,
+        only: Option<&str>,
     ) -> Result<(Value, Option<ShellRead>), String> {
         let inner = self.lock();
-        let Some(item) = inner.items.iter().find(|i| i.id == id) else {
-            return Err(no_item(id, inner.stored.iter().any(|v| v["id"] == id)));
+        let Some(item) = find(&inner.items, id, only) else {
+            return Err(no_item(id, self.is_stored(&inner, id, only)));
         };
         let mut answer =
             json!({"id": item.id, "kind": item.kind.as_str(), "state": item.state.as_str()});
-        if item.state == State::Exited {
-            answer["exit_code"] = item.exit_code.map_or(Value::Null, Value::from);
+        let of = item.json();
+        for key in ["exit_code", "stopped_by", "stop_error"] {
+            if let Some(value) = of.get(key) {
+                answer[key] = value.clone();
+            }
         }
         if item.kind == Kind::Monitor {
             let after = after.unwrap_or(0);
@@ -1758,7 +1858,11 @@ impl Background {
     /// `stopping` until its file ends or TaskStop's result says so; a failed
     /// TaskStop or a steer the agent refuses gives it back as `running` with
     /// `stop_error`, and so does no end in 2 min.
-    pub(crate) async fn stop(self: &Arc<Self>, id: &str) -> Result<Value, String> {
+    pub(crate) async fn stop(
+        self: &Arc<Self>,
+        id: &str,
+        only: Option<&str>,
+    ) -> Result<Value, String> {
         let mut out = Vec::new();
         let (rpc, acp_session_id, generation, text) = {
             let mut inner = self.lock();
@@ -1766,9 +1870,8 @@ impl Background {
                 .process
                 .as_ref()
                 .map(|p| (p.rpc.clone(), p.acp_session_id.clone(), p.generation));
-            let stored = inner.stored.iter().any(|v| v["id"] == id);
-            let Some(item) = inner.items.iter().find(|i| i.id == id) else {
-                return Err(no_item(id, stored));
+            let Some(item) = find(&inner.items, id, only) else {
+                return Err(no_item(id, self.is_stored(&inner, id, only)));
             };
             match item.state {
                 State::Running => {}
@@ -1853,11 +1956,17 @@ impl Background {
         if item.state != State::Stopping {
             return;
         }
-        item.resume();
-        let mut notice = item.notice(&self.session_id, "state");
-        notice["stop_error"] = json!(single_line(error, STOP_ERROR_CHARS));
+        item.resume(single_line(error, STOP_ERROR_CHARS));
+        let notice = item.notice(&self.session_id, "state");
         drop(inner);
         self.send(vec![Out::Notice(notice)]);
+    }
+
+    fn is_stored(&self, inner: &Inner, id: &str, only: Option<&str>) -> bool {
+        inner
+            .stored
+            .iter()
+            .any(|v| v["id"] == id && only.is_none_or(|t| transcript_of(v, &self.session_id) == t))
     }
 
     fn call_open(&self, generation: u64) -> bool {
@@ -1881,6 +1990,21 @@ impl Background {
                 .iter()
                 .any(|i| i.id == id && i.state == State::Stopping)
     }
+}
+
+/// The item `id`, of the sub-agent transcript `only` when given.
+fn find<'a>(items: &'a [Item], id: &str, only: Option<&str>) -> Option<&'a Item> {
+    items
+        .iter()
+        .find(|i| i.id == id && only.is_none_or(|t| i.transcript_session_id == t))
+}
+
+/// The session whose transcript holds a kept item's call.
+fn transcript_of<'a>(item: &'a Value, root: &'a str) -> &'a str {
+    item["transcript_session_id"]
+        .as_str()
+        .or(item["subagent_session_id"].as_str())
+        .unwrap_or(root)
 }
 
 #[derive(Clone, Copy)]
@@ -2027,12 +2151,21 @@ fn unfinished(data: &[u8]) -> usize {
     0
 }
 
-fn stored_items(stored: Option<Value>) -> Vec<Value> {
-    stored
+/// The items a stored value of the conversation `root` keeps, each with
+/// its transcript's session.
+fn stored_items(stored: Option<Value>, root: &str) -> Vec<Value> {
+    let items = stored
         .and_then(|v| v.get("items").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    items
         .into_iter()
         .filter(|v| v["id"].is_string())
+        .map(|mut v| {
+            if !v["transcript_session_id"].is_string() {
+                v["transcript_session_id"] = json!(transcript_of(&v, root).to_string());
+            }
+            v
+        })
         .collect()
 }
 
@@ -2057,17 +2190,18 @@ fn kept(items: Vec<Value>) -> Vec<Value> {
 }
 
 /// The stored items that were running when their worker stopped are lost.
-/// True when one changed.
-fn lose_stored(items: &mut [Value], now: u64) -> bool {
-    let mut changed = false;
+/// Returns the ones that changed.
+fn lose_stored(items: &mut [Value], now: u64) -> Vec<Value> {
+    let mut changed = Vec::new();
     for item in items.iter_mut() {
         if is_live(item) {
             item["state"] = json!("lost");
             item["ended_at_ms"] = json!(now);
             if let Some(o) = item.as_object_mut() {
                 o.remove("stop_requested_at_ms");
+                o.remove("stop_error");
             }
-            changed = true;
+            changed.push(item.clone());
         }
     }
     changed
@@ -2089,9 +2223,10 @@ fn listed(mut items: Vec<Value>, all: bool, now: u64) -> Vec<Value> {
 }
 
 /// At boot: the items an earlier worker left running are lost, since their
-/// agent processes went with it.
-pub async fn sweep(host: &dyn Host) {
-    let values = match state_list(host, SCOPE).await {
+/// agent processes went with it. Each gets a `state` notice once an observer
+/// is known, or after a few seconds, so an open client sees the change.
+pub async fn sweep(host: Arc<dyn Host>) {
+    let values = match state_list(host.as_ref(), SCOPE).await {
         Ok(values) => values,
         Err(error) => {
             tracing::warn!(%error, "could not read the background items to settle them");
@@ -2099,6 +2234,7 @@ pub async fn sweep(host: &dyn Host) {
         }
     };
     let now = now_ms();
+    let mut notices = Vec::new();
     for mut value in values {
         let Some(session_id) = value["session_id"].as_str().map(str::to_string) else {
             continue;
@@ -2106,18 +2242,35 @@ pub async fn sweep(host: &dyn Host) {
         let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) else {
             continue;
         };
-        if !lose_stored(items, now) {
+        let changed = lose_stored(items, now);
+        if changed.is_empty() {
             continue;
         }
-        if let Err(error) = state_set(host, SCOPE, &session_id, value).await {
+        if let Err(error) = state_set(host.as_ref(), SCOPE, &session_id, value).await {
             tracing::warn!(%session_id, %error, "could not settle the background items");
         }
+        for mut item in stored_items(Some(json!({"items": changed})), &session_id) {
+            item["session_id"] = json!(session_id);
+            item["change"] = json!("state");
+            notices.push(item);
+        }
     }
+    if notices.is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        host.wait_observed(ON_CHANGED_FN, OBSERVERS_WAIT).await;
+        for mut notice in notices {
+            notice["now_ms"] = json!(now_ms());
+            host.emit(ON_CHANGED_FN, notice).await;
+        }
+    });
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListRequest {
-    /// The iii session of the conversation.
+    /// The iii session of the conversation, or of a sub-agent in it: then
+    /// only the items whose call is in that sub-agent's transcript.
     pub session_id: String,
     /// Every item known, the ended ones too; default: what runs, and what
     /// ended in the last minute.
@@ -2127,6 +2280,8 @@ pub struct ListRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReadRequest {
+    /// The conversation's iii session, or the sub-agent's whose transcript
+    /// holds the item.
     pub session_id: String,
     /// The task id.
     pub id: String,
@@ -2139,42 +2294,91 @@ pub struct ReadRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StopRequest {
+    /// The conversation's iii session, or the sub-agent's whose transcript
+    /// holds the item.
     pub session_id: String,
     /// The task id.
     pub id: String,
 }
 
+/// What a request's `session_id` names.
+enum Target {
+    /// A conversation the worker holds; with a sub-agent's session, only
+    /// that transcript's items.
+    Live(Arc<Background>, Option<String>),
+    /// A conversation only the store knows: its id, its stored value, and
+    /// the sub-agent's session when one was named.
+    Stored(String, Option<Value>, Option<String>),
+}
+
 impl Manager {
+    /// The conversation `session_id` is, or the one whose sub-agent's
+    /// transcript it is.
+    async fn background_target(&self, session_id: &str) -> Result<Target, String> {
+        if let Some(background) = self.runs.background(session_id) {
+            return Ok(Target::Live(background, None));
+        }
+        let child = Some(session_id.to_string());
+        if let Some(background) = self
+            .runs
+            .backgrounds()
+            .into_iter()
+            .find(|b| b.has_transcript(session_id))
+        {
+            return Ok(Target::Live(background, child));
+        }
+        let host = self.host();
+        let stored = state_get(host.as_ref(), SCOPE, session_id).await?;
+        let root = stored
+            .as_ref()
+            .and_then(|v| v["root_session_id"].as_str())
+            .filter(|root| *root != session_id)
+            .map(str::to_string);
+        let Some(root) = root else {
+            return Ok(Target::Stored(session_id.to_string(), stored, None));
+        };
+        if let Some(background) = self.runs.background(&root) {
+            return Ok(Target::Live(background, child));
+        }
+        let stored = state_get(host.as_ref(), SCOPE, &root).await?;
+        Ok(Target::Stored(root, stored, child))
+    }
+
     pub async fn background_list(&self, req: ListRequest) -> Result<Value, String> {
-        let items = match self.runs.background(&req.session_id) {
-            Some(background) => background.list(req.all).await,
-            None => {
-                let stored = state_get(self.host().as_ref(), SCOPE, &req.session_id).await?;
-                let mut items = stored_items(stored);
+        let items = match self.background_target(&req.session_id).await? {
+            Target::Live(background, only) => background.list(req.all, only.as_deref()).await,
+            Target::Stored(root, stored, only) => {
+                let mut items = stored_items(stored, &root);
                 lose_stored(&mut items, now_ms());
+                if let Some(only) = &only {
+                    items.retain(|v| transcript_of(v, &root) == only);
+                }
                 listed(items, req.all, now_ms())
             }
         };
-        Ok(json!({"items": items}))
+        Ok(json!({"items": items, "now_ms": now_ms()}))
     }
 
     pub async fn background_read(&self, req: ReadRequest) -> Result<Value, String> {
-        match self.runs.background(&req.session_id) {
-            Some(background) => background.read(&req.id, req.after, req.limit).await,
-            None => Err(no_item(&req.id, false)),
+        match self.background_target(&req.session_id).await? {
+            Target::Live(background, only) => {
+                let only = only.as_deref();
+                background.read(&req.id, req.after, req.limit, only).await
+            }
+            Target::Stored(..) => Err(no_item(&req.id, false)),
         }
     }
 
     pub async fn background_stop(&self, req: StopRequest) -> Result<Value, String> {
-        match self.runs.background(&req.session_id) {
-            Some(background) => background.stop(&req.id).await,
-            None => Err(no_item(&req.id, false)),
+        match self.background_target(&req.session_id).await? {
+            Target::Live(background, only) => background.stop(&req.id, only.as_deref()).await,
+            Target::Stored(..) => Err(no_item(&req.id, false)),
         }
     }
 }
 
 /// The description of `acp-client::background::on-changed`.
-pub const ON_CHANGED_DESC: &str = "A background shell or monitor of an ACP agent's conversation (Claude Code's run_in_background Bash calls and Monitor tool) changed: added, new output, new monitor events, or a new state. Observers filter on input.session_id. The payload is the item as acp-client::background::list answers it, plus session_id, change (added | output | events | state) and, for a monitor, its new events (at most 20) and next, the last event seq; stop_error when a stop failed and the item runs again. Output and events notices come at most 4 times a second per item.";
+pub const ON_CHANGED_DESC: &str = "A background shell or monitor of an ACP agent's conversation (Claude Code's run_in_background Bash calls and Monitor tool) changed: added, new output, new monitor events, or a new state. Observers filter on input.session_id (the conversation) or input.transcript_session_id (the transcript that holds the call, a sub-agent's included). The payload is the item as acp-client::background::list answers it (stop_error when a stop failed and the item runs again, stopped_by once stopped), plus session_id, change (added | output | events | state), now_ms (the worker's clock) and, for a monitor, its new events (at most 20) and next, the last event seq. Output and events notices come at most 4 times a second per item. After a restart, the worker sends a state notice for each item it marks lost.";
 
 #[cfg(test)]
 mod tests {
@@ -2450,12 +2654,15 @@ mod tests {
             kind,
             n: 1,
             tool_call_id: "c1".into(),
+            transcript_session_id: "s1".into(),
             subagent_session_id: None,
             command: None,
             ws_url: None,
             description: None,
             state: State::Running,
             exit_code: None,
+            stopped_by: None,
+            stop_error: None,
             started_at_ms: 0,
             ended_at_ms: None,
             deadline_ms: None,
@@ -2682,10 +2889,51 @@ mod tests {
         assert_eq!(ids(listed(items.clone(), false, 120_000)), ["b", "a"]);
         assert_eq!(ids(listed(items.clone(), true, 120_000)), ["b", "c", "a"]);
         let mut stored = items;
-        assert!(lose_stored(&mut stored, 7));
+        let lost = lose_stored(&mut stored, 7);
+        assert_eq!(lost.len(), 1);
+        assert_eq!(
+            (lost[0]["id"].as_str(), lost[0]["state"].as_str()),
+            (Some("a"), Some("lost"))
+        );
         assert_eq!(stored[0]["state"], "lost");
         assert_eq!(stored[0]["ended_at_ms"], 7);
-        assert!(!lose_stored(&mut stored, 8));
+        assert!(lose_stored(&mut stored, 8).is_empty());
+    }
+
+    #[test]
+    fn a_kill_with_no_stop_asked_is_the_timeout_only_at_the_deadline() {
+        let at = 1_000_000;
+        let killed = |item: &mut Item| {
+            let ending = item.take(b"\n[killed]\n", true);
+            assert_eq!(ending, Some(Ending::Killed));
+            item.killed_by(at)
+        };
+        // Near or past its deadline: the timeout.
+        let mut shell = item(Kind::Shell);
+        shell.deadline_ms = Some(at + 5_000);
+        assert_eq!(killed(&mut shell), Some("timeout"));
+        // Long before it, with nothing to say why.
+        let mut shell = item(Kind::Shell);
+        shell.deadline_ms = Some(at + 60_000);
+        assert_eq!(killed(&mut shell), None);
+        // A busy monitor killed early: its rate says nothing either, since a
+        // stop would look the same.
+        let mut monitor = item(Kind::Monitor);
+        monitor.deadline_ms = Some(at + 600_000);
+        monitor.events = (0..100)
+            .map(|seq| Event {
+                seq,
+                at_ms: at - 1_000,
+                line: "e".into(),
+                stderr: false,
+            })
+            .collect();
+        assert_eq!(monitor.killed_by(at), None);
+        // A stop under way says who asked.
+        monitor.state = State::Stopping;
+        assert_eq!(monitor.killed_by(at), Some("agent"));
+        monitor.stop_by_worker = true;
+        assert_eq!(monitor.killed_by(at), Some("user"));
     }
 
     #[test]
