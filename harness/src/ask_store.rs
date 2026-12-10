@@ -686,6 +686,28 @@ pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessE
         .count())
 }
 
+/// The person's answer to each settled card of the session, by question id.
+pub async fn answer_texts(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<std::collections::HashMap<String, String>, HarnessError> {
+    Ok(all(deps)
+        .await?
+        .into_iter()
+        // An undelivered reservation and a block-expiry notice carry text that
+        // is not an answer.
+        .filter(|entry| {
+            entry.session_id == session_id
+                && entry.state != AskState::Answering
+                && matches!(
+                    entry.outcome,
+                    Some(Outcome::Answered | Outcome::Dismissed | Outcome::ExpiredDefault)
+                )
+        })
+        .filter_map(|entry| Some((entry.question_id, entry.answer_text?)))
+        .collect())
+}
+
 pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     for entry in all(deps)
         .await?
