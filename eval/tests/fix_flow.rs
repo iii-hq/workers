@@ -200,6 +200,7 @@ fn setup(claude: &str, touched: &str) -> Env {
         repo_path: repo.to_string_lossy().into_owned(),
         fix: FixCfg {
             claude_bin: fake.join("claude").to_string_lossy().into_owned(),
+            min_free_gb: 0,
             ..FixCfg::default()
         },
         proof: ProofCfg {

@@ -313,7 +313,13 @@ async fn pipeline(app: &Arc<App>, id: &str, from: Stage) -> S<()> {
             claim(app, id).await?;
             prepare(app, id).await?;
         }
-        code(app, id).await?;
+        let coded = code(app, id).await;
+        // the proof builds on GitHub: drop the local build output (git-ignored
+        // files such as target/) so fixes don't fill the disk; tracked edits stay
+        if let Some(wt) = app.fix_rec(id)?.fix.worktree {
+            let _ = git(std::path::Path::new(&wt), &["clean", "-fdqX"]).await;
+        }
+        coded?;
         if !publish(app, id).await? {
             return Ok(());
         }
@@ -492,6 +498,23 @@ fn stop_pid(pid: u32) {
         .status();
 }
 
+fn free_space_check(dir: &std::path::Path, min_gb: u64) -> S<()> {
+    // ponytail: `df` instead of a statvfs binding
+    let free = std::process::Command::new("df")
+        .args(["--output=avail", "-B1G"])
+        .arg(dir)
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.lines().nth(1).and_then(|l| l.trim().parse::<u64>().ok()));
+    match free {
+        Some(gb) if gb < min_gb => Err(Stop::Failed(format!(
+            "Only {gb} GB free on the disk that holds eval's data; a Claude Code session needs about {min_gb} GB to build and test (fix.min_free_gb). Free space, then retry from coding."
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// Launch Claude Code detached from the worker (its own process group,
 /// output to a file), or reattach to the session a previous worker started.
 async fn code(app: &Arc<App>, id: &str) -> S<()> {
@@ -516,6 +539,7 @@ async fn code(app: &Arc<App>, id: &str) -> S<()> {
                 FixStatus::Coding,
                 "Claude Code is working on the fix.",
             )?;
+            free_space_check(&app.dir, cfg.fix.min_free_gb)?;
             let cases_dir = app.dir.join("cases");
             let dir = app.dir.join("fixes").join(id);
             std::fs::create_dir_all(&dir).map_err(|e| Stop::Failed(e.to_string()))?;

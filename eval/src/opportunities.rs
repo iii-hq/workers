@@ -106,13 +106,11 @@ pub fn case_metric(opp: Option<(Kind, &str)>, case: &Case) -> Option<f64> {
         Kind::PrefixChange => m.prefix_changes as f64,
         Kind::FirstStepMiss => m.first_step_uncached as f64,
         Kind::CriterionFailure => {
-            let (scenario, criterion) = key.split_once(" · ")?;
-            (case.scenario_id == scenario).then_some(())?;
-            f64::from(
-                case.criteria
-                    .iter()
-                    .any(|c| c.id == criterion && c.outcome == "failed"),
-            )
+            // "scenario · criterion" (older proofs) or the criterion alone
+            let (scenario, criterion) = key.split_once(" · ").unwrap_or(("", key));
+            (scenario.is_empty() || case.scenario_id == scenario).then_some(())?;
+            let c = case.criteria.iter().find(|c| c.id == criterion)?;
+            f64::from(c.outcome == "failed")
         }
     })
 }
@@ -232,13 +230,16 @@ fn describe(f: &Facts) -> (String, String) {
             ),
         ),
         Kind::CriterionFailure => {
-            let (scenario, criterion) = key.split_once(" · ").unwrap_or(("", key));
+            let criterion = key.split_once(" · ").map_or(key, |(_, c)| c);
             (
                 format!(
                     "Criterion `{criterion}` fails {sc} ({:.0}%)",
                     f.per_case * 100.0
                 ),
-                format!("{seen} The E2E scores it and the scenario `{scenario}` loses its points."),
+                format!(
+                    "{seen} The E2E scores it in {} and the scenario loses its points each time.",
+                    f.scenarios.join(", ")
+                ),
             )
         }
     }
@@ -355,14 +356,20 @@ pub fn compute(
         .collect();
     // cases and summed first-step input per scenario: the denominators
     let mut per_scenario: BTreeMap<&str, (u64, f64)> = BTreeMap::new();
-    let mut groups: BTreeMap<(Kind, &str), Vec<HitRef>> = BTreeMap::new();
+    let mut groups: BTreeMap<(Kind, String), Vec<HitRef>> = BTreeMap::new();
     for (rf, rec) in &all {
         let e = per_scenario.entry(&rec.case.scenario_id).or_default();
         e.0 += 1;
         e.1 += rec.case.metrics.first_step_uncached as f64;
         for hit in &rec.hits {
+            // a criterion groups across scenarios: the same check failing in
+            // five memory_precise_* scenarios is one problem, not five
+            let key = match (hit.kind, hit.key.split_once(" · ")) {
+                (Kind::CriterionFailure, Some((_, criterion))) => criterion.to_string(),
+                _ => hit.key.clone(),
+            };
             groups
-                .entry((hit.kind, &hit.key))
+                .entry((hit.kind, key))
                 .or_default()
                 .push((rf, rec, hit));
         }
@@ -396,7 +403,7 @@ pub fn compute(
             Kind::CriterionFailure => affected as f64 / n,
             _ => hits.iter().map(|h| h.2.count).sum::<f64>() / n,
         };
-        let id = opportunity_id(kind, key);
+        let id = opportunity_id(kind, &key);
         let funcs: Vec<String> = hits
             .iter()
             .map(|h| h.2.func.clone())
@@ -415,10 +422,17 @@ pub fn compute(
             .map(|(k, n)| (k.to_string(), n))
             .collect();
         sigs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        let cav = caveat(kind, per_case, affected, total, &funcs, &sigs, &scenarios);
+        let window_total = hits.iter().map(|h| h.2.weight).sum::<f64>();
+        let cav =
+            caveat(kind, per_case, affected, total, &funcs, &sigs, &scenarios).or_else(|| {
+                (kind != Kind::CriterionFailure && window_total < 1000.0).then(|| {
+                    "Under 1,000 tokens over the whole window: too small to be worth a fix."
+                        .to_string()
+                })
+            });
         let (title, detail) = describe(&Facts {
             kind,
-            key,
+            key: &key,
             funcs,
             per_case,
             affected,
@@ -442,9 +456,24 @@ pub fn compute(
                 .clone()
                 .unwrap_or_else(|| h.0.run.created_at.clone())
         };
+        // by id, or by the same evidence: regrouping changes the id, not the
+        // transcript entries (one entry is one call, so it belongs to one group)
+        let entries: BTreeSet<(u64, &str)> = hits
+            .iter()
+            .filter_map(|h| Some((h.0.run.gh_run_id, h.2.entry_id.as_deref()?)))
+            .collect();
+        let same = |e: &Evidence| match &e.entry_id {
+            Some(en) => entries.contains(&(e.gh_run_id, en.as_str())),
+            None => cases.contains(&e.case_key),
+        };
         let mine: Vec<&FixRec> = fixes
             .values()
-            .filter(|f| f.fix.opportunity_id.as_deref() == Some(&id))
+            .filter(|f| {
+                f.fix.opportunity_id.as_deref() == Some(&id)
+                    || f.opp
+                        .as_ref()
+                        .is_some_and(|o| o.kind == kind && o.evidence.iter().any(same))
+            })
             .collect();
         let dismissed_reason = dismissed.get(&id).cloned();
         let status = if dismissed_reason.is_some() {
@@ -474,7 +503,7 @@ pub fn compute(
                 cases_total: total,
             },
             total: OppTotal {
-                value: hits.iter().map(|h| h.2.weight).sum::<f64>(),
+                value: window_total,
                 unit: if kind == Kind::CriterionFailure {
                     "points"
                 } else {
@@ -502,9 +531,14 @@ pub fn compute(
             fix_ids: mine.iter().map(|f| f.fix.id.clone()).collect(),
         });
     }
-    // no caveat first, token totals before point totals, biggest total first
+    // no caveat first; then reliability, efficiency, quality; biggest total first
     out.sort_by(|a, b| {
-        let key = |o: &Opportunity| (o.caveat.is_some(), o.total.unit == "points");
+        let rank = |g: Group| match g {
+            Group::Reliability => 0,
+            Group::Efficiency => 1,
+            Group::Quality => 2,
+        };
+        let key = |o: &Opportunity| (o.caveat.is_some(), rank(o.group));
         key(a)
             .cmp(&key(b))
             .then(b.total.value.total_cmp(&a.total.value))
@@ -813,8 +847,8 @@ mod tests {
     fn ranking_follows_groups_and_dismissed_state_comes_from_the_overlay() {
         let mut runs = two_runs("s", 4, 3, || {
             vec![
-                hit(Kind::RepeatedCall, "f", "f", 1.0),
-                hit(Kind::CallError, "e", "f", 1.0),
+                hit(Kind::RepeatedCall, "f", "f", 1000.0),
+                hit(Kind::CallError, "e", "f", 1000.0),
             ]
         });
         // keep only the first hit kinds as built
@@ -879,7 +913,12 @@ mod tests {
                                 hits.push(hit(Kind::CriterionFailure, "a · crit", "", 5.0));
                             }
                             if n == 2 || n == 3 {
-                                hits.push(hit(Kind::CallError, "coder · real", "coder::edit", 1.0));
+                                hits.push(hit(
+                                    Kind::CallError,
+                                    "coder · real",
+                                    "coder::edit",
+                                    1000.0,
+                                ));
                             }
                             case(r, n, scenario, hits, 10)
                         })
@@ -890,7 +929,7 @@ mod tests {
         let c = compute_for(runs);
         let by = |key: &str| c.opportunities.iter().find(|o| o.key == key).unwrap();
         assert!(
-            by("a · crit")
+            by("crit")
                 .caveat
                 .as_deref()
                 .unwrap()
@@ -912,17 +951,129 @@ mod tests {
         );
         assert_eq!(by("coder · real").caveat.as_deref(), None);
         assert_eq!(c.opportunities[0].key, "coder · real", "no caveat first");
-        let units: Vec<&str> = c
+        // within the caveated tail too: reliability, efficiency, quality
+        let groups: Vec<Group> = c.opportunities[1..].iter().map(|o| o.group).collect();
+        assert_eq!(
+            groups,
+            vec![Group::Reliability, Group::Efficiency, Group::Quality],
+            "{groups:?}"
+        );
+    }
+
+    fn coding_fix(id: &str, opp_id: &str, opp: Opportunity) -> FixRec {
+        FixRec {
+            fix: Fix {
+                id: id.into(),
+                origin: "api".into(),
+                opportunity_id: Some(opp_id.into()),
+                objective: String::new(),
+                notes: None,
+                status: FixStatus::Coding,
+                stage_detail: String::new(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                base_sha: None,
+                branch: None,
+                worktree: None,
+                claude: ClaudeInfo::default(),
+                commits: vec![],
+                diff_stat: None,
+                changed_paths: vec![],
+                proof: None,
+                verdict: None,
+                verdict_reason: None,
+                pull_request: None,
+                pr_preview: None,
+                error: None,
+            },
+            attempts: vec![],
+            opp: Some(opp),
+            attempt: 1,
+            claude_pid: None,
+            claude_log: None,
+        }
+    }
+
+    #[test]
+    fn criteria_group_across_scenarios_and_fixes_follow_their_cases() {
+        // the same criterion fails in scenarios a and b: one opportunity
+        let runs: Vec<RunFile> = (1..=2)
+            .map(|r| {
+                run_file(
+                    r,
+                    RunSource::Ci,
+                    (1..=4)
+                        .map(|n| {
+                            let sc = if n <= 2 { "a" } else { "b" };
+                            let hits = if n % 2 == 1 {
+                                vec![hit(
+                                    Kind::CriterionFailure,
+                                    &format!("{sc} · crit"),
+                                    "",
+                                    5.0,
+                                )]
+                            } else {
+                                vec![]
+                            };
+                            case(r, n, sc, hits, 10)
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        let c = compute_for(runs.clone());
+        assert_eq!(c.opportunities.len(), 1);
+        let o = &c.opportunities[0];
+        assert_eq!((o.key.as_str(), o.scenarios.len()), ("crit", 2));
+        assert_eq!((o.metric.cases_affected, o.metric.cases_total), (4, 8));
+        // a fix started on the old per-scenario opportunity still links by its cases
+        let mut old = o.clone();
+        old.id = "op_old".into();
+        old.key = "a · crit".into();
+        let rec = coding_fix("fx_1", "op_old", old);
+        let map: BTreeMap<u64, RunFile> = runs.into_iter().map(|r| (r.run.gh_run_id, r)).collect();
+        let fixes = BTreeMap::from([("fx_1".to_string(), rec)]);
+        let c = compute(&Config::default(), &map, &BTreeMap::new(), &fixes, NOW);
+        assert_eq!(c.opportunities[0].status, OppStatus::Fixing);
+        assert_eq!(c.opportunities[0].fix_ids, vec!["fx_1"]);
+    }
+
+    #[test]
+    fn a_fix_does_not_spread_to_other_errors_in_the_same_cases() {
+        let runs = two_runs("s", 4, 3, || {
+            vec![
+                Hit {
+                    entry_id: Some("e1".into()),
+                    ..hit(Kind::CallError, "coder · a", "coder::x", 1000.0)
+                },
+                Hit {
+                    entry_id: Some("e2".into()),
+                    ..hit(Kind::CallError, "coder · b", "coder::x", 1000.0)
+                },
+            ]
+        });
+        let first = compute_for(runs.clone());
+        let a = first
             .opportunities
             .iter()
-            .map(|o| o.total.unit.as_str())
-            .collect();
-        let last_tokens = units.iter().rposition(|u| *u == "tokens").unwrap();
-        let first_points = units.iter().position(|u| *u == "points").unwrap();
-        assert!(
-            last_tokens < first_points,
-            "token totals before point totals: {units:?}"
-        );
+            .find(|o| o.key == "coder · a")
+            .unwrap()
+            .clone();
+        let mut fixes = BTreeMap::new();
+        let rec = coding_fix("fx_a", "op_gone", a);
+        fixes.insert("fx_a".to_string(), rec);
+        let map: BTreeMap<u64, RunFile> = runs.into_iter().map(|r| (r.run.gh_run_id, r)).collect();
+        let c = compute(&Config::default(), &map, &BTreeMap::new(), &fixes, NOW);
+        let ids = |k: &str| {
+            c.opportunities
+                .iter()
+                .find(|o| o.key == k)
+                .unwrap()
+                .fix_ids
+                .clone()
+        };
+        assert_eq!(ids("coder · a"), vec!["fx_a"]);
+        assert!(ids("coder · b").is_empty());
     }
 
     #[test]

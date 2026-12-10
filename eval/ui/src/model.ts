@@ -492,6 +492,7 @@ export const FIELDS: FieldDef[] = [
   { id: 'fix.model', path: ['fix', 'model'], kind: 'nullable', section: 'Claude Code', label: 'Model', description: 'Empty uses the CLI default.' },
   { id: 'fix.max_minutes', path: ['fix', 'max_minutes'], kind: 'int', section: 'Claude Code', label: 'Time limit (minutes)', description: 'Claude Code is stopped after this long. A stopped session keeps its worktree and branch, and nothing is billed beyond the subscription.' },
   { id: 'fix.max_concurrent', path: ['fix', 'max_concurrent'], kind: 'int', section: 'Claude Code', label: 'Fixes at once', description: 'Each fix is one Claude Code session on this machine’s subscription. More fixes wait in the queue.' },
+  { id: 'fix.min_free_gb', path: ['fix', 'min_free_gb'], kind: 'int', section: 'Claude Code', label: 'Free disk needed (GB)', description: 'A fix does not start below this much free disk: Claude Code builds and tests the Harness, about 40 GB. Build output is removed when the session ends.' },
   { id: 'pull_request.enabled', path: ['pull_request', 'enabled'], kind: 'bool', section: 'Pull request', label: 'Open pull requests', description: 'Only when the proof says improved. Nothing is ever merged by the eval.' },
   { id: 'pull_request.draft', path: ['pull_request', 'draft'], kind: 'bool', section: 'Pull request', label: 'As draft', description: 'Recommended: a draft is not ready for review until a person says so.' },
 ]

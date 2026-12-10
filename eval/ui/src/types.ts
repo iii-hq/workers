@@ -22,7 +22,7 @@ export interface Config {
     max_downloads: number // artifact downloads per read
   }
   proof: { repetitions: number; model: string; stack: string; max_scenarios: number }
-  fix: { claude_bin: string; model: string | null; max_minutes: number; max_concurrent: number }
+  fix: { claude_bin: string; model: string | null; max_minutes: number; max_concurrent: number; min_free_gb: number }
   pull_request: { enabled: boolean; draft: boolean }
 }
 

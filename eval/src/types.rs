@@ -50,6 +50,13 @@ pub struct FixCfg {
     pub model: Option<String>,
     pub max_minutes: u64,
     pub max_concurrent: u64,
+    /// Free disk (GB) a session needs before it starts; Harness builds take ~40 GB.
+    #[serde(default = "default_min_free_gb")]
+    pub min_free_gb: u64,
+}
+
+fn default_min_free_gb() -> u64 {
+    40
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -103,6 +110,7 @@ impl Default for FixCfg {
             model: None,
             max_minutes: 60,
             max_concurrent: 1,
+            min_free_gb: default_min_free_gb(),
         }
     }
 }
