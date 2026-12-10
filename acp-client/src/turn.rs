@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
+use crate::background::{self, Background};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
@@ -274,7 +275,7 @@ impl Turn {
         self.reuse(slot, &cwd).await;
         let live = match slot {
             Some(kept) => kept,
-            None => match self.start(&cwd, events).await? {
+            None => match self.start(&cwd, &conv.background, events).await? {
                 Some(started) => slot.insert(started),
                 None => return Ok(StopReason::Aborted),
             },
@@ -358,6 +359,7 @@ impl Turn {
     async fn start(
         &mut self,
         cwd: &str,
+        background: &Arc<Background>,
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<Option<Live>, Failure> {
         let engine_url = self.manager.iii_url();
@@ -407,6 +409,24 @@ impl Turn {
                 let batch = self.timings().stream_batch;
                 let subagents = Subagents::new(host, session_id, &harness, batch);
                 let between = Between::new(&subagents, &format!("{}_before", self.req.turn_id));
+                // Where Claude Code writes its tasks' output: the entry's
+                // `TMPDIR` or `CLAUDE_CODE_TMPDIR`, else the worker's `TMPDIR`.
+                let entry_env = &self.entry.env;
+                let env = |name: &str| {
+                    let inherited = matches!(name, "TMPDIR" | "TEMP");
+                    entry_env
+                        .get(name)
+                        .cloned()
+                        .or_else(|| inherited.then(|| std::env::var(name).ok()).flatten())
+                };
+                let background = background
+                    .attach(
+                        process.rpc.clone(),
+                        &acp_session_id,
+                        cwd,
+                        background::claude_tmp_dir(&env),
+                    )
+                    .await;
                 Ok(Some(Live {
                     process,
                     inbound,
@@ -420,6 +440,7 @@ impl Turn {
                     iii_note,
                     subagents,
                     between,
+                    background,
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -980,6 +1001,7 @@ impl Turn {
             }
             Inbound::Notification { .. } | Inbound::Fence => return,
         };
+        live.background.update(&update, session.as_deref());
         let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
             live.subagents

@@ -20,6 +20,7 @@ use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
+use crate::background::{Attached, Background};
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
@@ -206,15 +207,19 @@ pub struct Runs {
     conversations: Mutex<HashMap<String, Arc<Conversation>>>,
     /// The tasks `<ns>::task` sent, by session id, until their turn ends.
     pub(crate) tasks: Mutex<HashMap<String, Task>>,
+    /// What the conversations' background items share.
+    pub(crate) background_shared: Arc<crate::background::Shared>,
 }
 
 impl Runs {
     /// The session's conversation for `key`, and another agent's
-    /// conversation it replaced.
+    /// conversation it replaced. A new conversation's background items
+    /// load from the store of `session_id`.
     fn conversation(
         &self,
         session_id: &str,
         key: &str,
+        host: &Arc<dyn Host>,
     ) -> (Arc<Conversation>, Option<Arc<Conversation>>) {
         let mut convs = lock(&self.conversations);
         if let Some(conv) = convs.get(session_id).filter(|c| c.key == key) {
@@ -225,9 +230,26 @@ impl Runs {
             live: Mutex::default(),
             stopping: Mutex::default(),
             turn: Mutex::default(),
+            background: Background::new(host.clone(), session_id, self.background_shared.clone()),
         });
         let replaced = convs.insert(session_id.to_string(), conv.clone());
         (conv, replaced)
+    }
+
+    /// The background items of the conversation `session_id`, while the
+    /// worker knows it.
+    pub(crate) fn background(&self, session_id: &str) -> Option<Arc<Background>> {
+        lock(&self.conversations)
+            .get(session_id)
+            .map(|c| c.background.clone())
+    }
+
+    /// The background items of every conversation the worker knows.
+    pub(crate) fn backgrounds(&self) -> Vec<Arc<Background>> {
+        lock(&self.conversations)
+            .values()
+            .map(|c| c.background.clone())
+            .collect()
     }
 
     /// The conversations of `key` with a process up or a turn running.
@@ -255,6 +277,8 @@ pub(crate) struct Conversation {
     /// Processes a turn found stopping for being idle, left to finish that.
     pub(crate) stopping: Mutex<Vec<Parked>>,
     pub(crate) turn: Mutex<Option<TurnHandle>>,
+    /// The background shells and monitors of every process it ran.
+    pub(crate) background: Arc<Background>,
 }
 
 /// An agent process with its ACP session open.
@@ -281,6 +305,8 @@ pub(crate) struct Live {
     pub(crate) subagents: Subagents,
     /// What the agent says with no prompt open.
     pub(crate) between: Between,
+    /// Its background shells and monitors, which end as lost when it is dropped.
+    pub(crate) background: Attached,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -368,7 +394,7 @@ impl Manager {
             ));
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
-        let (conv, replaced) = self.runs.conversation(&session_id, key);
+        let (conv, replaced) = self.runs.conversation(&session_id, key, self.host());
         let (events, events_rx) = mpsc::unbounded_channel();
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
@@ -575,6 +601,12 @@ impl Manager {
     /// stopped. Returns once the rows are read; each turn settles in its own
     /// task, because a report waits for the harness.
     pub async fn boot_sweep(self: &Arc<Self>) {
+        // The agents that ran them stopped with the last worker.
+        // On its own: settling the turns below does not wait for it.
+        tokio::spawn(crate::background::sweep(
+            self.host().clone(),
+            self.runs.background_shared.clone(),
+        ));
         let rows = match state_list(self.host().as_ref(), SESSION_SCOPE).await {
             Ok(rows) => rows,
             Err(error) => {
