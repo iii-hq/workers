@@ -110,3 +110,29 @@ def test_merges_info_observe_fields_into_target_rows() -> None:
     assert tick["args_format"] == args_format
     assert tick["private"] is True
     assert "observable" not in tick
+
+
+def test_merges_info_effects_into_target_rows() -> None:
+    """iii fx: `engine::functions::info` shows the `effects` that the worker
+    registered with a function (`{list, grade, laws}`). The detail's `effects`
+    goes into the row; a function with no effects gets no `effects` key."""
+    effects = {
+        "list": [{"kind": "read", "name": "state:scope"}],
+        "grade": "declared",
+        "laws": ["idempotent"],
+    }
+    functions = [
+        {"function_id": "state::get", "worker_name": "state"},
+        {"function_id": "state::list", "worker_name": "state"},
+    ]
+    details = {
+        "state::get": {"request_schema": REQ, "response_schema": RESP, "effects": effects},
+        "state::list": {"request_schema": REQ, "response_schema": RESP},
+    }
+
+    enrich_functions_with_schemas(
+        functions, ["state::get", "state::list"], fetch_detail=_details(details)
+    )
+
+    assert functions[0]["effects"] == effects
+    assert "effects" not in functions[1]

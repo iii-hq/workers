@@ -115,6 +115,26 @@ def _single_artifact(
     return matches[0]
 
 
+def _committed_interface(descriptor: dict[str, Any], source_root: Path | None) -> str | None:
+    """iii fx: the absolute path of the worker's committed `interface.json`.
+
+    The SDK reads the file that `III_INTERFACE` names and sends each
+    function's effects with its registration. `None` when the source has
+    no file."""
+    source = descriptor.get("source")
+    if source_root is None or not isinstance(source, dict):
+        return None
+    source_path = PurePosixPath(str(source.get("path", "")))
+    if source_path.is_absolute() or not source_path.parts or any(
+        part in {"", ".", ".."} for part in source_path.parts
+    ):
+        raise SystemExit("descriptor source.path must remain within the source root")
+    path = source_root.joinpath(*source_path.parts, "interface.json")
+    if path.is_symlink():
+        raise SystemExit(f"committed interface.json must be a regular file: {path}")
+    return str(path.resolve()) if path.is_file() else None
+
+
 def stage(args: argparse.Namespace) -> int:
     descriptor = _read_object(args.descriptor, "release descriptor")
     prepared = _read_object(args.prepared, "prepared artifact inventory")
@@ -141,6 +161,7 @@ def stage(args: argparse.Namespace) -> int:
         "package_manager_name": None,
         "package_manager_version": None,
         "environment": {},
+        "interface_file": None,
     }
     environment = runtime.get("environment", {})
     if not isinstance(environment, dict) or any(
@@ -235,6 +256,8 @@ def stage(args: argparse.Namespace) -> int:
             result["oci_archive"] = str(archive)
         else:
             raise SystemExit(f"unsupported release interface artifact kind {kind!r}")
+        if kind != "oci-image":
+            result["interface_file"] = _committed_interface(descriptor, args.source_root)
     args.out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if args.github_output:
         with args.github_output.open("a", encoding="utf-8") as handle:
@@ -432,6 +455,9 @@ def run_worker(args: argparse.Namespace) -> int:
     environment = os.environ.copy()
     environment.update(metadata.get("environment") or {})
     environment["III_URL"] = args.engine_url
+    interface_file = metadata.get("interface_file")
+    if isinstance(interface_file, str) and Path(interface_file).is_file():
+        environment["III_INTERFACE"] = interface_file
     for command in metadata["prepare"]:
         subprocess.run(command, cwd=cwd, env=environment, check=True)
     with args.log.open("wb") as log:

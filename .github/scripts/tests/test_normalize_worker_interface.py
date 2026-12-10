@@ -4,6 +4,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from build_publish_payload import normalize_worker_interface  # noqa: E402
@@ -223,3 +225,94 @@ def test_collects_single_worker_without_baseline() -> None:
             "metadata": {},
         }
     ]
+
+
+def test_maps_the_effects_of_a_function_to_effects_grade_and_laws() -> None:
+    """iii fx: the engine shows a function's effects as `{list, grade, laws}`.
+    The row gets `effects` (the list), `grade` and `laws`, beside the observe
+    fields, which stay as they are. The join is by `function_id`, also when
+    `metadata.registry_name` gives the row another name. A function with no
+    effects gets none of the three keys."""
+    items = [
+        {"kind": "write", "name": "state:scope", "place": {"memory": "scope"}, "grade": "ran"},
+        {"kind": "call", "function": "state::get", "from": {"function": "state::get"}},
+    ]
+    interface = normalize_worker_interface(
+        worker_name="state",
+        workers_json={"workers": [{"id": "state", "name": "state", "runtime": "rust"}]},
+        functions_json={
+            "functions": [
+                {
+                    "function_id": "state::set",
+                    "worker_name": "state",
+                    "description": "Set a value.",
+                    "metadata": {"registry_name": "set"},
+                    "private": True,
+                    "effects": {"list": items, "grade": "confirmed", "laws": ["idempotent"]},
+                },
+                {
+                    "function_id": "state::list",
+                    "worker_name": "state",
+                    "description": "List values.",
+                    "effects": {"list": [], "grade": "unknown", "laws": []},
+                },
+                {
+                    "function_id": "state::get",
+                    "worker_name": "state",
+                    "description": "Get a value.",
+                },
+            ]
+        },
+    )
+
+    assert interface["functions"] == [
+        {
+            "name": "set",
+            "description": "Set a value.",
+            "request_schema": {},
+            "response_schema": {},
+            "args_format": None,
+            "private": True,
+            "observable": True,
+            "metadata": {"registry_name": "set"},
+            "effects": items,
+            "grade": "confirmed",
+            "laws": ["idempotent"],
+        },
+        {
+            "name": "state::list",
+            "description": "List values.",
+            "request_schema": {},
+            "response_schema": {},
+            "args_format": None,
+            "private": False,
+            "observable": True,
+            "metadata": {},
+            "effects": [],
+            "grade": "unknown",
+            "laws": [],
+        },
+        {
+            "name": "state::get",
+            "description": "Get a value.",
+            "request_schema": {},
+            "response_schema": {},
+            "args_format": None,
+            "private": False,
+            "observable": True,
+            "metadata": {},
+        },
+    ]
+
+
+def test_refuses_effects_that_are_not_an_object() -> None:
+    with pytest.raises(ValueError, match="effects"):
+        normalize_worker_interface(
+            worker_name="state",
+            workers_json={"workers": [{"id": "state", "name": "state", "runtime": "rust"}]},
+            functions_json={
+                "functions": [
+                    {"function_id": "state::get", "worker_name": "state", "effects": []},
+                ]
+            },
+        )
