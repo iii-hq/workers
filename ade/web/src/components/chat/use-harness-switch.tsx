@@ -9,7 +9,7 @@ import {
 import { getSession } from '@/lib/sessions/api'
 
 const CONFIRM_TEXT =
-  'It gets the earlier messages as text. The current agent’s process ends, with any background task, and its memory does not carry over.'
+  'It gets the earlier messages as text. The current agent’s process ends and its memory does not carry over. A command it left running in the background may keep running; this chat stops following it.'
 
 interface Options {
   backend: ChatBackend
