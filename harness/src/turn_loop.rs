@@ -6046,8 +6046,9 @@ const RUNTIME_CONTEXT_NOTICE_KIND: &str = "runtime-context";
 const HOOK_NOTICE_KIND: &str = "hook";
 
 /// The single-line notice delivered as a tail message when a function the
-/// session may call changed after it had acknowledged the earlier set.
-const REGISTRY_CHANGED_NOTICE: &str = "NOTE: the function registry changed for functions you used:";
+/// session used changed after it had acknowledged the earlier set; the
+/// functions named after it are always ones the session used.
+const REGISTRY_CHANGED_NOTICE: &str = "NOTE: the function registry changed:";
 
 /// How either notice tells the model to re-check contracts: name
 /// `engine::functions::info` only when this session can actually call it —
@@ -6122,10 +6123,23 @@ pub(crate) fn registry_notice(
     (!stale.is_empty()).then(|| {
         format!(
             "{REGISTRY_CHANGED_NOTICE} {}. {}",
-            stale.join(", "),
+            stale_names(&stale),
             refetch_hint(policy, snapshot)
         )
     })
+}
+
+/// How many changed functions the registry notice names; the rest are
+/// counted, so the notice stays bounded however many workers a session
+/// rebuilds.
+const REGISTRY_NOTICE_MAX_NAMES: usize = 3;
+
+fn stale_names(stale: &[&str]) -> String {
+    let named = stale[..stale.len().min(REGISTRY_NOTICE_MAX_NAMES)].join(", ");
+    match stale.len().saturating_sub(REGISTRY_NOTICE_MAX_NAMES) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
 }
 
 /// The functions this session relies on a contract of: those called in the
@@ -8538,6 +8552,46 @@ mod tests {
             super::registry_notice(Some(&acknowledged), &current, &both, &broad, &after).unwrap();
         assert!(notice.contains("route::match"), "{notice}");
         assert!(!notice.contains("shell::exec"), "{notice}");
+    }
+
+    /// A session that rebuilds many of the functions it used gets a notice of
+    /// bounded length: three names and a count, not the whole list.
+    #[test]
+    fn registry_notice_length_does_not_grow_with_the_changed_functions() {
+        let broad =
+            crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+                allow: vec!["*".into()],
+                ..Default::default()
+            }));
+        let ids: Vec<String> = (0..10).map(|i| format!("machine::step-{i}")).collect();
+        let build = |schema: serde_json::Value| {
+            let fns: Vec<_> = ids.iter().map(|id| exec_fn(id, schema.clone())).collect();
+            snap(&fns)
+        };
+        let before = build(serde_json::json!({"type": "object"}));
+        let acknowledged = before.permitted_digests(&broad);
+        let mut after = build(serde_json::json!({"type": "object", "required": ["state"]}));
+        after.generation = 2;
+        after
+            .internal_ids
+            .insert("engine::functions::info".to_string());
+        let current = after.permitted_digests(&broad);
+        let notice_for = |n: usize| {
+            let used: std::collections::BTreeSet<String> = ids[..n].iter().cloned().collect();
+            super::registry_notice(Some(&acknowledged), &current, &used, &broad, &after).unwrap()
+        };
+        let ten = notice_for(10);
+        assert!(
+            ten.contains("machine::step-0, machine::step-1, machine::step-2 and 7 more"),
+            "{ten}"
+        );
+        assert!(!ten.contains("machine::step-3"), "{ten}");
+        // Bounded: ten changed functions cost no more than four (one digit
+        // count either way).
+        assert_eq!(ten.len(), notice_for(4).len(), "{ten}");
+        assert!(ten.len() <= 200, "{} chars: {ten}", ten.len());
+        let three = notice_for(3);
+        assert!(!three.contains("more"), "{three}");
     }
 
     #[test]
