@@ -7,6 +7,7 @@ pub mod ingest;
 pub mod measure;
 pub mod opportunities;
 pub mod proof;
+pub mod spec;
 pub mod store;
 pub mod types;
 pub mod ui;

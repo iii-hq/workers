@@ -134,9 +134,16 @@ pub fn start(app: &Arc<App>, req: StartReq) -> R<Fix> {
         requested_scenarios: clean_list(&req.scenarios),
         requested_by: (!clean_list(&req.scenarios).is_empty()).then(|| "you".into()),
         scenario_rates: vec![],
+        targeted: None,
         error: None,
     };
+    // a ready targeted scenario is frozen into the fix: later rewrites don't move it
+    let spec = opp
+        .as_ref()
+        .and_then(|o| crate::spec::get(app, &o.id))
+        .filter(|t| t.status == "ready");
     app.insert_fix(FixRec {
+        spec,
         attempts: vec![],
         fix: fix.clone(),
         opp,
@@ -1153,6 +1160,7 @@ pub fn view(app: &App, id: &str) -> R<Fix> {
     let rec = app.fix_rec(id)?;
     let mut fix = rec.fix.clone();
     crate::proof::refresh(app, &mut fix, rec.opp.as_ref(), &rec.attempts);
+    fix.targeted = rec.spec.clone();
     let rec = FixRec {
         fix: fix.clone(),
         ..rec

@@ -54,6 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => tracing::warn!(error = %e, "re-measure failed"),
     }
     fix::recover(&app);
+    eval::spec::recover(&app);
     ingest::spawn_loop(app.clone());
 
     tracing::info!(data_dir = %app.dir.display(), "eval ready");

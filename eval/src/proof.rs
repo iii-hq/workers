@@ -1167,7 +1167,7 @@ fn side_mut(p: &mut Proof, side: Side) -> &mut ProofSide {
     }
 }
 
-fn found_run<'a>(runs: &'a [GhRun], request: &str, since: &str) -> Option<&'a GhRun> {
+pub(crate) fn found_run<'a>(runs: &'a [GhRun], request: &str, since: &str) -> Option<&'a GhRun> {
     let suffix = format!(" · {request}");
     runs.iter()
         .filter(|r| r.display_title.ends_with(&suffix) && r.created_at.as_str() >= since)

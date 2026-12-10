@@ -21,7 +21,10 @@ sp = D + "/state.json"
 st = json.load(open(sp)) if os.path.exists(sp) else {"runs": [], "next": 9000}
 def save(): json.dump(st, open(sp, "w"))
 def flag(n): return a[a.index(n) + 1]
+def is_probe(rid): return any(r["id"] == rid and r.get("probe") for r in st["runs"])
 def artifact_names(rid):
+    if is_probe(rid):
+        return ["e2e-observation-%d-pr-r0%d-case-spec-1-gh-1" % (rid, r) for r in (1, 2, 3)]
     names = ["e2e-observation-%d-pr-r0%d-case-%s-gh-1" % (rid, r, s) for r in (1, 2) for s in ("minimal-path", "persistent-state")]
     names.append("e2e-observation-%d-gh-1" % rid)
     return names
@@ -54,6 +57,9 @@ if a[:1] == ["api"]:
         transcript = {"messages": [{"entry_id": "a1", "message": {"role": "assistant", "content": [],
             "usage": {"input": tokens, "output": 10, "cache_read": 0, "reasoning": 0, "cost_usd": 0.01}},
             "origin": {"build": "b" * 40}}]}
+        if is_probe(rid):
+            transcript["messages"].insert(0, {"entry_id": "n1", "custom": {"custom_type": "model_notice",
+                "data": {"kind": "hook", "hook": "big", "text": "x" * (100 + rep * 10)}}})
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
             z.writestr("results.json", json.dumps(results))
@@ -64,7 +70,9 @@ elif a[:2] == ["workflow", "run"]:
     f = {x.split("=", 1)[0]: x.split("=", 1)[1] for i, x in enumerate(a) if i > 0 and a[i - 1] == "-f"}
     json.dump(f, open(D + "/dispatch-" + f["request"] + ".json", "w"))
     st["runs"].append({"id": st["next"], "title": "E2E run · custom suite · %s · %s" % (f["model"], f["request"]),
-                       "created": now(), "polls": 0, "side": "control" if f["request"].endswith("control") else "candidate"})
+                       "created": now(), "polls": 0, "side": "control" if f["request"].endswith("control") else "candidate",
+                       "probe": f["request"].startswith("eval-probe-")})
+    if "--ref" in a: open(D + "/ref-" + f["request"], "w").write(flag("--ref"))
     st["next"] += 1
     save()
 elif a[:2] == ["run", "list"]:
@@ -784,5 +792,154 @@ async fn a_retry_keeps_commits_the_failed_session_made() {
             .contains("Reduce tokens in the shell scenario")
     );
     assert!(v.briefing.unwrap().contains("Previous attempt (attempt 1)"));
+    std::fs::remove_dir_all(&env.dir).ok();
+}
+
+const CLAUDE_AUTHOR: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > "@DIR@/author.args"
+pwd > "@DIR@/author.cwd"
+cat <<'JSON'
+{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.2,"result":"Every turn re-sends the big notice, so each case carries it.\n\n```json\n{\"id\": \"big-notice-every-turn\", \"prompt\": \"Answer briefly.\", \"followups\": [\"Again.\"], \"limits\": {\"max_turns\": 4}}\n```\n"}
+JSON
+"#;
+
+/// Two CI campaigns where the `hook:big` notice shows in every case.
+fn seed_notice_opportunity(app: &Arc<App>) -> String {
+    use eval::store::{CaseRec, RunFile, iso, now_secs};
+    for run in [501u64, 502] {
+        let cases = (0..3)
+            .map(|n| {
+                let r = json!({"scenarios": [{"scenario_id": "minimal_path"}], "passed": true});
+                let t = json!({"messages": [
+                    {"entry_id": "n1", "custom": {"custom_type": "model_notice", "data": {"kind": "hook", "hook": "big", "text": "y".repeat(3000)}}},
+                    {"entry_id": "a1", "message": {"role": "assistant", "content": [], "usage": {"input": 100, "output": 1, "cost_usd": 0.1}}}
+                ]});
+                let (mut case, hits) = eval::measure::measure(&r, &t, run, &format!("art{n}"), None);
+                case.key = format!("{run}/art{n}");
+                CaseRec { case, hits }
+            })
+            .collect();
+        app.save_run(RunFile {
+            run: Run {
+                gh_run_id: run,
+                url: String::new(),
+                title: "E2E run · pr".into(),
+                suite: "pr".into(),
+                model: "m".into(),
+                request: None,
+                created_at: iso(now_secs() - 3600),
+                conclusion: "success".into(),
+                source: RunSource::Ci,
+                proof: None,
+                harness_build: None,
+                case_keys: vec![],
+                cases_passed: 3,
+                cases_total: 3,
+                tokens_per_case: None,
+                errors_per_case: None,
+                ingest_error: None,
+            },
+            cases,
+        })
+        .unwrap();
+    }
+    eval::opportunities::current(app)
+        .opportunities
+        .into_iter()
+        .find(|o| o.key == "hook:big")
+        .expect("the notice opportunity")
+        .id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_targeted_scenario_is_written_apart_probed_on_the_control_and_frozen_into_a_fix() {
+    let env = setup(CLAUDE_AUTHOR, "harness/src");
+    let mut cfg = env.app.cfg();
+    cfg.proof.spec_runner_commit = "runner0123".into();
+    cfg.proof.spec_workflow_ref = "feat/spec-scenarios".into();
+    env.app.set_config(cfg).unwrap();
+    let opp = seed_notice_opportunity(&env.app);
+
+    let t = eval::spec::write(&env.app, &opp, Some("keep it to two turns".into())).unwrap();
+    assert_eq!(t.status, "writing");
+    assert!(
+        eval::spec::write(&env.app, &opp, None).is_err(),
+        "one at a time"
+    );
+    let start = Instant::now();
+    let t = loop {
+        let t = eval::spec::get(&env.app, &opp).unwrap();
+        if !matches!(t.status.as_str(), "writing" | "probing") {
+            break t;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "{t:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(t.status, "ready", "{}", t.detail);
+    let spec = t.spec.clone().unwrap();
+    assert_eq!(spec["id"], "big-notice-every-turn");
+    assert_eq!(
+        t.sha256.as_deref(),
+        Some(eval::spec::sha256(&spec).as_str())
+    );
+    assert!(
+        t.summary
+            .as_deref()
+            .unwrap()
+            .starts_with("Every turn re-sends")
+    );
+    // the author reads, never edits, and works outside any worktree
+    let args = std::fs::read_to_string(env.dir.join("fake/author.args")).unwrap();
+    assert!(args.contains("Read,Glob,Grep") && args.contains("Edit,Write,Bash"));
+    assert!(args.contains("keep it to two turns"));
+    let cwd = std::fs::read_to_string(env.dir.join("fake/author.cwd")).unwrap();
+    assert!(cwd.trim().ends_with(&format!("scenarios/{opp}")), "{cwd}");
+
+    // the probe: the control alone, the spec inline, the runner pinned, the branch's scripts
+    let p = t.probe.clone().unwrap();
+    assert!(p.request.starts_with("eval-probe-"));
+    let d: Value = serde_json::from_str(
+        &std::fs::read_to_string(env.dir.join(format!("fake/dispatch-{}.json", p.request)))
+            .unwrap(),
+    )
+    .unwrap();
+    let suite: Value = serde_json::from_str(d["suite"].as_str().unwrap()).unwrap();
+    assert_eq!(suite["scenarios"], json!(["spec_1"]));
+    assert_eq!(suite["specs"][0], spec);
+    assert_eq!(suite["repetitions"], 3);
+    assert!(d["stack"].as_str().unwrap().contains("commit: runner0123"));
+    assert_eq!(
+        std::fs::read_to_string(env.dir.join(format!("fake/ref-{}", p.request))).unwrap(),
+        "feat/spec-scenarios"
+    );
+    // three cases, the notice in each: 110, 120, 130 chars
+    assert_eq!(p.values, vec![110.0, 120.0, 130.0]);
+    assert_eq!((p.rate, p.repetitions_needed), (Some(1.0), Some(3)));
+    assert!(
+        t.detail.starts_with("Provokes the pattern in 3 of 3 cases"),
+        "{}",
+        t.detail
+    );
+    // a probe is not a CI campaign
+    assert!(env.app.st().runs.keys().all(|k| *k == 501 || *k == 502));
+    // the opportunity serves it
+    let served = eval::opportunities::current(&env.app);
+    assert!(served.opportunities.iter().any(|o| o.id == opp));
+
+    // a fix of this opportunity freezes it
+    let f = fix::start(
+        &env.app,
+        StartReq {
+            origin: None,
+            opportunity_id: Some(opp.clone()),
+            objective: None,
+            notes: None,
+            scenarios: vec![],
+        },
+    )
+    .unwrap();
+    let rec = env.app.fix_rec(&f.id).unwrap();
+    assert_eq!(rec.spec.unwrap().sha256, t.sha256);
+    fix::cancel(&env.app, &f.id).ok();
     std::fs::remove_dir_all(&env.dir).ok();
 }

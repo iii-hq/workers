@@ -41,6 +41,12 @@ pub struct ProofCfg {
     pub stack: String,
     /// At most this many scenarios per proof: the most affected, then the cheapest.
     pub max_scenarios: u64,
+    /// The harness-e2e commit that runs targeted scenarios (`specs`), pinned in
+    /// the stack; empty runs the released runner.
+    pub spec_runner_commit: String,
+    /// The harness-e2e ref a dispatch with a targeted scenario runs its
+    /// workflow scripts from; empty is the default branch.
+    pub spec_workflow_ref: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -100,6 +106,8 @@ impl Default for ProofCfg {
             model: "deepseek/deepseek-flash".into(),
             stack: "default".into(),
             max_scenarios: 2,
+            spec_runner_commit: String::new(),
+            spec_workflow_ref: String::new(),
         }
     }
 }
@@ -385,6 +393,9 @@ pub struct Opportunity {
     /// Per scenario, how often the pattern shows in CI (`opportunities::get` only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenario_rates: Vec<ScenarioRate>,
+    /// The targeted scenario written for it (`opportunities::get` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targeted: Option<TargetedScenario>,
 }
 
 #[derive(Serialize)]
@@ -615,6 +626,9 @@ pub struct Fix {
     /// so scenarios can be named before a proof is spent (view only).
     #[serde(default)]
     pub scenario_rates: Vec<ScenarioRate>,
+    /// The targeted scenario this fix froze at its start (view only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targeted: Option<TargetedScenario>,
 }
 
 /// The share of a scenario's CI cases in the window that show the pattern.
@@ -677,6 +691,10 @@ pub struct Attempt {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct FixRec {
     pub fix: Fix,
+    /// The targeted scenario frozen when the fix started: the briefing shows
+    /// it and the proof runs it, whatever happens to the opportunity's since.
+    #[serde(default)]
+    pub spec: Option<TargetedScenario>,
     /// Earlier attempts (oldest first), kept when a retry from coding starts over.
     #[serde(default)]
     pub attempts: Vec<Attempt>,
@@ -689,4 +707,64 @@ pub struct FixRec {
     pub claude_pid: Option<u32>,
     #[serde(default)]
     pub claude_log: Option<String>,
+}
+
+/// The control alone on a targeted scenario: does it provoke the pattern, and
+/// how much does the metric spread, so the proof's repetitions are known.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Probe {
+    pub request: String,
+    pub repetitions: u64,
+    #[serde(default)]
+    pub stack: Option<String>,
+    #[serde(default)]
+    pub gh_run_id: Option<u64>,
+    #[serde(default)]
+    pub url: Option<String>,
+    /// dispatching | queued | in_progress | completed | not_found
+    pub status: String,
+    #[serde(default)]
+    pub e2e_sha: Option<String>,
+    /// The opportunity's metric per case of the targeted scenario.
+    #[serde(default)]
+    pub values: Vec<f64>,
+    #[serde(default)]
+    pub passed: u64,
+    /// Share of cases where the pattern shows (metric above zero).
+    #[serde(default)]
+    pub rate: Option<f64>,
+    #[serde(default)]
+    pub mean: Option<f64>,
+    #[serde(default)]
+    pub sd: Option<f64>,
+    /// Repetitions a proof needs to reliably show the pattern halved.
+    #[serde(default)]
+    pub repetitions_needed: Option<u64>,
+}
+
+/// A harness-e2e scenario written for one opportunity by a Claude Code
+/// session that does not fix it, probed on the control, frozen by hash.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct TargetedScenario {
+    pub opportunity_id: String,
+    /// writing | probing | ready | unusable | failed
+    pub status: String,
+    pub detail: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// The spec as sent in the suite's `specs` (harness-e2e contract v1).
+    #[serde(default)]
+    pub spec: Option<serde_json::Value>,
+    /// `sha256:<hex>` of the canonical spec, as the runner reports it.
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// What the author session said about the scenario.
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub probe: Option<Probe>,
+    pub created_at: String,
+    pub updated_at: String,
 }

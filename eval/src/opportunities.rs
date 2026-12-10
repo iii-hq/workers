@@ -571,6 +571,7 @@ pub fn compute(
             dismissed_reason,
             fix_ids: mine.iter().map(|f| f.fix.id.clone()).collect(),
             scenario_rates: vec![],
+            targeted: None,
         });
     }
     // no caveat first; then reliability, efficiency, quality; biggest total first
@@ -1075,8 +1076,10 @@ mod tests {
                 requested_scenarios: vec![],
                 requested_by: None,
                 scenario_rates: vec![],
+                targeted: None,
                 error: None,
             },
+            spec: None,
             attempts: vec![],
             opp: Some(opp),
             attempt: 1,

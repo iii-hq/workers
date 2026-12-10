@@ -196,7 +196,20 @@ async fn opps_get(app: Arc<App>, v: Value) -> R<Value> {
     let a: IdArg = arg(v)?;
     let mut o = find_opp(&app, &a.id)?;
     o.scenario_rates = crate::proof::scenario_rates(&app, &o);
+    o.targeted = crate::spec::get(&app, &o.id);
     Ok(json!({ "opportunity": o }))
+}
+
+#[derive(Deserialize)]
+struct ScenarioArg {
+    opportunity_id: String,
+    notes: Option<String>,
+}
+
+async fn scenarios_write(app: Arc<App>, v: Value) -> R<Value> {
+    let a: ScenarioArg = arg(v)?;
+    let t = crate::spec::write(&app, &a.opportunity_id, a.notes)?;
+    Ok(json!({ "scenario": t }))
 }
 
 async fn opps_dismiss(app: Arc<App>, v: Value) -> R<Value> {
@@ -385,6 +398,16 @@ fn schemas(id: &str) -> (Value, Value) {
             ),
             fix,
         ),
+        "eval::scenarios::write" => (
+            obj(
+                json!({"opportunity_id": text, "notes": text}),
+                &["opportunity_id"],
+            ),
+            obj(
+                json!({"scenario": record("TargetedScenario")}),
+                &["scenario"],
+            ),
+        ),
         // get, cancel, open-pr
         _ => (id_only, fix),
     }
@@ -496,6 +519,13 @@ pub fn register_all(iii: &Arc<IIIClient>, app: &Arc<App>) {
         "Open the PR whatever the verdict: {id}.",
         fixes_open_pr,
     );
+    reg(
+        iii,
+        app,
+        "eval::scenarios::write",
+        "Write a targeted harness-e2e scenario for an opportunity with a separate Claude Code session, then probe it on the control: {opportunity_id, notes?}. Read it back with opportunities::get.",
+        scenarios_write,
+    );
 }
 
 #[cfg(test)]
@@ -526,6 +556,7 @@ mod tests {
             "eval::fixes::cancel",
             "eval::fixes::retry",
             "eval::fixes::open-pr",
+            "eval::scenarios::write",
         ] {
             let (req, res) = schemas(id);
             assert!(typed(&req) && typed(&res), "{id}");
