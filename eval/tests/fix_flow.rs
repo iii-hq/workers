@@ -398,6 +398,15 @@ async fn improved_fix_is_pushed_proven_and_opened_as_a_draft_pr() {
     }
     let p = f.proof.clone().unwrap();
     assert_eq!((p.control.cases, p.candidate.cases), (4, 4));
+    // each side keeps the exact stack it dispatched, so the PR can print it
+    for side in [&p.control, &p.candidate] {
+        let y = side.stack.as_deref().unwrap();
+        assert!(y.contains(&side.commit), "{y}");
+    }
+    assert!(f.pr_preview.as_ref().is_none_or(|pr| {
+        pr.body
+            .contains("control-stack.yaml (the exact stack dispatched)")
+    }));
     assert_eq!(
         (p.control.status.as_str(), p.candidate.status.as_str()),
         ("completed", "completed")
