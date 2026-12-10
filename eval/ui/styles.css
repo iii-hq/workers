@@ -374,6 +374,9 @@
 [data-iii-ui="eval"] .eval-ui-details {
   font-size: 12px;
 }
+[data-iii-ui="eval"] .eval-ui-details > :not(summary) {
+  margin-top: 8px;
+}
 [data-iii-ui="eval"] .eval-ui-details summary {
   cursor: pointer;
   color: var(--color-ink-faint);

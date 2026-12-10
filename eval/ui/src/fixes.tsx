@@ -273,23 +273,21 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
         <FixChip status={fix.status} />
         {fix.verdict ? <VerdictChip verdict={fix.verdict} /> : null}
         {fix.attempt > 1 ? <Chip tone="neutral">Attempt {fix.attempt}</Chip> : null}
+        {fix.pull_request ? (
+          <ExtLink href={fix.pull_request.url}>Pull request #{fix.pull_request.number}{fix.pull_request.draft ? ' (draft)' : ''}</ExtLink>
+        ) : null}
       </div>
       <h2 className="eval-ui-title">{fix.objective}</h2>
       <p className="eval-ui-prose">{fix.stage_detail}</p>
       {fix.verdict ? <VerdictPanel fix={fix} /> : null}
       <Facts
         rows={[
-          ['Started', originLabel(fix.origin)],
-          ...(fix.opportunity_id || currentOpp ? [['Opportunity', <>
-            When the fix started: {fix.objective}
-            {currentOpp ? <><br />Now: <Button variant="ghost" size="sm" className="eval-ui-textlink" onClick={() => openOpportunity(currentOpp.id)}>{currentOpp.metric.cases_affected} of {currentOpp.metric.cases_total} cases</Button></> : null}
-          </>] as [string, React.ReactNode]] : []),
+          ...(currentOpp ? [['Opportunity now', <Button variant="ghost" size="sm" className="eval-ui-textlink" onClick={() => openOpportunity(currentOpp.id)}>{currentOpp.metric.cases_affected} of {currentOpp.metric.cases_total} cases affected</Button>] as [string, React.ReactNode]] : []),
           ...(fix.notes ? [['Your note', <LongText text={fix.notes} />] as [string, React.ReactNode]] : []),
           ...(fix.targeted?.spec && fix.targeted.status === 'ready' ? [['Targeted scenario', <span className="eval-ui-wrap">
             <code>{fix.targeted.spec.id}</code> ({(fix.targeted.sha256 ?? '').slice(0, 19)}…), frozen when the fix started: Claude Code reads it as a reproduction and the proof reads the metric on it as <code>spec_1</code>.
           </span>] as [string, React.ReactNode]] : []),
-          ['Claude Code cost', `${fmtUsd(fix.claude.cost_usd)} (notional: the subscription is not billed per token)`],
-          ['Proof cost', fix.proof ? (fix.proof.cost_usd === null && fix.verdict === null ? 'known once the runs are read' : `${fmtUsd(fix.proof.cost_usd)} (model cost of both E2E sides)`) : !isActive(fix) && fix.commits.length === 0 ? 'No proof: Claude Code made no change' : 'none yet'],
+          ['Cost', <>{fmtUsd(fix.claude.cost_usd)} Claude Code (your plan, not billed per token) · {fix.proof ? (fix.proof.cost_usd === null && fix.verdict === null ? 'proof cost known once the runs are read' : `${fmtUsd(fix.proof.cost_usd)} proof (model cost of both E2E sides)`) : !isActive(fix) && fix.commits.length === 0 ? 'no proof, Claude Code made no change' : 'no proof yet'}</>],
         ]}
       />
       {got.error && got.data ? <ErrorPanel headline="Could not refresh this fix" message={got.error} onRetry={got.reload} /> : null}
@@ -318,6 +316,9 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
           <Button variant="ghost" onClick={openPr} disabled={a.busy !== null} title="The proof did not show an improvement: a PR would rest on review alone.">Open PR anyway</Button>
         ) : null}
       </div>
+      {options.length ? (
+        <details className="eval-ui-details" open={fix.verdict === 'inconclusive' ? true : undefined}>
+          <summary>Notes and scenarios for the retry</summary>
       {options.length && retryFrom === 'coding' ? (
         <div className="eval-ui-form eval-ui-retry-notes">
           <label className="eval-ui-label" htmlFor={`retry-${fix.id}`}>Notes for the retry (optional)</label>
@@ -328,7 +329,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
             placeholder="Tell Claude Code what to do differently"
             onChange={(e) => setRetryNotes(e.target.value)}
           />
-          <p className="eval-ui-hint">Tell Claude Code what to do differently (the previous attempt, its commits and the proof result are passed along).</p>
+          <p className="eval-ui-hint">The previous attempt, its commits and the proof result are passed along.</p>
         </div>
       ) : null}
       {options.length && retryFrom !== 'pull_request' ? (
@@ -342,7 +343,15 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
           empty={fix.requested_scenarios.length ? `the ones ${fix.requested_by ?? 'someone'} named` : retryFrom === 'coding' ? 'the choice to Claude Code, or else where the pattern is most frequent' : "eval's choice: where the pattern is most frequent"}
         />
       ) : null}
+        </details>
+      ) : null}
       {dialog}
+
+      {!fix.verdict ? (
+      <Section title="Progress">
+        <Timeline fix={fix} />
+      </Section>
+      ) : null}
 
       {fix.attempt > 1 ? (
         <Section title="Earlier attempts" hint={historyHint(fix)}>
@@ -350,21 +359,13 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
         </Section>
       ) : null}
 
-      <Section title="Progress">
-        <Timeline fix={fix} />
-      </Section>
-
-      <Section title="Claude Code">
+      <Section title="What changed">
         <Facts
           rows={[
-            ['Turns', fmtNum(fix.claude.num_turns, 0)],
-            ['Branch', fix.branch ? (repo ? <ExtLink href={branchUrl(repo, fix.branch)}><code>{fix.branch}</code></ExtLink> : <code>{fix.branch}</code>) : '—'],
-            ['Base', fix.base_sha ? <>origin/main at <code>{shortSha(fix.base_sha)}</code> when the fix started{repo && fix.branch ? <> · <ExtLink href={compareUrl(repo, fix.base_sha, fix.branch)}>Compare on GitHub</ExtLink></> : null}</> : '—'],
             ['Change', fix.diff_note ? <>{fix.diff_stat ?? 'unknown'}<br /><span className="eval-ui-hint">{fix.diff_note}</span></> : fix.diff_stat ?? (fix.commits.length ? 'unknown' : '—')],
           ]}
         />
         {fix.claude.summary ? <div className="eval-ui-prose eval-ui-md eval-ui-summary-text"><Markdown>{fix.claude.summary}</Markdown></div> : null}
-        <Briefing text={fix.briefing} />
         <h4 className="eval-ui-subtitle">Commits</h4>
         {fix.commits.length ? (
           <ul className="eval-ui-commits">
@@ -381,16 +382,33 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
             <ul className="eval-ui-paths">{fix.changed_paths.map((p) => <li key={p}><code>{p}</code></li>)}</ul>
           </details>
         ) : null}
+      </Section>
+
+      <Section title="Proof" hint="The same E2E runs twice: control with the harness built from the base commit, candidate with the harness built from the fix. Lower is better for every metric below.">
+        {fix.proof ? <Proof fix={fix} oppScenarios={fix.opportunity_id ? opps.data?.opportunities.find((o) => o.id === fix.opportunity_id)?.scenarios.length ?? null : null} /> : <p className="eval-ui-hint">{isActive(fix) ? 'The proof starts once Claude Code has pushed a commit.' : 'No proof was run for this fix.'}</p>}
+      </Section>
+
+      {fix.verdict ? (
+      <Section title="Progress">
+        <Timeline fix={fix} />
+      </Section>
+      ) : null}
+
+      <Section title="Claude Code session">
+        <Facts
+          rows={[
+            ['Turns', fmtNum(fix.claude.num_turns, 0)],
+            ['Branch', fix.branch ? (repo ? <ExtLink href={branchUrl(repo, fix.branch)}><code>{fix.branch}</code></ExtLink> : <code>{fix.branch}</code>) : '—'],
+            ['Base', fix.base_sha ? <>origin/main at <code>{shortSha(fix.base_sha)}</code> when the fix started{repo && fix.branch ? <> · <ExtLink href={compareUrl(repo, fix.base_sha, fix.branch)}>Compare on GitHub</ExtLink></> : null}</> : '—'],
+          ]}
+        />
+        <Briefing text={fix.briefing} />
         <h4 className="eval-ui-subtitle">Recent activity</h4>
         {fix.claude.log.length ? (
           <pre className="eval-ui-log" tabIndex={0} aria-label="Claude Code log, last events">{fix.claude.log.join('\n')}</pre>
         ) : (
           <p className="eval-ui-hint">The log appears once Claude Code starts working.</p>
         )}
-      </Section>
-
-      <Section title="Proof" hint="The same E2E runs twice: control with the harness built from the base commit, candidate with the harness built from the fix. Lower is better for every metric below.">
-        {fix.proof ? <Proof fix={fix} oppScenarios={fix.opportunity_id ? opps.data?.opportunities.find((o) => o.id === fix.opportunity_id)?.scenarios.length ?? null : null} /> : <p className="eval-ui-hint">{isActive(fix) ? 'The proof starts once Claude Code has pushed a commit.' : 'No proof was run for this fix.'}</p>}
       </Section>
 
       {fix.pr_preview ? (
@@ -424,7 +442,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
           <p className="eval-ui-hint">Available once the worktree exists and Claude Code has started a session.</p>
         )}
       </Section>
-      <p className="eval-ui-hint">Created {fmtDateTime(fix.created_at)} · updated {ago(formatRelative(fix.updated_at))} · <code>{fix.id}</code></p>
+      <p className="eval-ui-hint">{originLabel(fix.origin)} · created {fmtDateTime(fix.created_at)} · updated {ago(formatRelative(fix.updated_at))} · <code>{fix.id}</code></p>
     </article>
   )
 }

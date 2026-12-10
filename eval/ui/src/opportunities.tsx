@@ -110,12 +110,10 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
         ) : (
           <p className="eval-ui-hint">{cfg.error ? 'Reading state unavailable.' : ' '}</p>
         )}
-        {narrow ? (
-          <Button variant="ghost" size="sm" className="eval-ui-fold" aria-expanded={details} onClick={() => setDetails(!details)}>
-            {details ? 'Hide details' : 'Details'}
-          </Button>
-        ) : null}
-        {(!narrow || details) && ingest?.state !== 'paused' && quotaLine(ingest?.quota ?? null) ? <p className="eval-ui-hint">{quotaLine(ingest?.quota ?? null)}</p> : null}
+        <Button variant="ghost" size="sm" className="eval-ui-fold" aria-expanded={details} onClick={() => setDetails(!details)}>
+          {details ? 'Hide details' : 'Details'}
+        </Button>
+        {details && ingest?.state !== 'paused' && quotaLine(ingest?.quota ?? null) ? <p className="eval-ui-hint">{quotaLine(ingest?.quota ?? null)}</p> : null}
       </div>
       <Button variant="secondary" onClick={readNow} disabled={blocked !== null || read.busy === 'read'} title={blocked ?? undefined}>
         {reading ? 'Reading…' : 'Read now'}
@@ -169,9 +167,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
             label={shortTitle(o.title)}
             description={
               <span className="eval-ui-row-meta">
-                <span><Chip>{GROUP_LABEL[o.group]}</Chip></span>
                 {totalLabel(o) ? <span>{totalLabel(o)} (estimate)</span> : null}
-                <span>{impactLabel(o.impact)}</span>
                 <span>{casesLabel(o)}</span>
                 <span>{o.scenarios.length} scenario{o.scenarios.length === 1 ? '' : 's'}</span>
                 {o.caveat ? <span className="eval-ui-caveat">{o.caveat}</span> : null}
@@ -218,7 +214,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
             { value: 'quality', icon: false, label: 'Quality' },
           ]}
         />
-        <p className="eval-ui-hint">{filter === 'all' ? 'Reliability first, then efficiency, then quality; biggest total first within each.' : 'Biggest estimated total first.'}</p>
+        <p className="eval-ui-hint">{filter === 'all' ? 'Pick one to see the evidence and ask Claude Code to fix it. Reliability first, then efficiency, then quality; biggest total first.' : 'Pick one to see the evidence. Biggest estimated total first.'}</p>
         <List aria-label="Opportunities">
           {rows(ranked.main, filter === 'all')}
           {ranked.main.length === 0 && ranked.tried.length === 0 && ranked.caveat.length === 0 && ranked.dismissed.length === 0 ? <p className="eval-ui-hint">Nothing in this group.</p> : null}
@@ -248,7 +244,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
             <EmptyState
               compact
               title="Pick an opportunity"
-              description="It shows what was seen, the evidence in real runs and a button that asks Claude Code to fix it. A campaign is one E2E run in CI; a case is one scenario run once inside it; a proof runs the same scenarios before and after a fix."
+              description="Start with the biggest one that is not tried yet. You get the evidence from real runs and a button that asks Claude Code to fix it. eval then proves the fix with the E2E before and after, and opens a draft pull request only if it improved. A campaign is one E2E run in CI; a case is one scenario run once inside it."
             />
           }
           detailKey={selected}
@@ -338,14 +334,16 @@ function TargetedSection({ api, o, t, rates, onChanged }: { api: EvalApi; o: Opp
   )
 }
 
-function costLine(fixes: Fix[]) {
+function fixSummary(config: Config | undefined, fixes: Fix[]) {
   const c = typicalCost(fixes)
-  if (c.claude === null && c.proof === null) return null
-  const parts = [
-    c.claude !== null ? `${fmtUsd(c.claude)} of Claude Code (your plan; not billed per token)` : null,
-    c.proof !== null ? `${fmtUsd(c.proof)} of model cost for the E2E` : null,
-  ].filter(Boolean)
-  return <p className="eval-ui-hint">A fix here typically costs {parts.join(' and ')}.</p>
+  const cost = [c.claude !== null ? `${fmtUsd(c.claude)} of Claude Code (your plan)` : null, c.proof !== null ? `${fmtUsd(c.proof)} of model cost for the proof` : null].filter(Boolean)
+  return (
+    <>
+      Works in its own worktree, never your checkout, for up to {config?.fix.max_minutes ?? 60} minutes. Then eval runs the E2E before and after on GitHub, usually 10 to 30 minutes.{' '}
+      {config?.pull_request.enabled === false ? 'Pull requests are off in Settings.' : `A ${config?.pull_request.draft === false ? '' : 'draft '}pull request opens only if it improved.`} Never merges.
+      {cost.length ? ` A fix here typically costs ${cost.join(' and ')}.` : ''}
+    </>
+  )
 }
 
 function OpportunityDetail({ api, o, nav, onChanged, fixes, config }: { api: EvalApi; o: Opportunity; nav: Nav; onChanged: () => void; fixes: Record<string, Fix>; config?: Config }) {
@@ -392,33 +390,10 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes, config }: { api: Eva
         />
       ) : null}
 
-      <Section
-        title="Fix with Claude Code"
-        hint="What happens when you start one:"
-      >
-        <ol className="eval-ui-howto">
-          <li>Claude Code reads this opportunity and its evidence and works in its own worktree of <code>origin/main</code>, never your checkout, for up to {config?.fix.max_minutes ?? 60} minutes. It can't push or browse the web, and it ends with one commit or with why nothing should change.</li>
-          <li>eval pushes the branch <code>eval/&lt;fix id&gt;</code> to {config?.workers_repo ?? 'the workers repository'} and runs the E2E twice in {config?.e2e_repo ?? 'the E2E repository'}, before and after the change, {config ? `${config.proof.repetitions} repetitions on up to ${config.proof.max_scenarios} scenarios` : 'on the same scenarios'}, both sides at once: usually 10 to 30 minutes.</li>
-          <li>{config?.pull_request.enabled === false ? 'You get the verdict; pull requests are off in Settings.' : `If the metric drops and nothing gets worse, eval opens a ${config?.pull_request.draft === false ? '' : 'draft '}pull request with the proof. It never merges.`} You can close the console meanwhile.</li>
-        </ol>
-        {costLine(Object.values(fixes))}
-        <label className="eval-ui-label" htmlFor={`notes-${o.id}`}>Notes for Claude Code (optional)</label>
-        <ShadcnTextarea
-          id={`notes-${o.id}`}
-          rows={3}
-          value={notes}
-          placeholder="Where to look, what to avoid, constraints…"
-          onChange={(e) => setNotes(e.target.value)}
-        />
-        <ScenarioField
-          id={`scenarios-${o.id}`}
-          value={scenarios}
-          onChange={setScenarios}
-          rates={rates}
-          max={config?.proof.max_scenarios}
-          placeholder=""
-          empty="the choice to Claude Code, or else where the pattern is most frequent"
-        />
+      <Section title="Fix with Claude Code">
+        <p className="eval-ui-prose">
+          {fixSummary(config, Object.values(fixes))}
+        </p>
         <div className="eval-ui-actions">
           <Button variant="primary" onClick={fix} disabled={a.busy !== null || o.status === 'dismissed' || o.status === 'fixing'}>
             {a.busy === 'fix' ? 'Starting…' : 'Fix with Claude Code'}
@@ -445,20 +420,32 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes, config }: { api: Eva
             ))}
           </p>
         ) : null}
+        <details className="eval-ui-details">
+          <summary>What happens, and notes or scenarios for this fix</summary>
+          <ol className="eval-ui-howto">
+            <li>Claude Code reads this opportunity and its evidence and works in its own worktree of <code>origin/main</code>, never your checkout, for up to {config?.fix.max_minutes ?? 60} minutes. It can't push or browse the web, and it ends with one commit or with why nothing should change.</li>
+            <li>eval pushes the branch <code>eval/&lt;fix id&gt;</code> to {config?.workers_repo ?? 'the workers repository'} and runs the E2E twice in {config?.e2e_repo ?? 'the E2E repository'}, before and after the change, {config ? `${config.proof.repetitions} repetitions on up to ${config.proof.max_scenarios} scenarios` : 'on the same scenarios'}, both sides at once: usually 10 to 30 minutes.</li>
+            <li>{config?.pull_request.enabled === false ? 'You get the verdict; pull requests are off in Settings.' : `If the metric drops and nothing gets worse, eval opens a ${config?.pull_request.draft === false ? '' : 'draft '}pull request with the proof. It never merges.`} You can close the console meanwhile.</li>
+          </ol>
+          <label className="eval-ui-label" htmlFor={`notes-${o.id}`}>Notes for Claude Code (optional)</label>
+          <ShadcnTextarea
+            id={`notes-${o.id}`}
+            rows={3}
+            value={notes}
+            placeholder="Where to look, what to avoid, constraints…"
+            onChange={(e) => setNotes(e.target.value)}
+          />
+          <ScenarioField
+            id={`scenarios-${o.id}`}
+            value={scenarios}
+            onChange={setScenarios}
+            rates={rates}
+            max={config?.proof.max_scenarios}
+            placeholder=""
+            empty="the choice to Claude Code, or else where the pattern is most frequent"
+          />
+        </details>
       </Section>
-
-      <Facts
-        rows={[
-          ['Metric to lower', <><code>{o.metric.name}</code></>],
-          ['Average', `${fmtFixed(o.metric.per_case, 2)} ${o.metric.unit}, over all ${o.metric.cases_total} cases of the window`],
-          ['Cases affected', `${o.metric.cases_affected} of ${o.metric.cases_total} (${fmtShare(o.metric.cases_affected, o.metric.cases_total)})`],
-          ...(totalLabel(o) ? [['Estimated total', <>{totalLabel(o)} <Chip>Estimate</Chip></>] as [string, React.ReactNode]] : []),
-          ['Estimated impact', <>{impactLabel(o.impact)} <Chip>Estimate</Chip> <span className="eval-ui-hint">{o.impact.note}</span></>],
-          ['Scenarios', o.scenarios.length ? <span className="eval-ui-mono-list">{o.scenarios.map((s) => <code key={s}>{s}</code>)}</span> : 'unknown'],
-          ['First seen', fmtDateTime(o.first_seen)],
-          ['Last seen', fmtDateTime(o.last_seen)],
-        ]}
-      />
 
       {o.fix_ids.some((id) => fixes[id]?.claude.summary) ? (
         <Section title="What earlier fixes found" hint="Claude Code's own reading of the cause, first paragraph. Open the fix for the rest and for its proof.">
@@ -500,6 +487,19 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes, config }: { api: Eva
           </ul>
         )}
       </Section>
+
+      <Facts
+        rows={[
+          ['Metric to lower', <><code>{o.metric.name}</code></>],
+          ['Average', `${fmtFixed(o.metric.per_case, 2)} ${o.metric.unit}, over all ${o.metric.cases_total} cases of the window`],
+          ['Cases affected', `${o.metric.cases_affected} of ${o.metric.cases_total} (${fmtShare(o.metric.cases_affected, o.metric.cases_total)})`],
+          ...(totalLabel(o) ? [['Estimated total', <>{totalLabel(o)} <Chip>Estimate</Chip></>] as [string, React.ReactNode]] : []),
+          ['Estimated impact', <>{impactLabel(o.impact)} <Chip>Estimate</Chip> <span className="eval-ui-hint">{o.impact.note}</span></>],
+          ['Scenarios', o.scenarios.length ? <span className="eval-ui-mono-list">{o.scenarios.map((s) => <code key={s}>{s}</code>)}</span> : 'unknown'],
+          ['First seen', fmtDateTime(o.first_seen)],
+          ['Last seen', fmtDateTime(o.last_seen)],
+        ]}
+      />
 
       <TargetedSection api={api} o={o} t={one.data?.opportunity.targeted ?? null} rates={rates} onChanged={one.reload} />
 
