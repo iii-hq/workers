@@ -47,7 +47,7 @@ pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, capabilities: \
-     { model, effort, profiles, attachments, compact, stop } }] }. iii (this worker's own loop) comes \
+     { model, effort, profiles, attachments, compact, stop, switch_from, switch_to } }] }. iii (this worker's own loop) comes \
      first, then every harness an agent worker describes with `<namespace>::harness::describe`. Only \
      `ready` harnesses can start a conversation; one with `model` lists its models in \
      harness::harnesses::models.";
@@ -150,8 +150,9 @@ impl HarnessState {
     }
 }
 
-/// The composer controls a harness supports. A control it does not name is
-/// one it does not support, so a new control never shows on an older harness.
+/// What a harness supports: the composer controls, and whether a chat can
+/// leave or enter it. A capability it does not name is one it does not
+/// support, so a new one never shows on an older harness.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct HarnessCapabilities {
     /// The model picker: the harness lists its models in
@@ -174,6 +175,14 @@ pub struct HarnessCapabilities {
     /// Stopping a running turn.
     #[serde(default)]
     pub stop: bool,
+    /// A chat can move from this harness to another between turns
+    /// (`harness::switch`).
+    #[serde(default)]
+    pub switch_from: bool,
+    /// A chat that runs in another harness can move to this one between turns
+    /// (`harness::switch`).
+    #[serde(default)]
+    pub switch_to: bool,
 }
 
 /// One harness in the catalogue.
@@ -241,6 +250,8 @@ pub fn iii_entry() -> HarnessEntry {
             attachments: true,
             compact: true,
             stop: true,
+            switch_from: false,
+            switch_to: false,
         },
     }
 }
@@ -1110,6 +1121,33 @@ mod tests {
             list.harnesses[4].capabilities,
             HarnessCapabilities::default()
         );
+    }
+
+    #[test]
+    fn switching_is_read_from_the_description_and_iii_offers_neither() {
+        let list = catalogue(vec![
+            (
+                "acp-agy::harness::describe",
+                json!({ "id": "acp-agy", "name": "Antigravity", "state": "ready",
+                        "capabilities": { "stop": true, "switch_from": true, "switch_to": true } }),
+            ),
+            // An older acp-client names neither flag.
+            ("codex::harness::describe", codex("ready")),
+        ]);
+        let iii = &list.harnesses[0];
+        assert!(!iii.capabilities.switch_from && !iii.capabilities.switch_to);
+        assert_eq!(list.harnesses[1].id, "acp-agy");
+        assert!(list.harnesses[1].capabilities.switch_from);
+        assert!(list.harnesses[1].capabilities.switch_to);
+        assert_eq!(list.harnesses[2].id, "codex");
+        assert!(!list.harnesses[2].capabilities.switch_from);
+        assert!(!list.harnesses[2].capabilities.switch_to);
+        // The ADE reads the keys from the wire, so both are always written.
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], false);
+        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
+        assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
+        assert!(LIST_DESC.contains("stop, switch_from, switch_to }"));
     }
 
     #[test]

@@ -1625,7 +1625,8 @@ answers the harnesses a conversation can run in:
       "id": "iii", "name": "iii", "worker": "harness", "state": "ready",
       "description": "Built in: any model, this engine’s functions, profiles",
       "capabilities": { "model": true, "effort": true, "profiles": true,
-                        "attachments": true, "compact": true, "stop": true }
+                        "attachments": true, "compact": true, "stop": true,
+                        "switch_from": false, "switch_to": false }
     }
   ]
 }
@@ -1639,9 +1640,11 @@ functions claim one id, the one in the namespace the id names
 (`acp-opencode::harness::describe` for `acp-opencode`) is listed, else the
 first; the other is left out and logged. `state` is `ready`, `sign_in`, `install` or `soon` (an unknown state
 reads as `soon`); only `ready` can start a conversation. `capabilities` lists
-the composer controls the harness supports: `model` (the model picker),
-`effort`, `profiles`, `attachments`, `compact` and `stop`. A control it does
-not name is one it does not support. The others come ready first, then
+what the harness supports: the composer controls `model` (the model picker),
+`effort`, `profiles`, `attachments`, `compact` and `stop`, and `switch_from`
+and `switch_to`, whether a chat can leave or enter it with `harness::switch`
+(iii sets neither yet). A capability it does not name is one it does not
+support. The others come ready first, then
 `sign_in`, `install` and `soon`, each by name.
 
 The model list belongs to the harness. `harness::harnesses::models { harness? }`
