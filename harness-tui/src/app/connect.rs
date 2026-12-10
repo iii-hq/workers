@@ -15,10 +15,26 @@ impl Catalog {
         self.providers.iter().find(|p| p.id == id)
     }
 
+    /// The provider is running and holds its credential, or needs none.
+    fn authenticated(p: &ProviderInfo) -> bool {
+        p.available && (p.configured || p.credential_env_var.is_none())
+    }
+
     fn usable(&self, p: &ProviderInfo) -> bool {
-        p.available
-            && (p.configured || p.credential_env_var.is_none())
-            && self.models.iter().any(|m| m.provider == p.id)
+        Self::authenticated(p) && self.models.iter().any(|m| m.provider == p.id)
+    }
+
+    /// Whether a message pinned to `model` (`provider::model`) may go out
+    /// although the catalog lists no usable model. The router takes an
+    /// explicit provider that is registered and available without looking
+    /// the model up in its catalog, so an empty or partial listing must not
+    /// hold the message back; a provider that is down, unknown or without
+    /// its credential still needs onboarding.
+    pub(super) fn accepts_pinned(&self, model: Option<&str>) -> bool {
+        model
+            .and_then(|key| key.split_once("::"))
+            .and_then(|(provider, _)| self.provider(provider))
+            .is_some_and(Self::authenticated)
     }
 
     pub(super) fn has_usable_model(&self) -> bool {
@@ -160,6 +176,14 @@ impl App {
     pub(super) fn ensure_model_ready(&mut self) -> bool {
         match self.connection.status {
             Status::Ready => return true,
+            Status::Missing
+                if self
+                    .connection
+                    .catalog
+                    .accepts_pinned(self.model.as_deref()) =>
+            {
+                return true;
+            }
             Status::Missing => self.open_connect(),
             Status::Unavailable => {
                 self.connection.dismissed = false;
@@ -553,6 +577,59 @@ mod tests {
         assert!(!catalog.has_usable_model());
         catalog.providers[0].configured = true;
         assert!(catalog.has_usable_model());
+    }
+
+    fn unlisted() -> Catalog {
+        Catalog {
+            providers: serde_json::from_value(json!([
+                {"id":"local","available":true},
+                {"id":"keyed","available":true,"credential_env_var":"EXAMPLE_KEY"},
+                {"id":"offline","available":false}
+            ]))
+            .unwrap(),
+            models: vec![],
+        }
+    }
+
+    #[test]
+    fn pinned_model_of_an_available_provider_goes_out_with_an_empty_catalog() {
+        let catalog = unlisted();
+        assert!(!catalog.has_usable_model());
+        assert!(catalog.accepts_pinned(Some("local::unlisted")));
+    }
+
+    #[test]
+    fn pinned_model_of_an_unavailable_or_unknown_provider_still_needs_onboarding() {
+        let catalog = unlisted();
+        assert!(!catalog.accepts_pinned(Some("offline::cached")));
+        assert!(!catalog.accepts_pinned(Some("missing::model")));
+        assert!(!catalog.accepts_pinned(Some("keyed::advertised")));
+    }
+
+    #[test]
+    fn no_pinned_model_and_nothing_listed_still_needs_onboarding() {
+        let catalog = unlisted();
+        assert!(!catalog.accepts_pinned(None));
+        assert!(!catalog.accepts_pinned(Some("no-provider-part")));
+    }
+
+    #[test]
+    fn listed_model_is_usable_without_a_pinned_one() {
+        assert!(catalog().has_usable_model());
+    }
+
+    #[tokio::test]
+    async fn pinned_model_is_not_held_back_by_an_incomplete_catalog() {
+        let mut app = app();
+        app.apply_catalog(unlisted());
+        assert!(app.connection.status == Status::Missing);
+        app.model = Some("local::unlisted".into());
+        assert!(app.ensure_model_ready());
+        assert!(app.popup.is_none());
+
+        app.model = Some("offline::cached".into());
+        assert!(!app.ensure_model_ready());
+        assert!(matches!(app.popup, Some(Popup::Connect(Dialog::Reading))));
     }
 
     #[tokio::test]
