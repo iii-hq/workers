@@ -50,6 +50,12 @@ use crate::rpc::RpcClient;
 use crate::subagents::child_session_id;
 
 pub const SCOPE: &str = "acp-client::background";
+/// Where the worker keeps its epoch, the start of its `rev`s.
+pub const EPOCH_SCOPE: &str = "acp-client::background-epoch";
+const EPOCH_KEY: &str = "epoch";
+/// The bits of a `rev` below the epoch: 16M changes of an item per worker
+/// run, and epochs up to 2^29, keep it exact as a JSON number.
+pub const REV_BITS: u32 = 24;
 pub const LIST_FN: &str = "acp-client::background::list";
 pub const READ_FN: &str = "acp-client::background::read";
 pub const STOP_FN: &str = "acp-client::background::stop";
@@ -115,6 +121,8 @@ const TASK_ID_MAX: usize = 64;
 const TIMEOUT_SLACK: Duration = Duration::from_secs(10);
 /// How long the boot sweep waits for an observer before its notices.
 const OBSERVERS_WAIT: Duration = Duration::from_secs(3);
+/// How soon a failed read of the store is tried again.
+const LOAD_RETRY: Duration = Duration::from_secs(2);
 /// Tool calls remembered per conversation, for their input.
 const CALLS_KEPT: usize = 256;
 
@@ -290,14 +298,15 @@ pub fn claude_tmp_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     }
 }
 
-/// Where an agent process's task files may be:
-/// `<claude dir>/<folder>/<session>/tasks/`.
+/// Where an agent process's task files are: under `claude_dir`, in
+/// `<folder>/<session>/tasks/`, opened from `claude_dir` down.
 #[derive(Debug)]
 pub struct Roots {
     claude_dir: PathBuf,
     session: String,
-    /// The folder by Claude Code's formula, for a task no path was named for.
-    formula: PathBuf,
+    /// The working folder's name by Claude Code's formula, for a task no
+    /// path was named for.
+    formula: String,
 }
 
 impl Roots {
@@ -306,60 +315,107 @@ impl Roots {
         if !valid_session_id(session) {
             return None;
         }
-        let formula = claude_dir
-            .join(project_dir_name(cwd))
-            .join(session)
-            .join("tasks");
         Some(Roots {
             claude_dir,
             session: session.to_string(),
-            formula,
+            formula: project_dir_name(cwd),
         })
     }
 }
 
-/// `path`, canonical, when it is `<id>.output` in a tasks folder of this
-/// session under the Claude Code folder: `<claude dir>/<one folder>/<session>/tasks/`,
-/// with no `..` and no link leading out of it. The file itself is checked
-/// when it is opened.
-pub fn checked_path(path: &Path, roots: &Roots, id: &str) -> Option<PathBuf> {
+/// One name of a path: not empty, `.` or `..`, with no separator.
+fn one_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+}
+
+/// The working folder `path` names, when it is `<id>.output` in a tasks
+/// folder of this session right under the Claude Code folder:
+/// `<claude dir>/<folder>/<session>/tasks/<id>.output`, with no `..`. Only
+/// the folder's name is taken: the file is then opened from the Claude Code
+/// folder down, so no link in the path leads elsewhere.
+pub fn named_folder(path: &Path, roots: &Roots, id: &str) -> Option<String> {
     if !valid_task_id(id) || !path.is_absolute() {
         return None;
     }
     let lexical = path
         .components()
         .all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
-    let name = format!("{id}.output");
-    if !lexical || path.file_name()? != name.as_str() {
+    if !lexical || path.file_name()? != format!("{id}.output").as_str() {
         return None;
     }
     let tasks = path.parent()?;
     let session = tasks.parent()?;
-    let folder = session.parent()?.file_name()?;
+    let folder = session.parent()?;
     if tasks.file_name()? != "tasks" || session.file_name()? != roots.session.as_str() {
         return None;
     }
-    let root = std::fs::canonicalize(&roots.claude_dir).ok()?;
-    let real = std::fs::canonicalize(tasks).ok()?;
-    let expected = root.join(folder).join(&roots.session).join("tasks");
-    (real == expected).then(|| real.join(name))
+    // The same Claude Code folder, however it is spelled.
+    let root = folder.parent()?;
+    let same = root == roots.claude_dir
+        || std::fs::canonicalize(root)
+            .is_ok_and(|r| std::fs::canonicalize(&roots.claude_dir).is_ok_and(|c| c == r));
+    let name = folder.file_name()?.to_str()?;
+    (same && one_name(name)).then(|| name.to_string())
 }
 
-/// `<claude dir>/*/<session>/tasks/<id>.output`, for a working folder whose
-/// name the formula did not get right.
-fn find_output(roots: &Roots, id: &str) -> Option<PathBuf> {
+/// Opens `<claude dir>/<folder>/<session>/tasks/<id>.output` from the Claude
+/// Code folder down, one name at a time, never through a link, and only a
+/// regular file, without blocking: no link, FIFO or device on the way or by
+/// that name is followed or read. Off unix, nothing is read.
+fn open_output(roots: &Roots, folder: &str, id: &str) -> Option<(File, Metadata)> {
+    if !one_name(folder) || !valid_task_id(id) {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::fs::OpenOptionsExt;
+        let at = |dir: &OwnedFd, name: &str, flags: libc::c_int| -> Option<OwnedFd> {
+            let name = CString::new(name).ok()?;
+            let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            // SAFETY: an open directory and a NUL-terminated name; the
+            // descriptor returned is owned here.
+            let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+            // SAFETY: `fd` was just opened and nothing else owns it.
+            (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+        };
+        let dir = libc::O_RDONLY | libc::O_DIRECTORY;
+        let root: OwnedFd = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+            .open(&roots.claude_dir)
+            .ok()?
+            .into();
+        let folder = at(&root, folder, dir)?;
+        let session = at(&folder, &roots.session, dir)?;
+        let tasks = at(&session, "tasks", dir)?;
+        let file = File::from(at(
+            &tasks,
+            &format!("{id}.output"),
+            libc::O_RDONLY | libc::O_NONBLOCK,
+        )?);
+        let meta = file.metadata().ok()?;
+        meta.is_file().then_some((file, meta))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = roots;
+        None
+    }
+}
+
+/// The task's file in another working folder of this session, for one
+/// whose name the formula did not get right.
+fn find_output(roots: &Roots, id: &str) -> Option<(String, (File, Metadata))> {
     std::fs::read_dir(&roots.claude_dir)
         .ok()?
         .flatten()
-        .filter_map(|entry| {
-            let path = entry
-                .path()
-                .join(&roots.session)
-                .join("tasks")
-                .join(format!("{id}.output"));
-            checked_path(&path, roots, id)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .find_map(|folder| {
+            let opened = open_output(roots, &folder, id)?;
+            Some((folder, opened))
         })
-        .find(|path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()))
 }
 
 /// A file's identity: a file replaced at the same path is another one.
@@ -378,24 +434,6 @@ fn file_id(meta: &Metadata) -> Option<FileId> {
     }
 }
 
-/// Opens `path` only when it is a regular file, never through a link, and
-/// without blocking: a FIFO or a device by that name is not read.
-fn open_regular(path: &Path) -> Option<(File, Metadata)> {
-    if !std::fs::symlink_metadata(path).ok()?.is_file() {
-        return None;
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    let file = options.open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    meta.is_file().then_some((file, meta))
-}
-
 /// What a file held past an offset.
 #[derive(Debug)]
 struct Chunk {
@@ -408,11 +446,15 @@ struct Chunk {
     file_id: Option<FileId>,
 }
 
-/// Reads `path` from `offset`. `known` is the file read so far and `check`
-/// the bytes it held just before `offset`: another file, or other bytes
-/// there, start the read over from the beginning.
-fn read_chunk(path: &Path, offset: u64, known: Option<FileId>, check: &[u8]) -> Option<Chunk> {
-    let (mut file, meta) = open_regular(path)?;
+/// Reads an opened file from `offset`. `known` is the file read so far and
+/// `check` the bytes it held just before `offset`: another file, or other
+/// bytes there, start the read over from the beginning.
+fn read_chunk(
+    (mut file, meta): (File, Metadata),
+    offset: u64,
+    known: Option<FileId>,
+    check: &[u8],
+) -> Option<Chunk> {
     let id = file_id(&meta);
     let len = meta.len();
     let same = known.is_none_or(|k| Some(k) == id) && len >= offset;
@@ -443,10 +485,11 @@ fn read_chunk(path: &Path, offset: u64, known: Option<FileId>, check: &[u8]) -> 
 struct Job {
     id: String,
     roots: Arc<Roots>,
-    path: Option<PathBuf>,
+    /// The working folder its file is in, or is thought to be.
+    folder: Option<String>,
     /// A path a result's text named, to check.
     candidate: Option<PathBuf>,
-    /// The path is the formula's and missing for a while: look elsewhere.
+    /// Its file was not found where the formula put it: look elsewhere.
     search: bool,
     offset: u64,
     file_id: Option<FileId>,
@@ -456,48 +499,52 @@ struct Job {
 /// What a job found.
 struct Done {
     id: String,
-    /// The job's path and offset: a change meanwhile drops its result.
-    path: Option<PathBuf>,
+    /// The job's folder and offset: a change meanwhile drops its result.
+    folder: Option<String>,
     offset: u64,
     candidate: Option<PathBuf>,
-    /// The checked path that was read, when one was.
-    target: Option<PathBuf>,
-    chunk: Option<Chunk>,
+    /// The folder a named path gave, when it checked out.
+    named: Option<String>,
+    searched: bool,
+    /// The folder whose file opened, and what it read.
+    read: Option<(String, Option<Chunk>)>,
 }
 
 fn work(job: Job) -> Done {
     let named = job.candidate.as_deref().and_then(|path| {
-        let checked = checked_path(path, &job.roots, &job.id);
-        if checked.is_none() {
+        let folder = named_folder(path, &job.roots, &job.id);
+        if folder.is_none() {
             tracing::debug!(id = %job.id, "a result named an output file outside the session's tasks folder; it is not read");
         }
-        checked
+        folder
     });
-    let target = named
-        .or_else(|| {
-            job.path
-                .as_deref()
-                .and_then(|p| checked_path(p, &job.roots, &job.id))
-        })
-        .or_else(|| {
-            job.search
-                .then(|| find_output(&job.roots, &job.id))
-                .flatten()
-        });
-    let chunk = target.as_deref().and_then(|target| {
-        if job.path.as_deref() == Some(target) {
-            read_chunk(target, job.offset, job.file_id, &job.check)
+    // A named folder wins over the one the item had, even before its file
+    // is there.
+    let folder = named.clone().or_else(|| job.folder.clone());
+    let mut opened = folder.and_then(|folder| {
+        let file = open_output(&job.roots, &folder, &job.id)?;
+        Some((folder, file))
+    });
+    // A named path is not searched past: its file is awaited there.
+    if opened.is_none() && job.search && named.is_none() {
+        opened = find_output(&job.roots, &job.id);
+    }
+    let read = opened.map(|(folder, file)| {
+        let chunk = if job.folder.as_deref() == Some(folder.as_str()) {
+            read_chunk(file, job.offset, job.file_id, &job.check)
         } else {
-            read_chunk(target, 0, None, &[])
-        }
+            read_chunk(file, 0, None, &[])
+        };
+        (folder, chunk)
     });
     Done {
         id: job.id,
-        path: job.path,
+        folder: job.folder,
         offset: job.offset,
         candidate: job.candidate,
-        target,
-        chunk,
+        named,
+        searched: job.search,
+        read,
     }
 }
 
@@ -505,6 +552,60 @@ fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The `rev` after `rev`, in this worker's range from `base` on: a worker's
+/// first change of an item is above anything an earlier worker gave it,
+/// whatever the store kept.
+fn next_rev(rev: u64, base: u64) -> u64 {
+    if rev >= base { rev + 1 } else { base + 1 }
+}
+
+/// What every conversation of a worker shares: the epoch its `rev`s start
+/// from, and the boot sweep's hold on each conversation's stored items.
+#[derive(Default)]
+pub(crate) struct Shared {
+    /// This worker's epoch, once read and kept.
+    epoch: tokio::sync::Mutex<Option<u64>>,
+    /// Per conversation: held while the sweep or the conversation itself
+    /// reads and rewrites its stored items; `true` once the conversation
+    /// took them over, so the sweep leaves them.
+    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<bool>>>>,
+}
+
+impl Shared {
+    /// Where this worker's `rev`s start: its epoch, one above the last
+    /// worker's as kept in state (or the minutes since 1970, when higher),
+    /// times 2^24. Until it is read and kept, the minutes, tried again on
+    /// the next call: nothing lower is written over a kept epoch, and the
+    /// base only goes up.
+    async fn base(&self, host: &dyn Host) -> u64 {
+        let mut epoch = self.epoch.lock().await;
+        if let Some(epoch) = *epoch {
+            return epoch << REV_BITS;
+        }
+        let minutes = now_ms() / 60_000;
+        let kept = match state_get(host, EPOCH_SCOPE, EPOCH_KEY).await {
+            Ok(value) => value.and_then(|v| v["epoch"].as_u64()).unwrap_or(0),
+            Err(error) => {
+                tracing::warn!(%error, "could not read the background epoch; trying again later");
+                return minutes << REV_BITS;
+            }
+        };
+        let next = (kept + 1).max(minutes);
+        match state_set(host, EPOCH_SCOPE, EPOCH_KEY, json!({"epoch": next})).await {
+            Ok(()) => *epoch = Some(next),
+            Err(error) => {
+                tracing::warn!(%error, "could not keep the background epoch; trying again later");
+            }
+        }
+        next << REV_BITS
+    }
+
+    fn gate(&self, session_id: &str) -> Arc<tokio::sync::Mutex<bool>> {
+        let mut gates = self.gates.lock().unwrap_or_else(|e| e.into_inner());
+        gates.entry(session_id.to_string()).or_default().clone()
+    }
 }
 
 fn millis(d: Duration) -> u64 {
@@ -563,6 +664,8 @@ struct Item {
     /// Bumped on every change, kept with the item: a client applies a
     /// notice only when its `rev` is above the last it applied.
     rev: u64,
+    /// Where this worker's `rev`s start: above every earlier worker's.
+    base: u64,
     started_at_ms: u64,
     ended_at_ms: Option<u64>,
     deadline_ms: Option<u64>,
@@ -573,9 +676,15 @@ struct Item {
     generation: u64,
     /// The agent process's tasks folders; `None`: no file is read.
     roots: Option<Arc<Roots>>,
-    path: Option<PathBuf>,
-    /// The path is the formula's, not one that checked out yet.
-    guessed: bool,
+    /// The working folder its file is in, or is thought to be.
+    folder: Option<String>,
+    /// The folder came from a path a result named, not from the formula:
+    /// no other is looked for.
+    named: bool,
+    /// Its file was opened there: the folder is right.
+    confirmed: bool,
+    /// When other folders were last looked through for its file.
+    searched: Option<Instant>,
     /// A path a result's text named, not checked yet.
     candidate: Option<PathBuf>,
     /// The file read so far.
@@ -696,25 +805,44 @@ impl Item {
     }
 
     fn job(&self, now: Instant) -> Option<Job> {
-        if !self.wants_file(now) || (self.path.is_none() && self.candidate.is_none()) {
+        if !self.wants_file(now) {
+            return None;
+        }
+        // The formula's folder, unconfirmed after a while: look elsewhere
+        // too, now and then.
+        let search = !self.confirmed
+            && !self.named
+            && now >= self.started + FIND_AFTER
+            && self.searched.is_none_or(|at| now >= at + FIND_AFTER);
+        if self.folder.is_none() && self.candidate.is_none() && !search {
             return None;
         }
         Some(Job {
             id: self.id.clone(),
             roots: self.roots.clone()?,
-            path: self.path.clone(),
-            candidate: self.candidate.clone(),
-            search: self.guessed && now >= self.started + FIND_AFTER,
+            folder: self.folder.clone(),
+            // Once its file was read, the folder is known.
+            candidate: self.candidate.clone().filter(|_| !self.confirmed),
+            search,
             offset: self.offset,
             file_id: self.file_id,
             check: self.seen.clone(),
         })
     }
 
+    /// The file is in `folder`: what was read elsewhere does not count.
+    fn move_to(&mut self, folder: String) {
+        if self.folder.as_deref() != Some(folder.as_str()) {
+            self.folder = Some(folder);
+            self.file_id = None;
+            self.restart_at(0);
+        }
+    }
+
     /// What follows does not continue what was read: read from `start` on,
     /// with nothing of before kept but the events.
     fn restart_at(&mut self, start: u64) {
-        self.rev += 1;
+        self.rev = next_rev(self.rev, self.base);
         self.offset = start;
         self.complete = start;
         self.seen.clear();
@@ -726,20 +854,25 @@ impl Item {
 
     /// Takes a job's result; `state` when the file's ending was read now.
     fn apply(&mut self, done: Done, now: Instant) -> Option<&'static str> {
-        if self.path != done.path || self.offset != done.offset {
+        if self.folder != done.folder || self.offset != done.offset {
             return None;
         }
-        if done.candidate.is_some() && self.candidate == done.candidate {
+        if self.confirmed || (done.candidate.is_some() && self.candidate == done.candidate) {
             self.candidate = None;
         }
-        let target = done.target?;
-        if self.path.as_ref() != Some(&target) {
-            self.path = Some(target);
-            self.file_id = None;
-            self.restart_at(0);
+        if done.searched {
+            self.searched = Some(now);
         }
-        self.guessed = false;
-        let chunk = done.chunk?;
+        // A named path wins over a folder its file was not opened in yet.
+        if let Some(named) = done.named.filter(|_| !self.confirmed) {
+            self.named = true;
+            self.move_to(named);
+        }
+        let (folder, chunk) = done.read?;
+        self.move_to(folder);
+        // Only a file opened confirms the folder.
+        self.confirmed = true;
+        let chunk = chunk?;
         if chunk.start != self.offset || self.file_id.is_some_and(|k| Some(k) != chunk.file_id) {
             self.restart_at(chunk.start);
         }
@@ -796,7 +929,7 @@ impl Item {
         if data.is_empty() {
             return None;
         }
-        self.rev += 1;
+        self.rev = next_rev(self.rev, self.base);
         self.offset += data.len() as u64;
         let mut rest = data;
         while let Some(at) = rest.iter().position(|&b| b == b'\n') {
@@ -888,12 +1021,19 @@ impl Item {
     }
 
     /// Output bytes kept for `read` once the file is gone.
+    /// Trimmed once it holds twice `KEEP_BYTES`, so a line costs no shift
+    /// of the whole tail; `kept_tail` is the last `KEEP_BYTES`.
     fn keep(&mut self, bytes: &[u8]) {
         self.tail.extend_from_slice(bytes);
-        if self.tail.len() > KEEP_BYTES {
+        if self.tail.len() > 2 * KEEP_BYTES {
             let cut = self.tail.len() - KEEP_BYTES;
             self.tail.drain(..cut);
         }
+    }
+
+    /// A shell's last output bytes `read` serves once the file is gone.
+    fn kept_tail(&self) -> &[u8] {
+        &self.tail[self.tail.len().saturating_sub(KEEP_BYTES)..]
     }
 
     fn event(&mut self, line: &[u8]) {
@@ -937,7 +1077,7 @@ impl Item {
     }
 
     fn end(&mut self, state: State, exit_code: Option<i64>) {
-        self.rev += 1;
+        self.rev = next_rev(self.rev, self.base);
         self.state = state;
         self.exit_code = exit_code;
         self.ended = Some(Instant::now());
@@ -948,7 +1088,7 @@ impl Item {
 
     /// Asked to stop: it runs until it ends.
     fn begin_stop(&mut self) {
-        self.rev += 1;
+        self.rev = next_rev(self.rev, self.base);
         self.state = State::Stopping;
         self.stop_requested_at_ms = Some(now_ms());
         self.stop_error = None;
@@ -956,7 +1096,7 @@ impl Item {
 
     /// Running again after a stop that ended nothing, and why.
     fn resume(&mut self, error: String) {
-        self.rev += 1;
+        self.rev = next_rev(self.rev, self.base);
         self.state = State::Running;
         self.stop_asked = None;
         self.stop_requested_at_ms = None;
@@ -1086,28 +1226,40 @@ struct Process {
     roots: Option<Arc<Roots>>,
 }
 
+/// A tool call by its ACP session (`None`: the conversation's own) and its
+/// id, which ACP makes unique within a session only.
+type CallKey = (Option<String>, String);
+
 #[derive(Default)]
 struct Inner {
     items: Vec<Item>,
     /// Items the store holds that this worker has not seen.
     stored: Vec<Value>,
+    /// The store was read. Until then nothing is written over it.
     loaded: bool,
+    /// A change waits for the store's read to be written.
+    unsaved: bool,
+    /// When a read of the store last failed.
+    load_failed: Option<Instant>,
+    /// Numbers the store writes, in the order of the changes.
+    persist_seq: u64,
+    /// This worker's first `rev`, once a process attached.
+    base: u64,
     next_n: [u32; 2],
     process: Option<Process>,
     generation: u64,
-    calls: HashMap<String, Seen>,
-    order: VecDeque<String>,
+    calls: HashMap<CallKey, Seen>,
+    order: VecDeque<CallKey>,
     /// The conversation's own tool calls with no final status yet, and when
     /// they began.
     open: HashMap<String, Instant>,
     polling: bool,
-    /// The sub-agent sessions the store already leads to this conversation.
-    linked: HashSet<String>,
 }
 
 enum Out {
     Notice(Value),
-    Persist(Value),
+    /// The items to keep, numbered: an older write never lands after a newer.
+    Persist(u64, Value),
     /// The store's pointer from a sub-agent's session to the conversation.
     Link(String),
 }
@@ -1116,10 +1268,14 @@ enum Out {
 pub(crate) struct Background {
     host: Arc<dyn Host>,
     session_id: String,
+    shared: Arc<Shared>,
     inner: Mutex<Inner>,
     /// Bumped when an item is added or ends: the idle stop's hold changes.
     changes: watch::Sender<u64>,
     outbox: OnceLock<mpsc::UnboundedSender<Out>>,
+    /// The sub-agent sessions whose pointer is written or on its way; one
+    /// whose write failed leaves, so the next item writes it again.
+    links: Arc<Mutex<HashSet<String>>>,
 }
 
 /// A process attached to its conversation's `Background`; dropped, it ends
@@ -1157,14 +1313,26 @@ impl Drop for Attached {
 }
 
 impl Background {
-    pub(crate) fn new(host: Arc<dyn Host>, session_id: &str) -> Arc<Background> {
+    pub(crate) fn new(
+        host: Arc<dyn Host>,
+        session_id: &str,
+        shared: Arc<Shared>,
+    ) -> Arc<Background> {
         Arc::new(Background {
             host,
             session_id: session_id.to_string(),
+            shared,
             inner: Mutex::default(),
             changes: watch::Sender::new(0),
             outbox: OnceLock::new(),
+            links: Arc::default(),
         })
+    }
+
+    /// Marks `child` as linked; true when its pointer is to be written.
+    fn link(&self, child: &str) -> bool {
+        let mut links = self.links.lock().unwrap_or_else(|e| e.into_inner());
+        links.insert(child.to_string())
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -1175,39 +1343,20 @@ impl Background {
         self.changes.send_modify(|n| *n += 1);
     }
 
-    /// Notices and store writes go out in order, from one task. With no
-    /// runtime (a drop at shutdown) they are dropped.
+    /// Notices and store writes go out in order, from one task. Callers
+    /// send while they hold the lock, so they go in the order of the
+    /// changes. With no runtime (a drop at shutdown) they are dropped.
     fn send(&self, out: Vec<Out>) {
         if out.is_empty() {
             return;
         }
         let tx = self.outbox.get_or_init(|| {
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            let host = self.host.clone();
-            let session_id = self.session_id.clone();
+            let (tx, rx) = mpsc::unbounded_channel();
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn(async move {
-                    while let Some(out) = rx.recv().await {
-                        match out {
-                            Out::Notice(payload) => host.emit(ON_CHANGED_FN, payload).await,
-                            Out::Persist(value) => {
-                                if let Err(error) =
-                                    state_set(host.as_ref(), SCOPE, &session_id, value).await
-                                {
-                                    tracing::warn!(%session_id, %error, "could not keep the background items");
-                                }
-                            }
-                            Out::Link(child) => {
-                                let link = json!({"session_id": child, "root_session_id": session_id});
-                                if let Err(error) =
-                                    state_set(host.as_ref(), SCOPE, &child, link).await
-                                {
-                                    tracing::warn!(%session_id, %error, "could not keep a sub-agent's background link");
-                                }
-                            }
-                        }
-                    }
-                });
+                let host = self.host.clone();
+                let session_id = self.session_id.clone();
+                let links = self.links.clone();
+                runtime.spawn(write_out(host, session_id, links, rx));
             }
             tx
         });
@@ -1217,36 +1366,64 @@ impl Background {
     }
 
     /// The store's value: every item that runs, then the newest ended.
-    fn snapshot(&self, inner: &Inner) -> Out {
+    /// Before the store was read, nothing: the write would drop what it
+    /// holds; it is written once the read succeeds.
+    fn snapshot(&self, inner: &mut Inner) -> Option<Out> {
+        if !inner.loaded {
+            inner.unsaved = true;
+            return None;
+        }
         let mut items: Vec<Value> = inner.stored.clone();
         items.extend(inner.items.iter().map(Item::json));
-        Out::Persist(json!({"session_id": self.session_id, "items": kept(items)}))
+        inner.persist_seq += 1;
+        let value = json!({"session_id": self.session_id, "items": kept(items)});
+        Some(Out::Persist(inner.persist_seq, value))
     }
 
-    /// Reads the store once: items an earlier worker kept, and the numbers
-    /// to go on from. What they ran has no process any more.
+    /// Reads the store until it succeeds: items an earlier worker kept, and
+    /// the numbers to go on from. What they ran has no process any more: an
+    /// item still running there is lost, told and kept so, unless the boot
+    /// sweep did it first. A failed read is tried again later, and nothing
+    /// is written over the store meanwhile.
     async fn load(&self) {
+        if self.lock().loaded {
+            return;
+        }
+        let gate = self.shared.gate(&self.session_id);
+        let mut taken = gate.lock().await;
+        // The boot sweep leaves this conversation's items to it from now on.
+        *taken = true;
+        let base = self.shared.base(self.host.as_ref()).await;
         if self.lock().loaded {
             return;
         }
         let stored = match state_get(self.host.as_ref(), SCOPE, &self.session_id).await {
             Ok(value) => value,
             Err(error) => {
-                tracing::warn!(session_id = %self.session_id, %error, "could not read the background items");
-                None
+                tracing::warn!(session_id = %self.session_id, %error, "could not read the background items; trying again later");
+                self.lock().load_failed = Some(Instant::now());
+                return;
             }
         };
         let mut items = stored_items(stored, &self.session_id);
-        lose_stored(&mut items, now_ms());
+        let lost = lose_stored(&mut items, now_ms(), base);
+        let mut out = Vec::new();
         let mut inner = self.lock();
         if inner.loaded {
             return;
         }
         inner.loaded = true;
-        let children = items
+        inner.load_failed = None;
+        // A pointer an earlier write may have missed is written again.
+        let children: HashSet<String> = items
             .iter()
-            .filter_map(|v| v["subagent_session_id"].as_str().map(str::to_string));
-        inner.linked.extend(children);
+            .filter_map(|v| v["subagent_session_id"].as_str().map(str::to_string))
+            .collect();
+        for child in children {
+            if self.link(&child) {
+                out.push(Out::Link(child));
+            }
+        }
         for item in &items {
             let kind = match item["kind"].as_str() {
                 Some("monitor") => Kind::Monitor,
@@ -1258,7 +1435,34 @@ impl Background {
         }
         let known: HashSet<String> = inner.items.iter().map(|i| i.id.clone()).collect();
         items.retain(|v| v["id"].as_str().is_some_and(|id| !known.contains(id)));
+        for mut item in lost {
+            if item["id"].as_str().is_some_and(|id| known.contains(id)) {
+                continue;
+            }
+            item["session_id"] = json!(self.session_id);
+            item["change"] = json!("state");
+            item["now_ms"] = json!(now_ms());
+            out.push(Out::Notice(item));
+            inner.unsaved = true;
+        }
         inner.stored = items;
+        if std::mem::take(&mut inner.unsaved)
+            && let Some(snapshot) = self.snapshot(&mut inner)
+        {
+            out.push(snapshot);
+        }
+        self.send(out);
+        drop(inner);
+        drop(taken);
+    }
+
+    /// Whether the store's read is due again after a failure.
+    fn load_due(&self) -> bool {
+        let inner = self.lock();
+        !inner.loaded
+            && inner
+                .load_failed
+                .is_none_or(|at| at.elapsed() >= LOAD_RETRY)
     }
 
     /// A new agent process of this conversation: its items follow it until
@@ -1272,6 +1476,7 @@ impl Background {
         claude_dir: Option<PathBuf>,
     ) -> Attached {
         self.load().await;
+        let base = self.shared.base(self.host.as_ref()).await;
         let roots = claude_dir
             .and_then(|dir| Roots::new(dir, cwd, acp_session_id))
             .map(Arc::new);
@@ -1279,6 +1484,7 @@ impl Background {
             tracing::debug!(session_id = %self.session_id, "no tasks folder to read for this agent process");
         }
         let mut inner = self.lock();
+        inner.base = base;
         inner.generation += 1;
         let generation = inner.generation;
         inner.process = Some(Process {
@@ -1345,13 +1551,13 @@ impl Background {
             changed = true;
         }
         if changed {
-            out.push(self.snapshot(&inner));
+            out.extend(self.snapshot(&mut inner));
         }
+        self.send(out);
         drop(inner);
         if changed {
             self.bump();
         }
-        self.send(out);
     }
 
     /// One `session/update` of the agent's, on the conversation's session
@@ -1388,7 +1594,8 @@ impl Background {
         }
         let execute = update.get("kind").and_then(Value::as_str) == Some("execute");
         let tracked = tool.map_or(execute, |t| tracked_tool(t).is_some());
-        if !inner.calls.contains_key(call_id) {
+        let key: CallKey = (child.clone(), call_id.to_string());
+        if !inner.calls.contains_key(&key) {
             if !tracked {
                 return;
             }
@@ -1397,9 +1604,9 @@ impl Background {
             {
                 inner.calls.remove(&old);
             }
-            inner.order.push_back(call_id.to_string());
+            inner.order.push_back(key.clone());
         }
-        let seen = inner.calls.entry(call_id.to_string()).or_default();
+        let seen = inner.calls.entry(key).or_default();
         if let Some(tool) = tool {
             seen.tool = Some(tool.to_string());
         }
@@ -1446,10 +1653,15 @@ impl Background {
                 if let Some((task, named)) = notice {
                     let asked =
                         input.get("run_in_background").and_then(Value::as_bool) == Some(true);
-                    let known = inner
-                        .items
-                        .iter()
-                        .any(|i| i.id == task && i.tool_call_id == call_id);
+                    let transcript = call.child.map_or_else(
+                        || self.session_id.clone(),
+                        |child| child_session_id(&self.session_id, child),
+                    );
+                    let known = inner.items.iter().any(|i| {
+                        i.id == task
+                            && i.tool_call_id == call_id
+                            && i.transcript_session_id == transcript
+                    });
                     if asked || known {
                         changed |= self.add(
                             &mut inner,
@@ -1519,10 +1731,11 @@ impl Background {
             None => false,
         };
         if changed {
-            out.push(self.snapshot(&inner));
+            out.extend(self.snapshot(&mut inner));
         }
         let now = Instant::now();
-        let reading = inner.items.iter().any(|i| i.needs_reading(now));
+        let unsaved = !inner.loaded && inner.unsaved;
+        let reading = unsaved || inner.items.iter().any(|i| i.needs_reading(now));
         if !inner.polling && reading {
             inner.polling = true;
             let weak = Arc::downgrade(self);
@@ -1538,11 +1751,11 @@ impl Background {
                 }
             });
         }
+        self.send(out);
         drop(inner);
         if changed {
             self.bump();
         }
-        self.send(out);
     }
 
     /// A new item, or a path named for a known one. True when an item was added.
@@ -1566,7 +1779,7 @@ impl Background {
         };
         let (generation, roots) = (process.generation, process.roots.clone());
         if let Some(item) = inner.items.iter_mut().find(|i| i.id == task) {
-            if named.is_some() && item.guessed && item.wants_file(Instant::now()) {
+            if named.is_some() && !item.confirmed && item.wants_file(Instant::now()) {
                 item.candidate = named;
             }
             return false;
@@ -1616,22 +1829,23 @@ impl Background {
         let started_at_ms = now_ms();
         // The same task kept by an earlier worker (a replayed call) goes on
         // from its `rev`, so no `rev` is used twice.
-        let rev = inner
-            .stored
-            .iter()
-            .filter(|v| v["id"] == task)
-            .filter_map(|v| v["rev"].as_u64())
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let path = roots
-            .as_ref()
-            .map(|roots| roots.formula.join(format!("{task}.output")));
+        let base = inner.base;
+        let rev = next_rev(
+            inner
+                .stored
+                .iter()
+                .filter(|v| v["id"] == task)
+                .filter_map(|v| v["rev"].as_u64())
+                .max()
+                .unwrap_or(0),
+            base,
+        );
+        let folder = roots.as_ref().map(|roots| roots.formula.clone());
         let subagent_session_id = call
             .child
             .map(|child| child_session_id(&self.session_id, child));
         if let Some(child) = &subagent_session_id
-            && inner.linked.insert(child.clone())
+            && self.link(child)
         {
             out.push(Out::Link(child.clone()));
         }
@@ -1652,6 +1866,7 @@ impl Background {
             stopped_by: None,
             stop_error: None,
             rev,
+            base,
             started_at_ms,
             ended_at_ms: None,
             deadline_ms: deadline.map(|d| started_at_ms + millis(d)),
@@ -1660,8 +1875,10 @@ impl Background {
             event_count: 0,
             generation,
             roots,
-            path,
-            guessed: true,
+            folder,
+            named: false,
+            confirmed: false,
+            searched: None,
             candidate: named,
             file_id: None,
             offset: 0,
@@ -1746,6 +1963,9 @@ impl Background {
     /// items and checks nothing else. Returns whether a poller still has
     /// work, and ends the poller's run when not.
     async fn pass(&self, only: Option<u64>) -> bool {
+        if only.is_none() && self.load_due() {
+            self.load().await;
+        }
         let of = |item: &Item| only.is_none_or(|g| item.generation == g);
         let jobs: Vec<Job> = {
             let now = Instant::now();
@@ -1800,18 +2020,21 @@ impl Background {
             }
             ended |= was_live && !item.state.is_live();
         }
-        let more = inner.items.iter().any(|i| i.needs_reading(now));
+        // Changes the store could not take yet keep the poller, which reads
+        // the store again.
+        let unsaved = !inner.loaded && inner.unsaved;
+        let more = unsaved || inner.items.iter().any(|i| i.needs_reading(now));
         if only.is_none() && !more {
             inner.polling = false;
         }
         if ended {
-            out.push(self.snapshot(&inner));
+            out.extend(self.snapshot(&mut inner));
         }
+        self.send(out);
         drop(inner);
         if ended {
             self.bump();
         }
-        self.send(out);
         more
     }
 
@@ -1855,11 +2078,14 @@ impl Background {
     /// Whether `session_id` is a sub-agent's transcript with items here.
     fn has_transcript(&self, session_id: &str) -> bool {
         let inner = self.lock();
-        inner.linked.contains(session_id)
+        inner
+            .items
+            .iter()
+            .any(|i| i.transcript_session_id == session_id)
             || inner
-                .items
+                .stored
                 .iter()
-                .any(|i| i.transcript_session_id == session_id)
+                .any(|v| transcript_of(v, &self.session_id) == session_id)
     }
 
     /// Part of an item's output: bytes of a shell, events of a monitor.
@@ -1884,12 +2110,10 @@ impl Background {
         } = plan;
         let to = (asked + limit).min(end);
         let from_file = match file {
-            Some((path, known)) => {
-                tokio::task::spawn_blocking(move || read_range(&path, known, asked, to))
-                    .await
-                    .ok()
-                    .flatten()
-            }
+            Some(at) => tokio::task::spawn_blocking(move || read_range(&at, asked, to))
+                .await
+                .ok()
+                .flatten(),
             None => None,
         };
         let part = from_file.unwrap_or_else(|| from_tail(&tail, complete, asked, limit));
@@ -1944,8 +2168,16 @@ impl Background {
         let limit = limit.unwrap_or(READ_DEFAULT).clamp(1, READ_MAX);
         let plan = ShellRead {
             // Only the file this worker read, as it read it.
-            file: item.path.clone().zip(item.file_id),
-            tail: item.tail.clone(),
+            file: match (&item.roots, &item.folder, item.file_id) {
+                (Some(roots), Some(folder), Some(known)) if item.confirmed => Some(FileAt {
+                    roots: roots.clone(),
+                    folder: folder.clone(),
+                    id: item.id.clone(),
+                    known,
+                }),
+                _ => None,
+            },
+            tail: item.kept_tail().to_vec(),
             complete: item.complete,
             end,
             asked: after.unwrap_or_else(|| end.saturating_sub(limit)).min(end),
@@ -1996,9 +2228,9 @@ impl Background {
             };
             let text = stop_text(id, &item.label());
             self.stopping(&mut inner, &mut out, id, true);
+            self.send(std::mem::take(&mut out));
             (rpc, acp_session_id, generation, text)
         };
-        self.send(out);
         let params =
             json!({"sessionId": acp_session_id, "prompt": [{"type": "text", "text": text}]});
         if self.call_open(generation) {
@@ -2058,7 +2290,6 @@ impl Background {
         }
         item.resume(single_line(error, STOP_ERROR_CHARS));
         let notice = item.notice(&self.session_id, "state");
-        drop(inner);
         self.send(vec![Out::Notice(notice)]);
     }
 
@@ -2089,6 +2320,40 @@ impl Background {
                 .items
                 .iter()
                 .any(|i| i.id == id && i.state == State::Stopping)
+    }
+}
+
+/// Writes a conversation's notices and store writes in the order sent. A
+/// store write older than one already written is dropped; a pointer whose
+/// write failed is given up, so the next item of that sub-agent tries again.
+async fn write_out(
+    host: Arc<dyn Host>,
+    session_id: String,
+    links: Arc<Mutex<HashSet<String>>>,
+    mut rx: mpsc::UnboundedReceiver<Out>,
+) {
+    let mut written = 0;
+    while let Some(out) = rx.recv().await {
+        match out {
+            Out::Notice(payload) => host.emit(ON_CHANGED_FN, payload).await,
+            Out::Persist(seq, _) if seq <= written => {}
+            Out::Persist(seq, value) => {
+                written = seq;
+                if let Err(error) = state_set(host.as_ref(), SCOPE, &session_id, value).await {
+                    tracing::warn!(%session_id, %error, "could not keep the background items");
+                }
+            }
+            Out::Link(child) => {
+                let link = json!({"session_id": child, "root_session_id": session_id});
+                if let Err(error) = state_set(host.as_ref(), SCOPE, &child, link).await {
+                    tracing::warn!(%session_id, %error, "could not keep a sub-agent's background link");
+                    links
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&child);
+                }
+            }
+        }
     }
 }
 
@@ -2163,7 +2428,7 @@ fn no_item(id: &str, stored: bool) -> String {
 
 /// What a shell's `read` needs, taken under the lock.
 struct ShellRead {
-    file: Option<(PathBuf, FileId)>,
+    file: Option<FileAt>,
     tail: Vec<u8>,
     complete: u64,
     /// What `read` may serve ends here.
@@ -2183,11 +2448,19 @@ struct Part {
     cut: bool,
 }
 
+/// The file this worker read for an item, and which file it was.
+struct FileAt {
+    roots: Arc<Roots>,
+    folder: String,
+    id: String,
+    known: FileId,
+}
+
 /// `[from, to)` of the file this worker read, cut to whole characters;
 /// `None` when it is gone, replaced or shorter.
-fn read_range(path: &Path, known: FileId, from: u64, to: u64) -> Option<Part> {
-    let (mut file, meta) = open_regular(path)?;
-    if file_id(&meta) != Some(known) || meta.len() < to {
+fn read_range(at: &FileAt, from: u64, to: u64) -> Option<Part> {
+    let (mut file, meta) = open_output(&at.roots, &at.folder, &at.id)?;
+    if file_id(&meta) != Some(at.known) || meta.len() < to {
         return None;
     }
     file.seek(SeekFrom::Start(from)).ok()?;
@@ -2291,11 +2564,11 @@ fn kept(items: Vec<Value>) -> Vec<Value> {
 
 /// The stored items that were running when their worker stopped are lost.
 /// Returns the ones that changed.
-fn lose_stored(items: &mut [Value], now: u64) -> Vec<Value> {
+fn lose_stored(items: &mut [Value], now: u64, base: u64) -> Vec<Value> {
     let mut changed = Vec::new();
     for item in items.iter_mut() {
         if is_live(item) {
-            item["rev"] = json!(item["rev"].as_u64().unwrap_or(0) + 1);
+            item["rev"] = json!(next_rev(item["rev"].as_u64().unwrap_or(0), base));
             item["state"] = json!("lost");
             item["ended_at_ms"] = json!(now);
             if let Some(o) = item.as_object_mut() {
@@ -2326,7 +2599,12 @@ fn listed(mut items: Vec<Value>, all: bool, now: u64) -> Vec<Value> {
 /// At boot: the items an earlier worker left running are lost, since their
 /// agent processes went with it. Each gets a `state` notice once an observer
 /// is known, or after a few seconds, so an open client sees the change.
-pub async fn sweep(host: Arc<dyn Host>) {
+///
+/// It runs on its own, off the turns' settling: a conversation that starts
+/// meanwhile reads its stored items itself, under the same per-conversation
+/// gate, and the sweep then leaves them, so neither writes over the other.
+pub(crate) async fn sweep(host: Arc<dyn Host>, shared: Arc<Shared>) {
+    let base = shared.base(host.as_ref()).await;
     let values = match state_list(host.as_ref(), SCOPE).await {
         Ok(values) => values,
         Err(error) => {
@@ -2343,13 +2621,19 @@ pub async fn sweep(host: Arc<dyn Host>) {
         let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) else {
             continue;
         };
-        let changed = lose_stored(items, now);
+        let gate = shared.gate(&session_id);
+        let taken = gate.lock().await;
+        if *taken {
+            continue;
+        }
+        let changed = lose_stored(items, now, base);
         if changed.is_empty() {
             continue;
         }
         if let Err(error) = state_set(host.as_ref(), SCOPE, &session_id, value).await {
             tracing::warn!(%session_id, %error, "could not settle the background items");
         }
+        drop(taken);
         for mut item in stored_items(Some(json!({"items": changed})), &session_id) {
             item["session_id"] = json!(session_id);
             item["change"] = json!("state");
@@ -2666,7 +2950,8 @@ impl Manager {
             Target::Live(background, only) => background.list(req.all, only.as_deref()).await,
             Target::Stored(root, stored, only) => {
                 let mut items = stored_items(stored, &root);
-                lose_stored(&mut items, now_ms());
+                let base = self.runs.background_shared.base(self.host().as_ref()).await;
+                lose_stored(&mut items, now_ms(), base);
                 if let Some(only) = &only {
                     items.retain(|v| transcript_of(v, &root) == only);
                 }
@@ -2844,25 +3129,26 @@ mod tests {
         }
     }
 
-    /// A Claude Code folder in a temp dir with the session's tasks folder.
+    /// A Claude Code folder in a temp dir with the session's tasks folder
+    /// for the formula's working folder.
     #[cfg(unix)]
     fn claude_folder() -> (tempfile::TempDir, Roots, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let claude = dir.path().join("claude-1");
         let roots = Roots::new(claude.clone(), "/work/demo", "sess-1").unwrap();
-        std::fs::create_dir_all(&roots.formula).unwrap();
-        let tasks = std::fs::canonicalize(&roots.formula).unwrap();
+        let tasks = claude.join(&roots.formula).join("sess-1").join("tasks");
+        std::fs::create_dir_all(&tasks).unwrap();
         (dir, roots, tasks)
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_named_path_is_read_only_in_the_sessions_tasks_folder() {
+    fn a_named_path_gives_only_a_folder_of_the_sessions_tasks() {
         let (dir, roots, tasks) = claude_folder();
-        let good = roots.formula.join("b1.output");
+        let good = tasks.join("b1.output");
         assert_eq!(
-            checked_path(&good, &roots, "b1"),
-            Some(tasks.join("b1.output"))
+            named_folder(&good, &roots, "b1").as_deref(),
+            Some("-work-demo")
         );
         // Another working folder of the same session is fine.
         let other = roots
@@ -2870,98 +3156,185 @@ mod tests {
             .join("-elsewhere")
             .join("sess-1")
             .join("tasks");
-        std::fs::create_dir_all(&other).unwrap();
-        assert!(checked_path(&other.join("b1.output"), &roots, "b1").is_some());
-        // Not its id, not its session, `..`, or outside the Claude Code folder.
-        assert_eq!(checked_path(&good, &roots, "b2"), None);
+        assert_eq!(
+            named_folder(&other.join("b1.output"), &roots, "b1").as_deref(),
+            Some("-elsewhere")
+        );
+        // Not its id, not its session, `..`, outside the Claude Code folder,
+        // or a relative path.
+        assert_eq!(named_folder(&good, &roots, "b2"), None);
         let session = roots
             .claude_dir
             .join("-work-demo")
             .join("sess-2")
             .join("tasks");
-        std::fs::create_dir_all(&session).unwrap();
-        assert_eq!(checked_path(&session.join("b1.output"), &roots, "b1"), None);
-        let dots = roots.formula.join("..").join("tasks").join("b1.output");
-        assert_eq!(checked_path(&dots, &roots, "b1"), None);
+        assert_eq!(named_folder(&session.join("b1.output"), &roots, "b1"), None);
+        let dots = roots
+            .claude_dir
+            .join("..")
+            .join("sess-1")
+            .join("tasks")
+            .join("b1.output");
+        assert_eq!(named_folder(&dots, &roots, "b1"), None);
         let outside = dir.path().join("x").join("sess-1").join("tasks");
-        std::fs::create_dir_all(&outside).unwrap();
-        assert_eq!(checked_path(&outside.join("b1.output"), &roots, "b1"), None);
-        // A link that leads out of the Claude Code folder.
-        let link = roots.claude_dir.join("-linked");
-        std::os::unix::fs::symlink(dir.path().join("x"), &link).unwrap();
-        let escaped = link.join("sess-1").join("tasks").join("b1.output");
-        assert_eq!(checked_path(&escaped, &roots, "b1"), None);
+        assert_eq!(named_folder(&outside.join("b1.output"), &roots, "b1"), None);
         assert_eq!(
-            checked_path(Path::new("rel/sess-1/tasks/b1.output"), &roots, "b1"),
+            named_folder(Path::new("rel/sess-1/tasks/b1.output"), &roots, "b1"),
             None
         );
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_fifo_or_a_link_by_the_tasks_name_is_never_opened() {
-        let (_dir, roots, tasks) = claude_folder();
-        let fifo = tasks.join("b1.output");
-        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    fn a_link_fifo_or_device_on_the_way_is_never_followed_or_read() {
+        let (dir, roots, tasks) = claude_folder();
+        std::fs::write(tasks.join("b1.output"), "ok\n").unwrap();
+        assert!(open_output(&roots, "-work-demo", "b1").is_some());
+        // Elsewhere, a tasks folder with the same file.
+        let away = dir.path().join("away");
+        std::fs::create_dir_all(away.join("sess-1").join("tasks")).unwrap();
+        std::fs::write(away.join("sess-1/tasks/b2.output"), "secret\n").unwrap();
+        // A working folder that is a link to it: not followed, though its
+        // name passes as a folder.
+        std::os::unix::fs::symlink(&away, roots.claude_dir.join("-linked")).unwrap();
+        let path = roots.claude_dir.join("-linked/sess-1/tasks/b2.output");
+        assert_eq!(
+            named_folder(&path, &roots, "b2").as_deref(),
+            Some("-linked")
+        );
+        assert!(open_output(&roots, "-linked", "b2").is_none());
+        // A session or tasks folder swapped for a link, as a race would.
+        let swapped = roots.claude_dir.join("-swapped").join("sess-1");
+        std::fs::create_dir_all(&swapped).unwrap();
+        std::os::unix::fs::symlink(away.join("sess-1/tasks"), swapped.join("tasks")).unwrap();
+        assert!(open_output(&roots, "-swapped", "b2").is_none());
+        let session = roots.claude_dir.join("-session");
+        std::fs::create_dir_all(&session).unwrap();
+        std::os::unix::fs::symlink(away.join("sess-1"), session.join("sess-1")).unwrap();
+        assert!(open_output(&roots, "-session", "b2").is_none());
+        // A link by the file's name.
+        std::os::unix::fs::symlink(away.join("sess-1/tasks/b2.output"), tasks.join("b2.output"))
+            .unwrap();
+        assert!(open_output(&roots, "-work-demo", "b2").is_none());
+        // A FIFO by the file's name: not opened, and nothing blocks.
+        let fifo = std::ffi::CString::new(tasks.join("b3.output").to_str().unwrap()).unwrap();
         // SAFETY: a valid path, a plain mode.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         let (tx, rx) = std::sync::mpsc::channel();
-        let path = roots.formula.join("b1.output");
+        let roots = Arc::new(roots);
+        let shared = roots.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(read_chunk(&path, 0, None, &[]).is_none());
+            let _ = tx.send(open_output(&shared, "-work-demo", "b3").is_none());
         });
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)),
             Ok(true),
-            "the read did not block"
+            "the open did not block"
         );
-        let target = tasks.join("real");
-        std::fs::write(&target, "x\n").unwrap();
-        let link = tasks.join("b2.output");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert!(read_chunk(&link, 0, None, &[]).is_none());
+        // A name that is no single folder.
+        assert!(open_output(&roots, "..", "b1").is_none());
+        assert!(open_output(&roots, "a/b", "b1").is_none());
     }
 
     #[cfg(unix)]
     #[test]
     fn a_replaced_or_rewritten_file_is_read_again_from_its_start() {
-        let (_dir, _roots, tasks) = claude_folder();
+        let (_dir, roots, tasks) = claude_folder();
         let path = tasks.join("b1.output");
+        let read = |offset, known, check: &[u8]| {
+            read_chunk(
+                open_output(&roots, "-work-demo", "b1").unwrap(),
+                offset,
+                known,
+                check,
+            )
+        };
         std::fs::write(&path, "first line\n").unwrap();
-        let chunk = read_chunk(&path, 0, None, &[]).unwrap();
+        let chunk = read(0, None, &[]).unwrap();
         assert_eq!((chunk.start, chunk.data.len()), (0, 11));
         let known = chunk.file_id;
         let check = chunk.data[11 - CHECK_BYTES.min(11)..].to_vec();
         // Unchanged: nothing new from 11.
-        let same = read_chunk(&path, 11, known, &check).unwrap();
+        let same = read(11, known, &check).unwrap();
         assert_eq!((same.start, same.data.len()), (11, 0));
         // Rewritten in place, longer than before.
         std::fs::write(&path, "another, longer text\n").unwrap();
-        let rewritten = read_chunk(&path, 11, known, &check).unwrap();
+        let rewritten = read(11, known, &check).unwrap();
         assert_eq!(rewritten.start, 0);
         // Replaced by another file with the same start: made before the old
         // one goes, so it cannot get the old one's inode.
         let new = tasks.join("new");
         std::fs::write(&new, "first line\nmore\n").unwrap();
         std::fs::rename(&new, &path).unwrap();
-        let replaced = read_chunk(&path, 11, known, &check).unwrap();
+        let replaced = read(11, known, &check).unwrap();
         assert_eq!(replaced.start, 0);
         // The item drops what it kept of the old file.
         let mut shell = item(Kind::Shell);
-        shell.path = Some(path.clone());
+        shell.folder = Some("-work-demo".into());
+        shell.confirmed = true;
         assert_eq!(shell.take(b"old\n", false), None);
         shell.file_id = known;
         let done = Done {
             id: "b1".into(),
-            path: Some(path.clone()),
+            folder: shell.folder.clone(),
             offset: shell.offset,
             candidate: None,
-            target: Some(path.clone()),
-            chunk: Some(replaced),
+            named: None,
+            searched: false,
+            read: Some(("-work-demo".into(), Some(replaced))),
         };
         assert_eq!(shell.apply(done, Instant::now()), None);
         assert_eq!(shell.tail, b"first line\nmore\n");
         assert_eq!(shell.complete, 16);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_guess_with_no_file_keeps_looking_and_a_named_path_wins_over_it() {
+        let (_dir, roots, _tasks) = claude_folder();
+        let roots = Arc::new(roots);
+        // The formula's tasks folder is there; the file is in another one.
+        let elsewhere = roots.claude_dir.join("-elsewhere/sess-1/tasks");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("b1.output"), "found\n").unwrap();
+        let mut shell = item(Kind::Shell);
+        shell.roots = Some(roots.clone());
+        shell.folder = Some(roots.formula.clone());
+        let now = Instant::now();
+        let pass = |shell: &mut Item, now: Instant| {
+            let job = shell.job(now).unwrap();
+            shell.apply(work(job), now)
+        };
+        // Before the search is due: nothing read, and the guess stays open.
+        pass(&mut shell, now);
+        assert!(!shell.confirmed);
+        assert_eq!(shell.folder.as_deref(), Some("-work-demo"));
+        // Then the other folders are looked through.
+        pass(&mut shell, now + FIND_AFTER);
+        assert!(shell.confirmed);
+        assert_eq!(shell.folder.as_deref(), Some("-elsewhere"));
+        assert_eq!(shell.last_line.as_deref(), Some("found"));
+
+        // A path the result names wins over the guess, before its file is
+        // there, and no search runs for it.
+        let mut shell = item(Kind::Shell);
+        shell.roots = Some(roots.clone());
+        shell.folder = Some(roots.formula.clone());
+        let named = roots.claude_dir.join("-named/sess-1/tasks");
+        shell.candidate = Some(named.join("b1.output"));
+        pass(&mut shell, now + FIND_AFTER);
+        assert_eq!(shell.folder.as_deref(), Some("-named"));
+        assert!(shell.named && !shell.confirmed);
+        assert!(shell.job(now + FIND_AFTER * 3).is_some_and(|j| !j.search));
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::write(named.join("b1.output"), "named\n").unwrap();
+        pass(&mut shell, now + FIND_AFTER * 3);
+        assert!(shell.confirmed);
+        assert_eq!(shell.last_line.as_deref(), Some("named"));
+        // Once a file was read, a later named path changes nothing.
+        shell.candidate = Some(elsewhere.join("b1.output"));
+        pass(&mut shell, now + FIND_AFTER * 4);
+        assert_eq!(shell.folder.as_deref(), Some("-named"));
     }
 
     fn item(kind: Kind) -> Item {
@@ -2981,6 +3354,7 @@ mod tests {
             stopped_by: None,
             stop_error: None,
             rev: 1,
+            base: 0,
             started_at_ms: 0,
             ended_at_ms: None,
             deadline_ms: None,
@@ -2989,8 +3363,10 @@ mod tests {
             event_count: 0,
             generation: 1,
             roots: None,
-            path: None,
-            guessed: false,
+            folder: None,
+            named: false,
+            confirmed: false,
+            searched: None,
             candidate: None,
             file_id: None,
             offset: 0,
@@ -3207,7 +3583,8 @@ mod tests {
         assert_eq!(ids(listed(items.clone(), false, 120_000)), ["b", "a"]);
         assert_eq!(ids(listed(items.clone(), true, 120_000)), ["b", "c", "a"]);
         let mut stored = items;
-        let lost = lose_stored(&mut stored, 7);
+        let base = 3 << REV_BITS;
+        let lost = lose_stored(&mut stored, 7, base);
         assert_eq!(lost.len(), 1);
         assert_eq!(
             (lost[0]["id"].as_str(), lost[0]["state"].as_str()),
@@ -3215,8 +3592,11 @@ mod tests {
         );
         assert_eq!(stored[0]["state"], "lost");
         assert_eq!(stored[0]["ended_at_ms"], 7);
-        assert_eq!(stored[0]["rev"], 5, "a change goes on from the kept rev");
-        assert!(lose_stored(&mut stored, 8).is_empty());
+        // A later worker's change is above anything an earlier one gave.
+        assert_eq!(stored[0]["rev"], base + 1);
+        assert_eq!(next_rev(base + 1, base), base + 2);
+        assert_eq!(next_rev(4, 0), 5);
+        assert!(lose_stored(&mut stored, 8, base).is_empty());
     }
 
     #[test]
@@ -3327,6 +3707,69 @@ mod tests {
             [("warn: disk", false), ("boom", true), ("step 2", false)]
         );
         assert_eq!(monitor.last_line.as_deref(), Some("step 2"));
+    }
+
+    #[test]
+    fn the_kept_tail_is_trimmed_in_batches_and_serves_the_last_256_kib() {
+        let mut shell = item(Kind::Shell);
+        let mut written = Vec::new();
+        let mut trims = 0;
+        for n in 0..80_000u32 {
+            let line = format!("line {n:09}\n");
+            written.extend_from_slice(line.as_bytes());
+            let before = shell.tail.len();
+            assert!(shell.take(line.as_bytes(), false).is_none());
+            if shell.tail.len() < before {
+                trims += 1;
+            }
+            assert!(shell.tail.len() <= 2 * KEEP_BYTES);
+        }
+        // 1.2 MB through it: a handful of trims, not one per line.
+        assert!((1..=8).contains(&trims), "{trims} trims");
+        assert_eq!(shell.kept_tail(), &written[written.len() - KEEP_BYTES..]);
+        let part = from_tail(shell.kept_tail(), shell.complete, 0, READ_MAX);
+        assert!(part.cut);
+        assert_eq!(part.from, shell.complete - KEEP_BYTES as u64);
+    }
+
+    /// Records `state::set`; nothing else is called.
+    struct Recorder(Mutex<Vec<Value>>);
+
+    #[async_trait::async_trait]
+    impl Host for Recorder {
+        fn register(
+            &self,
+            _: &crate::host::FunctionDef,
+            _: crate::host::Handler,
+        ) -> Box<dyn crate::host::Registration> {
+            unreachable!("nothing registers")
+        }
+
+        async fn call(&self, function_id: &str, payload: Value, _: u64) -> Result<Value, String> {
+            if function_id == "state::set" {
+                self.0.lock().unwrap().push(payload["value"].clone());
+            }
+            Ok(json!({}))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_write_older_than_one_written_is_dropped() {
+        let host = Arc::new(Recorder(Mutex::default()));
+        let background = Background::new(host.clone(), "s1", Arc::default());
+        background.send(vec![
+            Out::Persist(2, json!({"n": 2})),
+            Out::Persist(1, json!({"n": 1})),
+            Out::Persist(3, json!({"n": 3})),
+        ]);
+        for _ in 0..100 {
+            if host.0.lock().unwrap().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(*host.0.lock().unwrap(), [json!({"n": 2}), json!({"n": 3})]);
     }
 
     #[test]

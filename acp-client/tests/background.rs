@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use acp_client::background::{
-    self, ListRequest, MAX_LIVE, ON_CHANGED_FN, ReadRequest, SCOPE, STEER_METHOD, StopRequest,
-    TEXT_CAP, shape,
+    self, EPOCH_SCOPE, ListRequest, MAX_LIVE, ON_CHANGED_FN, REV_BITS, ReadRequest, SCOPE,
+    STEER_METHOD, StopRequest, TEXT_CAP, shape,
 };
 use acp_client::config::RawConfig;
 use acp_client::runtime::RunTimings;
@@ -703,10 +703,21 @@ async fn a_taskstop_that_fails_gives_the_item_back_with_the_reason() {
         &list_answer(s, "s1", true).await,
     );
     assert_notices_fit(s);
-    // A new stop is sent again, not answered `pending`, and the old error goes.
+    // A new stop is sent again, not answered `pending`, and the old error
+    // goes. The fake agent fails every TaskStop, so the item may be given
+    // back again by the time it is listed: its notices tell the order.
+    let told = notices(s).len();
     assert_eq!(stop(s, TICK).await.unwrap()["via"], "turn");
     assert_eq!(steers(s).len(), 2);
-    let again = item(s, TICK).await.unwrap();
+    eventually("the second stop is told", || async {
+        notices(s).len() > told
+    })
+    .await;
+    let again = notices(s)
+        .into_iter()
+        .skip(told)
+        .find(|n| n["id"] == TICK && n["change"] == "state")
+        .unwrap();
     assert_eq!(again["state"], "stopping");
     assert!(again.get("stop_error").is_none(), "{again}");
 }
@@ -984,23 +995,35 @@ async fn the_boot_sweep_ends_the_items_a_stopped_worker_left_running() {
     let kept = json!({"session_id": "s1", "items": [item("b1", "running"), item("b2", "exited"), item("b3", "stopping")]});
     s.host.set_state_value(SCOPE, "s1", kept);
     s.manager.boot_sweep().await;
+    let states = || {
+        let kept = s.host.state_value(SCOPE, "s1").unwrap();
+        let states: Vec<String> = kept["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["state"].as_str().unwrap().to_string())
+            .collect();
+        states
+    };
+    eventually("the sweep settles the store", || async {
+        states() == ["lost", "exited", "lost"]
+    })
+    .await;
     let kept = s.host.state_value(SCOPE, "s1").unwrap();
-    let states: Vec<&str> = kept["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|i| i["state"].as_str().unwrap())
-        .collect();
-    assert_eq!(states, ["lost", "exited", "lost"]);
     assert!(kept["items"][0]["ended_at_ms"].is_u64());
-    // A change after a restart goes on from the kept rev.
+    // A change after a restart orders after every rev an earlier worker
+    // gave: this worker's revs start at its epoch.
     let revs: Vec<u64> = kept["items"]
         .as_array()
         .unwrap()
         .iter()
         .map(|i| i["rev"].as_u64().unwrap())
         .collect();
-    assert_eq!(revs, [8, 7, 8]);
+    let epoch = s.host.state_value(EPOCH_SCOPE, "epoch").unwrap()["epoch"]
+        .as_u64()
+        .unwrap();
+    let base = epoch << REV_BITS;
+    assert_eq!(revs, [base + 1, 7, base + 1]);
     // `list` without `all` shows what ended in the last minute.
     let items = list(&s, false).await;
     let ids: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
@@ -1021,7 +1044,7 @@ async fn the_boot_sweep_ends_the_items_a_stopped_worker_left_running() {
     assert_eq!(told, [("b1", "state", "lost"), ("b3", "state", "lost")]);
     assert_notices_fit(&s);
     assert!(notices.iter().all(|n| n["session_id"] == "s1"
-        && n["rev"] == 8
+        && n["rev"] == base + 1
         && n["transcript_session_id"] == "s1"
         && n["now_ms"].is_u64()
         && n["ended_at_ms"].is_u64()));
@@ -1138,6 +1161,254 @@ async fn a_sub_agents_items_are_found_from_its_own_transcript() {
     let ids: Vec<&str> = kept.iter().map(|i| i["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["b7"]);
     assert_eq!(list_in(s, "s1", true).await.len(), 2);
+}
+
+/// A background Bash call `call` of `session` (a sub-agent's id, or `None`
+/// for the conversation's own), task `task`, running `command`.
+fn shell_in(session: Option<&str>, call: &str, task: &str, command: &str) -> Vec<Value> {
+    let input = json!({"command": command, "run_in_background": true});
+    let hook = json!({"stdout": "", "backgroundTaskId": task});
+    bash(call, input, Some(hook), "")
+        .into_iter()
+        .map(|mut u| {
+            if let Some(session) = session {
+                u["session"] = json!(session);
+            }
+            u
+        })
+        .collect()
+}
+
+/// A stored item as an earlier worker kept it.
+fn kept_item(id: &str, state: &str, rev: u64) -> Value {
+    json!({"id": id, "kind": "shell", "n": 1, "tool_call_id": "c", "state": state, "started_at_ms": 5, "ended_at_ms": 6, "bytes": 0, "rev": rev})
+}
+
+/// The ids of the items the store keeps for `session`, sorted.
+fn kept_ids(s: &Started, session: &str) -> Vec<String> {
+    let mut ids: Vec<String> = s
+        .host
+        .state_value(SCOPE, session)
+        .map(|v| {
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
+/// The state the store keeps for item `id` of `session`.
+fn kept_state(s: &Started, session: &str, id: &str) -> Option<String> {
+    let kept = s.host.state_value(SCOPE, session)?;
+    let item = kept["items"].as_array()?.iter().find(|i| i["id"] == id)?;
+    item["state"].as_str().map(str::to_string)
+}
+
+#[tokio::test]
+async fn a_sub_agents_call_with_the_conversations_call_id_is_another_call() {
+    // ACP call ids are unique within a session only: the conversation and
+    // a sub-agent may both have `toolu_same`, interleaved.
+    let child = "agent-1";
+    let b = bed(fast_run(), move |_| {
+        let theirs = shell_in(Some(child), "toolu_same", "b7", "sleep 601");
+        let ours = shell_in(None, "toolu_same", "b8", "sleep 602");
+        let mut updates = Vec::new();
+        for (a, b) in theirs.into_iter().zip(ours) {
+            updates.push(a);
+            updates.push(b);
+        }
+        turn_of(updates)
+    })
+    .await;
+    let s = &b.s;
+    run_turn(s, "t1").await;
+    let sub = acp_client::subagents::child_session_id("s1", child);
+    let items = list(s, false).await;
+    let rows: Vec<(&str, &str, &str)> = items
+        .iter()
+        .map(|i| {
+            (
+                i["id"].as_str().unwrap(),
+                i["transcript_session_id"].as_str().unwrap(),
+                i["command"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [("b7", sub.as_str(), "sleep 601"), ("b8", "s1", "sleep 602")]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_read_of_the_store_is_tried_again_and_never_written_over() {
+    let b = bed(fast_run(), |_| {
+        turn_of(shell_in(None, "toolu_1", "b8", "sleep 600"))
+    })
+    .await;
+    let s = &b.s;
+    let kept = json!({"session_id": "s1", "items": [kept_item("b1", "exited", 3)]});
+    s.host.set_state_value(SCOPE, "s1", kept.clone());
+    s.host.fail_state("state::get", SCOPE, Some("s1"), 1);
+    run_turn(s, "t1").await;
+    // The item is followed, but the store it could not read keeps its own.
+    assert_eq!(state_of(s, "b8").await.as_deref(), Some("running"));
+    assert_eq!(s.host.state_value(SCOPE, "s1"), Some(kept));
+    // `list` with `all` reads it again: both are there, and kept.
+    let mut ids: Vec<String> = list(s, true)
+        .await
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["b1", "b8"]);
+    eventually("the store keeps both", || async {
+        kept_ids(s, "s1") == ["b1", "b8"]
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_store_read_is_tried_again_by_the_poller() {
+    let b = bed(fast_run(), |_| {
+        turn_of(shell_in(None, "toolu_1", "b8", "sleep 600"))
+    })
+    .await;
+    let s = &b.s;
+    let kept = json!({"session_id": "s1", "items": [kept_item("b1", "exited", 3)]});
+    s.host.set_state_value(SCOPE, "s1", kept);
+    s.host.fail_state("state::get", SCOPE, Some("s1"), 1);
+    run_turn(s, "t1").await;
+    eventually("the store keeps both", || async {
+        kept_ids(s, "s1") == ["b1", "b8"]
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_sub_agents_link_that_failed_to_be_kept_is_written_again() {
+    let child = "agent-1";
+    let b = bed(fast_run(), move |_| {
+        json!({"prompts": [
+            {"updates": shell_in(Some(child), "toolu_1", "b7", "sleep 601")},
+            {"updates": shell_in(Some(child), "toolu_2", "b9", "sleep 602")},
+        ]})
+    })
+    .await;
+    let s = &b.s;
+    let sub = acp_client::subagents::child_session_id("s1", child);
+    s.host.fail_state("state::set", SCOPE, Some(&sub), 1);
+    run_turn(s, "t1").await;
+    eventually("the first link's write failed", || async {
+        s.host
+            .calls()
+            .iter()
+            .any(|(id, p)| id == "state::set" && p["key"] == sub.as_str())
+    })
+    .await;
+    assert_eq!(s.host.state_value(SCOPE, &sub), None);
+    run_turn(s, "t2").await;
+    eventually("the link is kept", || async {
+        s.host.state_value(SCOPE, &sub) == Some(json!({"session_id": sub, "root_session_id": "s1"}))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revs_after_a_restart_order_after_every_rev_an_earlier_worker_gave() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    // An earlier worker, its clock ahead: its revs are above this one's
+    // minutes.
+    let minutes = now() / 60_000;
+    let earlier = minutes + 100;
+    let top = (earlier << REV_BITS) + 1_000;
+    s.host
+        .set_state_value(EPOCH_SCOPE, "epoch", json!({"epoch": earlier}));
+    let kept = json!({"session_id": "s1", "items": [kept_item("b1", "running", top)]});
+    s.host.set_state_value(SCOPE, "s1", kept);
+    s.manager.boot_sweep().await;
+    eventually("the sweep ends it", || async {
+        s.host.state_value(SCOPE, "s1").unwrap()["items"][0]["state"] == "lost"
+    })
+    .await;
+    let rev = s.host.state_value(SCOPE, "s1").unwrap()["items"][0]["rev"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(rev, ((earlier + 1) << REV_BITS) + 1);
+    assert!(rev > top);
+    assert_eq!(
+        s.host.state_value(EPOCH_SCOPE, "epoch"),
+        Some(json!({"epoch": earlier + 1}))
+    );
+}
+
+#[tokio::test]
+async fn a_failed_read_of_the_epoch_writes_no_lower_one_and_is_tried_again() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    let earlier = now() / 60_000 + 100;
+    let top = (earlier << REV_BITS) + 1_000;
+    s.host
+        .set_state_value(EPOCH_SCOPE, "epoch", json!({"epoch": earlier}));
+    let kept = json!({"session_id": "s1", "items": [kept_item("b1", "running", top)]});
+    s.host.set_state_value(SCOPE, "s1", kept);
+    s.host
+        .fail_state("state::get", EPOCH_SCOPE, Some("epoch"), 1);
+    s.manager.boot_sweep().await;
+    eventually("the sweep ends it", || async {
+        kept_state(&s, "s1", "b1").as_deref() == Some("lost")
+    })
+    .await;
+    // The item's rev still goes up; the kept epoch is not lowered.
+    let rev = s.host.state_value(SCOPE, "s1").unwrap()["items"][0]["rev"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(rev, top + 1);
+    assert_eq!(
+        s.host.state_value(EPOCH_SCOPE, "epoch"),
+        Some(json!({"epoch": earlier}))
+    );
+    // The next need of it reads it again.
+    list_answer(&s, "s1", true).await;
+    assert_eq!(
+        s.host.state_value(EPOCH_SCOPE, "epoch"),
+        Some(json!({"epoch": earlier + 1}))
+    );
+}
+
+#[tokio::test]
+async fn the_boot_sweep_does_not_hold_up_the_boot_nor_write_over_a_turn() {
+    let b = bed(fast_run(), |_| {
+        turn_of(shell_in(None, "toolu_1", "b8", "sleep 600"))
+    })
+    .await;
+    let s = &b.s;
+    let kept = json!({"session_id": "s1", "items": [kept_item("b1", "running", 3)]});
+    s.host.set_state_value(SCOPE, "s1", kept);
+    s.host
+        .delay_state("state::list", SCOPE, Duration::from_secs(2), 1);
+    let started = std::time::Instant::now();
+    s.manager.boot_sweep().await;
+    assert!(started.elapsed() < Duration::from_secs(1));
+    // A turn of that conversation meanwhile reads the store itself.
+    run_turn(s, "t1").await;
+    eventually("the turn's read ends b1", || async {
+        kept_ids(s, "s1") == ["b1", "b8"] && kept_state(s, "s1", "b1").as_deref() == Some("lost")
+    })
+    .await;
+    // Once the sweep ran, the store still holds both, and b1 was told once.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(kept_ids(s, "s1"), ["b1", "b8"]);
+    let told = notices(s)
+        .iter()
+        .filter(|n| n["id"] == "b1" && n["change"] == "state")
+        .count();
+    assert_eq!(told, 1);
+    assert_notices_fit(s);
 }
 
 #[test]

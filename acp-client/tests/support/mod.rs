@@ -39,6 +39,20 @@ struct State {
     answers: HashMap<String, Value>,
     answer_fns: HashMap<String, AnswerFn>,
     calls: Vec<(String, Value)>,
+    /// `state::*` calls made to fail or wait, in order of matching.
+    faults: Vec<StateFault>,
+}
+
+/// A fault on `function` (`state::get`, …) in `scope`, for `key` or any.
+struct StateFault {
+    function: String,
+    scope: String,
+    key: Option<String>,
+    /// How many calls it still affects.
+    times: u32,
+    /// Waits this long first; then fails when `fail`.
+    delay: Duration,
+    fail: bool,
 }
 
 type AnswerFn = Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
@@ -179,6 +193,31 @@ impl FakeHost {
     pub fn set_state_value(&self, scope: &str, key: &str, value: Value) {
         self.state().store.insert((scope.into(), key.into()), value);
     }
+
+    /// The next `times` calls of `function` (`state::get`, `state::set`,
+    /// `state::list`) on `scope`, and `key` when given, fail.
+    pub fn fail_state(&self, function: &str, scope: &str, key: Option<&str>, times: u32) {
+        self.state().faults.push(StateFault {
+            function: function.into(),
+            scope: scope.into(),
+            key: key.map(str::to_string),
+            times,
+            delay: Duration::ZERO,
+            fail: true,
+        });
+    }
+
+    /// The next `times` calls of `function` on `scope` wait `delay` first.
+    pub fn delay_state(&self, function: &str, scope: &str, delay: Duration, times: u32) {
+        self.state().faults.push(StateFault {
+            function: function.into(),
+            scope: scope.into(),
+            key: None,
+            times,
+            delay,
+            fail: false,
+        });
+    }
 }
 
 #[async_trait::async_trait]
@@ -220,6 +259,29 @@ impl Host for FakeHost {
                 return Ok(json!({}));
             }
             return answer;
+        }
+        let fault = {
+            let mut s = self.state();
+            let scope = payload["scope"].as_str().unwrap_or_default();
+            let key = payload["key"].as_str().unwrap_or_default();
+            s.faults
+                .iter_mut()
+                .find(|f| {
+                    f.times > 0
+                        && f.function == function_id
+                        && f.scope == scope
+                        && f.key.as_deref().is_none_or(|k| k == key)
+                })
+                .map(|f| {
+                    f.times -= 1;
+                    (f.delay, f.fail)
+                })
+        };
+        if let Some((delay, fail)) = fault {
+            tokio::time::sleep(delay).await;
+            if fail {
+                return Err(format!("{function_id} failed (injected)"));
+            }
         }
         let mut s = self.state();
         let scope = payload["scope"].as_str().unwrap_or_default().to_string();
