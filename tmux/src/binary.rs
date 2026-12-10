@@ -98,13 +98,20 @@ pub fn claude_path() -> Option<PathBuf> {
 const ENV_OPTIONS_WITH_VALUE: [&str; 5] = ["-u", "--unset", "-C", "--chdir", "-P"];
 
 /// Whether shell `command` starts Claude Code by its bare name: its first
-/// word, after any `env` (and its options) and `NAME=value` words, is
-/// `claude`.
+/// word, after any `env` (and its options), `NAME=value` words and
+/// redirections, is `claude`, and not a function named so (`claude() {`).
 pub fn runs_claude(command: &str) -> bool {
-    let mut words = shell_words(command).into_iter();
+    let mut words = shell_words(command).into_iter().peekable();
     let mut after_env = false;
     while let Some(word) = words.next() {
-        if word == "env" && !after_env {
+        if word == "<" || word == ">" {
+            // A redirection and its target: `>/dev/null`, `2>&1`, `>>log`.
+            while words
+                .next_if(|next| matches!(next.as_str(), "<" | ">" | "&" | "|"))
+                .is_some()
+            {}
+            words.next();
+        } else if word == "env" && !after_env {
             after_env = true;
         } else if after_env && ENV_OPTIONS_WITH_VALUE.contains(&word.as_str()) {
             words.next();
@@ -112,7 +119,7 @@ pub fn runs_claude(command: &str) -> bool {
             let flag = after_env && word.starts_with('-');
             let assignment = word.contains('=') && !word.starts_with('=');
             if !flag && !assignment {
-                return word == "claude";
+                return word == "claude" && words.peek().map(String::as_str) != Some("(");
             }
         }
     }
@@ -122,8 +129,9 @@ pub fn runs_claude(command: &str) -> bool {
 /// `command`'s words as `sh` splits them, with their quotes and backslashes
 /// taken off: `NOTE="a claude b"` is one word, `'claude'` is `claude`, and
 /// an unquoted operator (`| & ; < > ( )`) is a word of its own, so
-/// `claude>/dev/null` starts with `claude`. Nothing is expanded; enough to
-/// find the program a command runs.
+/// `claude>/dev/null` starts with `claude`; a redirection's file descriptor
+/// (`2>`) is left out. Nothing is expanded; enough to find the program a
+/// command runs.
 fn shell_words(command: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
@@ -155,7 +163,12 @@ fn shell_words(command: &str) -> Vec<String> {
             }
             c if c.is_whitespace() => words.extend(word.take()),
             '|' | '&' | ';' | '<' | '>' | '(' | ')' => {
-                words.extend(word.take());
+                let fd = |word: &String| {
+                    matches!(c, '<' | '>')
+                        && !word.is_empty()
+                        && word.bytes().all(|b| b.is_ascii_digit())
+                };
+                words.extend(word.take().filter(|word| !fd(word)));
                 words.push(c.to_string());
             }
             c => word.get_or_insert_with(String::new).push(c),
@@ -351,6 +364,15 @@ mod tests {
         assert!(runs_claude("NOTE=\"a b\" claude"));
         assert!(runs_claude("claude>/dev/null"));
         assert!(runs_claude("claude;ls"));
+        assert!(runs_claude("env FOO=1>/dev/null claude"));
+        assert!(runs_claude("env FOO=1 claude>/dev/null"));
+        assert!(runs_claude(">/dev/null claude"));
+        assert!(runs_claude("2>&1 claude --resume a"));
+        assert!(runs_claude("</dev/null >>log claude"));
+        assert!(!runs_claude("</dev/null sleep 1"));
+        // A function named claude: no program runs.
+        assert!(!runs_claude("claude() { printf '%s\\n' ready; }; claude"));
+        assert!(!runs_claude("claude () { :; }"));
         assert!(!runs_claude("printf '%s' 'claude>/dev/null'"));
         assert!(!runs_claude("'claude>/dev/null'"));
         assert!(!runs_claude("claude\\>x"));
@@ -373,6 +395,7 @@ mod tests {
         );
         assert_eq!(shell_words("x=''"), ["x="]);
         assert_eq!(shell_words("a>b|'c;d'\\&e"), ["a", ">", "b", "|", "c;d&e"]);
+        assert_eq!(shell_words("2>&1 a2>x"), [">", "&", "1", "a2", ">", "x"]);
         assert!(shell_words(" \t ").is_empty());
     }
 

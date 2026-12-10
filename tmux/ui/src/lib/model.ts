@@ -326,20 +326,28 @@ export const CLAUDE_MISSING =
 /** The options of `env` (GNU and BSD) whose value is the next word. */
 const ENV_OPTIONS_WITH_VALUE = new Set(['-u', '--unset', '-C', '--chdir', '-P'])
 
+/** What may follow a redirection's `<` / `>` before its target: `>>`, `>&`, `<>`, `>|`. */
+const REDIRECTION_TAIL = new Set(['<', '>', '&', '|'])
+
 /**
  * Whether a shell command starts Claude Code by its bare name, after any `env`
- * (and its options) and `NAME=value` words. Same rule as the worker's `runs_claude`.
+ * (and its options), `NAME=value` words and redirections, and not a function
+ * named so (`claude() {`). Same rule as the worker's `runs_claude`.
  */
 export function runsClaude(command: string): boolean {
   const words = shellWords(command)
   let afterEnv = false
   for (let i = 0; i < words.length; i++) {
     const word = words[i]
-    if (word === 'env' && !afterEnv) afterEnv = true
+    if (word === '<' || word === '>') {
+      // A redirection and its target: `>/dev/null`, `2>&1`, `>>log`.
+      while (i + 1 < words.length && REDIRECTION_TAIL.has(words[i + 1])) i++
+      i++
+    } else if (word === 'env' && !afterEnv) afterEnv = true
     else if (afterEnv && ENV_OPTIONS_WITH_VALUE.has(word)) i++
     else if (afterEnv && word.startsWith('-')) continue
     else if (word.includes('=') && !word.startsWith('=')) continue
-    else return word === 'claude'
+    else return word === 'claude' && words[i + 1] !== '('
   }
   return false
 }
@@ -348,7 +356,7 @@ export function runsClaude(command: string): boolean {
  * A command's words as `sh` splits them, with their quotes and backslashes taken
  * off: `NOTE="a claude b"` is one word, `'claude'` is `claude`, and an unquoted
  * operator (`| & ; < > ( )`) is a word of its own, so `claude>/dev/null` starts
- * with `claude`. Nothing is expanded.
+ * with `claude`; a redirection's file descriptor (`2>`) is left out. Nothing is expanded.
  */
 export function shellWords(command: string): string[] {
   const words: string[] = []
@@ -372,7 +380,9 @@ export function shellWords(command: string): string[] {
       if (word !== null) words.push(word)
       word = null
     } else if ('|&;<>()'.includes(c)) {
-      if (word !== null) words.push(word)
+      // A number right before a redirection is its file descriptor (`2>`): left out.
+      const fd = (c === '<' || c === '>') && word !== null && /^\d+$/.test(word)
+      if (word !== null && !fd) words.push(word)
       word = null
       words.push(c)
     } else {
