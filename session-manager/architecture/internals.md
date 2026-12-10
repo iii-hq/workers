@@ -25,7 +25,7 @@ in-process.
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
 | [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
-| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 26 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
+| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 29 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
 | [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (11 raw store functions + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
@@ -64,8 +64,8 @@ State per session (logical model, independent of backend):
   (user/automation/e2e — who the session is for, set at creation, copied by
   `fork`, never changed afterwards; absent in pre-`kind` records, which read
   back as `user`), optional `harness` (the worker name of the loop that runs
-  it, set at creation, copied by `fork`, never changed; absent reads as
-  `metadata.agent`, else `iii`), optional app `metadata` (the tenancy hook), optional
+  it, set at creation, changed only by `session::set-harness`, copied by
+  `fork`; absent reads as `metadata.agent`, else `iii`), optional app `metadata` (the tenancy hook), optional
   `forked_from`, optional `draft` (unsent composer input, written only by the
   event-silent `session::set-draft`), `created_at`, `updated_at`,
   `message_count`.

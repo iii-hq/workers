@@ -11,7 +11,7 @@ use acp_client::config::RawConfig;
 use acp_client::runtime::RunTimings;
 use acp_client::turn::iii_cli_note;
 use serde_json::{Value, json};
-use support::{Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
+use support::{HANG, Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -170,6 +170,137 @@ async fn without_resume_or_load_a_new_session_says_so() {
     assert_eq!(notice["custom"]["custom_type"], "notice");
     assert_eq!(notice["custom"]["data"]["reason"], "no_resume");
     assert_eq!(notice["custom"]["data"]["tone"], "warn");
+}
+
+const RENDER: &str = "harness::handoff::render";
+const PLAIN: &str =
+    "Fake could not resume this conversation and does not remember the earlier messages.";
+
+fn notice_text(s: &Started) -> Value {
+    no_resume_notice(s)["custom"]["data"]["message"].clone()
+}
+
+fn renders(s: &Started) -> usize {
+    s.host.calls().iter().filter(|(id, _)| id == RENDER).count()
+}
+
+/// An agent that can neither resume nor load, after its first turn and idle stop.
+async fn restarted(run: RunTimings) -> Started {
+    let script = json!({"answers": caps(json!({})), "prompts": [{"updates": [msg("ok")]}]});
+    let s = boot(script, json!({}), run).await;
+    run_turn(&s, "t1").await;
+    idle_stopped(&s).await;
+    s
+}
+
+#[tokio::test]
+async fn a_new_session_with_the_earlier_messages_says_it_got_them() {
+    let s = restarted(idle(300)).await;
+    s.host
+        .answer(RENDER, json!({"text": "EARLIER", "omitted": null}));
+    assert_eq!(run_turn(&s, "t2").await["status"], "completed");
+    assert_eq!(
+        notice_text(&s),
+        "Fake could not resume this conversation, so a new agent session gets the earlier messages as text."
+    );
+    assert_eq!(
+        logged(&s, "session/prompt")[1]["prompt"][0]["text"],
+        "EARLIER"
+    );
+}
+
+#[tokio::test]
+async fn a_changed_command_with_the_earlier_messages_says_so() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    run_turn(&s, "t1").await;
+    let mut entry = s.agent.entry();
+    entry["env"]["X"] = json!("1");
+    s.manager
+        .apply_config(RawConfig::from_value(&json!({"agents": {"fake": entry}})))
+        .await;
+    eventually("the changed agent was probed", || async {
+        s.manager.cache("fake").await.is_some()
+    })
+    .await;
+    s.host
+        .answer(RENDER, json!({"text": "EARLIER", "omitted": null}));
+    assert_eq!(run_turn(&s, "t2").await["status"], "completed");
+    assert_eq!(
+        notice_text(&s),
+        "Fake's settings changed, so this conversation starts a new agent session, which gets the earlier messages as text."
+    );
+}
+
+#[tokio::test]
+async fn an_exit_before_the_prompt_keeps_todays_wording() {
+    let slash = json!({"message": {"role": "user", "timestamp": 0, "content": [{"type": "text", "text": "/review"}]}});
+    for extra in [json!({"model": "nope"}), slash] {
+        let s = restarted(idle(300)).await;
+        s.host
+            .answer(RENDER, json!({"text": "EARLIER", "omitted": null}));
+        s.turn("s1", "t2", extra.clone()).await.unwrap();
+        s.completed("s1", "t2").await;
+        assert_eq!(notice_text(&s), PLAIN, "{extra}");
+    }
+}
+
+#[tokio::test]
+async fn a_stop_before_the_prompt_keeps_todays_wording() {
+    let s = restarted(RunTimings {
+        render_timeout: Duration::from_secs(5),
+        ..idle(300)
+    })
+    .await;
+    s.host.answer_with(RENDER, |_| Err(HANG.into()));
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    eventually("the render is asked", || async { renders(&s) == 2 }).await;
+    let stop = json!({"session_id": "s1", "turn_id": "t2"});
+    assert_eq!(
+        s.host
+            .invoke("acp-fake::harness::cancel", stop)
+            .await
+            .unwrap(),
+        json!({"cancelling": true})
+    );
+    assert_eq!(s.completed("s1", "t2").await["status"], "cancelled");
+    assert_eq!(count(&s, "session/prompt"), 1);
+    assert_eq!(notice_text(&s), PLAIN);
+}
+
+#[tokio::test]
+async fn a_failed_render_writes_the_session_notice_first() {
+    let s = restarted(idle(300)).await;
+    s.host.answer_with(RENDER, |_| {
+        Err("remote error (invocation_failed): handler error: boom".into())
+    });
+    assert_eq!(run_turn(&s, "t2").await["status"], "completed");
+    let ids: Vec<Value> = s
+        .host
+        .transcript("s1")
+        .into_iter()
+        .map(|e| e["id"].clone())
+        .filter(|id| *id == "e_t2_no_resume" || *id == "e_t2_context")
+        .collect();
+    assert_eq!(ids, ["e_t2_no_resume", "e_t2_context"]);
+    assert_eq!(notice_text(&s), PLAIN);
+}
+
+#[tokio::test]
+async fn a_session_with_no_row_gets_the_earlier_messages_and_no_notice() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.host
+        .answer(RENDER, json!({"text": "EARLIER", "omitted": null}));
+    run_turn(&s, "t1").await;
+    assert!(
+        !s.host
+            .transcript("s1")
+            .iter()
+            .any(|e| e["id"] == "e_t1_no_resume")
+    );
+    assert_eq!(
+        logged(&s, "session/prompt")[0]["prompt"][0]["text"],
+        "EARLIER"
+    );
 }
 
 #[tokio::test]

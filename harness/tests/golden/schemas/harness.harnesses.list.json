@@ -9,7 +9,7 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
       "HarnessCapabilities": {
-        "description": "The composer controls a harness supports. A control it does not name is one it does not support, so a new control never shows on an older harness.",
+        "description": "What a harness supports: the composer controls, and whether a chat can leave or enter it. A capability it does not name is one it does not support, so a new one never shows on an older harness.",
         "properties": {
           "attachments": {
             "default": false,
@@ -39,6 +39,16 @@
           "stop": {
             "default": false,
             "description": "Stopping a running turn.",
+            "type": "boolean"
+          },
+          "switch_from": {
+            "default": false,
+            "description": "A chat can move from this harness to another between turns (`harness::switch`).",
+            "type": "boolean"
+          },
+          "switch_to": {
+            "default": false,
+            "description": "A chat that runs in another harness can move to this one between turns (`harness::switch`).",
             "type": "boolean"
           }
         },

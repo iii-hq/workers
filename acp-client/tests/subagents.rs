@@ -534,6 +534,43 @@ async fn a_child_works_on_after_the_prompt_answer_and_holds_off_the_idle_stop() 
     .await;
 }
 
+async fn release(s: &Started) -> Value {
+    let payload = json!({"session_id": "s1", "_caller_worker_id": "w"});
+    s.host
+        .invoke("acp-fake::harness::release", payload)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn release_is_busy_while_a_child_works_between_turns() {
+    let script = json!({"prompts": [{
+        "updates": [announce("child-1", "Explore"), task("child-1", "Look around")],
+        "later_delay_ms": 1000,
+        "later": [reply("child-1", "All clear"), state("child-1", finished())],
+    }]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    // `completed` returns once the report is sent, a moment before the turn frees its slot.
+    eventually("the turn is over", || async {
+        release(&s).await != json!({"status": "busy", "reason": "turn"})
+    })
+    .await;
+
+    assert_eq!(
+        release(&s).await,
+        json!({"status": "busy", "reason": "subagent"})
+    );
+    let id = child("child-1");
+    ended(&s, &id).await;
+    eventually("release goes through once the child ended", || async {
+        release(&s).await == json!({"status": "released"})
+    })
+    .await;
+    assert_eq!(statuses(&s, &id), [working(), done()]);
+}
+
 #[tokio::test]
 async fn with_auto_allow_on_a_request_between_turns_is_allowed() {
     let script = json!({"prompts": [{

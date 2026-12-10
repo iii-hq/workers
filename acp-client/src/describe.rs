@@ -54,6 +54,8 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "attachments": false,
             "compact": false,
             "stop": true,
+            "switch_from": true,
+            "switch_to": true,
         },
     });
     if let Some(detail) = detail {
@@ -379,13 +381,13 @@ mod tests {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": false, "compact": false, "stop": true})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": false, "compact": false, "stop": true, "switch_from": true, "switch_to": true})
         );
 
         let none = describe(&entry(), None);
         assert_eq!(
             none["capabilities"],
-            json!({"model": false, "effort": false, "profiles": false, "attachments": false, "compact": false, "stop": true})
+            json!({"model": false, "effort": false, "profiles": false, "attachments": false, "compact": false, "stop": true, "switch_from": true, "switch_to": true})
         );
     }
 

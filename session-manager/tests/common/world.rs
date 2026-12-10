@@ -30,7 +30,8 @@ use session_manager::events::Emitter;
 use session_manager::functions::{
     Deps, append, append_many, create, delete, delete_attachment, ensure, fork, get,
     get_attachment, get_message, list, list_attachments, messages, messages_range, messages_tail,
-    patch_meta, put_attachment, set_active_leaf, set_draft, set_meta, set_status, update_message,
+    patch_meta, put_attachment, set_active_leaf, set_draft, set_harness, set_meta, set_status,
+    update_message,
 };
 use session_manager::service::SessionService;
 use session_manager::store::FsStore;
@@ -286,6 +287,7 @@ pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Val
         "session::list" => out(list::handle(deps, parse(payload)?).await),
         "session::set-meta" => out(set_meta::handle(deps, parse(payload)?).await),
         "session::patch-meta" => out(patch_meta::handle(deps, parse(payload)?).await),
+        "session::set-harness" => out(set_harness::handle(deps, parse(payload)?).await),
         "session::set-draft" => out(set_draft::handle(deps, parse(payload)?).await),
         "session::set-status" => out(set_status::handle(deps, parse(payload)?).await),
         "session::delete" => out(delete::handle(deps, parse(payload)?).await),

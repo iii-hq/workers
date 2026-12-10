@@ -102,8 +102,10 @@ async fn register_chat_entry(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
             "name": "Harness chat",
             "description": "Chat settings the harness keeps apart from its own entry, so an older \
                             harness still boots on that one: the model new conversations start \
-                            with (default_model) and the functions a conversation in a folder \
-                            starts with (folder_preload).",
+                            with (default_model), the functions a conversation in a folder \
+                            starts with (folder_preload) and the bytes of earlier conversation \
+                            an agent session that starts on a chat with history gets \
+                            (handoff_budget_bytes).",
             "schema": ChatEntry::json_schema(),
             "initial_value": initial.to_json(),
         }),

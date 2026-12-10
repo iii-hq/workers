@@ -28,6 +28,7 @@ pub mod spawn;
 pub mod status;
 pub mod stop;
 pub mod sweep_pending;
+pub mod switch;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
@@ -751,6 +752,20 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         ext_turn::ASK_OPEN_DESC,
         |d, r| async move { ext_turn::ask_open(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::handoff::RENDER_ID,
+        crate::handoff::RENDER_DESC,
+        |d, r| async move { crate::handoff::render(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        switch::SWITCH_ID,
+        switch::SWITCH_DESC,
+        |d, r| async move { switch::handle(&d, r).await },
+    );
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
         iii,
@@ -916,6 +931,8 @@ mod tests {
             "harness::harnesses::on-models-changed",
             "harness::turn::report",
             "harness::ask::open",
+            "harness::handoff::render",
+            "harness::switch",
         ] {
             assert_eq!(
                 seen.get(id),

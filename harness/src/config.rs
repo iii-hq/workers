@@ -212,6 +212,11 @@ pub struct WorkerConfig {
     /// configuration is read. Never in this entry, as `default_model`.
     #[serde(skip, default = "default_folder_preload")]
     pub folder_preload: Vec<String>,
+
+    /// [`ChatEntry::handoff_budget_bytes`], filled from the chat entry. Never
+    /// in this entry, as `default_model`.
+    #[serde(skip, default = "default_handoff_budget_bytes")]
+    pub handoff_budget_bytes: usize,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -240,6 +245,16 @@ pub struct ChatEntry {
         skip_serializing_if = "is_default_folder_preload"
     )]
     pub folder_preload: Vec<String>,
+
+    /// Bytes of earlier conversation (harness::handoff::render) an agent
+    /// session that starts on a chat with history gets as text. Message texts
+    /// over a quarter of it and results over an eighth (at most 8 KiB) keep
+    /// their head and tail. Left out while it is the default.
+    #[serde(
+        default = "default_handoff_budget_bytes",
+        skip_serializing_if = "is_default_handoff_budget_bytes"
+    )]
+    pub handoff_budget_bytes: usize,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -251,6 +266,7 @@ impl Default for ChatEntry {
         Self {
             default_model: None,
             folder_preload: default_folder_preload(),
+            handoff_budget_bytes: default_handoff_budget_bytes(),
         }
     }
 }
@@ -283,6 +299,15 @@ impl ChatEntry {
                 }
             }
         }
+        match map.get("handoff_budget_bytes") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<usize>(stored.clone()) {
+                Ok(bytes) => entry.handoff_budget_bytes = bytes,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable handoff_budget_bytes in the harness chat entry; using the default");
+                }
+            },
+        }
         entry
     }
 
@@ -290,6 +315,7 @@ impl ChatEntry {
         Self {
             default_model: cfg.default_model.clone(),
             folder_preload: cfg.folder_preload.clone(),
+            handoff_budget_bytes: cfg.handoff_budget_bytes,
         }
     }
 
@@ -297,6 +323,7 @@ impl ChatEntry {
     pub fn apply(self, cfg: &mut WorkerConfig) {
         cfg.default_model = self.default_model;
         cfg.folder_preload = self.folder_preload;
+        cfg.handoff_budget_bytes = self.handoff_budget_bytes;
     }
 
     pub fn to_json(&self) -> Value {
@@ -536,6 +563,12 @@ pub fn default_folder_preload() -> Vec<String> {
 fn is_default_folder_preload(list: &[String]) -> bool {
     list == default_folder_preload().as_slice()
 }
+fn default_handoff_budget_bytes() -> usize {
+    64_000
+}
+fn is_default_handoff_budget_bytes(value: &usize) -> bool {
+    *value == default_handoff_budget_bytes()
+}
 fn default_max_transient_resumes() -> u32 {
     // Provider overloads can span several generations of the same turn.
     3
@@ -670,6 +703,7 @@ impl Default for WorkerConfig {
             autocompact: AutocompactConfig::default(),
             default_model: None,
             folder_preload: default_folder_preload(),
+            handoff_budget_bytes: default_handoff_budget_bytes(),
         }
     }
 }
@@ -833,6 +867,25 @@ mod tests {
         assert_eq!(later.default_model, None);
         assert_eq!(later.folder_preload, ["coder::tree"]);
         assert!(WorkerConfig::from_json(&serde_json::json!({ "default_model": null })).is_err());
+        // The hand-off budget: absent while default, read leniently, applied,
+        // never in the harness entry (a harness older than this one refuses it there).
+        assert_eq!(cfg.handoff_budget_bytes, 64_000);
+        assert_eq!(ChatEntry::default().handoff_budget_bytes, 64_000);
+        let set = ChatEntry::from_stored(&serde_json::json!({ "handoff_budget_bytes": 32_000 }));
+        assert_eq!(
+            set.to_json(),
+            serde_json::json!({ "handoff_budget_bytes": 32_000 })
+        );
+        let mut applied = WorkerConfig::default();
+        set.apply(&mut applied);
+        assert_eq!(applied.handoff_budget_bytes, 32_000);
+        assert_eq!(ChatEntry::of(&applied).handoff_budget_bytes, 32_000);
+        let odd = ChatEntry::from_stored(&serde_json::json!({ "handoff_budget_bytes": "lots" }));
+        assert_eq!(odd.handoff_budget_bytes, 64_000);
+        assert!(applied.to_json().get("handoff_budget_bytes").is_none());
+        assert!(
+            WorkerConfig::from_json(&serde_json::json!({ "handoff_budget_bytes": 1 })).is_err()
+        );
     }
 
     #[test]

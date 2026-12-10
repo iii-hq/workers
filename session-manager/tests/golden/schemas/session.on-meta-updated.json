@@ -7,6 +7,13 @@
       "description": {
         "type": "string"
       },
+      "harness": {
+        "description": "The session's stored harness after this write, on every meta write; absent when none is recorded (reads as `metadata.agent`, then `iii`) and from an older session-manager, so a reader keeps the harness it holds.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "metadata": {
         "additionalProperties": true,
         "type": [
@@ -48,6 +55,13 @@
     "properties": {
       "description": {
         "type": "string"
+      },
+      "harness": {
+        "description": "The session's stored harness after this write, on every meta write; absent when none is recorded (reads as `metadata.agent`, then `iii`) and from an older session-manager, so a reader keeps the harness it holds.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "metadata": {
         "additionalProperties": true,

@@ -368,6 +368,8 @@ describe('ConversationRow harness mark (chat harnesses D7)', () => {
             attachments: true,
             compact: true,
             stop: true,
+            switch_from: false,
+            switch_to: false,
           },
         },
       ],

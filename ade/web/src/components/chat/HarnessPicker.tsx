@@ -23,9 +23,14 @@ export interface HarnessPickerProps {
   catalog: HarnessCatalog
   /** The conversation's harness. */
   value: string
-  /** After the first message the harness is fixed (D5): the rows are disabled. */
+  /** A draft busy with its first send: every row is disabled. */
   locked: boolean
   disabled?: boolean
+  /**
+   * A started chat: why a row can't take it, or null (`harness::switch`
+   * between turns).
+   */
+  switchBlock?: (entry: HarnessEntry) => string | null
   onChange: (harness: string) => void
   /** The menu opened: read the catalogue again. */
   onOpen?: () => void
@@ -44,14 +49,16 @@ function stateClass(entry: HarnessEntry): string {
 
 /**
  * The composer's Harness chip, first in its bar (chat harnesses M2): who
- * runs this conversation. Its menu lists the catalogue, iii first; a row can
- * be picked while its harness is ready and the chat has no message yet.
+ * runs this conversation. Its menu lists the catalogue, iii first. On a
+ * draft a ready row can be picked; on a started chat `switchBlock` decides
+ * each row.
  */
 export function HarnessPicker({
   catalog,
   value,
   locked,
   disabled,
+  switchBlock,
   onChange,
   onOpen,
 }: HarnessPickerProps) {
@@ -97,8 +104,7 @@ export function HarnessPicker({
             ) : null}
           </div>
           <p className="text-xs leading-5 text-pretty text-ink-faint">
-            Runs the agent loop, its tools and its sign-in. Fixed after the
-            first message.
+            Runs the agent loop, its tools and its sign-in.
           </p>
         </div>
         <div className="-mx-1 min-h-0 flex-1 overflow-y-auto overscroll-contain">
@@ -113,13 +119,19 @@ export function HarnessPicker({
               const active = entry.id === current.id
               const pickable = harnessPickable(entry)
               const state = harnessStateLabel(entry, catalog.default)
+              const reason = switchBlock && !active ? switchBlock(entry) : null
+              const shown = !pickable ? entry.detail : reason
               return (
                 <button
                   key={entry.id}
                   type="button"
-                  aria-label={`Run this chat on ${entry.name} (${state})`}
+                  aria-label={`Run this chat on ${entry.name} (${state})${shown ? `. ${shown}` : ''}`}
                   aria-pressed={active}
-                  disabled={locked || !pickable}
+                  disabled={
+                    locked ||
+                    !pickable ||
+                    (switchBlock !== undefined && (active || reason !== null))
+                  }
                   data-harness-row={entry.id}
                   data-harness-state={entry.state}
                   className={cn(
@@ -154,9 +166,9 @@ export function HarnessPicker({
                         {entry.description}
                       </span>
                     ) : null}
-                    {entry.detail && !pickable ? (
+                    {shown ? (
                       <span className="text-xs leading-5 text-pretty text-ink">
-                        {entry.detail}
+                        {shown}
                       </span>
                     ) : null}
                   </span>

@@ -17,7 +17,7 @@ use crate::host::{CallFuture, FunctionDef, Handler};
 use crate::manager::{AgentRow, AgentsList, Manager};
 use crate::permission::AnswerRequest;
 use crate::reconcile::{Wanted, WantedSet};
-use crate::runtime::{CancelRequest, TurnRequest};
+use crate::runtime::{CancelRequest, ReleaseRequest, TurnRequest};
 use crate::task::{TaskRequest, TaskResponse};
 
 pub const AGENTS_LIST: &str = "acp-client::agents::list";
@@ -143,6 +143,18 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
                 let request: AnswerRequest = serde_json::from_value(input)
                     .map_err(|e| format!("Not an answer request: {e}"))?;
                 Ok(json!(m.answer(&key, request).await))
+            }),
+        ),
+        wanted(
+            entry,
+            "release",
+            // Names no agent, so a rename keeps it registered.
+            "Between turns, stop this ACP agent's process for a Chat session and forget its agent session, before the harness moves the chat to another harness. Answers busy while a turn runs.".to_string(),
+            serde_json::to_value(schemars::schema_for!(ReleaseRequest)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, _, input| async move {
+                let request: ReleaseRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not a release request: {e}"))?;
+                Ok(json!(m.release(request).await?))
             }),
         ),
         task(manager, entry),
