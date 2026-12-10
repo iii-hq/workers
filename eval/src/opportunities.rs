@@ -343,9 +343,11 @@ fn caveat(
             "A check of one scenario only: the failure may come from the model or that scenario's task, not the Harness. Read the evidence before fixing.",
         );
     }
-    if share >= 0.99 {
+    // a notice in every case is the best place to save: its size is the
+    // Harness's to choose, so ubiquity doesn't fold it away
+    if share >= 0.99 && kind != Kind::NoticeWeight {
         return say(
-            "Present in nearly every case: this is how the Harness works today. Worth it only if the text can be made smaller or moved into the cached prefix.",
+            "Present in nearly every case: this is how the Harness works today. Worth it only if it can be made smaller or moved into the cached prefix.",
         );
     }
     if kind == Kind::FirstStepMiss {
@@ -1017,11 +1019,12 @@ mod tests {
                 .starts_with("Fails in almost every case")
         );
         assert!(
-            by("hook:x")
+            !by("hook:x")
                 .caveat
                 .as_deref()
-                .unwrap()
-                .starts_with("Present in nearly every case")
+                .unwrap_or("")
+                .starts_with("Present in nearly every case"),
+            "a notice in every case is a size to cut, not a reason to fold it"
         );
         assert!(
             by("fp · refused: batch")

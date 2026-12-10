@@ -225,6 +225,7 @@ pub fn measure(
                 .unwrap_or_else(|| text_of(&data["message"]["content"]));
             let chars = text.chars().count() as u64;
             let key = notice_key(data, &text);
+            // the whole notice, so whoever shortens it sees what it says
             m.notices += 1;
             m.notice_chars += chars;
             *m.notice_chars_by_kind.entry(key.clone()).or_default() += chars;
@@ -235,7 +236,7 @@ pub fn measure(
                 sig: String::new(),
                 key,
                 entry_id: id,
-                excerpt: truncate(&text, 400),
+                excerpt: truncate(&text, 4000),
                 count: chars as f64,
                 weight: chars as f64 * TOK_PER_CHAR,
             });

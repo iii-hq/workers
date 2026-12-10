@@ -476,15 +476,15 @@ export function ScenarioField({ id, value, onChange, rates, placeholder, empty }
         <p className="eval-ui-hint">
           Pattern in CI:{' '}
           {[...rates].sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0)).map((r, i) => (
-            <span key={r.scenario}>{i ? ' · ' : ''}<code>{r.scenario}</code> {pct0(r.rate)} of {r.cases}{r.detectable_drop != null ? (r.detectable_drop >= 1 ? ', alone shows no drop short of removal' : `, alone shows drops of ${Math.round(r.detectable_drop * 100)}%+`) : ''}</span>
+            <span key={r.scenario}>{i ? ' · ' : ''}<code>{r.scenario}</code> {pct0(r.rate)} of {r.cases}{r.detectable_drop != null ? (r.detectable_drop >= 1 ? ', alone shows no drop short of removal' : r.detectable_drop < 0.005 ? ', alone shows any drop (the same in every CI case)' : `, alone shows drops of ${Math.round(r.detectable_drop * 100)}%+`) : ''}</span>
           ))}
         </p>
       ) : null}
       {power ? (
         <p className={`eval-ui-hint${power.repsNeeded > power.repetitions ? ' eval-ui-flag' : ''}`} role="status">
           {named.length ? 'A proof of ' : 'A proof of the scenarios where the pattern is most frequent, '}
-          {power.scenarios.map((s, i) => <span key={s}>{i ? ', ' : ''}<code>{s}</code></span>)} at {power.repetitions} repetitions ({power.perSide} cases per side) reliably shows a drop of {power.drop >= 1 ? 'no size short of removing the pattern' : `${Math.round(power.drop * 100)}% of the CI mean or more`}.{' '}
-          Showing it halved takes about {power.halfPerSide} cases per side, and gone entirely about {power.fullPerSide}.{' '}
+          {power.scenarios.map((s, i) => <span key={s}>{i ? ', ' : ''}<code>{s}</code></span>)} at {power.repetitions} repetitions ({power.perSide} cases per side) reliably shows {power.drop < 0.005 ? 'any drop: the metric is the same in every CI case of these scenarios, so even a small, steady cut shows' : <>a drop of {power.drop >= 1 ? 'no size short of removing the pattern' : `${Math.round(power.drop * 100)}% of the CI mean or more`}</>}.{' '}
+          {power.drop < 0.005 ? null : <>Showing it halved takes about {power.halfPerSide} cases per side, and gone entirely about {power.fullPerSide}.{' '}</>}
           {power.repsNeeded > power.repetitions ? (
             <>Raise proof.repetitions in Settings from {power.repetitions} to {power.repsNeeded} (about {Math.ceil(power.repsNeeded / power.repetitions)}× the E2E cost), or eval won&rsquo;t dispatch the proof.</>
           ) : power.halfPerSide > power.perSide ? (
