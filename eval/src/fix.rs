@@ -214,7 +214,12 @@ pub fn retry(app: &Arc<App>, id: &str, from: &str, notes: Option<String>) -> R<F
             // starting over must not lose what the last session said and proved
             r.attempts.push(Attempt {
                 proof: r.fix.proof.clone(),
-                error: r.fix.error.clone(),
+                error: r.fix.error.clone().or_else(|| {
+                    (r.fix.status == FixStatus::Cancelled).then(|| FixError {
+                        stage: FixStatus::Cancelled,
+                        message: "Cancelled before it finished.".into(),
+                    })
+                }),
                 ended_at: Some(r.fix.updated_at.clone()),
                 summary: r.fix.claude.summary.clone(),
                 commits: r.fix.commits.clone(),

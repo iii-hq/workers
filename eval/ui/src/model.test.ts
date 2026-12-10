@@ -24,6 +24,7 @@ import {
   fmtNum,
   fmtP,
   fmtPct,
+  attemptNumber,
   fmtUsd,
   rankOpportunities,
   sideStatus,
@@ -59,6 +60,8 @@ const fix = (over: Partial<Fix> = {}): Fix => ({
   pull_request: null,
   pr_preview: null,
   error: null,
+  attempts: [],
+  diff_note: null,
   ...over,
 })
 
@@ -326,5 +329,15 @@ describe('proofOrigin', () => {
     expect(proofOrigin({ source: 'ci', proof: null, request: null })).toBeNull()
     expect(proofOrigin({ source: 'proof', proof: { fix_id: 'fx_c3ecd2bc', side: 'control' }, request: 'eval-fx-c3ecd2bc-a2-control' })).toEqual({ fixId: 'fx_c3ecd2bc', side: 'control', attempt: 2 })
     expect(proofOrigin({ source: 'proof', proof: null, request: 'eval-fx-c3ecd2bc-a2-candidate' })).toEqual({ fixId: 'fx_c3ecd2bc', side: 'candidate', attempt: 2 })
+  })
+})
+
+describe('attemptNumber', () => {
+  const proof = { control: { request: 'eval-fx_1a2b3c4d-a4-control' } } as Fix['proof']
+  it('uses the proof attempt so the Runs tab agrees', () => {
+    expect(attemptNumber(proof, 2)).toBe(4)
+  })
+  it('falls back to the position without a proof', () => {
+    expect(attemptNumber(null, 2)).toBe(2)
   })
 })

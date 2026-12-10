@@ -178,6 +178,11 @@ export function proofAttempt(request: string | null | undefined): number | null 
   return m ? Number(m[1]) : null
 }
 
+/** The attempt number the Runs tab shows for a fix's proof (`-a<N>-` in the request), else the position after the earlier attempts. */
+export function attemptNumber(proof: Fix['proof'], fallback: number): number {
+  return proofAttempt(proof?.control.request) ?? fallback
+}
+
 export const branchUrl = (repo: string, branch: string) => `https://github.com/${repo}/tree/${branch}`
 export const compareUrl = (repo: string, base: string, branch: string) => `https://github.com/${repo}/compare/${base}...${branch}`
 

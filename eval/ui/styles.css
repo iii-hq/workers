@@ -520,3 +520,21 @@
   flex-wrap: wrap;
   gap: 4px;
 }
+[data-iii-ui="eval"] .eval-ui-attempt {
+  padding: 4px 0;
+}
+[data-iii-ui="eval"] .eval-ui-attempt summary .eval-ui-inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+}
+[data-iii-ui="eval"] .eval-ui-attempt__reason {
+  display: block;
+  margin-top: 4px;
+  color: var(--color-ink);
+}
+[data-iii-ui="eval"] .eval-ui-attempt > :not(summary) {
+  margin-top: 8px;
+}
+[data-iii-ui="eval"] .eval-ui-attempt[open] {
+  padding-bottom: 12px;
+}

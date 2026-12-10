@@ -1,5 +1,6 @@
 import {
   Button,
+  Chip,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -30,6 +31,7 @@ import { useEffect, useState } from 'react'
 import type { EvalApi } from './api'
 import {
   ago,
+  attemptNumber,
   canOpenPrAnyway,
   fmtDateTime,
   fmtNum,
@@ -60,7 +62,7 @@ import {
   verdictSentence,
 } from './model'
 import { ErrorPanel, ExtLink, Facts, FixChip, Section, Split, useAct, useLoad, VerdictChip } from './shared'
-import type { Fix, MetricComparison, ProofSide, ScenarioProof, Verdict } from './types'
+import type { Attempt, Fix, MetricComparison, ProofSide, ScenarioProof, Verdict } from './types'
 
 export function FixesTab({
   api,
@@ -256,6 +258,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
       <div className="eval-ui-chips">
         <FixChip status={fix.status} />
         {fix.verdict ? <VerdictChip verdict={fix.verdict} /> : null}
+        {fix.attempts.length ? <Chip tone="neutral">Attempt {attemptNumber(fix.proof, fix.attempts.length + 1)}</Chip> : null}
       </div>
       <h2 className="eval-ui-title">{fix.objective}</h2>
       <p className="eval-ui-prose">{fix.stage_detail}</p>
@@ -311,6 +314,12 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
       {dialog}
       {fix.verdict ? <StatusPanel variant={VERDICT_PANEL[fix.verdict]} headline={verdictSentence(fix) ?? ''} /> : null}
 
+      {fix.attempts.length ? (
+        <Section title="Earlier attempts" hint="Each retry moves its result here. Newest first.">
+          {fix.attempts.map((at, i) => <AttemptEntry key={i} at={at} n={attemptNumber(at.proof, i + 1)} />).reverse()}
+        </Section>
+      ) : null}
+
       <Section title="Progress">
         <Timeline fix={fix} />
       </Section>
@@ -321,7 +330,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
             ['Turns', fmtNum(fix.claude.num_turns, 0)],
             ['Branch', fix.branch ? (repo ? <ExtLink href={branchUrl(repo, fix.branch)}><code>{fix.branch}</code></ExtLink> : <code>{fix.branch}</code>) : '—'],
             ['Base', fix.base_sha ? <>origin/main at <code>{shortSha(fix.base_sha)}</code> when the fix started{repo && fix.branch ? <> · <ExtLink href={compareUrl(repo, fix.base_sha, fix.branch)}>Compare on GitHub</ExtLink></> : null}</> : '—'],
-            ['Change', fix.diff_stat ?? (fix.commits.length ? 'unknown' : '—')],
+            ['Change', fix.diff_note ? <>{fix.diff_stat ?? 'unknown'}<br /><span className="eval-ui-hint">{fix.diff_note}</span></> : fix.diff_stat ?? (fix.commits.length ? 'unknown' : '—')],
           ]}
         />
         {fix.claude.summary ? <p className="eval-ui-prose eval-ui-summary-text">{fix.claude.summary}</p> : null}
@@ -422,6 +431,39 @@ function Timeline({ fix }: { fix: Fix }) {
         )
       })}
     </ol>
+  )
+}
+
+function AttemptEntry({ at, n }: { at: Attempt; n: number }) {
+  const reason = at.error?.message ?? at.verdict_reason
+  const p = at.proof
+  return (
+    <details className="eval-ui-details eval-ui-attempt">
+      <summary>
+        <span className="eval-ui-inline">
+          <strong>Attempt {n}</strong>
+          {at.error ? <Chip tone={at.error.stage === 'cancelled' ? 'neutral' : 'danger'}>{at.error.stage === 'cancelled' ? 'cancelled' : `failed at ${at.error.stage}`}</Chip> : at.verdict ? <VerdictChip verdict={at.verdict} /> : null}
+          <span className="eval-ui-hint">{at.ended_at ? fmtDateTime(at.ended_at) : ''}</span>
+        </span>
+        {reason ? <span className="eval-ui-prose eval-ui-wrap eval-ui-attempt__reason">{reason}</span> : null}
+      </summary>
+      {at.comparison ? <ComparisonTable rows={[at.comparison]} /> : null}
+      {at.by_scenario.length ? <ScenarioTable rows={at.by_scenario} /> : null}
+      {p ? (
+        <Facts
+          rows={[
+            ['Control run', p.control.url ? <ExtLink href={p.control.url}>{sideStatus(p.control)}</ExtLink> : sideStatus(p.control)],
+            ['Candidate run', p.candidate.url ? <ExtLink href={p.candidate.url}>{sideStatus(p.candidate)}</ExtLink> : sideStatus(p.candidate)],
+          ]}
+        />
+      ) : null}
+      {at.commits.length ? (
+        <ul className="eval-ui-commits">
+          {at.commits.map((c) => <li key={c.sha}><code>{shortSha(c.sha)}</code> <span>{c.title}</span></li>)}
+        </ul>
+      ) : null}
+      {at.summary ? <p className="eval-ui-prose eval-ui-summary-text">{at.summary}</p> : null}
+    </details>
   )
 }
 
