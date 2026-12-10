@@ -367,6 +367,10 @@ describe('scenarioWarnings', () => {
     expect(w[0]).toContain("nope isn't among the opportunity's scenarios")
     expect(w[1]).toContain('state_machine_canvas_build (5% of 21)')
   })
+  it('warns when a scenario is too noisy to show even the pattern gone', () => {
+    const noisy = [{ scenario: 'canvas', rate: 0.5, cases: 21, detectable_drop: 1.4 }]
+    expect(scenarioWarnings(['canvas'], noisy)[0]).toContain('even removing it entirely would not reliably show')
+  })
   it('says nothing without rates', () => {
     expect(scenarioWarnings(['x'], [])).toEqual([])
   })

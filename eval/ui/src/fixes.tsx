@@ -467,12 +467,12 @@ export function ScenarioField({ id, value, onChange, rates, placeholder, empty }
     <div className="eval-ui-form eval-ui-retry-notes">
       <label className="eval-ui-label" htmlFor={id}>Scenarios for the proof (optional)</label>
       <Input id={id} value={value} preserveCase placeholder={placeholder || rates.slice(0, 2).map((r) => r.scenario).join(', ')} onChange={onChange} />
-      <p className="eval-ui-hint">Comma-separated. Empty leaves {empty}.</p>
+      <p className="eval-ui-hint">Comma-separated. Empty leaves {empty}. &ldquo;Shows drops of N%+&rdquo; is the smallest drop a proof of that scenario alone, at the configured repetitions, would reliably show, from its spread in CI.</p>
       {rates.length ? (
         <p className="eval-ui-hint">
           Pattern in CI:{' '}
           {[...rates].sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0)).map((r, i) => (
-            <span key={r.scenario}>{i ? ' · ' : ''}<code>{r.scenario}</code> {pct0(r.rate)} of {r.cases}</span>
+            <span key={r.scenario}>{i ? ' · ' : ''}<code>{r.scenario}</code> {pct0(r.rate)} of {r.cases}{r.detectable_drop != null ? `, shows drops of ${r.detectable_drop >= 1 ? 'no size' : `${Math.round(r.detectable_drop * 100)}%+`}` : ''}</span>
           ))}
         </p>
       ) : null}

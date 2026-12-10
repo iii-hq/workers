@@ -632,6 +632,11 @@ pub fn scenario_rows(
             });
             let (control, candidate) = (side(ctrl, sc), side(cand, sc));
             let p_value = mann_whitney(&control.values, &candidate.values);
+            let in_ci = side_stat(
+                &ci.iter()
+                    .filter_map(|c| case_metric(sel, &c.case))
+                    .collect::<Vec<_>>(),
+            );
             ScenarioProof {
                 scenario: sc.clone(),
                 baseline_rate: hit,
@@ -639,6 +644,8 @@ pub fn scenario_rows(
                 control,
                 candidate,
                 p_value,
+                ci_mean: in_ci.mean.filter(|_| opp.is_some()),
+                ci_sd: in_ci.sd.filter(|_| opp.is_some()),
             }
         })
         .collect()
@@ -646,14 +653,54 @@ pub fn scenario_rows(
 
 /// How often the pattern shows in CI in each of the opportunity's scenarios.
 pub fn scenario_rates(app: &App, o: &Opportunity) -> Vec<ScenarioRate> {
+    let reps = app.cfg().proof.repetitions;
     scenario_rows(app, &o.scenarios, Some(o), &[], &[])
         .into_iter()
         .map(|r| ScenarioRate {
+            detectable_drop: power(std::slice::from_ref(&r), reps).map(|(mde, mean, _)| mde / mean),
             scenario: r.scenario,
             rate: r.baseline_rate,
             cases: r.baseline_cases,
         })
         .collect()
+}
+
+/// Before a proof runs: from the metric's spread in the CI cases of these
+/// scenarios, the smallest drop `reps` repetitions per scenario would reliably
+/// show (p ≤ 0.10 two-sided, 80% power), the CI mean, and the cases per side
+/// that showing the pattern gone entirely would take. Pooled across scenarios.
+pub fn power(rows: &[ScenarioProof], reps: u64) -> Option<(f64, f64, f64)> {
+    // a spread from fewer than 5 CI cases says nothing
+    let known: Vec<(f64, f64)> = rows
+        .iter()
+        .filter(|r| r.baseline_cases >= 5)
+        .filter_map(|r| r.ci_mean.zip(r.ci_sd))
+        .collect();
+    if known.is_empty() || reps == 0 {
+        return None;
+    }
+    let k = known.len() as f64;
+    let mean = known.iter().map(|x| x.0).sum::<f64>() / k;
+    let sd = (known.iter().map(|x| x.1 * x.1).sum::<f64>() / k).sqrt();
+    if mean <= 1e-9 {
+        return None;
+    }
+    let n = reps as f64 * k;
+    let mde = 2.487 * sd * (2.0 / n).sqrt();
+    let full = (2.0 * (2.487 * sd / mean).powi(2)).ceil();
+    Some((mde, mean, full))
+}
+
+/// Why a proof can't succeed before it runs: with the configured repetitions,
+/// even the pattern gone entirely would not reliably show.
+pub fn underpowered(rows: &[ScenarioProof], reps: u64, metric: &str) -> Option<String> {
+    let (mde, mean, full) = power(rows, reps)?;
+    let n = reps * rows.len() as u64;
+    (mde >= mean).then(|| {
+        format!(
+            "Not proved, to save the E2E: in CI, {metric} varies so much in these scenarios (mean {mean:.2} per case) that with {n} cases per side even removing it entirely would not reliably show (the smallest drop this proof could show is {mde:.2}). That takes about {full:.0} cases per side: raise proof.repetitions and retry from the proof, or judge the change by review."
+        )
+    })
 }
 
 fn stored_cases(app: &App, s: &ProofSide) -> Vec<Case> {
@@ -1161,8 +1208,13 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
         proof.by_scenario = scenario_rows(app, &proof.scenarios, rec.opp.as_ref(), &[], &[]);
         // a proof where the pattern is rare everywhere can't show the change:
         // don't spend it unless the user named those scenarios knowingly
+        let metric = rec
+            .opp
+            .as_ref()
+            .map_or("tokens", |o| o.metric.name.as_str());
         if let Some(why) = rare_everywhere(&proof.by_scenario)
-            && rec.fix.requested_by.as_deref() != Some("you")
+            .filter(|_| rec.fix.requested_by.as_deref() != Some("you"))
+            .or_else(|| underpowered(&proof.by_scenario, proof.repetitions, metric))
         {
             for s in [&mut proof.control, &mut proof.candidate] {
                 s.status = "not dispatched".into();
@@ -1173,6 +1225,12 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                 r.fix.verdict_reason = Some(why);
             })?;
             return Ok(());
+        }
+        if let Some((mde, mean, _)) = power(&proof.by_scenario, proof.repetitions) {
+            proof.rule += &format!(
+                " Before the runs, from the CI spread: this proof can reliably show a drop of about {mde:.2} per case ({:.0}% of the CI mean) or more.",
+                mde / mean * 100.0
+            );
         }
         app.update_fix(id, |r| r.fix.proof = Some(proof))?;
         rec = app.fix_rec(id)?;
@@ -1645,6 +1703,8 @@ mod tests {
                 values: k,
             },
             p_value: None,
+            ci_mean: None,
+            ci_sd: None,
         };
         let flat = [
             row("memory_session_repeat", vec![0.0; 5], vec![0.0; 5]),
@@ -1679,6 +1739,8 @@ mod tests {
                 values: vec![],
             },
             p_value: None,
+            ci_mean: None,
+            ci_sd: None,
         };
         let why = rare_everywhere(&[row("canvas", Some(0.05))]).unwrap();
         assert!(why.contains("canvas 5% of 21"), "{why}");
@@ -1690,6 +1752,52 @@ mod tests {
             "no opportunity, no rate"
         );
         assert!(rare_everywhere(&[]).is_none());
+    }
+
+    #[test]
+    fn power_is_known_before_the_proof_runs() {
+        let row = |mean: f64, sd: f64| ScenarioProof {
+            scenario: "s".into(),
+            baseline_rate: Some(0.5),
+            baseline_cases: 20,
+            control: SideCount {
+                n: 0,
+                passed: 0,
+                mean: None,
+                values: vec![],
+            },
+            candidate: SideCount {
+                n: 0,
+                passed: 0,
+                mean: None,
+                values: vec![],
+            },
+            p_value: None,
+            ci_mean: Some(mean),
+            ci_sd: Some(sd),
+        };
+        // sd 200, 5 per side: 2.487 · 200 · √(2/5) ≈ 314.6; full removal of a
+        // mean of 300 takes 2 · (2.487 · 200 / 300)² ≈ 5.5 → 6 per side
+        let (mde, mean, full) = power(&[row(300.0, 200.0)], 5).unwrap();
+        assert!(
+            (mde - 314.6).abs() < 0.1 && mean == 300.0 && full == 6.0,
+            "{mde} {full}"
+        );
+        let why = underpowered(&[row(300.0, 200.0)], 5, "chars").unwrap();
+        assert!(why.contains("about 6 cases per side"), "{why}");
+        // two scenarios at 5 each: 10 per side, enough to show it gone
+        assert!(underpowered(&[row(300.0, 200.0), row(300.0, 200.0)], 5, "chars").is_none());
+        let none = ScenarioProof {
+            ci_mean: None,
+            ci_sd: None,
+            ..row(1.0, 1.0)
+        };
+        assert!(power(&[none], 5).is_none(), "no opportunity, no estimate");
+        let few = ScenarioProof {
+            baseline_cases: 2,
+            ..row(300.0, 0.0)
+        };
+        assert!(power(&[few], 5).is_none(), "2 CI cases give no spread");
     }
 
     #[test]
@@ -1711,6 +1819,8 @@ mod tests {
                 values: vec![],
             },
             p_value: None,
+            ci_mean: None,
+            ci_sd: None,
         };
         let t = scenario_split(&[row("a", 220.0, 0.0), row("b", 546.0, 725.6)]).unwrap();
         assert!(

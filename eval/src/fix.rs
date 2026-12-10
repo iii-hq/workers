@@ -1624,6 +1624,8 @@ mod tests {
                     values: vec![],
                 },
                 p_value: None,
+                ci_mean: None,
+                ci_sd: None,
             }],
         };
         let b = previous_attempt(&a, 1);

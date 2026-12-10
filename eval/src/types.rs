@@ -495,6 +495,12 @@ pub struct ScenarioProof {
     /// Mann-Whitney between the two sides of this scenario alone.
     #[serde(default)]
     pub p_value: Option<f64>,
+    /// The metric per case in this scenario's CI cases of the window: the
+    /// spread a proof has to see through, known before it runs.
+    #[serde(default)]
+    pub ci_mean: Option<f64>,
+    #[serde(default)]
+    pub ci_sd: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -617,6 +623,10 @@ pub struct ScenarioRate {
     pub scenario: String,
     pub rate: Option<f64>,
     pub cases: u64,
+    /// The smallest drop a proof of this scenario alone, at the configured
+    /// repetitions, would reliably show, as a share of its CI mean.
+    #[serde(default)]
+    pub detectable_drop: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

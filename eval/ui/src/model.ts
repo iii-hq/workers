@@ -608,13 +608,15 @@ export function configPatch(
 
 /** What to warn about before a proof runs on these scenarios: ones where the
  *  pattern is rare in CI (under 10%), and ones that aren't the opportunity's. */
-export function scenarioWarnings(names: string[], rates: { scenario: string; rate: number | null; cases: number }[]): string[] {
+export function scenarioWarnings(names: string[], rates: { scenario: string; rate: number | null; cases: number; detectable_drop?: number | null }[]): string[] {
   if (!rates.length) return []
   const out: string[] = []
   const unknown = names.filter((n) => !rates.some((r) => r.scenario === n))
   if (unknown.length) out.push(`${unknown.join(', ')} ${unknown.length === 1 ? "isn't" : "aren't"} among the opportunity's scenarios, so the proof leaves ${unknown.length === 1 ? 'it' : 'them'} out.`)
   const weak = rates.filter((r) => names.includes(r.scenario) && r.rate !== null && r.rate < 0.1)
   if (weak.length) out.push(`The pattern shows in under 10% of CI cases of ${weak.map((r) => `${r.scenario} (${Math.round((r.rate ?? 0) * 100)}% of ${r.cases})`).join(', ')}: the proof will likely see no difference there.`)
+  const blind = rates.filter((r) => names.includes(r.scenario) && (r.detectable_drop ?? 0) >= 1)
+  if (blind.length) out.push(`In ${blind.map((r) => r.scenario).join(', ')} the metric varies so much in CI that, alone and at the configured repetitions, even removing it entirely would not reliably show: name more scenarios or raise proof.repetitions.`)
   return out
 }
 
