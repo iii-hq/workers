@@ -740,7 +740,9 @@ export function PreviewPane({
               label={
                 launchCwd
                   ? `Continues in ${launchCwd}`
-                  : (conversation.cwd ?? 'No project recorded')
+                  : continuing
+                    ? 'This history does not name the folder it started in, so it cannot be continued: turn off Continue to import a copy'
+                    : (conversation.cwd ?? 'No project recorded')
               }
             >
               <span className="inline-flex max-w-[16rem] items-center gap-1.5 rounded-md bg-surface px-1.5 py-0.5 text-xs font-medium text-ink-faint">
@@ -1301,8 +1303,7 @@ export function ImportConversationsDialog({
     setPhase('browse')
     setSummary(null)
     setStatus({})
-    setFailures({})
-    // Failed rows stay selected: one refused because it cannot continue can go again with the box off.
+    // Failed rows stay selected, with their sentence: one refused because it cannot continue can go again with the box off.
     setSelected(new Set(failedIds))
   }
 
