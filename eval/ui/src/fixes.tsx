@@ -258,7 +258,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
       <div className="eval-ui-chips">
         <FixChip status={fix.status} />
         {fix.verdict ? <VerdictChip verdict={fix.verdict} /> : null}
-        {fix.attempts.length ? <Chip tone="neutral">Attempt {attemptNumber(fix.proof, fix.attempts.length + 1)}</Chip> : null}
+        {fix.attempts.length ? <Chip tone="neutral">Attempt {fix.attempt || attemptNumber(fix.proof, fix.attempts.length + 1)}</Chip> : null}
       </div>
       <h2 className="eval-ui-title">{fix.objective}</h2>
       <p className="eval-ui-prose">{fix.stage_detail}</p>
@@ -269,6 +269,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
             When the fix started: {fix.objective}
             {currentOpp ? <><br />Now: <Button variant="ghost" size="sm" className="eval-ui-textlink" onClick={() => openOpportunity(currentOpp.id)}>{currentOpp.metric.cases_affected} of {currentOpp.metric.cases_total} cases</Button></> : null}
           </>] as [string, React.ReactNode]] : []),
+          ...(fix.notes ? [['Your note', <span className="eval-ui-wrap">{fix.notes}</span>] as [string, React.ReactNode]] : []),
           ['Claude Code cost', `${fmtUsd(fix.claude.cost_usd)} (notional: the subscription is not billed per token)`],
           ['Proof cost', fix.proof ? (fix.proof.cost_usd === null && fix.verdict === null ? 'known once the runs are read' : `${fmtUsd(fix.proof.cost_usd)} (model cost of both E2E sides)`) : !isActive(fix) && fix.commits.length === 0 ? 'No proof: Claude Code made no change' : 'none yet'],
         ]}
@@ -316,7 +317,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
 
       {fix.attempts.length ? (
         <Section title="Earlier attempts" hint="Each retry moves its result here. Newest first.">
-          {fix.attempts.map((at, i) => <AttemptEntry key={i} at={at} n={attemptNumber(at.proof, i + 1)} />).reverse()}
+          {fix.attempts.map((at, i) => <AttemptEntry key={i} at={at} n={at.number ?? attemptNumber(at.proof, i + 1)} />).reverse()}
         </Section>
       ) : null}
 
@@ -334,6 +335,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
           ]}
         />
         {fix.claude.summary ? <p className="eval-ui-prose eval-ui-summary-text">{fix.claude.summary}</p> : null}
+        <Briefing text={fix.briefing} />
         <h4 className="eval-ui-subtitle">Commits</h4>
         {fix.commits.length ? (
           <ul className="eval-ui-commits">
@@ -447,11 +449,13 @@ function AttemptEntry({ at, n }: { at: Attempt; n: number }) {
         </span>
         {reason ? <span className="eval-ui-prose eval-ui-wrap eval-ui-attempt__reason">{reason}</span> : null}
       </summary>
+      {at.notes ? <Facts rows={[['Your note', <span className="eval-ui-wrap">{at.notes}</span>]]} /> : null}
       {at.comparison ? <ComparisonTable rows={[at.comparison]} /> : null}
       {at.by_scenario.length ? <ScenarioTable rows={at.by_scenario} /> : null}
       {p ? (
         <Facts
           rows={[
+            ['Size', `${p.scenarios.length} scenario${p.scenarios.length === 1 ? '' : 's'} × ${p.repetitions} repetitions × 2 sides`],
             ['Control run', p.control.url ? <ExtLink href={p.control.url}>{sideStatus(p.control)}</ExtLink> : sideStatus(p.control)],
             ['Candidate run', p.candidate.url ? <ExtLink href={p.candidate.url}>{sideStatus(p.candidate)}</ExtLink> : sideStatus(p.candidate)],
           ]}
@@ -463,6 +467,18 @@ function AttemptEntry({ at, n }: { at: Attempt; n: number }) {
         </ul>
       ) : null}
       {at.summary ? <p className="eval-ui-prose eval-ui-summary-text">{at.summary}</p> : null}
+      <Briefing text={at.briefing} />
+    </details>
+  )
+}
+
+/** What eval told Claude Code in an attempt: the whole briefing, folded. */
+function Briefing({ text }: { text: string | null | undefined }) {
+  if (!text) return null
+  return (
+    <details className="eval-ui-details">
+      <summary>What Claude Code was told</summary>
+      <pre className="eval-ui-log" tabIndex={0} aria-label="Briefing sent to Claude Code">{text}</pre>
     </details>
   )
 }

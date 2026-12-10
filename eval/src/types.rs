@@ -577,6 +577,12 @@ pub struct Fix {
     /// How much of the diff is code; set only by eval::fixes::get.
     #[serde(default)]
     pub diff_note: Option<String>,
+    /// The current attempt's number, as its proof requests carry it; set only by eval::fixes::get.
+    #[serde(default)]
+    pub attempt: u64,
+    /// What Claude Code was told in the current attempt; set only by eval::fixes::get.
+    #[serde(default)]
+    pub briefing: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -603,6 +609,15 @@ pub struct Attempt {
     pub error: Option<FixError>,
     #[serde(default)]
     pub ended_at: Option<String>,
+    /// The attempt number its proof requests carry (`-a<N>-`); None in older records.
+    #[serde(default)]
+    pub number: Option<u64>,
+    /// The user's note that attempt ran with.
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// What Claude Code was told; set only by eval::fixes::get.
+    #[serde(default)]
+    pub briefing: Option<String>,
 }
 
 /// What the page never sees: the opportunity snapshot the fix was started

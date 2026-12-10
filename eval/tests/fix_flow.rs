@@ -720,8 +720,13 @@ async fn a_retry_keeps_commits_the_failed_session_made() {
     let saw = std::fs::read_to_string(env.dir.join("fake/second-saw")).unwrap();
     assert_eq!(saw.trim(), "harness: stop repeating calls");
     assert_eq!(f.commits.len(), 1, "{:?} {:?}", f.status, f.error);
-    let history = fix::view(&env.app, &id).unwrap().attempts;
+    let v = fix::view(&env.app, &id).unwrap();
+    let history = v.attempts;
     assert_eq!(history.len(), 1, "the failed attempt is kept");
     assert!(history[0].error.as_ref().unwrap().message.contains("overloaded"));
+    assert_eq!((history[0].number, v.attempt), (Some(1), 2));
+    assert_eq!(history[0].notes.as_deref(), Some("keep it small"));
+    assert!(history[0].briefing.as_deref().unwrap().contains("Reduce tokens in the shell scenario"));
+    assert!(v.briefing.unwrap().contains("Previous attempt (attempt 1)"));
     std::fs::remove_dir_all(&env.dir).ok();
 }

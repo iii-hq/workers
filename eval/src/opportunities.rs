@@ -89,6 +89,25 @@ fn group_of(kind: Kind) -> Group {
 /// group across scenarios (hits say "scenario · criterion", the key is the
 /// criterion); call-error opportunities from before the worker grouping were
 /// keyed by the raw signature.
+/// How `Impact.value` is estimated, for the page: the proof measures the
+/// metric itself (characters, errors...), not this.
+fn impact_note(kind: Kind) -> &'static str {
+    match kind {
+        Kind::NoticeWeight => {
+            "the notice's characters × 0.27 tokens per character × the later steps that re-send it; the proof measures the characters"
+        }
+        Kind::PrefixChange => {
+            "the input tokens of every step after the change, which can no longer read the cache"
+        }
+        Kind::RepeatedCall | Kind::Rediscovery => {
+            "the repeated result's characters × 0.27 tokens per character"
+        }
+        Kind::CallError => "the tokens of the step that made the failed call, which is redone",
+        Kind::FirstStepMiss => "the first step's input tokens that missed the cache",
+        Kind::CriterionFailure => "the points the failed check costs, out of the case's score",
+    }
+}
+
 pub fn hit_matches(kind: Kind, key: &str, h: &Hit) -> bool {
     h.kind == kind
         && (h.key == key
@@ -535,7 +554,7 @@ pub fn compute(
                     "tokens/case"
                 }
                 .into(),
-                note: "estimated".into(),
+                note: impact_note(kind).into(),
             },
             scenarios,
             evidence: pick_evidence(&hits, &cfg.e2e_repo),
@@ -1042,6 +1061,8 @@ mod tests {
                 pr_preview: None,
                 attempts: vec![],
                 diff_note: None,
+                attempt: 0,
+                briefing: None,
                 error: None,
             },
             attempts: vec![],

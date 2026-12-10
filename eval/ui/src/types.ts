@@ -308,6 +308,8 @@ export interface Fix {
   pr_preview: { title: string; body: string } | null // what the PR would contain right now (eval::fixes::get only; null in the list and when there are no commits)
   error: { stage: FixStatus; message: string } | null
   attempts: Attempt[] // earlier attempts, oldest first (eval::fixes::get only; [] in the list)
+  attempt: number // the current attempt's number, as its proof requests carry it (-a<N>-); eval::fixes::get only, 0 in the list
+  briefing: string | null // what Claude Code was told in the current attempt (eval::fixes::get only)
   diff_note: string | null // e.g. "222 files: 13 change code; 209 are tests, golden files, lockfiles or docs.", only when most of the diff is not code (eval::fixes::get only)
 }
 
@@ -322,6 +324,9 @@ export interface Attempt {
   proof: NonNullable<Fix['proof']> | null // the whole proof (runs, rule, guardrails); null when it never reached one, or was recorded before history kept proofs
   error: { stage: FixStatus; message: string } | null // how it ended, when it failed
   ended_at: Iso | null
+  number: number | null // its proof requests' -a<N>- number; null in records from before it was kept
+  notes: string | null // the user's note that attempt ran with
+  briefing: string | null // what Claude Code was told in it (eval::fixes::get only)
 }
 
 export interface FixResponse {

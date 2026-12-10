@@ -61,6 +61,8 @@ const fix = (over: Partial<Fix> = {}): Fix => ({
   pr_preview: null,
   error: null,
   attempts: [],
+  attempt: 1,
+  briefing: null,
   diff_note: null,
   ...over,
 })

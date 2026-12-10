@@ -124,6 +124,8 @@ pub fn start(app: &Arc<App>, req: StartReq) -> R<Fix> {
         pr_preview: None,
         attempts: vec![],
         diff_note: None,
+        attempt: 0,
+        briefing: None,
         error: None,
     };
     app.insert_fix(FixRec {
@@ -201,9 +203,6 @@ pub fn retry(app: &Arc<App>, id: &str, from: &str, notes: Option<String>) -> R<F
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty());
     let fix = app.update_fix(id, |r| {
-        if let Some(n) = notes {
-            r.fix.notes = Some(n);
-        }
         if stage != Stage::PullRequest
             && (r.fix.claude.summary.is_some()
                 || !r.fix.commits.is_empty()
@@ -221,6 +220,9 @@ pub fn retry(app: &Arc<App>, id: &str, from: &str, notes: Option<String>) -> R<F
                     })
                 }),
                 ended_at: Some(r.fix.updated_at.clone()),
+                number: Some(r.attempt.max(1)),
+                notes: r.fix.notes.clone(),
+                briefing: None,
                 summary: r.fix.claude.summary.clone(),
                 commits: r.fix.commits.clone(),
                 verdict: r.fix.verdict,
@@ -233,6 +235,9 @@ pub fn retry(app: &Arc<App>, id: &str, from: &str, notes: Option<String>) -> R<F
                     .map(|p| p.by_scenario.clone())
                     .unwrap_or_default(),
             });
+        }
+        if let Some(n) = notes {
+            r.fix.notes = Some(n);
         }
         r.fix.status = status;
         r.fix.stage_detail = detail.into();
@@ -626,10 +631,13 @@ async fn code(app: &Arc<App>, id: &str) -> S<()> {
             let out = std::fs::File::create(&log_path).map_err(|e| Stop::Failed(e.to_string()))?;
             let err = std::fs::File::create(log_path.with_extension("err"))
                 .map_err(|e| Stop::Failed(e.to_string()))?;
+            let brief = briefing(&rec, &cfg, &cases_dir);
+            // kept for the page: what this attempt was told
+            let _ = std::fs::write(dir.join(format!("briefing-{}.md", rec.attempt.max(1))), &brief);
             let mut cmd = std::process::Command::new(&cfg.fix.claude_bin);
             cmd.current_dir(&wt).args([
                 "-p",
-                &briefing(&rec, &cfg, &cases_dir),
+                &brief,
                 "--output-format",
                 "stream-json",
                 "--verbose",
@@ -1029,7 +1037,19 @@ pub fn view(app: &App, id: &str) -> R<Fix> {
         let (title, body) = pr_text(&rec, &app.cfg());
         fix.pr_preview = Some(PrPreview { title, body });
     }
-    fix.attempts = rec.attempts.clone();
+    let brief = |n: u64| {
+        std::fs::read_to_string(app.dir.join("fixes").join(id).join(format!("briefing-{n}.md"))).ok()
+    };
+    fix.attempt = rec.attempt.max(1);
+    fix.briefing = brief(fix.attempt);
+    fix.attempts = rec
+        .attempts
+        .iter()
+        .map(|a| Attempt {
+            briefing: a.number.and_then(brief),
+            ..a.clone()
+        })
+        .collect();
     fix.diff_note = diff_note(&fix.changed_paths);
     Ok(fix)
 }
@@ -1307,6 +1327,9 @@ mod tests {
             proof: None,
             error: None,
             ended_at: None,
+            number: Some(1),
+            notes: None,
+            briefing: None,
             summary: Some("Cut the notice.".into()),
             commits: vec![CommitInfo {
                 sha: "abcdef0123456789".into(),
