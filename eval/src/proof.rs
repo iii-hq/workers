@@ -489,6 +489,13 @@ pub fn refresh(app: &App, fix: &mut Fix, opp: Option<&Opportunity>) {
         p.comparison = Some(out.comparison);
         p.secondary = out.secondary;
     }
+    // proofs from before a no_change said what it could have detected
+    if fix.verdict == Some(Verdict::NoChange)
+        && let (Some(r), Some(c)) = (fix.verdict_reason.as_mut(), p.comparison.as_ref())
+        && !r.contains("would reliably show")
+    {
+        r.push_str(&detectable(c));
+    }
     // proofs from before the reason named the criteria that moved
     if let Some(r) = fix.verdict_reason.as_mut()
         && !r.contains(" Criteria that moved:")
