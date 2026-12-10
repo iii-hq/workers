@@ -4,6 +4,7 @@ import {
   SegmentedControl,
   EmptyState,
   List,
+  ListGroupLabel,
   ListItem,
   ShadcnTextarea,
   Skeleton,
@@ -16,6 +17,7 @@ import type { EvalApi } from './api'
 import {
   casesLabel,
   fmtDateTime,
+  fixStateLine,
   fmtDay,
   fmtNum,
   fmtShare,
@@ -44,6 +46,9 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
   const cfg = useLoad(api.config, [], (d) => (d?.ingest.state === 'reading' || Date.now() < watchUntil.current ? 2000 : false))
   const opps = useLoad(api.opportunities, [])
   const read = useAct()
+  const fixList = useLoad(api.fixes, [])
+  const fixById = Object.fromEntries((fixList.data?.fixes ?? []).map((f) => [f.id, f]))
+  const [details, setDetails] = useState(false)
   const [filter, setFilter] = useState<GroupFilter>('all')
   const [open, setOpen] = useState({ caveat: false, dismissed: false })
 
@@ -80,8 +85,8 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
             'No campaigns analyzed yet'
           ) : win ? (
             <>
-              <strong>{fmtNum(win.runs)}</strong> campaigns · <strong>{fmtNum(win.cases)}</strong> cases analyzed, from{' '}
-              {fmtDay(win.from)} to {fmtDay(win.to)}
+              <strong>{fmtNum(win.runs)}</strong> campaigns · <strong>{fmtNum(win.cases)}</strong> cases analyzed
+              {narrow && !details ? null : <>, from {fmtDay(win.from)} to {fmtDay(win.to)}</>}
             </>
           ) : opps.error ? (
             'Analysis unavailable'
@@ -97,7 +102,12 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
         ) : (
           <p className="eval-ui-hint">{cfg.error ? 'Reading state unavailable.' : ' '}</p>
         )}
-        {ingest?.state !== 'paused' && quotaLine(ingest?.quota ?? null) ? <p className="eval-ui-hint">{quotaLine(ingest?.quota ?? null)}</p> : null}
+        {narrow ? (
+          <Button variant="ghost" size="sm" className="eval-ui-fold" aria-expanded={details} onClick={() => setDetails(!details)}>
+            {details ? 'Hide details' : 'Details'}
+          </Button>
+        ) : null}
+        {(!narrow || details) && ingest?.state !== 'paused' && quotaLine(ingest?.quota ?? null) ? <p className="eval-ui-hint">{quotaLine(ingest?.quota ?? null)}</p> : null}
       </div>
       <Button variant="primary" onClick={readNow} disabled={blocked !== null || read.busy === 'read'} title={blocked ?? undefined}>
         {reading ? 'Reading…' : 'Read now'}
@@ -142,31 +152,48 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
       )
   } else {
     const ranked = rankOpportunities(list, filter)
-    const row = (o: Opportunity) => (
-      <ListItem
-        key={o.id}
-        selected={o.id === selected}
-        label={shortTitle(o.title)}
-        description={
-          <span className="eval-ui-row-meta">
-            <span><Chip>{GROUP_LABEL[o.group]}</Chip></span>
-            {totalLabel(o) ? <span>{totalLabel(o)} (estimate)</span> : null}
-            <span>{impactLabel(o.impact)}</span>
-            <span>{casesLabel(o)}</span>
-            <span>{o.scenarios.length} scenario{o.scenarios.length === 1 ? '' : 's'}</span>
-          </span>
-        }
-        trailing={<OppChip status={o.status} />}
-        onClick={() => setSelected(o.id)}
-      />
-    )
+    const row = (o: Opportunity) => {
+      const fx = fixStateLine(o, fixById)
+      return (
+        <div key={o.id} className="eval-ui-oprow">
+          <ListItem
+            selected={o.id === selected}
+            label={shortTitle(o.title)}
+            description={
+              <span className="eval-ui-row-meta">
+                <span><Chip>{GROUP_LABEL[o.group]}</Chip></span>
+                {totalLabel(o) ? <span>{totalLabel(o)} (estimate)</span> : null}
+                <span>{impactLabel(o.impact)}</span>
+                <span>{casesLabel(o)}</span>
+                <span>{o.scenarios.length} scenario{o.scenarios.length === 1 ? '' : 's'}</span>
+                {o.caveat ? <span className="eval-ui-caveat">{o.caveat}</span> : null}
+              </span>
+            }
+            trailing={<OppChip status={o.status} />}
+            onClick={() => setSelected(o.id)}
+          />
+          {fx ? (
+            <p className="eval-ui-hint eval-ui-fxline">
+              {fx.label} · <Button variant="ghost" size="sm" className="eval-ui-textlink" onClick={() => nav.openFix(fx.fixId)}><code>{fx.fixId}</code></Button>{fx.suffix}
+            </p>
+          ) : null}
+        </div>
+      )
+    }
+    const rows = (items: Opportunity[], headings: boolean) =>
+      items.map((o, i) => (
+        <div key={o.id}>
+          {headings && (i === 0 || items[i - 1].group !== o.group) ? <ListGroupLabel>{GROUP_LABEL[o.group]}</ListGroupLabel> : null}
+          {row(o)}
+        </div>
+      ))
     const fold = (key: 'caveat' | 'dismissed', label: string, items: Opportunity[]) =>
       items.length === 0 ? null : (
         <>
           <Button variant="ghost" size="sm" className="eval-ui-fold" aria-expanded={open[key]} onClick={() => setOpen({ ...open, [key]: !open[key] })}>
             {open[key] ? 'Hide' : 'Show'} {label}
           </Button>
-          {open[key] ? items.map(row) : null}
+          {open[key] ? rows(items, false) : null}
         </>
       )
     listBody = (
@@ -183,11 +210,11 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
             { value: 'quality', icon: false, label: 'Quality' },
           ]}
         />
-        <p className="eval-ui-hint">Ranked by estimated total over the window, biggest first.</p>
+        <p className="eval-ui-hint">{filter === 'all' ? 'Reliability first, then efficiency, then quality; biggest total first within each.' : 'Biggest estimated total first.'}</p>
         <List aria-label="Opportunities">
-          {ranked.main.map(row)}
+          {rows(ranked.main, filter === 'all')}
           {ranked.main.length === 0 && ranked.caveat.length === 0 && ranked.dismissed.length === 0 ? <p className="eval-ui-hint">Nothing in this group.</p> : null}
-          {fold('caveat', `${ranked.caveat.length} more that may not be Harness problems`, ranked.caveat)}
+          {fold('caveat', `${ranked.caveat.length} more that are by design, fixture noise or too small`, ranked.caveat)}
           {fold('dismissed', `${ranked.dismissed.length} dismissed`, ranked.dismissed)}
         </List>
       </>

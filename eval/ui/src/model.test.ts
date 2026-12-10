@@ -3,6 +3,8 @@ import {
   canOpenPrAnyway,
   configPatch,
   ago,
+  fixStateLine,
+  proofOrigin,
   branchUrl,
   compareUrl,
   fmtMean,
@@ -306,5 +308,23 @@ describe('proof rigor', () => {
     expect(proofAttempt('eval-fx_1-control')).toBeNull()
     expect(branchUrl('iii-hq/workers', 'eval/fx_1')).toBe('https://github.com/iii-hq/workers/tree/eval/fx_1')
     expect(compareUrl('iii-hq/workers', 'abc', 'eval/fx_1')).toBe('https://github.com/iii-hq/workers/compare/abc...eval/fx_1')
+  })
+})
+
+describe('fix state on rows', () => {
+  const fixes = { fx_a: { status: 'done' as const, verdict: 'no_change' as const }, fx_b: { status: 'coding' as const, verdict: null } }
+  it('says running, tried with the outcome, or fixed', () => {
+    expect(fixStateLine({ status: 'fixing', fix_ids: ['fx_a', 'fx_b'] }, fixes)).toEqual({ label: 'Fix running', fixId: 'fx_b', suffix: '' })
+    expect(fixStateLine({ status: 'open', fix_ids: ['fx_a'] }, fixes)).toEqual({ label: 'Tried', fixId: 'fx_a', suffix: ' (no change)' })
+    expect(fixStateLine({ status: 'fixed', fix_ids: ['fx_a'] }, fixes)?.label).toBe('Fixed')
+    expect(fixStateLine({ status: 'open', fix_ids: [] }, fixes)).toBeNull()
+  })
+})
+
+describe('proofOrigin', () => {
+  it('uses the run link, else parses the request', () => {
+    expect(proofOrigin({ source: 'ci', proof: null, request: null })).toBeNull()
+    expect(proofOrigin({ source: 'proof', proof: { fix_id: 'fx_c3ecd2bc', side: 'control' }, request: 'eval-fx-c3ecd2bc-a2-control' })).toEqual({ fixId: 'fx_c3ecd2bc', side: 'control', attempt: 2 })
+    expect(proofOrigin({ source: 'proof', proof: null, request: 'eval-fx-c3ecd2bc-a2-candidate' })).toEqual({ fixId: 'fx_c3ecd2bc', side: 'candidate', attempt: 2 })
   })
 })

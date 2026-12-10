@@ -19,7 +19,7 @@ import {
 import { ArrowLeft, History } from 'lucide-react'
 import { useState } from 'react'
 import type { EvalApi } from './api'
-import { fmtDateTime, fmtFixed, fmtNum, fmtUsd, proofAttempt, resultLabel, shortSha } from './model'
+import { fmtDateTime, fmtFixed, fmtNum, fmtUsd, proofAttempt, proofOrigin, resultLabel, shortSha } from './model'
 import { ErrorPanel, ExtLink, Facts, Num, Section, useLoad } from './shared'
 import type { Case, Metrics, Run, RunSource } from './types'
 
@@ -43,7 +43,7 @@ export function RunsTab({
     return <CaseView api={api} caseKey={caseKey} onRun={setRun} onBack={() => setCaseKey(null)} backLabel={run ? 'Campaign' : 'Campaigns'} />
   }
   if (run) return <RunView api={api} run={run} onBack={() => setRun(null)} openCase={setCaseKey} openFix={openFix} />
-  return <RunList api={api} narrow={narrow} onOpen={setRun} />
+  return <RunList api={api} narrow={narrow} onOpen={setRun} openFix={openFix} />
 }
 
 function passed(r: Run): string {
@@ -55,17 +55,20 @@ const sourceLabel = (r: Run) => {
   return r.source === 'ci' ? 'CI' : `Proof${a ? ` · attempt ${a}` : ''}`
 }
 
-function RunList({ api, narrow, onOpen }: { api: EvalApi; narrow: boolean; onOpen: (r: Run) => void }) {
+function RunList({ api, narrow, onOpen, openFix }: { api: EvalApi; narrow: boolean; onOpen: (r: Run) => void; openFix: (id: string) => void }) {
   const [source, setSource] = useState<RunSource | 'all'>('all')
   const [limit, setLimit] = useState(PAGE)
   const runs = useLoad(() => api.runs({ limit, offset: 0, ...(source === 'all' ? {} : { source }) }), [limit, source])
   const rows = runs.data?.runs ?? []
+  const ciCount = useLoad(() => api.runs({ limit: 1, offset: 0, source: 'ci' }), [])
+  const proofCount = useLoad(() => api.runs({ limit: 1, offset: 0, source: 'proof' }), [])
+  const split = source === 'all' && ciCount.data && proofCount.data ? ` (${ciCount.data.total} CI, ${proofCount.data.total} proof)` : ''
 
   return (
     <div className="eval-ui-scroll">
       <div className="eval-ui-toolbar">
         <span className="eval-ui-hint">
-          {runs.data ? `Showing ${rows.length} of ${runs.data.total} campaigns` : ' '}
+          {runs.data ? `Showing ${rows.length} of ${runs.data.total} campaigns${split}` : ' '}
         </span>
         <Select<RunSource | 'all'>
           aria-label="Source"
@@ -81,6 +84,7 @@ function RunList({ api, narrow, onOpen }: { api: EvalApi; narrow: boolean; onOpe
           }}
         />
       </div>
+      <p className="eval-ui-hint">Proof campaigns are not part of the analysis.</p>
       {runs.loading ? (
         <div className="eval-ui-skeletons" aria-busy="true">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="eval-ui-skel-row" />)}</div>
       ) : runs.error && !runs.data ? (
@@ -103,7 +107,7 @@ function RunList({ api, narrow, onOpen }: { api: EvalApi; narrow: boolean; onOpe
                   <span>{fmtNum(r.tokens_per_case === null ? null : Math.round(r.tokens_per_case))} tokens/case · {fmtFixed(r.errors_per_case, 1)} errors/case</span>
                 </span>
               }
-              trailing={<SourceChip r={r} />}
+              trailing={<SourceChip r={r} openFix={openFix} />}
               onClick={() => onOpen(r)}
             />
           ))}
@@ -134,7 +138,7 @@ function RunList({ api, narrow, onOpen }: { api: EvalApi; narrow: boolean; onOpe
                     <TableCell className="eval-ui-num">{passed(r)}</TableCell>
                     <TableCell className="eval-ui-num">{fmtNum(r.tokens_per_case === null ? null : Math.round(r.tokens_per_case))}</TableCell>
                     <TableCell className="eval-ui-num">{fmtFixed(r.errors_per_case, 1)}</TableCell>
-                    <TableCell><SourceChip r={r} /></TableCell>
+                    <TableCell><SourceChip r={r} openFix={openFix} /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -151,7 +155,32 @@ function RunList({ api, narrow, onOpen }: { api: EvalApi; narrow: boolean; onOpe
   )
 }
 
-const SourceChip = ({ r }: { r: Run }) => <Chip>{sourceLabel(r)}</Chip>
+function SourceChip({ r, openFix }: { r: Run; openFix: (id: string) => void }) {
+  const o = proofOrigin(r)
+  return (
+    <span className="eval-ui-source">
+      <Chip>{sourceLabel(r)}</Chip>
+      {o ? (
+        <>
+          <span className="eval-ui-hint"
+            >{o.side ?? ''} of</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="eval-ui-textlink"
+            onClick={(e) => {
+              e.stopPropagation()
+              openFix(o.fixId)
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <code>{o.fixId}</code>
+          </Button>
+        </>
+      ) : null}
+    </span>
+  )
+}
 
 /** The cases of one campaign: the API has no list-by-run call, so each key is fetched (a few at a time). */
 async function loadCases(api: EvalApi, keys: string[]): Promise<Case[]> {

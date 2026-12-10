@@ -4,6 +4,7 @@ import type {
   Fix,
   FixStatus,
   IngestState,
+  Run,
   MetricComparison,
   Opportunity,
   OpportunityGroup,
@@ -271,6 +272,41 @@ export function sideStatus(s: Pick<ProofSide, 'status' | 'conclusion' | 'failure
     case 'completed':
       return s.conclusion === 'success' && !s.failure ? 'finished' : failed(s.failure)
   }
+}
+
+const TRIED_WORD: Record<string, string> = { no_change: 'no change', regression: 'regression', inconclusive: 'inconclusive', improved: 'improved' }
+
+/** The fix state shown on an opportunity row: running, tried (with its outcome) or fixed. Null when there is nothing to say. */
+export function fixStateLine(
+  o: Pick<Opportunity, 'status' | 'fix_ids'>,
+  fixes: Record<string, Pick<Fix, 'status' | 'verdict'>>,
+): { label: string; fixId: string; suffix: string } | null {
+  const ids = o.fix_ids ?? []
+  if (ids.length === 0) return null
+  const last = ids[ids.length - 1]
+  if (o.status === 'fixing') return { label: 'Fix running', fixId: ids.find((id) => fixes[id] && isActive(fixes[id])) ?? last, suffix: '' }
+  if (o.status === 'fixed') return { label: 'Fixed', fixId: last, suffix: '' }
+  if (o.status === 'open') {
+    const f = fixes[last]
+    const word = f ? (f.verdict ? TRIED_WORD[f.verdict] : STATUS_LABEL[f.status].toLowerCase()) : null
+    return { label: 'Tried', fixId: last, suffix: word ? ` (${word})` : '' }
+  }
+  return null
+}
+
+export interface ProofOrigin {
+  fixId: string
+  side: 'control' | 'candidate' | null
+  attempt: number | null
+}
+
+/** Which fix a proof campaign belongs to: the run's own link, else the request `eval-fx-<hex>-a<N>-<side>`. */
+export function proofOrigin(run: Pick<Run, 'source' | 'proof' | 'request'>): ProofOrigin | null {
+  if (run.source !== 'proof') return null
+  const attempt = proofAttempt(run.request)
+  if (run.proof) return { fixId: run.proof.fix_id, side: run.proof.side, attempt }
+  const m = /^eval-fx-([0-9a-f]+)-(?:a\d+-)?(control|candidate)$/.exec(run.request ?? '')
+  return m ? { fixId: `fx_${m[1]}`, side: m[2] as 'control' | 'candidate', attempt } : null
 }
 
 export const GUARDRAIL_NAMES = ['pass rate', 'mean score']

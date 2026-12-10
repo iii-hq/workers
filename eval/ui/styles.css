@@ -503,3 +503,20 @@
   max-width: 80ch;
   padding-top: 8px;
 }
+[data-iii-ui="eval"] .eval-ui-caveat {
+  flex-basis: 100%;
+  color: var(--color-ink-ghost);
+  font-style: normal;
+}
+[data-iii-ui="eval"] .eval-ui-fxline {
+  padding: 0 12px 6px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+[data-iii-ui="eval"] .eval-ui-source {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}

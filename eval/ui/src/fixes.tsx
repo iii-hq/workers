@@ -213,6 +213,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
   const cfg = useLoad(api.config, [])
   const opps = useLoad(api.opportunities, [])
   const repo = cfg.data?.config.workers_repo ?? null
+  const currentOpp = opps.data?.opportunities.find((o) => (o.fix_ids ?? []).includes(id)) ?? opps.data?.opportunities.find((o) => o.id === listed?.opportunity_id) ?? null
 
   // Keep the list's row in step with what the detail learns.
   const stamp = got.data?.fix.updated_at
@@ -260,10 +261,11 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
       <p className="eval-ui-prose">{fix.stage_detail}</p>
       <Facts
         rows={[
-          ['Started', <>
-            {originLabel(fix.origin)}
-            {fix.opportunity_id ? <> · from opportunity <Button variant="ghost" size="sm" className="eval-ui-textlink" onClick={() => openOpportunity(fix.opportunity_id!)}>{shortTitle(fix.objective, 70)}</Button></> : null}
-          </>],
+          ['Started', originLabel(fix.origin)],
+          ...(fix.opportunity_id || currentOpp ? [['Opportunity', <>
+            When the fix started: {fix.objective}
+            {currentOpp ? <><br />Now: <Button variant="ghost" size="sm" className="eval-ui-textlink" onClick={() => openOpportunity(currentOpp.id)}>{currentOpp.metric.cases_affected} of {currentOpp.metric.cases_total} cases</Button></> : null}
+          </>] as [string, React.ReactNode]] : []),
           ['Claude Code cost', `${fmtUsd(fix.claude.cost_usd)} (notional: the subscription is not billed per token)`],
           ['Proof cost', fix.proof ? (fix.proof.cost_usd === null && fix.verdict === null ? 'known once the runs are read' : `${fmtUsd(fix.proof.cost_usd)} (model cost of both E2E sides)`) : !isActive(fix) && fix.commits.length === 0 ? 'No proof: Claude Code made no change' : 'none yet'],
         ]}
