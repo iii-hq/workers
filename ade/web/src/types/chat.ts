@@ -376,6 +376,7 @@ export interface SystemMessage extends BaseMessage {
     | 'working-dir'
     | 'skills'
     | 'model-note'
+    | 'harness-switch'
   /** User-facing remediation supplied by a structured lifecycle record. */
   nextActions?: string[]
   /** Diagnostic context kept behind a collapsed disclosure. */
@@ -404,6 +405,8 @@ export interface SystemMessage extends BaseMessage {
   compaction?: CompactionFacts
   /** Present on `kind: 'observer-fired'`. */
   observer?: ObserverFiredData
+  /** Present on kind: 'harness-switch'. */
+  harnessSwitch?: { from: string; to: string }
 }
 
 export interface SystemNoticeTechnicalDetails {
