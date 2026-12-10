@@ -280,6 +280,27 @@ describe('preview pane', () => {
     ).toBe('workers · Oct 25')
   })
 
+  it('shows the folder a continued chat will run in', () => {
+    const moved = {
+      ...conversation,
+      cwd: '/work/app/sub',
+      launch_cwd: '/work/app',
+    }
+    const chip = (continuing?: boolean) =>
+      renderToStaticMarkup(
+        <PreviewPane
+          source="claude-code"
+          conversation={moved}
+          preview={null}
+          error=""
+          loading
+          continuing={continuing}
+        />,
+      )
+    expect(chip(true)).toContain('<span class="truncate">app</span>')
+    expect(chip()).toContain('<span class="truncate">sub</span>')
+  })
+
   it('asks for a selection before there is anything to show', () => {
     const html = renderToStaticMarkup(
       <PreviewPane
@@ -400,6 +421,7 @@ describe('footer', () => {
         canImport
         progress={{ done: 0, total: 0, title: '' }}
         summary={null}
+        continueIn={null}
         {...handlers}
       />,
     )
@@ -418,6 +440,7 @@ describe('footer', () => {
           canImport={selectedCount > 0}
           progress={{ done: 0, total: 0, title: '' }}
           summary={null}
+          continueIn={null}
           {...handlers}
         />,
       )
@@ -433,6 +456,7 @@ describe('footer', () => {
         canImport={false}
         progress={{ done: 1, total: 3, title: 'Second conversation' }}
         summary={null}
+        continueIn={null}
         {...handlers}
       />,
     )
@@ -456,6 +480,7 @@ describe('footer', () => {
           failed: 1,
           lastSessionId: 'session-z',
         }}
+        continueIn={null}
         {...handlers}
       />,
     )
@@ -480,12 +505,57 @@ describe('footer', () => {
           failed: 1,
           lastSessionId: null,
         }}
+        continueIn={null}
         {...handlers}
       />,
     )
     expect(html).toContain('role="alert"')
     expect(html).toContain('Nothing imported · 1 failed')
     expect(html).toContain('Retry failed')
+  })
+
+  const continueIn = (checked: boolean) =>
+    renderToStaticMarkup(
+      <ImportFooter
+        phase="browse"
+        selectedCount={1}
+        canImport
+        progress={{ done: 0, total: 0, title: '' }}
+        summary={null}
+        continueIn={{ name: 'Claude Code', checked, onChange: noop }}
+        {...handlers}
+      />,
+    )
+
+  it('offers to continue in the agent, and says what that means', () => {
+    const html = continueIn(true)
+    expect(html).toContain('Continue in Claude Code')
+    expect(html).toContain('aria-checked="true"')
+    expect(html).toContain('picks each session up')
+    expect(html).not.toContain('stay behind')
+  })
+
+  it('keeps the plain note when the person turns it off', () => {
+    const html = continueIn(false)
+    expect(html).toContain('Continue in Claude Code')
+    expect(html).toContain('aria-checked="false"')
+    expect(html).toContain('stay behind')
+  })
+
+  it('shows no choice for a source that cannot continue', () => {
+    const html = renderToStaticMarkup(
+      <ImportFooter
+        phase="browse"
+        selectedCount={1}
+        canImport
+        progress={{ done: 0, total: 0, title: '' }}
+        summary={null}
+        continueIn={null}
+        {...handlers}
+      />,
+    )
+    expect(html).not.toContain('Continue in')
+    expect(html).toContain('stay behind')
   })
 })
 
