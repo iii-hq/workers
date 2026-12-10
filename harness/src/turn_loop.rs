@@ -1109,7 +1109,7 @@ async fn generate_step(
     let mut tools = provider_tools(
         expose,
         &decision_tools,
-        record.options.response_language.as_ref(),
+        frozen_tool_language(record.options.response_language.as_ref(), &runtime_aid),
     );
     if let (Some(tool), ExposeMode::AgentCall) = (set_description, expose) {
         tools.push(tool);
@@ -6324,6 +6324,19 @@ fn native_tool_name(
         .expect("`taken` is finite")
 }
 
+/// The response language the `agent_call` schema names: the session's pinned
+/// language only while the runtime context the session froze names it too.
+/// The tools are part of the cached prefix, so a language pinned (or changed)
+/// after the first step must not rewrite them mid-session; the model hears of
+/// it through the runtime-context change notice, and the schema's unpinned
+/// text points at that context.
+fn frozen_tool_language<'a>(
+    language: Option<&'a ResponseLanguage>,
+    runtime_aid: &str,
+) -> Option<&'a ResponseLanguage> {
+    language.filter(|language| runtime_aid.contains(&crate::language::runtime_line(language)))
+}
+
 /// The invocation-schema surface attached to the generate request
 /// (harness.md § Exposure modes). Default: the single `agent_call`
 /// schema, its `description` label naming the session's response language.
@@ -7587,6 +7600,57 @@ mod tests {
         assert!(label(Some(&english)).contains("written in English."));
         assert!(label(None).contains("named in the session context"));
         assert!(super::provider_tools(super::ExposeMode::Native, &[], Some(&english)).is_empty());
+    }
+
+    /// Prevents: a language pinned on a later send (the first message was too
+    /// short to detect) rewriting the `agent_call` schema mid-session, which
+    /// invalidates the provider's cached tools/system prefix.
+    #[test]
+    fn the_agent_call_tool_keeps_the_language_of_the_frozen_runtime_context() {
+        let english = super::ResponseLanguage {
+            code: "eng".into(),
+            name: "English".into(),
+        };
+        let portuguese = super::ResponseLanguage {
+            code: "por".into(),
+            name: "Portuguese".into(),
+        };
+        let aid = |language: Option<&super::ResponseLanguage>| {
+            super::runtime_context_aid(
+                "s_1",
+                None,
+                crate::filesystem_scope::FilesystemBoundary::Workspace,
+                language,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let tools = |language: Option<&super::ResponseLanguage>, frozen: &str| {
+            super::provider_tools(
+                super::ExposeMode::AgentCall,
+                &[],
+                super::frozen_tool_language(language, frozen),
+            )
+        };
+        // Pinned when the context froze: the schema names it.
+        let pinned = aid(Some(&english));
+        assert_eq!(
+            super::frozen_tool_language(Some(&english), &pinned),
+            Some(&english)
+        );
+        // Frozen unpinned, pinned on a later send: the schema stays byte-identical.
+        let unpinned = aid(None);
+        assert_eq!(
+            serde_json::to_value(tools(Some(&english), &unpinned)).unwrap(),
+            serde_json::to_value(tools(None, &unpinned)).unwrap()
+        );
+        // Changed after freezing: the schema names neither language.
+        assert_eq!(
+            super::frozen_tool_language(Some(&portuguese), &pinned),
+            None
+        );
     }
 
     /// Prevents: a seeded block forking the stable prefix every
