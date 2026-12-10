@@ -100,8 +100,9 @@ type SessionMeta = {
   status: SessionStatus; status_reason?: string;
   kind: SessionKind;                      // who the session is for; fixed at creation
                                           // ("user" for records written before it existed)
-  harness?: string;                       // the harness that runs it ("iii", "claude-code"); fixed
-                                          // at creation; absent = metadata.agent, else "iii"
+  harness?: string;                       // the harness that runs it ("iii", "claude-code"); set at
+                                          // creation, changed only by session::set-harness;
+                                          // absent = metadata.agent, else "iii"
   metadata?: Record<string, unknown>;     // app-defined; THE tenancy hook
   forked_from?: string;                   // set on sessions created by fork
   draft?: string;                         // unsent composer input (set-draft only)
@@ -154,6 +155,10 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
 // SessionMeta.kind (fixed at creation).
 { session_id, title?, description?, metadata? } -> { meta }
+
+// session::set-harness — internal (harness::switch). Validates harness like create, removes the
+// `unset` metadata keys, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.
+{ session_id, harness, unset? } -> { meta }
 
 // session::set-draft — text and attachment ids; park (or clear) the session's unsent composer input,
 // read back as SessionMeta.draft on get/list. Written at keystroke cadence,
@@ -425,7 +430,7 @@ match.
 | `session::on-message-added` | an entry was appended | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | a message's content changed | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | status (or its reason) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | title/description/metadata changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
 | `session::on-deleted` | session removed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, timestamp, session_metadata? }` |
 
 Filters (iii's filter language; every clause must hold):

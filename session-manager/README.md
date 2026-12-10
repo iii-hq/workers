@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (23 `session::*` functions: lifecycle,
+The full function surface (29 `session::*` functions: lifecycle,
 messages, branching/fork, attachments) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -127,13 +127,23 @@ A session records the harness that runs it: the agent loop, its tools and
 its sign-in. `session::create` and `session::ensure` take `harness` (a worker
 name: lowercase letters, digits and `-`, starting with a letter, at most 64
 characters; anything else is `session/invalid_request`) and store it only
-when they create the session; it never changes afterwards, `fork` copies it,
+when they create the session; afterwards only `session::set-harness` changes
+it (harness::switch calls it between turns), `fork` copies the current value,
 and `session::on-created` carries it. `iii` is the harness worker's own loop.
 A session created without one (every session written before the field, and
 those an older caller creates) runs in the harness its `metadata.agent`
 names (`claude-code`, `pi` and `devin` write it), else in `iii`.
 `session::list { harnesses: [...] }` matches on that same reading, so
 `harnesses: ["iii"]` finds the old chats too; `[]` matches nothing.
+
+`session::set-harness { session_id, harness, unset? }` moves a session to
+another harness. It is internal (harness::switch calls it) and denied to
+agents. It validates `harness` as `session::create` does
+(`session/invalid_request`; an unknown session is `session/not_found`),
+removes the `unset` metadata keys as `patch-meta` does (a switch removes
+`model`, `thinking_level` and `speed`), bumps `updated_at`, calls
+`session::on-meta-updated` (which carries `harness` on every meta write) and
+answers `{ meta }`. A call that changes nothing writes nothing.
 
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
@@ -224,7 +234,7 @@ deletion.
 | `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata change | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
 | `session::store::on-events` | none | Internal, fs-mode instances only: once per event, for bridged instances (see Storage adapters) | `{ function_id, payload, session_metadata? }`: `function_id` names the event function, `payload` is its event without `session_metadata` |
 

@@ -172,7 +172,7 @@ pub struct StatusChangedEvent {
     pub timestamp: i64,
 }
 
-/// `session::on-meta-updated`: title/description/metadata changed.
+/// `session::on-meta-updated`: title/description/metadata or harness changed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MetaUpdatedEvent {
     pub session_id: String,
@@ -396,7 +396,7 @@ pub fn register_event_functions(iii: &IIIClient) {
     register_event_function::<MetaUpdatedEvent>(
         iii,
         ON_META_UPDATED_FN,
-        "A session's title/description/metadata changed. Observe it with filters on \
+        "A session's title/description/metadata or harness changed. Observe it with filters on \
          input.session_id and input.session_metadata.<key>.",
     );
     register_event_function::<SessionDeletedEvent>(

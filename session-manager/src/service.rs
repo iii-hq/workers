@@ -53,6 +53,7 @@ use crate::functions::search::{
 };
 use crate::functions::set_active_leaf::{SetActiveLeafRequest, SetActiveLeafResponse};
 use crate::functions::set_draft::{SetDraftRequest, SetDraftResponse};
+use crate::functions::set_harness::{SetHarnessRequest, SetHarnessResponse};
 use crate::functions::set_meta::{SetMetaRequest, SetMetaResponse};
 use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
@@ -629,6 +630,52 @@ impl SessionService {
             session_metadata: meta.metadata.clone(),
         };
         Ok((PatchMetaResponse { meta }, vec![event]))
+    }
+
+    /// Store a new harness and remove the `unset` metadata keys in one write
+    /// under the session's write lock. One `session::on-meta-updated`
+    /// carrying the new harness; nothing is written (and nothing emitted)
+    /// when the call changes nothing.
+    pub async fn set_harness(&self, req: SetHarnessRequest) -> ServiceResult<SetHarnessResponse> {
+        // Before the lock, as `ensure` does: a malformed id fails the same
+        // way whether or not the session exists.
+        validate_harness_id(&req.harness).map_err(SessionError::InvalidRequest)?;
+        let unset = req.unset.unwrap_or_default();
+        let _guard = self.lock_session(&req.session_id).await;
+        let mut meta = self.meta_or_not_found(&req.session_id).await?;
+
+        let mut next = meta.clone();
+        next.harness = Some(req.harness);
+        if !unset.is_empty() {
+            let mut metadata = next.metadata.take().unwrap_or_default();
+            for key in &unset {
+                metadata.remove(key);
+            }
+            next.metadata = Some(metadata);
+        }
+        let unchanged = next.harness == meta.harness
+            && next.metadata.clone().unwrap_or_default()
+                == meta.metadata.clone().unwrap_or_default();
+        if unchanged {
+            return Ok((SetHarnessResponse { meta }, vec![]));
+        }
+        meta = next;
+        let now = self.clock.now_ms();
+        meta.updated_at = now;
+        self.store.put_meta(&meta).await?;
+
+        let event = EmittableEvent {
+            event: SessionEvent::MetaUpdated(MetaUpdatedEvent {
+                session_id: meta.session_id.clone(),
+                title: meta.title.clone(),
+                description: meta.description.clone(),
+                metadata: meta.metadata.clone(),
+                harness: meta.harness.clone(),
+                timestamp: now,
+            }),
+            session_metadata: meta.metadata.clone(),
+        };
+        Ok((SetHarnessResponse { meta }, vec![event]))
     }
 
     pub async fn set_draft(&self, req: SetDraftRequest) -> ServiceResult<SetDraftResponse> {
