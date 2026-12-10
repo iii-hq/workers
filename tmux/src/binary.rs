@@ -120,8 +120,10 @@ pub fn runs_claude(command: &str) -> bool {
 }
 
 /// `command`'s words as `sh` splits them, with their quotes and backslashes
-/// taken off: `NOTE="a claude b"` is one word, `'claude'` is `claude`.
-/// Nothing is expanded; enough to find the program a command runs.
+/// taken off: `NOTE="a claude b"` is one word, `'claude'` is `claude`, and
+/// an unquoted operator (`| & ; < > ( )`) is a word of its own, so
+/// `claude>/dev/null` starts with `claude`. Nothing is expanded; enough to
+/// find the program a command runs.
 fn shell_words(command: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
@@ -152,6 +154,10 @@ fn shell_words(command: &str) -> Vec<String> {
                 }
             }
             c if c.is_whitespace() => words.extend(word.take()),
+            '|' | '&' | ';' | '<' | '>' | '(' | ')' => {
+                words.extend(word.take());
+                words.push(c.to_string());
+            }
             c => word.get_or_insert_with(String::new).push(c),
         }
     }
@@ -343,6 +349,11 @@ mod tests {
         assert!(runs_claude("env -P /opt/bin claude"));
         assert!(runs_claude("'claude' --resume a"));
         assert!(runs_claude("NOTE=\"a b\" claude"));
+        assert!(runs_claude("claude>/dev/null"));
+        assert!(runs_claude("claude;ls"));
+        assert!(!runs_claude("printf '%s' 'claude>/dev/null'"));
+        assert!(!runs_claude("'claude>/dev/null'"));
+        assert!(!runs_claude("claude\\>x"));
         assert!(!runs_claude("claude-code"));
         assert!(!runs_claude("vim claude"));
         assert!(!runs_claude("/opt/claude"));
@@ -361,6 +372,7 @@ mod tests {
             ["a", r#"b cd "e" \x"#, "f g"]
         );
         assert_eq!(shell_words("x=''"), ["x="]);
+        assert_eq!(shell_words("a>b|'c;d'\\&e"), ["a", ">", "b", "|", "c;d&e"]);
         assert!(shell_words(" \t ").is_empty());
     }
 

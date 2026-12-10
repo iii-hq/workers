@@ -346,7 +346,9 @@ export function runsClaude(command: string): boolean {
 
 /**
  * A command's words as `sh` splits them, with their quotes and backslashes taken
- * off: `NOTE="a claude b"` is one word, `'claude'` is `claude`. Nothing is expanded.
+ * off: `NOTE="a claude b"` is one word, `'claude'` is `claude`, and an unquoted
+ * operator (`| & ; < > ( )`) is a word of its own, so `claude>/dev/null` starts
+ * with `claude`. Nothing is expanded.
  */
 export function shellWords(command: string): string[] {
   const words: string[] = []
@@ -369,6 +371,10 @@ export function shellWords(command: string): string[] {
     } else if (/\s/.test(c)) {
       if (word !== null) words.push(word)
       word = null
+    } else if ('|&;<>()'.includes(c)) {
+      if (word !== null) words.push(word)
+      word = null
+      words.push(c)
     } else {
       word = (word ?? '') + c
     }
