@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -26,6 +27,7 @@ import { errText } from '@/lib/errors'
 import { BackgroundStatusDot } from './BackgroundStatusDot'
 import {
   type BackgroundItem,
+  collapseCarriageReturns,
   formatClock,
   formatEventTime,
   isLive,
@@ -33,6 +35,7 @@ import {
   itemOutcome,
   itemSource,
   itemTitle,
+  itemTone,
   type MonitorEvent,
   monitorOutcome,
   type ShellRead,
@@ -161,7 +164,14 @@ function StatusLine({ item, now }: { item: BackgroundItem; now: number }) {
       data-background-status=""
     >
       <BackgroundStatusDot item={item} />
-      <span className="truncate">{itemStatusLine(item, now)}</span>
+      {/* A nonzero exit or lost reads red, words and dot (W2-P22). */}
+      <span
+        className={
+          itemTone(item) === 'alert' ? 'truncate text-alert' : 'truncate'
+        }
+      >
+        {itemStatusLine(item, now)}
+      </span>
     </span>
   )
 }
@@ -524,7 +534,13 @@ function ShellOutput({
   finding: FindState
 }) {
   const output = useShellOutput(item, readShell, epoch)
-  const { ref, following, setFollowing, onScroll } = useFollow(output.text)
+  // What a terminal shows: a progress bar's `\r` frames collapse to the
+  // last (the ANSI colours stay, as in the exec card).
+  const text = useMemo(
+    () => collapseCarriageReturns(output.text),
+    [output.text],
+  )
+  const { ref, following, setFollowing, onScroll } = useFollow(text)
   let body: ReactNode
   if (output.error) {
     body = (
@@ -538,7 +554,7 @@ function ShellOutput({
         }
       />
     )
-  } else if (output.loaded && output.text.length === 0) {
+  } else if (output.loaded && text.length === 0) {
     body = (
       <EmptyState
         compact
@@ -569,7 +585,7 @@ function ShellOutput({
           </span>
         ) : null}
         <code>
-          <AnsiText text={output.text} />
+          <AnsiText text={text} />
         </code>
       </pre>
     )
@@ -580,7 +596,7 @@ function ShellOutput({
       <ViewFooter
         following={following && !output.error}
         onFollow={() => setFollowing(true)}
-        copyText={output.text}
+        copyText={text}
         onShowInTranscript={onShowInTranscript}
         finding={finding}
       />

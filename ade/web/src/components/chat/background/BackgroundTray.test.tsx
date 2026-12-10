@@ -202,6 +202,38 @@ describe('BackgroundList', () => {
     ).toContain('7 events · 4:12')
   })
 
+  it('paints the status red for a nonzero exit and lost, words and dot; the rest stays muted (as the apps)', async () => {
+    const ended = (extra: Partial<BackgroundItem>) =>
+      item({ startedAtMs: T0, endedAtMs: T0 + 15_000, ...extra })
+    await act(() =>
+      root.render(
+        <BackgroundList
+          items={[
+            ended({ id: 'b1', state: 'exited', exitCode: 1 }),
+            ended({ id: 'b2', n: 2, state: 'lost' }),
+            ended({ id: 'b3', n: 3, state: 'exited', exitCode: 0 }),
+            item({ id: 'b4', n: 4 }),
+          ]}
+          now={NOW}
+          onOpen={vi.fn()}
+          onStop={vi.fn()}
+          stopError={none}
+        />,
+      ),
+    )
+    const status = (id: string) =>
+      container.querySelector(
+        `[data-background-row="${id}"] [data-background-status]`,
+      )
+    expect(status('b1')?.textContent).toBe('Exited 1 · 15 s')
+    expect(status('b1')?.className).toContain('text-alert')
+    expect(status('b2')?.textContent).toBe('Lost')
+    expect(status('b2')?.className).toContain('text-alert')
+    expect(status('b3')?.textContent).toBe('Exited 0 · 15 s')
+    expect(status('b3')?.className ?? '').not.toContain('text-alert')
+    expect(status('b4')?.className ?? '').not.toContain('text-alert')
+  })
+
   it('Stop asks; a stopping row says "Stopping…" on a busy button that ignores clicks; a refused one says why', async () => {
     const onStop = vi.fn()
     await act(() =>

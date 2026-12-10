@@ -133,6 +133,25 @@ describe("a shell's output", () => {
     expect(file.reads).toEqual([undefined, 6])
   })
 
+  it("shows a progress bar's last frame, as a terminal does", async () => {
+    const file = shellFile(
+      'npm ci\n\r[==   ] 40%\r[=====] 100%\nadded 812 packages\n',
+    )
+    await render({ readShell: file.readShell })
+    expect(output()).toBe('npm ci\n[=====] 100%\nadded 812 packages\n')
+  })
+
+  it('says a nonzero exit in red in its status line', async () => {
+    await render({
+      item: item({ state: 'exited', exitCode: 1, endedAtMs: T0 + 60_000 }),
+    })
+    const line = document.body.querySelector(
+      '[data-background-status] span.truncate',
+    )
+    expect(line?.textContent).toBe('shell 1 · Exited 1 · 1 min')
+    expect(line?.className).toContain('text-alert')
+  })
+
   it('reads a burst that grew while a read was out', async () => {
     const file = shellFile('a\n')
     const props = await render({

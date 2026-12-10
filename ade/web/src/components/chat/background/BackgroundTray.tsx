@@ -15,12 +15,41 @@ import {
   type BackgroundItem,
   formatClock,
   isLive,
-  itemMeta,
+  itemMetaParts,
   itemName,
   itemTitle,
+  itemTone,
   oldestLiveStart,
   traySummary,
 } from './background-items'
+
+/** "npm test · Exited 1 · 15 s": the status in red for a nonzero exit or lost, as the apps. */
+function BackgroundRowMeta({
+  item,
+  now,
+}: {
+  item: BackgroundItem
+  now: number
+}) {
+  const { head, tail } = itemMetaParts(item, now)
+  const tone = itemTone(item)
+  return (
+    <span className="truncate font-mono text-body text-ink-faint tabular-nums">
+      {head}
+      {tail ? (
+        <>
+          {' · '}
+          <span
+            className={tone === 'alert' ? 'text-alert' : undefined}
+            data-background-status={tone}
+          >
+            {tail}
+          </span>
+        </>
+      ) : null}
+    </span>
+  )
+}
 
 export interface BackgroundTrayProps {
   /** What runs, and what ended in the last minute, oldest first. */
@@ -235,9 +264,7 @@ function BackgroundRow({
             <span className="truncate text-sm text-ink" title={title}>
               {title}
             </span>
-            <span className="truncate font-mono text-body text-ink-faint tabular-nums">
-              {itemMeta(item, now)}
-            </span>
+            <BackgroundRowMeta item={item} now={now} />
             {item.lastLine ? (
               <span
                 className="truncate font-mono text-body text-ink-faint"
