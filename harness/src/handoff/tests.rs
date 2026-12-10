@@ -268,3 +268,180 @@ fn empty_bodies_render_the_header_alone() {
         "{t}"
     );
 }
+
+#[test]
+fn cut_keeps_a_sixty_percent_head_and_a_forty_percent_tail() {
+    let digits = "0123456789".repeat(10);
+    assert_eq!(cut(&digits, 10), "012345\n[90 bytes omitted]\n6789");
+    assert_eq!(cut("short", 10), "short");
+}
+
+#[test]
+fn cut_lands_on_character_boundaries() {
+    assert_eq!(cut(&"é".repeat(10), 5), "é\n[16 bytes omitted]\né");
+}
+
+#[test]
+fn limits_are_a_quarter_and_an_eighth_capped_at_8_kib() {
+    assert_eq!(Limits::of(400).text, 100);
+    assert_eq!(Limits::of(400).result, 50);
+    assert_eq!(Limits::of(64_000).result, 8_000);
+    assert_eq!(Limits::of(128_000).result, 8_192);
+}
+
+// Budget 400: a message text over 100 bytes and a result over 50 are cut.
+// Prevents: one long child report near the end stopping the selection and
+// dropping everything older.
+#[test]
+fn long_texts_and_long_results_are_cut_head_and_tail() {
+    let long = format!("{}{}", "a".repeat(120), "b".repeat(80));
+    let output = format!("{}{}", "c".repeat(60), "d".repeat(40));
+    let call = assistant(
+        "e2",
+        "p",
+        json!([{"type": "function_call", "id": "c1",
+        "function_id": "agent::execute", "arguments": {"title": "t", "kind": "execute"}}]),
+    );
+    let entries = [
+        person("e1", &long),
+        call,
+        result("e3", "c1", "agent::execute", &output, false),
+        person("e4", "next"),
+    ];
+    let t = render_entries(&entries, "e4", &HashMap::new(), 400)
+        .unwrap()
+        .text;
+    let cut_long = format!(
+        "{}\n[100 bytes omitted]\n{}",
+        "a".repeat(60),
+        "b".repeat(40)
+    );
+    assert!(t.contains(&format!("[person] e1\n{cut_long}")), "{t}");
+    assert!(
+        t.contains(&format!(
+            "result:\n{}\n[50 bytes omitted]\n{}",
+            "c".repeat(30),
+            "d".repeat(20)
+        )),
+        "{t}"
+    );
+
+    let wake = with_origin("e2", &long, json!({"notification": true, "binding": "b1"}));
+    let t = render_entries(
+        &[person("e1", "go"), wake, person("e3", "now")],
+        "e3",
+        &HashMap::new(),
+        400,
+    )
+    .unwrap()
+    .text;
+    assert!(t.contains(&format!("[notification] e2\n{cut_long}")), "{t}");
+}
+
+#[test]
+fn a_call_input_is_cut_to_1024_bytes_of_compact_json() {
+    let call = assistant(
+        "e2",
+        "p",
+        json!([{"type": "function_call", "id": "c1", "function_id": "agent::edit",
+        "arguments": {"title": "t", "kind": "edit", "input": {"data": "x".repeat(2000)}}}]),
+    );
+    let t = text(
+        &[person("e1", "go"), call, person("e3", "now")],
+        "e3",
+        &HashMap::new(),
+    );
+    assert!(
+        t.contains(&format!("input: {{\"data\":\"{}…\n", "x".repeat(1015))),
+        "{t}"
+    );
+}
+
+// Each kept item costs its bytes plus 2. Budget 140 holds the first message
+// (19) and the two newest replies (49 each), not a third.
+#[test]
+fn the_first_message_is_kept_and_one_range_in_the_middle_is_left_out() {
+    let x = "x".repeat(30);
+    let reply = |id: &str| assistant(id, "p", json!([{"type": "text", "text": x}]));
+    let entries = [
+        person("e1", "first"),
+        reply("e2"),
+        reply("e3"),
+        reply("e4"),
+        reply("e5"),
+        person("e6", "now"),
+    ];
+    let rendered = render_entries(&entries, "e6", &HashMap::new(), 140).unwrap();
+    assert_eq!(
+        rendered.omitted,
+        Some(Omitted {
+            count: 2,
+            from_entry_id: "e2".into(),
+            to_entry_id: "e3".into()
+        })
+    );
+    assert_eq!(
+        rendered.text,
+        format!(
+            "{FRAMING}\n{OPEN_TAG}\n[person] e1\nfirst\n\n[assistant p] e4\n{x}\n\n[assistant p] e5\n{x}\n{CLOSE_TAG}\nItems left out for size: 2 (entries e2 to e3)."
+        )
+    );
+}
+
+// The head is every item up to and including the person's first message:
+// a notification (24) and a teammate message (27) before it stay with it
+// (19). Budget 120 then holds one reply (49). A teammate message is never the
+// first person message.
+#[test]
+fn items_before_the_first_person_message_stay_with_it() {
+    let x = "x".repeat(30);
+    let reply = |id: &str| assistant(id, "p", json!([{"type": "text", "text": x}]));
+    let entries = [
+        with_origin("n1", "wake", json!({"notification": true, "binding": "b1"})),
+        with_origin("t1", "hey", json!({"turn_id": "t0"})),
+        person("e2", "first"),
+        reply("e3"),
+        reply("e4"),
+        reply("e5"),
+        person("e6", "now"),
+    ];
+    let rendered = render_entries(&entries, "e6", &HashMap::new(), 120).unwrap();
+    assert_eq!(
+        rendered.omitted,
+        Some(Omitted {
+            count: 2,
+            from_entry_id: "e3".into(),
+            to_entry_id: "e4".into()
+        })
+    );
+    assert_eq!(
+        rendered.text,
+        format!(
+            "{FRAMING}\n{OPEN_TAG}\n[notification] n1\nwake\n\n[teammate message] t1\nhey\n\n[person] e2\nfirst\n\n[assistant p] e5\n{x}\n{CLOSE_TAG}\nItems left out for size: 2 (entries e3 to e4)."
+        )
+    );
+}
+
+// Prevents: a chat that can never send again because its history does not fit.
+#[test]
+fn a_budget_too_small_for_the_first_message_renders_the_framing_and_the_omitted_line() {
+    let entries = [
+        person("e1", "first"),
+        assistant("e2", "p", json!([{"type": "text", "text": "ok"}])),
+        person("e3", "again"),
+        person("e4", "now"),
+    ];
+    let rendered = render_entries(&entries, "e4", &HashMap::new(), 16).unwrap();
+    assert_eq!(
+        rendered.text,
+        format!("{FRAMING}\nItems left out for size: 3 (entries e1 to e3).")
+    );
+    assert_eq!(
+        rendered.omitted,
+        Some(Omitted {
+            count: 3,
+            from_entry_id: "e1".into(),
+            to_entry_id: "e3".into()
+        })
+    );
+}

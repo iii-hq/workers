@@ -21,6 +21,8 @@ pub const KEPT_CUSTOM_TYPES: [&str; 3] = ["notice", "error", SWITCH_ENTRY];
 
 const ESCAPED_CLOSE_TAG: &str = "<\\/earlier_conversation>";
 const ASK_FUNCTION: &str = "harness::ask";
+/// The most bytes of a call's compact JSON input that are rendered.
+const INPUT_CAP: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Handoff {
@@ -36,7 +38,41 @@ pub struct Omitted {
 }
 
 struct Item {
+    entry_id: String,
     text: String,
+    /// A message from the person: a user entry with no origin.
+    person: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    text: usize,
+    result: usize,
+}
+
+impl Limits {
+    fn of(budget: usize) -> Limits {
+        Limits {
+            text: budget / 4,
+            result: (budget / 8).min(8192),
+        }
+    }
+}
+
+/// `text` within `max` bytes: a 60% head and a 40% tail around a note of the
+/// bytes left out.
+fn cut(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let head = text.floor_char_boundary(max * 6 / 10);
+    let tail = text.ceil_char_boundary(text.len() - (max - max * 6 / 10));
+    format!(
+        "{}\n[{} bytes omitted]\n{}",
+        &text[..head],
+        tail - head,
+        &text[tail..]
+    )
 }
 
 /// The entries before `before_entry_id` (the whole path when it is not on
@@ -45,27 +81,67 @@ pub fn render_entries(
     entries: &[LoadedEntry],
     before_entry_id: &str,
     answers: &HashMap<String, String>,
-    _budget: usize,
+    budget: usize,
 ) -> Option<Handoff> {
-    let items = items(entries, before_entry_id, answers);
+    let items = items(entries, before_entry_id, answers, Limits::of(budget));
     if items.is_empty() {
         return None;
     }
-    let body = items
+    let cost = |item: &Item| item.text.len() + 2;
+    // The head (up to the person's first message) is kept whole or not at all.
+    let head = items
         .iter()
+        .position(|item| item.person)
+        .map_or(0, |i| i + 1);
+    let mut total: usize = items[..head].iter().map(cost).sum();
+    let mut kept_head = head;
+    let mut tail = items.len();
+    if total > budget {
+        kept_head = 0;
+    } else {
+        while tail > head && total + cost(&items[tail - 1]) <= budget {
+            total += cost(&items[tail - 1]);
+            tail -= 1;
+        }
+    }
+    let left_out = &items[kept_head..tail];
+    let omitted = left_out
+        .first()
+        .zip(left_out.last())
+        .map(|(from, to)| Omitted {
+            count: left_out.len(),
+            from_entry_id: from.entry_id.clone(),
+            to_entry_id: to.entry_id.clone(),
+        });
+    let line = omitted.as_ref().map(|o| {
+        format!(
+            "Items left out for size: {} (entries {} to {}).",
+            o.count, o.from_entry_id, o.to_entry_id
+        )
+    });
+    let kept: Vec<&str> = items[..kept_head]
+        .iter()
+        .chain(&items[tail..])
         .map(|item| item.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    Some(Handoff {
-        text: format!("{FRAMING}\n{OPEN_TAG}\n{body}\n{CLOSE_TAG}"),
-        omitted: None,
-    })
+        .collect();
+    let text = if kept.is_empty() {
+        format!("{FRAMING}\n{}", line.unwrap_or_default())
+    } else {
+        let body = kept.join("\n\n");
+        let block = format!("{FRAMING}\n{OPEN_TAG}\n{body}\n{CLOSE_TAG}");
+        match line {
+            Some(line) => format!("{block}\n{line}"),
+            None => block,
+        }
+    };
+    Some(Handoff { text, omitted })
 }
 
 fn items(
     entries: &[LoadedEntry],
     before_entry_id: &str,
     answers: &HashMap<String, String>,
+    limits: Limits,
 ) -> Vec<Item> {
     // The whole path: a sub-agent card's result can land after the next person message.
     let results: HashMap<&str, &FunctionResultMessage> = entries
@@ -77,12 +153,19 @@ fn items(
             _ => None,
         })
         .collect();
-    let mut texts = Vec::new();
+    let mut items = Vec::new();
     for entry in entries
         .iter()
         .take_while(|entry| entry.entry_id != before_entry_id)
     {
         let id = &entry.entry_id;
+        let mut push = |text: String, person: bool| {
+            items.push(Item {
+                entry_id: id.clone(),
+                text: text.replace(CLOSE_TAG, ESCAPED_CLOSE_TAG),
+                person,
+            });
+        };
         match (&entry.message, &entry.custom) {
             (Some(AgentMessage::User(user)), _) => {
                 let kind = match &entry.origin {
@@ -93,20 +176,21 @@ fn items(
                 let mut lines = vec![format!("[{kind}] {id}")];
                 let body = ContentBlock::join_text(&user.content);
                 if !body.is_empty() {
-                    lines.push(body);
+                    lines.push(cut(&body, limits.text));
                 }
                 for block in &user.content {
                     if let ContentBlock::File { name, .. } = block {
                         lines.push(format!("attachment: {name}"));
                     }
                 }
-                texts.push(lines.join("\n"));
+                push(lines.join("\n"), entry.origin.is_none());
             }
             (Some(AgentMessage::Assistant(assistant)), _) if !assistant.streaming => {
                 let provider = &assistant.provider;
                 let body = ContentBlock::join_text(&assistant.content);
                 if !body.trim().is_empty() {
-                    texts.push(format!("[assistant {provider}] {id}\n{body}"));
+                    let body = cut(&body, limits.text);
+                    push(format!("[assistant {provider}] {id}\n{body}"), false);
                 }
                 for block in &assistant.content {
                     let ContentBlock::FunctionCall {
@@ -117,12 +201,13 @@ fn items(
                     else {
                         continue;
                     };
-                    texts.push(if function_id == ASK_FUNCTION {
+                    let text = if function_id == ASK_FUNCTION {
                         card(provider, id, call_id, arguments, answers)
                     } else {
                         let result = results.get(call_id.as_str()).copied();
-                        call(provider, id, function_id, arguments, result)
-                    });
+                        call(provider, id, function_id, arguments, result, limits)
+                    };
+                    push(text, false);
                 }
             }
             (None, Some(custom)) if KEPT_CUSTOM_TYPES.contains(&custom.custom_type.as_str()) => {
@@ -131,7 +216,7 @@ fn items(
                         .as_str()
                         .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
                 };
-                texts.push(if custom.custom_type == SWITCH_ENTRY {
+                let text = if custom.custom_type == SWITCH_ENTRY {
                     format!(
                         "[switch] {id}: {} -> {}",
                         field("from").unwrap_or_default(),
@@ -144,17 +229,13 @@ fn items(
                         custom.custom_type,
                         message.unwrap_or_default()
                     )
-                });
+                };
+                push(text, false);
             }
             _ => {}
         }
     }
-    texts
-        .into_iter()
-        .map(|text| Item {
-            text: text.replace(CLOSE_TAG, ESCAPED_CLOSE_TAG),
-        })
-        .collect()
+    items
 }
 
 fn card(
@@ -182,6 +263,7 @@ fn call(
     function_id: &str,
     arguments: &Value,
     result: Option<&FunctionResultMessage>,
+    limits: Limits,
 ) -> String {
     let mut lines = vec![
         format!("[call {provider}] {entry_id}"),
@@ -204,7 +286,12 @@ fn call(
     };
     if !(input.is_null() || input.as_object().is_some_and(|map| map.is_empty())) {
         let input = serde_json::to_string(&input).unwrap_or_default();
-        lines.push(format!("input: {input}"));
+        if input.len() > INPUT_CAP {
+            let input = &input[..input.floor_char_boundary(INPUT_CAP)];
+            lines.push(format!("input: {input}…"));
+        } else {
+            lines.push(format!("input: {input}"));
+        }
     }
     match result {
         None => lines.push("result: none recorded".to_string()),
@@ -219,7 +306,7 @@ fn call(
             );
             let text = ContentBlock::join_text(&result.content);
             if !text.is_empty() {
-                lines.push(text);
+                lines.push(cut(&text, limits.result));
             }
         }
     }
