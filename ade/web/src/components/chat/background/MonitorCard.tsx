@@ -17,6 +17,7 @@ import {
   isLive,
   itemSource,
   itemTitle,
+  itemTone,
   type MonitorEvent,
   monitorOutcome,
 } from './background-items'
@@ -111,7 +112,14 @@ export function MonitorCard({
             className="size-4 shrink-0 text-ink-faint"
           />
         </span>
-        <span className="truncate text-xs text-ink-faint tabular-nums">
+        {/* Lost or a nonzero exit is red; a monitor that ended well is neutral (W2-P22). */}
+        <span
+          className={cn(
+            'truncate text-xs tabular-nums',
+            itemTone(item) === 'alert' ? 'text-alert' : 'text-ink-faint',
+          )}
+          data-monitor-outcome={itemTone(item)}
+        >
           {monitorOutcome(item)}
         </span>
         {last ? (

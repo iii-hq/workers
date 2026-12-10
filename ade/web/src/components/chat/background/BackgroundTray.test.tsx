@@ -396,5 +396,34 @@ describe('BackgroundCallAttachment', () => {
     expect(card?.textContent).toContain('Ended · 34 events · 12 min')
     expect(card?.textContent).toContain('rollout 3/3 healthy · done')
     expect(card?.querySelector('[data-monitor-action]')).toBeNull()
+    // Ended well: neutral, no green (W2-P22).
+    const outcome = card?.querySelector('[data-monitor-outcome]')
+    expect(outcome?.getAttribute('data-monitor-outcome')).toBe('ended')
+    expect(outcome?.className).toContain('text-ink-faint')
+    expect(card?.querySelector('[data-background-tone="ok"]')).toBeNull()
+  })
+
+  it('folds a lost monitor to one red line (W2-P22)', async () => {
+    const lost = {
+      ...monitor,
+      state: 'lost' as const,
+      eventCount: 10,
+      endedAtMs: T0 + 32_000,
+    }
+    await act(() =>
+      root.render(
+        <BackgroundStoreContext.Provider
+          value={storeOf([lost], [ev(10, 'Normal Scheduled pod/api')]).store}
+        >
+          <BackgroundCallAttachment functionCallId="toolu_m" />
+        </BackgroundStoreContext.Provider>,
+      ),
+    )
+    const outcome = container.querySelector(
+      '[data-monitor-card="m1"] [data-monitor-outcome]',
+    )
+    expect(outcome?.textContent).toBe('Lost · 10 events · 32 s')
+    expect(outcome?.getAttribute('data-monitor-outcome')).toBe('alert')
+    expect(outcome?.className).toContain('text-alert')
   })
 })
