@@ -245,6 +245,13 @@ import {
   filesystemDecisionText,
 } from './approval-announcements'
 import { ByAgentPill } from './ByAgentPill'
+import { BackgroundCallsContext } from './background/background-context'
+import { isAcpHarness } from './background/background-items'
+import {
+  backgroundCallsOf,
+  ConversationBackground,
+} from './background/ConversationBackground'
+import { useBackgroundTray } from './background/use-background-tray'
 import {
   type AsideRequest,
   type AsideTab,
@@ -976,6 +983,47 @@ export function ChatView({
   // a turn is in flight, and dedupe-by-functionCallId must see them.
   const messagesRef = useRef(conversation.messages)
   messagesRef.current = conversation.messages
+
+  // Claude Code's background shells and monitors, as acp-client follows them
+  // (acp-agents §3, §4): the tray above the composer, the chip on the call
+  // that started a shell, the live card under a Monitor call.
+  const backgroundTray = useBackgroundTray({
+    sessionId: conversation.id,
+    enabled:
+      realBackend &&
+      !side &&
+      conversation.draft !== true &&
+      isAcpHarness(conversation.harness),
+  })
+  // Not the tray's clock: the call rows must not redraw every second.
+  const {
+    available: backgroundAvailable,
+    byToolCallId: backgroundByCall,
+    events: backgroundEvents,
+    stopError: backgroundStopError,
+    openView: openBackgroundView,
+    stop: stopBackground,
+  } = backgroundTray
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the fields `backgroundCallsOf` reads, not the whole controller.
+  const backgroundCalls = useMemo(
+    () => backgroundCallsOf(backgroundTray),
+    [
+      backgroundAvailable,
+      backgroundByCall,
+      backgroundEvents,
+      backgroundStopError,
+      openBackgroundView,
+      stopBackground,
+    ],
+  )
+  const showBackgroundCall = useCallback((toolCallId: string) => {
+    const call = messagesRef.current.find(
+      (message) =>
+        message.role === 'function-call' &&
+        message.functionCallId === toolCallId,
+    )
+    if (call) setQuoteFocusId(call.id)
+  }, [])
 
   // Driver-owned session status from session-manager (status-changed events);
   // covers reloads and turns observed from another tab. Local isStreaming
@@ -4347,65 +4395,71 @@ export function ChatView({
                 <SideChatRepliesContext.Provider value={sideRepliesValue}>
                   <LockedAccountContext.Provider value={lockedAccount}>
                     <ReplyHarnessContext.Provider value={replyHarness}>
-                      <MessageList
-                        messages={shownMessages}
-                        header={
-                          side && shownMessages.length === 0
-                            ? side.empty
-                            : undefined
-                        }
-                        agentName={conversation.agentProfile?.name}
-                        sessionId={conversation.id}
-                        spawnContext={{
-                          title: conversation.title,
-                          model: effectiveModel,
-                          appearance: conversation.subagentAppearance,
-                        }}
-                        transcriptHydrated={conversation.hydrated !== false}
-                        isThinking={isThinking || showWaitingOnAnswer}
-                        waitingOnPerson={showWaitingOnAnswer}
-                        turnVisualPhase={turnVisualState.phase}
-                        turnKey={turnVisualState.turnKey}
-                        thinkingDetail={
-                          showWaitingOnAnswer
-                            ? WAITING_ON_ANSWER_LABEL
-                            : conversation.status === 'working' &&
-                                conversation.statusReason
-                              ? conversation.statusReason
-                              : (phaseDetail ?? waitingFallback)
-                        }
-                        density={density}
-                        onResolveApproval={resolveApproval}
-                        onAlwaysAllow={handleAlwaysAllow}
-                        onResolveFilesystemAccess={handleFilesystemResolve}
-                        onManageFilesystemAccess={handleManageFilesystemAccess}
-                        onConfigureProvider={handleConfigureProvider}
-                        ownModelList={ownModelList}
-                        workingDir={conversation.workingDir ?? null}
-                        onWorkingDirChange={
-                          workingDirEnabled ? handleWorkingDirChange : undefined
-                        }
-                        defaultWorkingDir={defaultWorkingDir}
-                        worktreePicker={
-                          worktreeEnabled
-                            ? { enabled: true, onPick: handlePickWorktree }
-                            : undefined
-                        }
-                        observersById={observersById}
-                        awaitingQuestionIds={awaitingQuestionIds}
-                        onQuestionsOffscreen={handleQuestionsOffscreen}
-                        focusMessageId={quoteFocusId ?? focusMessageId}
-                        onFocusMessageHandled={() => {
-                          setQuoteFocusId(null)
-                          handleFocusMessageHandled()
-                        }}
-                        history={side ? undefined : conversation.history}
-                        onLoadOlder={side ? undefined : handleLoadOlder}
-                        onLoadActivityEntries={handleLoadActivityEntries}
-                        onShowObservers={
-                          asideEnabled ? showObservers : undefined
-                        }
-                      />
+                      <BackgroundCallsContext.Provider value={backgroundCalls}>
+                        <MessageList
+                          messages={shownMessages}
+                          header={
+                            side && shownMessages.length === 0
+                              ? side.empty
+                              : undefined
+                          }
+                          agentName={conversation.agentProfile?.name}
+                          sessionId={conversation.id}
+                          spawnContext={{
+                            title: conversation.title,
+                            model: effectiveModel,
+                            appearance: conversation.subagentAppearance,
+                          }}
+                          transcriptHydrated={conversation.hydrated !== false}
+                          isThinking={isThinking || showWaitingOnAnswer}
+                          waitingOnPerson={showWaitingOnAnswer}
+                          turnVisualPhase={turnVisualState.phase}
+                          turnKey={turnVisualState.turnKey}
+                          thinkingDetail={
+                            showWaitingOnAnswer
+                              ? WAITING_ON_ANSWER_LABEL
+                              : conversation.status === 'working' &&
+                                  conversation.statusReason
+                                ? conversation.statusReason
+                                : (phaseDetail ?? waitingFallback)
+                          }
+                          density={density}
+                          onResolveApproval={resolveApproval}
+                          onAlwaysAllow={handleAlwaysAllow}
+                          onResolveFilesystemAccess={handleFilesystemResolve}
+                          onManageFilesystemAccess={
+                            handleManageFilesystemAccess
+                          }
+                          onConfigureProvider={handleConfigureProvider}
+                          ownModelList={ownModelList}
+                          workingDir={conversation.workingDir ?? null}
+                          onWorkingDirChange={
+                            workingDirEnabled
+                              ? handleWorkingDirChange
+                              : undefined
+                          }
+                          defaultWorkingDir={defaultWorkingDir}
+                          worktreePicker={
+                            worktreeEnabled
+                              ? { enabled: true, onPick: handlePickWorktree }
+                              : undefined
+                          }
+                          observersById={observersById}
+                          awaitingQuestionIds={awaitingQuestionIds}
+                          onQuestionsOffscreen={handleQuestionsOffscreen}
+                          focusMessageId={quoteFocusId ?? focusMessageId}
+                          onFocusMessageHandled={() => {
+                            setQuoteFocusId(null)
+                            handleFocusMessageHandled()
+                          }}
+                          history={side ? undefined : conversation.history}
+                          onLoadOlder={side ? undefined : handleLoadOlder}
+                          onLoadActivityEntries={handleLoadActivityEntries}
+                          onShowObservers={
+                            asideEnabled ? showObservers : undefined
+                          }
+                        />
+                      </BackgroundCallsContext.Provider>
                     </ReplyHarnessContext.Provider>
                   </LockedAccountContext.Provider>
                 </SideChatRepliesContext.Provider>
@@ -4445,6 +4499,10 @@ export function ChatView({
                   onOpen={conversationsCtx.openConversationInPanel}
                 />
               ) : null}
+              <ConversationBackground
+                tray={backgroundTray}
+                onShowInTranscript={showBackgroundCall}
+              />
               {queuedStrip.length > 0 ? (
                 <section
                   className="mb-1 rounded-xl bg-surface"

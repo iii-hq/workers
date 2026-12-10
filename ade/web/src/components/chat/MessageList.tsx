@@ -74,6 +74,8 @@ import type {
   FunctionCallMessage,
   Message as MessageType,
 } from '@/types/chat'
+import { useBackgroundCalls } from './background/background-context'
+import { isLive } from './background/background-items'
 import { ConversationSkeleton } from './ConversationSkeleton'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
@@ -2075,6 +2077,7 @@ function FunctionCallGroup({
   onLoadActivityEntries,
   onShowObservers,
 }: FunctionCallGroupProps) {
+  const backgroundCalls = useBackgroundCalls()
   // A batch observed live opens in full: its rows arrive one by one and the
   // reader watches them settle. Once the agent moves past it, and for a settled
   // batch from the transcript, it folds to its latest call (plus anything a
@@ -2135,6 +2138,12 @@ function FunctionCallGroup({
     )
   const collapsedItems = collapsedTimelineActivities(row.items, (call) => {
     if (awaitingQuestionIds?.has(call.id)) return true
+    // A call whose shell or monitor still runs keeps its chip or live card
+    // in sight in a folded batch (acp-agents §3.4, §4).
+    const background = call.functionCallId
+      ? backgroundCalls?.byToolCallId.get(call.functionCallId)
+      : undefined
+    if (background && isLive(background)) return true
     // Observe receipts stay visible as durable activity receipts without
     // opting the engine renderer into the richer `display` presentation.
     if (call.functionId === 'harness::observe') return true
