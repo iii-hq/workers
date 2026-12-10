@@ -81,12 +81,31 @@ impl FunctionsSnapshot {
             .functions
             .iter()
             .filter(|f| policy.allows_in(&f.namespace, &f.function_id))
-            .map(|f| fingerprint_of(std::iter::once(f)) as u32)
+            .map(function_digest)
             .collect();
         digests.sort_unstable();
         digests.dedup();
         digests
     }
+
+    /// The [`Self::permitted_digests`] digests of `function_id` alone (one
+    /// per namespace `policy` permits it in); empty when it is not listed.
+    pub fn digests_of(
+        &self,
+        function_id: &str,
+        policy: &crate::policy::CompiledPolicy,
+    ) -> Vec<u32> {
+        self.functions
+            .iter()
+            .filter(|f| f.function_id == function_id)
+            .filter(|f| policy.allows_in(&f.namespace, &f.function_id))
+            .map(function_digest)
+            .collect()
+    }
+}
+
+fn function_digest(f: &FunctionDescriptor) -> u32 {
+    fingerprint_of(std::iter::once(f)) as u32
 }
 
 /// `function_id` is certainly not registered: the snapshot has been seeded

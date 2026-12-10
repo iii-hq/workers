@@ -1009,17 +1009,16 @@ async fn generate_step(
         seeded_section.as_deref(),
         &runtime_aid,
     );
-    // Registry-change notice: if a function this session may call changed or
-    // left since it last acknowledged them, tell the model its cached
-    // contracts may be stale. First sighting stamps silently, and so does a
-    // function that only joined (no contract the session holds changed; the
-    // session's own function registering as its first step stamps hit that).
-    // ponytail: a broad policy (`*`) still hears every change to any function;
-    // judging only the contracts the session fetched (function_contract_ledger) is the upgrade.
+    // Registry-change notice: if a function this session used (called in its
+    // window, or holds a fetched contract for) changed or left since it last
+    // acknowledged them, name it so the model re-fetches that contract. First
+    // sighting stamps silently, and so does any change to a function the
+    // session never used (its own workers registering, other workers' churn).
     let current_surface = functions.permitted_digests(&policy);
     let registry_changed = registry_notice(
         record.functions_acknowledged.as_deref(),
         &current_surface,
+        &used_functions(&window.candidate, &record.function_contract_ledger),
         &policy,
         &functions,
     );
@@ -6048,7 +6047,7 @@ const HOOK_NOTICE_KIND: &str = "hook";
 
 /// The single-line notice delivered as a tail message when a function the
 /// session may call changed after it had acknowledged the earlier set.
-const REGISTRY_CHANGED_NOTICE: &str = "NOTE: the function registry changed during this conversation. Function contracts fetched earlier may be stale.";
+const REGISTRY_CHANGED_NOTICE: &str = "NOTE: the function registry changed for functions you used:";
 
 /// How either notice tells the model to re-check contracts: name
 /// `engine::functions::info` only when this session can actually call it —
@@ -6081,26 +6080,88 @@ fn notice_message(text: String) -> Value {
 /// Decide the registry-change notice for a step. `None` while every function
 /// the session acknowledged is still live and unchanged
 /// ([`FunctionsSnapshot::permitted_digests`]), or when it is being stamped for
-/// the first time; `Some` only when one it may call changed or left. A function
-/// that only joined the permitted set is no staleness: nothing the session
-/// fetched before describes it. The caller stamps the current digests regardless.
+/// the first time; `Some` only when a function the session `used` (called, or
+/// holds a fetched contract for) changed or left, naming those functions. A
+/// change to any other function (a worker the session registers itself, a
+/// function that only joined) is no staleness: nothing the session relies on
+/// describes it. The caller stamps the current digests regardless.
 ///
 /// [`FunctionsSnapshot::permitted_digests`]: crate::discovery::FunctionsSnapshot::permitted_digests
 pub(crate) fn registry_notice(
     acknowledged: Option<&[u32]>,
     current: &[u32],
+    used: &std::collections::BTreeSet<String>,
     policy: &CompiledPolicy,
     snapshot: &crate::discovery::FunctionsSnapshot,
 ) -> Option<String> {
-    let stale = acknowledged?
+    let acknowledged = acknowledged?;
+    // Nothing acknowledged changed or left, so no used function did either.
+    if acknowledged
         .iter()
-        .any(|digest| current.binary_search(digest).is_err());
-    stale.then(|| {
+        .all(|digest| current.binary_search(digest).is_ok())
+    {
+        return None;
+    }
+    let stale: Vec<&str> = used
+        .iter()
+        .filter(|id| policy.allows(id))
+        .filter(|id| {
+            let digests = snapshot.digests_of(id, policy);
+            if digests.is_empty() {
+                // Left: only when the registry is sure it is gone.
+                crate::discovery::known_absent(snapshot, id)
+            } else {
+                // Changed: its current contract is not one it acknowledged.
+                digests
+                    .iter()
+                    .any(|digest| acknowledged.binary_search(digest).is_err())
+            }
+        })
+        .map(String::as_str)
+        .collect();
+    (!stale.is_empty()).then(|| {
         format!(
-            "{REGISTRY_CHANGED_NOTICE} {}",
+            "{REGISTRY_CHANGED_NOTICE} {}. {}",
+            stale.join(", "),
             refetch_hint(policy, snapshot)
         )
     })
+}
+
+/// The functions this session relies on a contract of: those called in the
+/// model's window (an `agent_call` counts as its target) and those whose
+/// fetched contract it still holds (`function_contract_ledger`).
+pub(crate) fn used_functions(
+    window: &[(String, AgentMessage)],
+    ledger: &std::collections::BTreeMap<String, crate::types::turn::FunctionContractLedgerEntry>,
+) -> std::collections::BTreeSet<String> {
+    let called = window
+        .iter()
+        .flat_map(|(_, message)| match message {
+            AgentMessage::Assistant(assistant) => assistant.content.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|block| match block {
+            ContentBlock::FunctionCall {
+                function_id,
+                arguments,
+                ..
+            } => Some(
+                match arguments.get("function").and_then(Value::as_str) {
+                    Some(target) if policy::is_agent_call_name(function_id) => target,
+                    _ => function_id.as_str(),
+                }
+                .to_string(),
+            ),
+            _ => None,
+        });
+    // Ledger keys are `namespace/function_id` (a bare id from older engines).
+    let fetched = ledger.keys().map(|key| {
+        key.split_once('/')
+            .map_or(key.as_str(), |(_, id)| id)
+            .to_string()
+    });
+    called.chain(fetched).collect()
 }
 
 /// The frozen preloaded ids the cached snapshot cannot vouch for: frozen
@@ -8402,26 +8463,116 @@ mod tests {
         }
     }
 
+    fn used(ids: &[&str]) -> std::collections::BTreeSet<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
     #[test]
     fn registry_notice_stamps_silently_then_fires_on_mismatch() {
         let all = crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
             allow: vec!["*".into()],
             ..Default::default()
         }));
-        let mut with_info = snap(&[]);
-        with_info
+        let before = snap(&[exec_fn("task::exec", serde_json::json!({"type": "object"}))]);
+        let acknowledged = before.permitted_digests(&all);
+        let mut after = snap(&[exec_fn(
+            "task::exec",
+            serde_json::json!({"type": "object", "required": ["command"]}),
+        )]);
+        let current = after.permitted_digests(&all);
+        let exec = used(&["task::exec"]);
+        // First sighting (None): stamp, no notice.
+        assert!(super::registry_notice(None, &current, &exec, &all, &after).is_none());
+        // Acknowledged functions still current: no notice.
+        assert!(
+            super::registry_notice(Some(&acknowledged), &acknowledged, &exec, &all, &before)
+                .is_none()
+        );
+        // A used function changed: the notice names it, with the same re-fetch
+        // rule as the preloaded-stale notice.
+        let blind =
+            super::registry_notice(Some(&acknowledged), &current, &exec, &all, &after).unwrap();
+        assert!(blind.contains("cannot re-fetch"), "{blind}");
+        after
             .internal_ids
             .insert("engine::functions::info".to_string());
-        // First sighting (None): stamp, no notice.
-        assert!(super::registry_notice(None, &[7], &all, &with_info).is_none());
-        // Acknowledged functions still current: no notice.
-        assert!(super::registry_notice(Some(&[7]), &[7], &all, &with_info).is_none());
-        // An acknowledged function changed or left: notice fires, with the same
-        // re-fetch rule as the preloaded-stale notice.
-        let notice = super::registry_notice(Some(&[6]), &[7], &all, &with_info).unwrap();
+        let notice =
+            super::registry_notice(Some(&acknowledged), &current, &exec, &all, &after).unwrap();
+        assert!(notice.contains("task::exec"), "{notice}");
         assert!(notice.contains("with engine::functions::info"), "{notice}");
-        let blind = super::registry_notice(Some(&[6]), &[7], &all, &snap(&[])).unwrap();
-        assert!(blind.contains("cannot re-fetch"), "{blind}");
+    }
+
+    /// The E2E shape behind most registry-changed notices: the session calls
+    /// `shell::exec` while the workers it builds register, change and leave
+    /// under a broad policy. None of that touches a contract it relies on.
+    #[test]
+    fn registry_notice_ignores_changes_to_functions_the_session_never_used() {
+        let broad =
+            crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+                allow: vec!["*".into()],
+                ..Default::default()
+            }));
+        let shell = || exec_fn("shell::exec", serde_json::json!({"type": "object"}));
+        let before = snap(&[
+            shell(),
+            exec_fn("route::match", serde_json::json!({"type": "object"})),
+        ]);
+        let acknowledged = before.permitted_digests(&broad);
+        let mut after = snap(&[
+            shell(),
+            exec_fn(
+                "route::match",
+                serde_json::json!({"type": "object", "required": ["labels"]}),
+            ),
+        ]);
+        after.generation = 2;
+        let current = after.permitted_digests(&broad);
+        let shell_only = used(&["shell::exec"]);
+        assert!(
+            super::registry_notice(Some(&acknowledged), &current, &shell_only, &broad, &after)
+                .is_none()
+        );
+        // Once the session used the changed function, it hears about it alone.
+        let both = used(&["shell::exec", "route::match"]);
+        let notice =
+            super::registry_notice(Some(&acknowledged), &current, &both, &broad, &after).unwrap();
+        assert!(notice.contains("route::match"), "{notice}");
+        assert!(!notice.contains("shell::exec"), "{notice}");
+    }
+
+    #[test]
+    fn used_functions_are_the_window_calls_and_the_fetched_contracts() {
+        let call = |function_id: &str, arguments: serde_json::Value| {
+            crate::types::content::ContentBlock::FunctionCall {
+                id: "c".into(),
+                function_id: function_id.into(),
+                arguments,
+            }
+        };
+        let mut assistant = crate::types::message::empty_assistant("m", "p");
+        assistant.content = vec![
+            call("shell::exec", serde_json::json!({})),
+            call(
+                crate::policy::AGENT_CALL_NAME,
+                serde_json::json!({"function": "coder::tree", "payload": {}}),
+            ),
+        ];
+        let window = vec![("e1".to_string(), super::AgentMessage::Assistant(assistant))];
+        let row = crate::types::turn::FunctionContractLedgerEntry {
+            contract_digest: "d".into(),
+            source_function_call_id: "c".into(),
+            source_content_digest: "s".into(),
+            eligible: true,
+            repeats: 0,
+        };
+        let ledger = std::collections::BTreeMap::from([
+            ("default/orders::create".to_string(), row.clone()),
+            ("legacy::fn".to_string(), row),
+        ]);
+        assert_eq!(
+            super::used_functions(&window, &ledger),
+            used(&["coder::tree", "legacy::fn", "orders::create", "shell::exec"])
+        );
     }
 
     #[test]
@@ -8439,6 +8590,7 @@ mod tests {
         };
         let acknowledged = snap(&[exec_fn("task::exec", serde_json::json!({"type": "object"}))])
             .permitted_digests(&exec_only);
+        let ids = used(&["task::exec", "other::worker"]);
 
         // Another worker registering a function: same permitted surface, no notice.
         let unrelated = snap(&[
@@ -8447,7 +8599,8 @@ mod tests {
         ]);
         let current = unrelated.permitted_digests(&exec_only);
         assert!(
-            super::registry_notice(Some(&acknowledged), &current, &exec_only, &unrelated).is_none()
+            super::registry_notice(Some(&acknowledged), &current, &ids, &exec_only, &unrelated)
+                .is_none()
         );
 
         // The permitted function's contract changing: notice.
@@ -8457,7 +8610,8 @@ mod tests {
         )]);
         let current = changed.permitted_digests(&exec_only);
         assert!(
-            super::registry_notice(Some(&acknowledged), &current, &exec_only, &changed).is_some()
+            super::registry_notice(Some(&acknowledged), &current, &ids, &exec_only, &changed)
+                .is_some()
         );
     }
 
@@ -8479,16 +8633,21 @@ mod tests {
                 serde_json::json!({"type": "object"}),
             )
         };
+        let ids = used(&["kanban_eval_ab12::exec"]);
         let lagging = snap(&[]).permitted_digests(&broad);
         let caught_up = snap(&[exec()]);
         let current = caught_up.permitted_digests(&broad);
-        assert!(super::registry_notice(Some(&lagging), &current, &broad, &caught_up).is_none());
+        assert!(
+            super::registry_notice(Some(&lagging), &current, &ids, &broad, &caught_up).is_none()
+        );
 
-        let gone = snap(&[]);
+        let mut gone = snap(&[]);
+        gone.generation = 2;
         assert!(
             super::registry_notice(
                 Some(&current),
                 &gone.permitted_digests(&broad),
+                &ids,
                 &broad,
                 &gone
             )
