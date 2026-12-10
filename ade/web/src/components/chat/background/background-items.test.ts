@@ -325,6 +325,8 @@ describe("acp-client's additions (W1: transcript_session_id, stopped_by, now_ms,
       ended_at_ms: T0 + 240_000,
     }
     const parsed = parseBackgroundItem(wire(stopped))
+    expect(parseBackgroundItem(wire({ rev: 7 }))?.rev).toBe(7)
+    expect(parseBackgroundItem(wire({ rev: -1 }))?.rev).toBeUndefined()
     expect(parsed).toMatchObject({
       transcriptSessionId: 's_child',
       subagentSessionId: 's_child',

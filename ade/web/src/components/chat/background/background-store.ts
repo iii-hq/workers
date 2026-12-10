@@ -136,6 +136,26 @@ function without<T>(record: Readonly<Record<string, T>>, key: string) {
  * the slice it draws (the tray all of it, a chip its own item), so a notice
  * redraws what it changed, never the transcript.
  */
+/** When a change of an item happened: its `rev`, and the worker's clock. */
+interface Stamp {
+  rev?: number
+  nowMs?: number
+}
+
+/**
+ * Whether a change stamped `stamp` comes before the one already applied: a
+ * `rev` not above the applied one (two changes may share a millisecond);
+ * with no `rev` on either side, a `now_ms` below it. Unknown: not before.
+ */
+function comesBefore(stamp: Stamp, applied: Stamp | undefined): boolean {
+  if (!applied) return false
+  if (stamp.rev !== undefined && applied.rev !== undefined)
+    return stamp.rev <= applied.rev
+  if (stamp.nowMs !== undefined && applied.nowMs !== undefined)
+    return stamp.nowMs < applied.nowMs
+  return false
+}
+
 export class BackgroundStore {
   readonly sessionId: string
   /** Follows a sub-agent's transcript (see `BackgroundStoreOptions`). */
@@ -152,11 +172,12 @@ export class BackgroundStore {
   /** Ids a notice changed since the pending `list` was asked for. */
   private noticedSince: Set<string> | null = null
   /**
-   * Per item, the worker's clock (`now_ms`) of the newest notice or `list`
-   * applied to it: an older notice, delivered late or out of order (the
-   * engine does not keep their order), cannot change its state.
+   * Per item, the stamp of the newest notice or `list` applied to it: its
+   * `rev`, and the worker's clock (`now_ms`) for a worker with no `rev`. The
+   * engine does not keep notices in order, so one that comes before it
+   * cannot change the item's state (W2-P23).
    */
-  private readonly appliedAt = new Map<string, number>()
+  private readonly applied = new Map<string, Stamp>()
   private readonly monitors = new Map<string, MonitorSync>()
   /** Stops whose call is still out. */
   private readonly stopsOut = new Set<string>()
@@ -345,22 +366,23 @@ export class BackgroundStore {
     if (!this.running) return
     this.listFailures = 0
     this.sampleClock(answer.nowMs)
-    // A notice that came while the list was out wins only when it is newer
-    // than the list by the worker's clock (with no clock, always); the
-    // list's items then count from the list's clock.
+    // A listed item stands unless what was applied comes after it: a higher
+    // `rev`; with no `rev`, a notice that came while the list was out and is
+    // newer than the list by the worker's clock (with no clock, any such
+    // notice). The items it sets then count from the list's stamp.
     const listedAt = answer.nowMs
-    const kept =
-      listedAt === undefined
-        ? asked
-        : new Set(
-            [...asked].filter(
-              (id) =>
-                (this.appliedAt.get(id) ?? Number.NEGATIVE_INFINITY) > listedAt,
-            ),
-          )
-    if (listedAt !== undefined)
-      for (const item of answer.items)
-        if (!kept.has(item.id)) this.appliedAt.set(item.id, listedAt)
+    const kept = new Set<string>()
+    for (const item of answer.items) {
+      const last = this.applied.get(item.id)
+      const newer =
+        last?.rev !== undefined && item.rev !== undefined
+          ? last.rev > item.rev
+          : asked.has(item.id) &&
+            (listedAt === undefined ||
+              (last?.nowMs ?? Number.NEGATIVE_INFINITY) > listedAt)
+      if (newer) kept.add(item.id)
+      else this.applied.set(item.id, { rev: item.rev, nowMs: listedAt })
+    }
     let items = mergeListed(this.snapshot.items, answer.items, kept)
     // A stop whose call is still out keeps its "Stopping…" over a list
     // that was answered before the worker took it.
@@ -393,16 +415,12 @@ export class BackgroundStore {
     const { item: incoming } = notice
     this.sampleClock(notice.nowMs)
     const current = this.item(incoming.id)
-    const last = this.appliedAt.get(incoming.id)
+    const stamp: Stamp = { rev: incoming.rev, nowMs: notice.nowMs }
     const stale =
-      current !== undefined &&
-      notice.nowMs !== undefined &&
-      last !== undefined &&
-      notice.nowMs < last
+      current !== undefined && comesBefore(stamp, this.applied.get(incoming.id))
     if (!stale) {
       this.noticedSince?.add(incoming.id)
-      if (notice.nowMs !== undefined)
-        this.appliedAt.set(incoming.id, notice.nowMs)
+      this.applied.set(incoming.id, stamp)
     }
     const merged = mergeNotice(current, notice, stale)
     const patch: Partial<BackgroundSnapshot> = {}

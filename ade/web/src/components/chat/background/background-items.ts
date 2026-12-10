@@ -58,6 +58,11 @@ export interface BackgroundItem {
   bytes: number
   /** A monitor's events so far. */
   eventCount?: number
+  /**
+   * acp-client's `rev`: up on every change of the item, never back (not even
+   * across a restart). Orders its notices and `list` answers.
+   */
+  rev?: number
 }
 
 export interface MonitorEvent {
@@ -160,6 +165,8 @@ export function parseBackgroundItem(raw: unknown): BackgroundItem | null {
     startedAtMs,
     bytes: count(o.bytes) ?? 0,
   }
+  const rev = count(o.rev)
+  if (rev !== undefined) item.rev = rev
   const transcript = text(o.transcript_session_id)
   if (transcript) item.transcriptSessionId = transcript
   const subagent = text(o.subagent_session_id)
@@ -525,8 +532,9 @@ export function mergeNotice(
   current: BackgroundItem | undefined,
   notice: Pick<BackgroundNotice, 'change' | 'item'>,
   /**
-   * The notice is older, by the worker's clock (`now_ms`), than one already
-   * applied to the item: its counts may still move on, its state is past.
+   * The notice comes before one already applied to the item (by its `rev`,
+   * else the worker's clock): its counts may still move on, its state is
+   * past.
    */
   stale = false,
 ): BackgroundItem {

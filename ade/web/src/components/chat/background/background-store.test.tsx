@@ -228,6 +228,60 @@ describe('BackgroundStore', () => {
     expect(store.getSnapshot().stopErrors.b1).toBe('TaskStop failed')
   })
 
+  it("orders an item's notices by rev, two in the same ms reversed too; a list applies only a greater rev", async () => {
+    let listed: Record<string, unknown> = {
+      items: [wire({ rev: 1 })],
+      now_ms: T0 + 1_000,
+    }
+    const fake = fakeClient({ [BACKGROUND_LIST_FN]: () => listed })
+    const store = started(fake)
+    await settle()
+    const notice = (extra: Record<string, unknown>) =>
+      fake.emit({
+        ...wire(extra),
+        session_id: 's_1',
+        change: 'state',
+        now_ms: T0 + 3_000,
+      })
+    // `stopping` (rev 2) and `running` with its error (rev 3), sent in the
+    // same millisecond, delivered the other way round.
+    notice({
+      rev: 3,
+      bytes: 20,
+      stop_error: 'The agent could not be asked to stop it: TaskStop failed',
+    })
+    notice({ rev: 2, state: 'stopping' })
+    expect(items(store)[0]).toMatchObject({ state: 'running', rev: 3 })
+    expect(store.getSnapshot().stopErrors.b1).toBe(
+      'The agent could not be asked to stop it: TaskStop failed',
+    )
+    // The same rev again changes nothing; a greater one applies.
+    notice({ rev: 3, state: 'stopping' })
+    expect(items(store)[0].state).toBe('running')
+    notice({ rev: 4, state: 'stopping' })
+    expect(items(store)[0].state).toBe('stopping')
+    // A list answered with an older rev leaves the newer state; a greater
+    // one applies, whatever its clock.
+    listed = {
+      items: [wire({ rev: 3, stop_error: 'TaskStop failed' })],
+      now_ms: T0 + 9_000,
+    }
+    fake.setConnection('reconnecting')
+    fake.setConnection('connected')
+    await settle()
+    expect(items(store)[0]).toMatchObject({ state: 'stopping', rev: 4 })
+    listed = {
+      items: [wire({ rev: 6, state: 'exited', exit_code: 0, ended_at_ms: T0 })],
+      now_ms: T0 + 2_000,
+    }
+    fake.setConnection('reconnecting')
+    fake.setConnection('connected')
+    await settle()
+    expect(items(store)[0]).toMatchObject({ state: 'exited', rev: 6 })
+    notice({ rev: 5, state: 'running' })
+    expect(items(store)[0].state).toBe('exited')
+  })
+
   it('"Stopping…" holds against a late output notice; a state notice gives it back', async () => {
     const fake = fakeClient({
       [BACKGROUND_LIST_FN]: () => ({ items: [wire()] }),
