@@ -17,6 +17,8 @@ fn over(tmp: &Path) -> VmOverride<'static> {
         engine_url: "ws://localhost:49134",
         extra_env: std::collections::HashMap::new(),
         image: None,
+        mounts: Vec::new(),
+        compose_state: Vec::new(),
     }
 }
 

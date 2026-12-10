@@ -12,6 +12,8 @@
 
 use anyhow::Result;
 use std::collections::HashMap;
+
+use crate::wire::WorkerMount;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -125,6 +127,7 @@ fn vm_boot_program() -> Result<PathBuf, String> {
 }
 
 /// Builds the `__vm-boot` command for one VM. No process is started.
+/// `worker_mounts` are a worker's `mounts`, admitted: each host path canonical.
 #[allow(clippy::too_many_arguments)]
 pub fn build_vm_command(
     exec_path: &str,
@@ -139,6 +142,8 @@ pub fn build_vm_command(
     mounts: &[(String, String)],
     source_sync: Option<&Path>,
     source_readonly: Option<&Path>,
+    worker_mounts: &[WorkerMount],
+    compose_state: &[PathBuf],
 ) -> Result<VmCommand, String> {
     let env = build_vm_env(env);
 
@@ -171,6 +176,8 @@ pub fn build_vm_command(
         source_sync,
         source_readonly,
         mounts,
+        worker_mounts,
+        compose_state,
         args,
     ) {
         cmd.arg(boot_arg);
@@ -241,6 +248,8 @@ fn vm_boot_args_dev(
     source_sync: Option<&Path>,
     source_readonly: Option<&Path>,
     mounts: &[(String, String)],
+    worker_mounts: &[WorkerMount],
+    compose_state: &[PathBuf],
     exec_args: &[String],
 ) -> Vec<OsString> {
     let mut out: Vec<OsString> = Vec::new();
@@ -268,6 +277,22 @@ fn vm_boot_args_dev(
     for (host, guest) in mounts {
         out.push(OsString::from("--mount"));
         out.push(OsString::from(format!("{}:{}", host, guest)));
+    }
+    for mount in worker_mounts {
+        let flag = if mount.read_only {
+            "--worker-mount-readonly"
+        } else {
+            "--worker-mount"
+        };
+        out.push(OsString::from(flag));
+        out.push(OsString::from(format!(
+            "{}:{}",
+            mount.host_path, mount.guest_path
+        )));
+    }
+    for dir in compose_state {
+        out.push(OsString::from("--compose-state"));
+        out.push(dir.as_os_str().to_owned());
     }
     for arg in exec_args {
         out.push(OsString::from("--arg"));
@@ -315,6 +340,8 @@ mod tests {
             Some(Path::new("/host/src")),
             None,
             &mounts,
+            &[],
+            &[],
             &exec_args,
         ));
 
@@ -348,9 +375,52 @@ mod tests {
             Some(Path::new("/host/src")),
             &[("/host/src".to_string(), "/mnt/host-src".to_string())],
             &[],
+            &[],
+            &[],
         ));
         assert_eq!(parsed.source_sync, None);
         assert_eq!(parsed.source_readonly.as_deref(), Some("/host/src"));
+    }
+
+    /// A worker's `mounts` reach `__vm-boot` apart from the VM's own: a
+    /// read-only one as `--worker-mount-readonly`, a writable one as
+    /// `--worker-mount`; each host root's `.iii` as `--compose-state`.
+    #[test]
+    fn worker_mounts_reach_vm_boot_read_only_or_not() {
+        let worker_mounts = [
+            WorkerMount {
+                host_path: "/p/worker-clients".to_string(),
+                guest_path: "/worker-clients".to_string(),
+                read_only: true,
+            },
+            WorkerMount {
+                host_path: "/p/data".to_string(),
+                guest_path: "/data".to_string(),
+                read_only: false,
+            },
+        ];
+        let parsed = parse_vm_boot_args(vm_boot_args_dev(
+            Path::new("/tmp/rootfs"),
+            None,
+            "",
+            None,
+            "/bin/sh",
+            2,
+            2048,
+            None,
+            Some(Path::new("/host/src")),
+            &[("/host/src".to_string(), "/mnt/host-src".to_string())],
+            &worker_mounts,
+            &[PathBuf::from("/p/.iii")],
+            &[],
+        ));
+        assert_eq!(parsed.mount, ["/host/src:/mnt/host-src"]);
+        assert_eq!(parsed.compose_state, ["/p/.iii"]);
+        assert_eq!(parsed.worker_mount, ["/p/data:/data"]);
+        assert_eq!(
+            parsed.worker_mount_readonly,
+            ["/p/worker-clients:/worker-clients"]
+        );
     }
 
     #[tokio::test]

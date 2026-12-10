@@ -14,6 +14,7 @@ use std::sync::LazyLock;
 use super::project::{ProjectInfo, WORKER_MANIFEST, project_from_doc};
 use super::rootfs::clone_rootfs;
 use super::source_watcher::{IGNORED_DIR_NAMES, ROOT_IGNORED_DIR_NAMES};
+use crate::wire::WorkerMount;
 
 const PREPARED_MARKER_VERSION: &str = "workspace-copy-in-v1";
 
@@ -681,6 +682,12 @@ pub struct VmOverride<'a> {
     pub extra_env: HashMap<String, String>,
     /// Boot this build instead of the base image, with no setup or install.
     pub image: Option<BootImage>,
+    /// The request's `mounts`, admitted: each host path canonical and under the
+    /// host roots (`worker.mounts`).
+    pub mounts: Vec<WorkerMount>,
+    /// Each host root's `.iii`, which the VM's read-only shares hide by
+    /// identity, under any name (`__vm-boot --compose-state`).
+    pub compose_state: Vec<PathBuf>,
 }
 
 /// A build's image a VM boots (`worker::start` with `build`).
@@ -698,6 +705,10 @@ const BUILD_EXPORT_ENV: &str = "III_BUILD_EXPORT";
 /// trampoline's `runtime/` on the host.
 const BUILD_EXPORT_GUEST: &str = "/opt/iii/root.tar";
 const BUILD_EXPORT_HOST: &str = "runtime/root.tar";
+
+/// The guest folders the adapter mounts itself, besides `/workspace`: a
+/// worker's `mounts` may be at, under or above none of them.
+pub(crate) const ADAPTER_GUEST_PATHS: [&str; 2] = ["/mnt/host-src", "/opt/iii"];
 
 /// A build VM (`worker::build`), built but not spawned.
 pub struct BuildVm {
@@ -720,8 +731,9 @@ pub fn open_build_export(root: &Path) -> std::io::Result<std::fs::File> {
 
 /// Builds the build VM of a worker: the base image (pulled if the cache lacks
 /// it) as the lower, a fresh upper in `scratch`, the worker's code shared
-/// read-only at `/mnt/host-src`, and [`build_image_script`] to run. Nothing is
-/// spawned. `env` is the caller's `guest_env`, over the manifest's own env.
+/// read-only at `/mnt/host-src`, the request's admitted `worker_mounts`, and
+/// [`build_image_script`] to run. Nothing is spawned. `env` is the caller's
+/// `guest_env`, over the manifest's own env.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn image_build_command(
     worker_dir: &Path,
@@ -731,6 +743,8 @@ pub(crate) async fn image_build_command(
     base_image: Option<&str>,
     scratch: &Path,
     env: HashMap<String, String>,
+    worker_mounts: &[WorkerMount],
+    compose_state: &[PathBuf],
 ) -> Result<BuildVm, String> {
     use super::worker_manager::oci;
 
@@ -811,6 +825,8 @@ pub(crate) async fn image_build_command(
         &mounts,
         None,
         Some(worker_dir),
+        worker_mounts,
+        compose_state,
     )?;
     debug_assert_eq!(script_dir.join("root.tar"), root.join(BUILD_EXPORT_HOST));
     Ok(BuildVm {
@@ -898,6 +914,8 @@ fn image_run_command(
         &mounts,
         (!is_bundle).then_some(project_path),
         None,
+        &over.mounts,
+        &over.compose_state,
     )
 }
 
@@ -1475,6 +1493,8 @@ pub(crate) async fn start_worker_impl(
         &mounts,
         (!is_bundle).then_some(project_path),
         None,
+        &over.mounts,
+        &over.compose_state,
     )
 }
 
@@ -2724,6 +2744,8 @@ resources:
             engine_url: "ws://localhost:49134",
             extra_env: HashMap::new(),
             image: None,
+            mounts: Vec::new(),
+            compose_state: Vec::new(),
         }
     }
 

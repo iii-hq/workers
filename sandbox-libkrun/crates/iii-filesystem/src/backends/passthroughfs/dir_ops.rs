@@ -65,7 +65,7 @@ pub(crate) fn do_readdir(
     offset: u64,
     add_entry: &mut AddDirEntry<'_>,
 ) -> io::Result<()> {
-    let with_init = ino == 1 && init_binary::has_init();
+    let with_init = ino == 1 && fs.serves_init();
     // Resuming from init.krun's cookie means the listing is finished.
     if with_init && offset == INIT_DIR_OFFSET {
         return Ok(());
@@ -111,7 +111,7 @@ pub(crate) fn do_readdirplus(
         }
 
         // Only the root lists init.krun as the virtual init (do_readdir hides a real one there).
-        if ino == 1 && init_binary::has_init() && de.name == init_binary::INIT_FILENAME {
+        if ino == 1 && fs.serves_init() && de.name == init_binary::INIT_FILENAME {
             let entry = init_binary::init_entry(fs.cfg.entry_timeout, fs.cfg.attr_timeout);
             return add_entry(de, entry);
         }
@@ -386,6 +386,105 @@ mod tests {
 
         for i in 0..6 {
             assert!(!pinned(&fs, format!("f{i}").as_bytes()), "f{i}");
+        }
+    }
+    /// `virtual_init(false)`: a real `init.krun` at the root is a plain file
+    /// to every op. By default, with an embedded init, the name is the
+    /// virtual init's: LOOKUP, READ, both listings, unlink and create.
+    #[test]
+    fn virtual_init_false_serves_a_real_init_krun_as_a_plain_file() {
+        use crate::{Extensions, ZeroCopyWriter};
+        use std::os::unix::fs::FileExt;
+
+        struct Sink(Vec<u8>);
+        impl ZeroCopyWriter for Sink {
+            fn write_from(
+                &mut self,
+                f: &std::fs::File,
+                count: usize,
+                off: u64,
+            ) -> io::Result<usize> {
+                let mut buf = vec![0u8; count];
+                let n = f.read_at(&mut buf, off)?;
+                self.0.extend_from_slice(&buf[..n]);
+                Ok(n)
+            }
+        }
+        let name = CString::new("init.krun").unwrap();
+        for virtual_init in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let host = dir.path().join("init.krun");
+            std::fs::write(&host, b"host").unwrap();
+            let fs = PassthroughFs::builder()
+                .root_dir(dir.path())
+                .virtual_init(virtual_init)
+                .build()
+                .unwrap();
+            fs.init(FsOptions::empty()).unwrap();
+            let virt = virtual_init && init_binary::has_init();
+            let why = format!(
+                "virtual_init={virtual_init} has_init={}",
+                init_binary::has_init()
+            );
+
+            // The host file's own inode number, which the virtual init's stat lacks.
+            let host_ino = {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(&host).unwrap().ino()
+            };
+            let entry = fs.lookup(CTX, 1, &name).unwrap();
+            assert_eq!(entry.attr.st_ino == host_ino, !virt, "{why}");
+            let (handle, _) = fs
+                .open(CTX, entry.inode, false, libc::O_RDONLY as u32)
+                .unwrap();
+            let mut sink = Sink(Vec::new());
+            fs.read(
+                CTX,
+                entry.inode,
+                handle.unwrap(),
+                &mut sink,
+                1 << 20,
+                0,
+                None,
+                0,
+            )
+            .unwrap();
+            assert_eq!(sink.0 == b"host", !virt, "{why}");
+
+            let (dh, _) = fs.opendir(CTX, 1, 0).unwrap();
+            let mut listed = Vec::new();
+            fs.readdir_for_each(CTX, 1, dh.unwrap(), 64 * 1024, 0, &mut |de| {
+                listed.push((de.name.to_vec(), de.ino == host_ino));
+                Ok(1)
+            })
+            .unwrap();
+            let (dh, _) = fs.opendir(CTX, 1, 0).unwrap();
+            let mut plus = Vec::new();
+            fs.readdirplus_for_each(CTX, 1, dh.unwrap(), 64 * 1024, 0, &mut |de, e| {
+                plus.push((de.name.to_vec(), e.attr.st_ino == host_ino));
+                Ok(1)
+            })
+            .unwrap();
+            for list in [&listed, &plus] {
+                let inits: Vec<_> = list.iter().filter(|(n, _)| n == b"init.krun").collect();
+                assert_eq!(inits.len(), 1, "{why}: {list:?}");
+                assert_eq!(inits[0].1, !virt, "{why}");
+            }
+
+            assert_eq!(fs.unlink(CTX, 1, &name).is_ok(), !virt, "{why}");
+            assert_eq!(host.exists(), virt, "{why}");
+            let created = fs.create(
+                CTX,
+                1,
+                &name,
+                0o644,
+                false,
+                libc::O_WRONLY as u32,
+                0,
+                Extensions::default(),
+            );
+            assert_eq!(created.is_ok(), !virt, "{why}");
+            assert!(host.exists(), "{why}");
         }
     }
 }

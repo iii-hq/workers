@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.5.3
+
+Sandbox contract 1.6: host folders in worker VMs. `adapter::info` advertises
+`worker.mounts` in the overlay rootfs mode only.
+
+### Added
+
+- **`mounts` on `worker::build` and `worker::start`.** Each folder is mounted
+  in the build VM, so `scripts.setup` and `scripts.install` can read it, and at
+  every boot of the VM. Compose sends `<project>/worker-clients` read-only at
+  `/worker-clients`, so `npm install ../../worker-clients/javascript` from
+  `/workspace` works in the build and the client loads in the run. The image
+  holds nothing of a mounted folder.
+- **Checks.** The contract's `validate_mounts` (S001, the message names the
+  item), the adapter's own guest folders `/mnt/host-src` and `/opt/iii`, at,
+  under or above (S001), a `;` in `guest_path` (S001), a `guest_path` the
+  kernel command line cannot carry (not printable ASCII, or a `"`) or a list
+  over 11 KiB of it (S001), and the legacy mode (S001). Each `host_path` is
+  made canonical before the host-roots check, so a symlink cannot lead out of
+  the roots; outside them, missing, not a directory, or with a `:` or bytes
+  that are not UTF-8, it is S501. A canonical `host_path` at or under
+  Compose's state, which holds the project token, is S001 for every token: a
+  part named `.iii` in any case, or a folder with the device and inode of a
+  host root's `.iii`, its `compose/` or a namespace folder in that; a file
+  there is S001 too. A source (`worker::prepare`,
+  `worker::start`, `worker::build`, every kind) at or under Compose's state is
+  S501 by the same rule, for every token, except a package directory Compose
+  writes, `<host root>/.iii/workers/<container>`, matched through its root's
+  `.iii` by identity, so a `.iii` that is a symlink to any folder counts: before,
+  a binary source at `.iii` put `compose/<ns>/state.json` in the image. A source
+  (S501) or mount (S001) whose folder holds a state folder under a name other
+  than `.iii` (a `.iii` that is a symlink to `<project>/real`) is refused too. A
+  writable folder needs the
+  project token: with a scoped token it is S505 (`ScopeRefused`), so no VM
+  writes into a build directory another VM records, before or after its start.
+- **No symlink at boot.** The VM opens each folder with no symlink in any
+  part (`openat2` with `RESOLVE_NO_SYMLINKS` on Linux, else a walk with
+  `O_NOFOLLOW` at each part): a symlink put in place of the folder or a
+  parent after the check fails the boot. iii-filesystem's
+  `PassthroughFsBuilder` gets `refuse_root_symlinks`, and `virtual_init`,
+  off for a worker's folder: a real `init.krun` there is a plain file to
+  every operation.
+- **Read-only on the host.** A `read_only` folder is served by the source
+  share's backend: every change gets EROFS from the host, whatever the guest
+  mounts, and `.iii` stays hidden. The source share and each read-only folder
+  also hide Compose's state under any name, by device and inode: each host
+  root's `.iii` (resolved), its `compose/` and each namespace folder, taken at
+  boot from `__vm-boot --compose-state`, in lookups and both listings, and an
+  open by inode number is ENOENT. A plain listing looks up each folder it
+  shows, so a bind mount of `.iii` is matched too, though the listing gives
+  the inode of the folder under the mount. A writable folder gets the same
+  backend, writable, in place of msb_krun's own share: mknod, extended
+  attributes, fallocate and copy_file_range get ENOSYS there. A worker's folder follows
+  its own `read_only`, also when it is the worker's source folder.
+
+### Changed
+
+- The source share (`/mnt/host-src`) answers a change with EROFS, where it
+  answered ENOSYS.
+
 ## 0.5.2
 
 Sandbox contract 1.5: the network policy of a sandbox, and the record of what

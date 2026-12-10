@@ -115,9 +115,9 @@ use crate::sandbox_daemon::config::{SandboxConfig, parse_config};
 use crate::sandbox_daemon::errors::{Payload, SandboxErrorWire};
 use crate::wire::{
     AdapterInfo, AdapterInfoRequest, ContractVersion, FEATURE_BINARY, FEATURE_BUILD, FEATURE_LEASE,
-    FEATURE_LOGS_FROM_END, FEATURE_NETWORK_POLICY, FEATURE_PRUNE, FEATURE_SCOPED_AUTH,
-    WORKER_BUILD, WORKER_DESTROY, WORKER_LOGS, WORKER_PREPARE, WORKER_START, WORKER_STATUS,
-    WORKER_STOP,
+    FEATURE_LOGS_FROM_END, FEATURE_MOUNTS, FEATURE_NETWORK_POLICY, FEATURE_PRUNE,
+    FEATURE_SCOPED_AUTH, WORKER_BUILD, WORKER_DESTROY, WORKER_LOGS, WORKER_PREPARE, WORKER_START,
+    WORKER_STATUS, WORKER_STOP,
 };
 use crate::worker_vm::WorkerVms;
 
@@ -364,7 +364,7 @@ pub fn adapter_info() -> AdapterInfo {
 }
 
 /// The reply in the overlay rootfs mode or not: only overlay can boot a build,
-/// so only it advertises `worker.build`.
+/// so only it advertises `worker.build`, and the mounts that go with one.
 fn adapter_info_for(overlay: bool) -> AdapterInfo {
     let mut features = vec![
         FEATURE_SCOPED_AUTH,
@@ -375,7 +375,7 @@ fn adapter_info_for(overlay: bool) -> AdapterInfo {
     // A destroy without prune keeps the data for a start with build to boot on,
     // which only the overlay mode does.
     if overlay {
-        features.extend([FEATURE_BUILD, FEATURE_BINARY, FEATURE_PRUNE]);
+        features.extend([FEATURE_BUILD, FEATURE_BINARY, FEATURE_PRUNE, FEATURE_MOUNTS]);
     }
     AdapterInfo {
         adapter: ADAPTER_NAME.to_string(),
@@ -842,7 +842,7 @@ mod registration_tests {
             ),
             ("0", "5")
         );
-        assert_eq!((i.contract.major, i.contract.minor), (1, 5));
+        assert_eq!((i.contract.major, i.contract.minor), (1, 6));
         // What `iii sandbox run` and `iii sandbox build` refuse an adapter without.
         assert_eq!(
             adapter_info_for(true).features,
@@ -853,14 +853,16 @@ mod registration_tests {
                 "network.policy",
                 "worker.build",
                 "worker.binary",
-                "worker.prune"
+                "worker.prune",
+                "worker.mounts"
             ]
         );
     }
 
     /// Only the overlay mode boots a build, a binary package's included, and
     /// only a start with build boots on the data a destroy kept: the legacy
-    /// mode advertises neither `worker.build`, `worker.binary` nor `worker.prune`.
+    /// mode advertises neither `worker.build`, `worker.binary` nor `worker.prune`,
+    /// nor the `worker.mounts` it refuses.
     #[test]
     fn the_legacy_mode_does_not_advertise_worker_build() {
         assert_eq!(

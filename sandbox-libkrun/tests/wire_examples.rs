@@ -30,6 +30,7 @@ const COPIED: &[&str] = &[
     "WorkerPrepareRequest",
     "WorkerPrepareResponse",
     "WorkerStartRequest",
+    "WorkerMount",
     "WorkerSource",
     "WorkerStartResponse",
     "WorkerStatusRequest",
@@ -68,6 +69,7 @@ fn wire_examples_round_trip() {
             "WorkerPrepareRequest" => round_trips::<WorkerPrepareRequest>(name, example),
             "WorkerPrepareResponse" => round_trips::<WorkerPrepareResponse>(name, example),
             "WorkerStartRequest" => round_trips::<WorkerStartRequest>(name, example),
+            "WorkerMount" => round_trips::<WorkerMount>(name, example),
             "WorkerSource" => round_trips::<WorkerSource>(name, example),
             "WorkerStartResponse" => round_trips::<WorkerStartResponse>(name, example),
             "WorkerStatusRequest" => round_trips::<WorkerStatusRequest>(name, example),
@@ -91,12 +93,14 @@ fn wire_examples_round_trip() {
     for name in COPIED {
         assert!(seen.contains(name), "fixture has no example for {name}");
     }
-    // A 1.3 peer's messages, without the fields 1.4 added: they must still read
-    // (`serde(default)`) and write back unchanged (`skip_serializing_if`).
+    // An older peer's messages, without the fields a later minor added: they must
+    // still read (`serde(default)`) and write back unchanged (`skip_serializing_if`).
     for name in [
         "WorkerBuildRequest@1.3",
         "WorkerDestroyRequest@1.3",
         "WorkerDestroyResponse@1.3",
+        "WorkerBuildRequest@1.5",
+        "WorkerStartRequest@1.5",
     ] {
         assert!(seen.contains(&name), "fixture has no example for {name}");
     }
@@ -372,7 +376,7 @@ fn constants_match_the_contract() {
     let fixture: serde_json::Map<String, Value> = serde_json::from_str(FIXTURE).unwrap();
     let version = serde_json::to_value(ContractVersion::CURRENT).unwrap();
     assert_eq!(version, fixture["ContractVersion"]);
-    assert_eq!((CONTRACT_MAJOR, CONTRACT_MINOR), (1, 5));
+    assert_eq!((CONTRACT_MAJOR, CONTRACT_MINOR), (1, 6));
     assert_eq!(
         fixture["AdapterInfo"]["features"],
         json!([
@@ -382,10 +386,12 @@ fn constants_match_the_contract() {
             FEATURE_BUILD,
             FEATURE_BINARY,
             FEATURE_PRUNE,
-            FEATURE_NETWORK_POLICY
+            FEATURE_NETWORK_POLICY,
+            FEATURE_MOUNTS
         ])
     );
     assert_eq!(FEATURE_BUILD, "worker.build");
+    assert_eq!(FEATURE_MOUNTS, "worker.mounts");
     assert_eq!(
         (FEATURE_BINARY, FEATURE_PRUNE),
         ("worker.binary", "worker.prune")
@@ -409,6 +415,54 @@ fn constants_match_the_contract() {
             "worker::destroy",
             "worker::build"
         ]
+    );
+}
+
+/// A 1.5 peer sends no `mounts`: its requests read as no mounts. The 1.6 examples
+/// carry the one mount Compose sends, and it meets the rules.
+#[test]
+fn mounts_read_as_absent_from_a_1_5_peer_and_as_sent_from_1_6() {
+    let fixture: serde_json::Map<String, Value> = serde_json::from_str(FIXTURE).unwrap();
+    let read = |name: &str| fixture[name].clone();
+    let build: WorkerBuildRequest = serde_json::from_value(read("WorkerBuildRequest@1.5")).unwrap();
+    let start: WorkerStartRequest = serde_json::from_value(read("WorkerStartRequest@1.5")).unwrap();
+    assert!(build.mounts.is_empty() && start.mounts.is_empty());
+
+    let clients = WorkerMount {
+        host_path: "/work/proj/worker-clients".into(),
+        guest_path: "/worker-clients".into(),
+        read_only: true,
+    };
+    let build: WorkerBuildRequest = serde_json::from_value(read("WorkerBuildRequest")).unwrap();
+    let start: WorkerStartRequest = serde_json::from_value(read("WorkerStartRequest")).unwrap();
+    assert_eq!(build.mounts, std::slice::from_ref(&clients));
+    assert_eq!(start.mounts, [clients]);
+    assert_eq!(validate_mounts(&build.mounts), Ok(()));
+}
+
+/// A mount names its three keys; `read_only` has no default to fall back on.
+#[test]
+fn a_mount_names_every_key() {
+    let mount = json!({"host_path": "/p/w", "guest_path": "/w", "read_only": false});
+    let parsed: WorkerMount = serde_json::from_value(mount.clone()).unwrap();
+    assert!(!parsed.read_only);
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), mount);
+    for key in ["host_path", "guest_path", "read_only"] {
+        let mut without = mount.clone();
+        without.as_object_mut().unwrap().remove(key);
+        let error = serde_json::from_value::<WorkerMount>(without).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("missing field `{key}`")),
+            "{error}"
+        );
+    }
+    assert!(
+        serde_json::from_value::<WorkerMount>(
+            json!({"host_path": "/p/w", "guest_path": "/w", "read_only": "yes"})
+        )
+        .is_err()
     );
 }
 

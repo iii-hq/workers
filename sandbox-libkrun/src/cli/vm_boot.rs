@@ -11,13 +11,19 @@
 //!
 //! Uses msb_krun VmBuilder for type-safe VM configuration.
 
-use super::source_watcher::is_compose_state;
+use super::source_watcher::{compose_state_dirs, is_compose_state};
 use iii_filesystem::{
-    Context, DirEntry, DynFileSystem, Entry, FsOptions, OpenOptions, ZeroCopyWriter, stat64,
-    statvfs64,
+    Context, DirEntry, DynFileSystem, Entry, Extensions, FsOptions, OpenOptions, SetattrValid,
+    ZeroCopyReader, ZeroCopyWriter, stat64, statvfs64,
 };
 use msb_krun::backends::fs::{AddDirEntry, AddDirEntryPlus};
-use std::{ffi::CStr, io, time::Duration};
+use std::{
+    ffi::{CStr, CString},
+    io,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 /// Arguments for the `__vm-boot` hidden subcommand.
 #[derive(clap::Args, Debug)]
@@ -73,6 +79,21 @@ pub struct VmBootArgs {
     /// Volume mounts (host_path:guest_path)
     #[arg(long)]
     pub mount: Vec<String>,
+
+    /// A worker's writable `mounts` (host_path:guest_path, `worker.mounts`).
+    #[arg(long)]
+    pub worker_mount: Vec<String>,
+
+    /// A worker's `mounts` with `read_only` (host_path:guest_path), served as
+    /// the `--source-readonly` dir is: Compose's state hidden, every change EROFS.
+    #[arg(long)]
+    pub worker_mount_readonly: Vec<String>,
+
+    /// A host root's Compose state folder, `<root>/.iii`. The read-only shares
+    /// hide it, its `compose/` and each folder in that by identity (device,
+    /// inode), under any name: a `.iii` that is a symlink to `<project>/real`.
+    #[arg(long)]
+    pub compose_state: Vec<String>,
 
     /// Environment variables (KEY=VALUE). Visible to every local user in
     /// `ps`; launchers pass the worker env with `--env-stdin` instead.
@@ -187,33 +208,53 @@ pub struct VmBootArgs {
     pub net_policy_file: Option<String>,
 }
 
-/// One `--mount host:guest` CLI arg, expanded into the virtiofs attach plan.
+/// One `--mount`, `--worker-mount` or `--worker-mount-readonly` CLI arg,
+/// expanded into the virtiofs attach plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtiofsMountEntry {
     pub tag: String,
     pub host_path: String,
     pub guest_path: String,
+    /// A worker's mount (`--worker-mount*`), not one of the VM's own: it
+    /// follows its own `read_only`, never the source dirs' rule.
+    pub worker: bool,
+    /// From `--worker-mount-readonly`: served by [`ReadOnlyShareFs`].
+    pub read_only: bool,
 }
 
 /// Output of [`build_virtiofs_mount_plan`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtiofsMountPlan {
-    /// Virtio-fs attach entries, in CLI arg order. Each gets a `virtiofs_N` tag.
+    /// Virtio-fs attach entries: the `--mount` args in order, then the
+    /// `--worker-mount` ones, then the `--worker-mount-readonly` ones. Each
+    /// gets a `virtiofs_N` tag.
     pub entries: Vec<VirtiofsMountEntry>,
     /// Value of `III_VIRTIOFS_MOUNTS` to pass into the guest env:
     /// `tag1=/guest/path1;tag2=/guest/path2`.
     pub env_var: String,
 }
 
-/// Parse `--mount host:guest` CLI args into a virtiofs attach plan and the
-/// matching `III_VIRTIOFS_MOUNTS` env string the guest (iii-init) will consume.
+/// Parse the VM's own `--mount host:guest` args, then a worker's
+/// `--worker-mount` and `--worker-mount-readonly` ones, into a virtiofs attach
+/// plan and the matching `III_VIRTIOFS_MOUNTS` env string the guest (iii-init)
+/// will consume.
 ///
 /// Returns `Err` on the first malformed entry so a bad CLI arg fails the VM
 /// boot instead of producing a partial attach plan.
-pub fn build_virtiofs_mount_plan(mounts: &[String]) -> Result<VirtiofsMountPlan, String> {
-    let mut entries = Vec::with_capacity(mounts.len());
+pub fn build_virtiofs_mount_plan(
+    mounts: &[String],
+    worker_mounts: &[String],
+    worker_read_only: &[String],
+) -> Result<VirtiofsMountPlan, String> {
+    let mut entries =
+        Vec::with_capacity(mounts.len() + worker_mounts.len() + worker_read_only.len());
     let mut env_var = String::new();
-    for (i, mount_str) in mounts.iter().enumerate() {
+    let all = mounts
+        .iter()
+        .map(|m| (m, false, false))
+        .chain(worker_mounts.iter().map(|m| (m, true, false)))
+        .chain(worker_read_only.iter().map(|m| (m, true, true)));
+    for (i, (mount_str, worker, read_only)) in all.enumerate() {
         let (host_path, guest_path) = match mount_str.split_once(':') {
             Some((h, g)) if !h.is_empty() && !g.is_empty() => (h.to_string(), g.to_string()),
             _ => {
@@ -234,6 +275,8 @@ pub fn build_virtiofs_mount_plan(mounts: &[String]) -> Result<VirtiofsMountPlan,
             tag,
             host_path,
             guest_path,
+            worker,
+            read_only,
         });
     }
     Ok(VirtiofsMountPlan { entries, env_var })
@@ -285,35 +328,142 @@ fn passthrough_share(dir: &str, read_only: bool) -> Result<iii_filesystem::Passt
         .map_err(|e| format!("PassthroughFs failed for '{}': {}", dir, e))
 }
 
-/// The read-only backend for a `--mount` entry that shares the
-/// `--source-sync` or `--source-readonly` dir, `None` for any other mount. The
-/// guest unmounts that share after its copy-in, but guest root can mount the
-/// tag again, so only the backend can keep it from writing the host project
-/// (`.git/hooks`).
+/// The backend of a mount when it is not msb_krun's own `fs.path`: every
+/// worker mount ([`worker_share`]), and the VM's own `--mount` of the
+/// `--source-sync` or `--source-readonly` dir, served read-only. The guest
+/// unmounts the source share after its copy-in, but guest root can mount a tag
+/// again, or remount it writable, so only the backend can keep it from writing
+/// the host (the project's `.git/hooks`). A worker mount of the same dir
+/// follows its own `read_only`.
+fn custom_share(
+    entry: &VirtiofsMountEntry,
+    source_sync: Option<&str>,
+    source_readonly: Option<&str>,
+    hidden: &Hidden,
+) -> Result<Option<Box<dyn DynFileSystem>>, String> {
+    if entry.worker {
+        return worker_share(entry, hidden).map(Some);
+    }
+    let share = source_share(entry, source_sync, source_readonly, hidden)?;
+    Ok(share.map(|fs| Box::new(fs) as Box<dyn DynFileSystem>))
+}
+
+/// The VM's own `--mount` of the `--source-sync` or `--source-readonly` dir,
+/// read-only; `None` for any other mount.
 fn source_share(
     entry: &VirtiofsMountEntry,
     source_sync: Option<&str>,
     source_readonly: Option<&str>,
-) -> Result<Option<SourceShareFs>, String> {
+    hidden: &Hidden,
+) -> Result<Option<ReadOnlyShareFs>, String> {
     let host = Some(entry.host_path.as_str());
-    if source_sync != host && source_readonly != host {
+    if entry.worker || (source_sync != host && source_readonly != host) {
         return Ok(None);
     }
-    passthrough_share(&entry.host_path, true).map(|fs| Some(SourceShareFs(fs)))
+    passthrough_share(&entry.host_path, true).map(|fs| Some(ReadOnlyShareFs(fs, hidden.clone())))
 }
 
-/// The source share: the read-only PassthroughFs without Compose's state, and
-/// without the virtual `init.krun` it lists at every share root, which
-/// dev-run.sh's `tar -cf - .` would copy into `/workspace` (msb_krun's `fs.path`
-/// only answered lookups for it). Only the read path is passed on; every op that
-/// could change the host keeps the trait's ENOSYS.
-struct SourceShareFs(iii_filesystem::PassthroughFs);
-
-fn is_listed_init(dir: u64, name: &[u8]) -> bool {
-    dir == 1 && iii_filesystem::init::has_init() && name == b"init.krun"
+/// A worker's mount (`worker.mounts`). Its host path was canonical when the
+/// adapter admitted it; the root is opened with no symlink in any part, so a
+/// symlink swapped in since, in the last part or a parent, fails the boot
+/// here. No virtual init.krun: a real one there is a plain file. A read-only
+/// mount gets [`ReadOnlyShareFs`]; a writable one is the plain backend.
+pub(crate) fn worker_share(
+    entry: &VirtiofsMountEntry,
+    hidden: &Hidden,
+) -> Result<Box<dyn DynFileSystem>, String> {
+    let fs = iii_filesystem::PassthroughFs::builder()
+        .root_dir(&entry.host_path)
+        .refuse_root_symlinks(true)
+        .virtual_init(false)
+        .read_only(entry.read_only)
+        .build()
+        .map_err(|e| {
+            format!(
+                "cannot share the worker mount {} at {}: {e}",
+                entry.host_path, entry.guest_path
+            )
+        })?;
+    Ok(if entry.read_only {
+        Box::new(ReadOnlyShareFs(fs, hidden.clone()))
+    } else {
+        Box::new(fs)
+    })
 }
 
-impl DynFileSystem for SourceShareFs {
+/// A read-only share (the source, or a read-only mount): the read-only
+/// PassthroughFs without Compose's state, and without the virtual `init.krun` it
+/// lists at every share root, which dev-run.sh's `tar -cf - .` would copy into
+/// `/workspace` (msb_krun's `fs.path` only answered lookups for it). Only the
+/// read path is passed on; every op that could change the host answers EROFS
+/// here, before the backend, and any other op keeps the trait's ENOSYS. The
+/// [`Hidden`] folders are not there either, under any name.
+struct ReadOnlyShareFs(iii_filesystem::PassthroughFs, Hidden);
+
+/// Folders no read-only share shows, by host identity (device, inode):
+/// Compose's state, which holds the project token, reached by a name other
+/// than `.iii` (a `.iii` that is a symlink to `<project>/real`). Taken when the
+/// VM boots, from each `--compose-state`.
+#[derive(Clone, Default)]
+pub(crate) struct Hidden(Arc<[(u64, u64)]>);
+
+impl Hidden {
+    pub(crate) fn of(state_dirs: &[String]) -> Self {
+        Self(
+            state_dirs
+                .iter()
+                .flat_map(|dir| compose_state_dirs(Path::new(dir)))
+                .map(|(_, id)| id)
+                .collect(),
+        )
+    }
+
+    // `st_dev` is an i32 on macOS.
+    #[allow(clippy::unnecessary_cast)]
+    fn hides(&self, st: &stat64) -> bool {
+        self.0.contains(&(st.st_dev as u64, st.st_ino as u64))
+    }
+}
+
+impl ReadOnlyShareFs {
+    /// The virtual init.krun the backend lists at the root, when it serves one.
+    fn is_listed_init(&self, dir: u64, name: &[u8]) -> bool {
+        dir == 1 && self.0.serves_init() && name == b"init.krun"
+    }
+
+    /// Whether the entry `e` of `dir` is a hidden folder. A listing has no
+    /// device, and at a mount point its inode number is the covered folder's
+    /// (a bind mount of `.iii` at `<project>/alias`), so each folder it lists
+    /// is looked up, when something is hidden. Any other entry is not one.
+    fn hides_listed(&self, ctx: Context, dir: u64, e: &DirEntry<'_>) -> bool {
+        let folder = [libc::DT_DIR, libc::DT_UNKNOWN]
+            .map(u32::from)
+            .contains(&e.type_);
+        if self.1.0.is_empty() || !folder {
+            return false;
+        }
+        let Ok(name) = CString::new(e.name) else {
+            return false;
+        };
+        match self.0.lookup(ctx, dir, &name) {
+            Ok(entry) => {
+                // Requests are served one at a time: no other one names it meanwhile.
+                self.0.forget(ctx, entry.inode, 1);
+                self.1.hides(&entry.attr)
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// The guest's errno, whatever the host's numbering.
+const LINUX_EROFS: i32 = 30;
+
+fn read_only_fs<T>() -> io::Result<T> {
+    Err(io::Error::from_raw_os_error(LINUX_EROFS))
+}
+
+impl DynFileSystem for ReadOnlyShareFs {
     fn init(&self, capable: FsOptions) -> io::Result<FsOptions> {
         self.0.init(capable)
     }
@@ -328,7 +478,12 @@ impl DynFileSystem for SourceShareFs {
         if is_compose_state(name.to_bytes()) {
             return Err(io::Error::from_raw_os_error(libc::ENOENT));
         }
-        self.0.lookup(ctx, parent, name)
+        let entry = self.0.lookup(ctx, parent, name)?;
+        if self.1.hides(&entry.attr) {
+            self.0.forget(ctx, entry.inode, 1);
+            return Err(io::Error::from_raw_os_error(libc::ENOENT));
+        }
+        Ok(entry)
     }
 
     fn forget(&self, ctx: Context, ino: u64, count: u64) {
@@ -411,6 +566,10 @@ impl DynFileSystem for SourceShareFs {
         ino: u64,
         flags: u32,
     ) -> io::Result<(Option<u64>, OpenOptions)> {
+        // Not by inode number either.
+        if !self.1.0.is_empty() && self.1.hides(&self.0.getattr(ctx, ino, None)?.0) {
+            return Err(io::Error::from_raw_os_error(libc::ENOENT));
+        }
         self.0.opendir(ctx, ino, flags)
     }
 
@@ -426,7 +585,10 @@ impl DynFileSystem for SourceShareFs {
     ) -> io::Result<()> {
         self.0
             .readdir_for_each(ctx, ino, handle, size, offset, &mut |e: DirEntry<'_>| {
-                if is_listed_init(ino, e.name) || is_compose_state(e.name) {
+                if self.is_listed_init(ino, e.name)
+                    || is_compose_state(e.name)
+                    || self.hides_listed(ctx, ino, &e)
+                {
                     Ok(1)
                 } else {
                     add_entry(e)
@@ -450,12 +612,12 @@ impl DynFileSystem for SourceShareFs {
             size,
             offset,
             &mut |d: DirEntry<'_>, e: Entry| {
-                if is_compose_state(d.name) {
+                if is_compose_state(d.name) || self.1.hides(&e.attr) {
                     // The backend looked it up before this callback. Requests are
                     // served one at a time, so no other request can name this inode.
                     self.0.forget(ctx, e.inode, 1);
                     Ok(1)
-                } else if is_listed_init(ino, d.name) {
+                } else if self.is_listed_init(ino, d.name) {
                     Ok(1)
                 } else {
                     add_entry(d, e)
@@ -466,6 +628,125 @@ impl DynFileSystem for SourceShareFs {
 
     fn releasedir(&self, ctx: Context, ino: u64, flags: u32, handle: u64) -> io::Result<()> {
         self.0.releasedir(ctx, ino, flags, handle)
+    }
+
+    // Every change: EROFS, so the guest sees a read-only filesystem.
+
+    fn setattr(
+        &self,
+        _: Context,
+        _: u64,
+        _: stat64,
+        _: Option<u64>,
+        _: SetattrValid,
+    ) -> io::Result<(stat64, Duration)> {
+        read_only_fs()
+    }
+
+    fn symlink(&self, _: Context, _: &CStr, _: u64, _: &CStr, _: Extensions) -> io::Result<Entry> {
+        read_only_fs()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mknod(
+        &self,
+        _: Context,
+        _: u64,
+        _: &CStr,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: Extensions,
+    ) -> io::Result<Entry> {
+        read_only_fs()
+    }
+
+    fn mkdir(
+        &self,
+        _: Context,
+        _: u64,
+        _: &CStr,
+        _: u32,
+        _: u32,
+        _: Extensions,
+    ) -> io::Result<Entry> {
+        read_only_fs()
+    }
+
+    fn unlink(&self, _: Context, _: u64, _: &CStr) -> io::Result<()> {
+        read_only_fs()
+    }
+
+    fn rmdir(&self, _: Context, _: u64, _: &CStr) -> io::Result<()> {
+        read_only_fs()
+    }
+
+    fn rename(&self, _: Context, _: u64, _: &CStr, _: u64, _: &CStr, _: u32) -> io::Result<()> {
+        read_only_fs()
+    }
+
+    fn link(&self, _: Context, _: u64, _: u64, _: &CStr) -> io::Result<Entry> {
+        read_only_fs()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create(
+        &self,
+        _: Context,
+        _: u64,
+        _: &CStr,
+        _: u32,
+        _: bool,
+        _: u32,
+        _: u32,
+        _: Extensions,
+    ) -> io::Result<(Entry, Option<u64>, OpenOptions)> {
+        read_only_fs()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write(
+        &self,
+        _: Context,
+        _: u64,
+        _: u64,
+        _: &mut dyn ZeroCopyReader,
+        _: u32,
+        _: u64,
+        _: Option<u64>,
+        _: bool,
+        _: bool,
+        _: u32,
+    ) -> io::Result<usize> {
+        read_only_fs()
+    }
+
+    fn fallocate(&self, _: Context, _: u64, _: u64, _: u32, _: u64, _: u64) -> io::Result<()> {
+        read_only_fs()
+    }
+
+    fn setxattr(&self, _: Context, _: u64, _: &CStr, _: &[u8], _: u32) -> io::Result<()> {
+        read_only_fs()
+    }
+
+    fn removexattr(&self, _: Context, _: u64, _: &CStr) -> io::Result<()> {
+        read_only_fs()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn copyfilerange(
+        &self,
+        _: Context,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+    ) -> io::Result<usize> {
+        read_only_fs()
     }
 }
 
@@ -639,7 +920,27 @@ fn spawn_env_writer(
 /// Its own part (default cmdline, root/init, KRUN_INIT, KRUN_RLIMITS,
 /// KRUN_BOOT_START_NS, the `--` epilog) is about 260 bytes; 1 KiB is left
 /// for it.
-const CMDLINE_ENV_BUDGET: usize = 15 * 1024;
+pub(crate) const CMDLINE_ENV_BUDGET: usize = 15 * 1024;
+
+/// What iii's own pairs may take of [`CMDLINE_ENV_BUDGET`] besides a worker's
+/// mounts (under 1 KiB in the overlay mode, the only one with mounts): the
+/// adapter gives the mounts the rest, so a list that cannot boot fails its
+/// request before anything is created.
+pub(crate) const CMDLINE_PLUMBING_RESERVE: usize = 4 * 1024;
+
+/// What a worker's mounts with these guest paths add to `III_VIRTIOFS_MOUNTS`
+/// at most: `virtiofs_N=` (N up to 4 digits), the path, and `;` each.
+pub(crate) fn worker_mounts_cmdline_bytes<'a>(guest_paths: impl Iterator<Item = &'a str>) -> usize {
+    guest_paths
+        .map(|guest| "virtiofs_9999=;".len() + guest.len())
+        .sum()
+}
+
+/// What msb_krun can put in a ` KEY="VALUE"` pair of the kernel command line:
+/// printable ASCII, no `"`.
+pub(crate) fn cmdline_carries(s: &str) -> bool {
+    s.chars().all(|c| matches!(c, ' '..='~') && c != '"')
+}
 
 /// Variables iii-init owns that a worker env must never set: the worker
 /// command and the port announcement. Compose forwards the whole machine
@@ -709,15 +1010,14 @@ fn split_vm_env(
 /// fails the build). Checking here first adds the size budget and an error
 /// that names the key, never the value.
 fn validate_cmdline_env(env: &[(String, String)]) -> Result<(), String> {
-    let carriable = |s: &str| s.chars().all(|c| matches!(c, ' '..='~') && c != '"');
     for (key, value) in env {
-        if !carriable(key) || key.contains(' ') {
+        if !cmdline_carries(key) || key.contains(' ') {
             return Err(format!(
                 "{key:?} cannot be passed to the VM: the kernel command line only carries \
                  printable ASCII names without spaces or quotes"
             ));
         }
-        if !carriable(value) {
+        if !cmdline_carries(value) {
             return Err(format!(
                 "the value of {key} cannot be passed to the VM: the kernel command line \
                  only carries printable ASCII without '\"'"
@@ -833,18 +1133,21 @@ fn boot_vm(
         })
         .fs(move |fs| fs.tag("/dev/root").custom(Box::new(passthrough_fs)));
 
-    let mount_plan = build_virtiofs_mount_plan(&args.mount)?;
+    let mount_plan =
+        build_virtiofs_mount_plan(&args.mount, &args.worker_mount, &args.worker_mount_readonly)?;
     let virtiofs_mount_env = mount_plan.env_var.clone();
     // Per-mount DAX window. 0 (the CLI default) skips the call so
     // msb_krun's built-in default applies; any positive value is
     // converted to bytes and set on every virtiofs attach.
     let shm_bytes_per_mount: usize =
         (args.virtiofs_shm_size_mib as usize).saturating_mul(1024 * 1024);
+    let hidden = Hidden::of(&args.compose_state);
     for entry in mount_plan.entries {
-        let ro_share = source_share(
+        let custom = custom_share(
             &entry,
             args.source_sync.as_deref(),
             args.source_readonly.as_deref(),
+            &hidden,
         )?;
         let VirtiofsMountEntry { tag, host_path, .. } = entry;
         builder = builder.fs(move |fs| {
@@ -852,8 +1155,8 @@ fn boot_vm(
             if shm_bytes_per_mount > 0 {
                 fs = fs.shm_size(shm_bytes_per_mount);
             }
-            match ro_share {
-                Some(share) => fs.custom(Box::new(share)),
+            match custom {
+                Some(share) => fs.custom(share),
                 None => fs.path(&host_path),
             }
         });
@@ -1393,14 +1696,15 @@ mod tests {
 
     #[test]
     fn build_virtiofs_mount_plan_empty() {
-        let plan = build_virtiofs_mount_plan(&[]).unwrap();
+        let plan = build_virtiofs_mount_plan(&[], &[], &[]).unwrap();
         assert!(plan.entries.is_empty());
         assert!(plan.env_var.is_empty());
     }
 
     #[test]
     fn build_virtiofs_mount_plan_single() {
-        let plan = build_virtiofs_mount_plan(&["/host/proj:/workspace".to_string()]).unwrap();
+        let plan =
+            build_virtiofs_mount_plan(&["/host/proj:/workspace".to_string()], &[], &[]).unwrap();
         assert_eq!(plan.entries.len(), 1);
         assert_eq!(plan.entries[0].tag, "virtiofs_0");
         assert_eq!(plan.entries[0].host_path, "/host/proj");
@@ -1410,8 +1714,12 @@ mod tests {
 
     #[test]
     fn build_virtiofs_mount_plan_multiple_preserves_order_and_indexes_tags() {
-        let plan = build_virtiofs_mount_plan(&["/host/a:/b".to_string(), "/host/c:/d".to_string()])
-            .unwrap();
+        let plan = build_virtiofs_mount_plan(
+            &["/host/a:/b".to_string(), "/host/c:/d".to_string()],
+            &[],
+            &[],
+        )
+        .unwrap();
         assert_eq!(plan.entries.len(), 2);
         assert_eq!(plan.entries[0].tag, "virtiofs_0");
         assert_eq!(plan.entries[0].host_path, "/host/a");
@@ -1424,19 +1732,19 @@ mod tests {
 
     #[test]
     fn build_virtiofs_mount_plan_rejects_missing_colon() {
-        let err = build_virtiofs_mount_plan(&["/host/noguest".to_string()]).unwrap_err();
+        let err = build_virtiofs_mount_plan(&["/host/noguest".to_string()], &[], &[]).unwrap_err();
         assert!(err.contains("Invalid mount format"));
     }
 
     #[test]
     fn build_virtiofs_mount_plan_rejects_empty_host() {
-        let err = build_virtiofs_mount_plan(&[":/guest".to_string()]).unwrap_err();
+        let err = build_virtiofs_mount_plan(&[":/guest".to_string()], &[], &[]).unwrap_err();
         assert!(err.contains("Invalid mount format"));
     }
 
     #[test]
     fn build_virtiofs_mount_plan_rejects_empty_guest() {
-        let err = build_virtiofs_mount_plan(&["/host:".to_string()]).unwrap_err();
+        let err = build_virtiofs_mount_plan(&["/host:".to_string()], &[], &[]).unwrap_err();
         assert!(err.contains("Invalid mount format"));
     }
 
@@ -1449,29 +1757,33 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join("a"), b"src").unwrap();
         let host = project.path().to_str().unwrap();
-        let plan = build_virtiofs_mount_plan(&[
-            format!("{host}:/mnt/host-src"),
-            "/elsewhere:/opt/iii".to_string(),
-        ])
+        let plan = build_virtiofs_mount_plan(
+            &[
+                format!("{host}:/mnt/host-src"),
+                "/elsewhere:/opt/iii".to_string(),
+            ],
+            &[],
+            &[],
+        )
         .unwrap();
 
         assert!(
-            source_share(&plan.entries[1], Some(host), None)
+            custom_share(&plan.entries[1], Some(host), None, &Hidden::default())
                 .unwrap()
                 .is_none()
         );
         assert!(
-            source_share(&plan.entries[0], None, None)
+            custom_share(&plan.entries[0], None, None, &Hidden::default())
                 .unwrap()
                 .is_none()
         );
         // A build VM's read-only copy of the source gets the same backend.
         assert!(
-            source_share(&plan.entries[0], None, Some(host))
+            custom_share(&plan.entries[0], None, Some(host), &Hidden::default())
                 .unwrap()
                 .is_some()
         );
-        let fs = source_share(&plan.entries[0], Some(host), None)
+        let fs = custom_share(&plan.entries[0], Some(host), None, &Hidden::default())
             .unwrap()
             .expect("the source-sync share gets its own backend");
         fs.init(FsOptions::empty()).unwrap();
@@ -1481,11 +1793,11 @@ mod tests {
             pid: 1,
         };
         let name = std::ffi::CString::new(".git").unwrap();
-        assert!(
-            fs.mkdir(ctx, 1, &name, 0o755, 0, Extensions::default())
-                .is_err(),
-            "mkdir on the source share must fail"
-        );
+        let err = fs
+            .mkdir(ctx, 1, &name, 0o755, 0, Extensions::default())
+            .err()
+            .expect("mkdir on the source share must fail");
+        assert_eq!(err.raw_os_error(), Some(30), "expected EROFS, got {err:?}");
         let a = fs
             .lookup(ctx, 1, &std::ffi::CString::new("a").unwrap())
             .unwrap();
@@ -1531,8 +1843,8 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join("a"), b"src").unwrap();
         let host = project.path().to_str().unwrap();
-        let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")]).unwrap();
-        let fs = source_share(&plan.entries[0], Some(host), None)
+        let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")], &[], &[]).unwrap();
+        let fs = source_share(&plan.entries[0], Some(host), None, &Hidden::default())
             .unwrap()
             .unwrap();
         fs.init(FsOptions::empty()).unwrap();
@@ -1567,8 +1879,8 @@ mod tests {
         symlink(".iii", root.join("link")).unwrap();
 
         let host = root.to_str().unwrap();
-        let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")]).unwrap();
-        let fs = source_share(&plan.entries[0], Some(host), None)
+        let plan = build_virtiofs_mount_plan(&[format!("{host}:/mnt/host-src")], &[], &[]).unwrap();
+        let fs = source_share(&plan.entries[0], Some(host), None, &Hidden::default())
             .unwrap()
             .unwrap();
         fs.init(FsOptions::empty()).unwrap();
@@ -1631,6 +1943,465 @@ mod tests {
         assert_eq!(fs.readlink(ctx, link).unwrap(), b".iii");
         assert!(fs.open(ctx, link, false, libc::O_RDONLY as u32).is_err());
         assert!(fs.opendir(ctx, link, 0).is_err());
+    }
+
+    /// `.iii` a symlink to `<project>/real`: the source share and a read-only
+    /// worker mount hide `real`, and the state folders in it, by identity, in
+    /// lookup and both listings, with no inode left behind, and refuse to open
+    /// one by inode number. A plain project's other folders stay listed and
+    /// reachable.
+    #[test]
+    fn read_only_shares_hide_compose_state_under_any_name() {
+        use std::{ffi::CString, os::unix::fs::symlink};
+
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 1,
+        };
+        for linked in [true, false] {
+            let project = t.join(if linked { "linked" } else { "plain" });
+            let state = if linked { "real" } else { ".iii" };
+            std::fs::create_dir_all(project.join(state).join("compose/default")).unwrap();
+            std::fs::write(
+                project.join(state).join("compose/default/state.json"),
+                b"token",
+            )
+            .unwrap();
+            std::fs::create_dir_all(project.join("src")).unwrap();
+            std::fs::write(project.join("src/main.py"), b"src").unwrap();
+            if linked {
+                symlink("real", project.join(".iii")).unwrap();
+            }
+            let hidden = Hidden::of(&[project.join(".iii").display().to_string()]);
+            let host = project.to_str().unwrap();
+            let plan = build_virtiofs_mount_plan(
+                &[format!("{host}:/mnt/host-src")],
+                &[],
+                &[format!("{host}:/data")],
+            )
+            .unwrap();
+            let source = source_share(&plan.entries[0], Some(host), None, &hidden)
+                .unwrap()
+                .unwrap();
+            let worker = worker_share(&plan.entries[1], &hidden).unwrap();
+            for fs in [&source as &dyn DynFileSystem, worker.as_ref()] {
+                fs.init(FsOptions::empty()).unwrap();
+                let lookup =
+                    |parent, name: &str| fs.lookup(ctx, parent, &CString::new(name).unwrap());
+                for name in [state, ".iii"] {
+                    let errno = lookup(1, name).err().and_then(|e| e.raw_os_error());
+                    assert_eq!(errno, Some(libc::ENOENT), "{project:?}: {name}");
+                }
+                for plus in [false, true] {
+                    let names = share_listing(fs, 1, plus);
+                    assert!(!names.contains(&state.as_bytes().to_vec()), "{names:?}");
+                    assert!(names.contains(&b"src".to_vec()), "{names:?}");
+                }
+                let src = lookup(1, "src").unwrap().inode;
+                lookup(src, "main.py").unwrap();
+                assert_eq!(share_listing(fs, src, true), [b"main.py".to_vec()]);
+            }
+            // Hiding it left no reference behind in the backend.
+            let name = |n: &str| CString::new(n).unwrap();
+            let dir = source.0.lookup(ctx, 1, &name(state)).unwrap().inode;
+            source.0.forget(ctx, dir, 1);
+            assert!(source.0.getattr(ctx, dir, None).is_err(), "{project:?}");
+            // The same inodes on another device are other folders.
+            let elsewhere = Hidden(hidden.0.iter().map(|&(dev, ino)| (dev + 1, ino)).collect());
+            let fs = source_share(&plan.entries[0], Some(host), None, &elsewhere)
+                .unwrap()
+                .unwrap();
+            fs.init(FsOptions::empty()).unwrap();
+            if linked {
+                fs.lookup(ctx, 1, &name(state)).unwrap();
+                for plus in [false, true] {
+                    let names = share_listing(&fs, 1, plus);
+                    assert!(names.contains(&state.as_bytes().to_vec()), "{names:?}");
+                }
+            }
+            // The backend's own lookups hand out the inode numbers a guest could
+            // name: the share refuses to open them, and to look up below them.
+            let fs = source_share(&plan.entries[0], Some(host), None, &hidden)
+                .unwrap()
+                .unwrap();
+            fs.init(FsOptions::empty()).unwrap();
+            let dir = fs.0.lookup(ctx, 1, &name(state)).unwrap().inode;
+            let compose = fs.0.lookup(ctx, dir, &name("compose")).unwrap().inode;
+            let default = fs.0.lookup(ctx, compose, &name("default")).unwrap().inode;
+            for ino in [dir, compose, default] {
+                let errno = fs.opendir(ctx, ino, 0).err().and_then(|e| e.raw_os_error());
+                assert_eq!(errno, Some(libc::ENOENT), "{project:?}: {ino}");
+            }
+            let errno = fs.lookup(ctx, dir, &name("compose")).err();
+            assert_eq!(errno.and_then(|e| e.raw_os_error()), Some(libc::ENOENT));
+            let errno = fs.lookup(ctx, compose, &name("default")).err();
+            assert_eq!(errno.and_then(|e| e.raw_os_error()), Some(libc::ENOENT));
+        }
+    }
+
+    /// A listed folder is matched by its identity, whatever inode number the
+    /// listing gives it (at a mount point, the covered folder's); an entry the
+    /// listing calls a file is not looked up.
+    #[test]
+    fn a_listed_folder_is_matched_by_identity_not_its_listed_inode() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("real/compose/default")).unwrap();
+        std::os::unix::fs::symlink("real", root.join(".iii")).unwrap();
+        let hidden = Hidden::of(&[root.join(".iii").display().to_string()]);
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 1,
+        };
+        let fs = ReadOnlyShareFs(
+            passthrough_share(root.to_str().unwrap(), true).unwrap(),
+            hidden,
+        );
+        fs.init(FsOptions::empty()).unwrap();
+        for (type_, hides) in [
+            (libc::DT_DIR, true),
+            (libc::DT_UNKNOWN, true),
+            (libc::DT_REG, false),
+        ] {
+            let listed = DirEntry {
+                ino: u64::MAX,
+                offset: 0,
+                type_: type_.into(),
+                name: b"real",
+            };
+            assert_eq!(fs.hides_listed(ctx, 1, &listed), hides, "d_type {type_}");
+        }
+    }
+
+    /// `/proc` is a mount point: a listing of `/` gives the inode of the folder
+    /// it covers, not procfs's own, as a bind mount of `.iii` at
+    /// `<project>/alias` would. With procfs's identity hidden, neither listing
+    /// nor a lookup shows it, and the other folders stay.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_hidden_folder_at_a_mount_point_is_not_listed() {
+        use std::os::unix::fs::{DirEntryExt, MetadataExt};
+
+        let proc = std::fs::metadata("/proc").unwrap();
+        let listed = std::fs::read_dir("/")
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name() == "proc")
+            .map(|e| e.ino());
+        if listed.is_none_or(|ino| ino == proc.ino()) {
+            eprintln!("/proc lists its own inode here: not a mount point to check");
+            return;
+        }
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 1,
+        };
+        let hidden = Hidden(Arc::from([(proc.dev(), proc.ino())]));
+        let fs = ReadOnlyShareFs(passthrough_share("/", true).unwrap(), hidden);
+        fs.init(FsOptions::empty()).unwrap();
+        for plus in [false, true] {
+            let names = share_listing(&fs, 1, plus);
+            assert!(
+                !names.contains(&b"proc".to_vec()),
+                "readdirplus={plus}: {names:?}"
+            );
+            assert!(
+                names.contains(&b"etc".to_vec()),
+                "readdirplus={plus}: {names:?}"
+            );
+        }
+        let errno = fs
+            .lookup(ctx, 1, c"proc")
+            .err()
+            .and_then(|e| e.raw_os_error());
+        assert_eq!(errno, Some(libc::ENOENT));
+        fs.lookup(ctx, 1, c"etc").unwrap();
+    }
+
+    #[test]
+    fn build_virtiofs_mount_plan_appends_worker_mounts() {
+        let plan = build_virtiofs_mount_plan(
+            &["/host/a:/b".to_string()],
+            &["/host/data:/data".to_string()],
+            &["/host/clients:/worker-clients".to_string()],
+        )
+        .unwrap();
+        let kinds: Vec<_> = plan
+            .entries
+            .iter()
+            .map(|e| (e.worker, e.read_only))
+            .collect();
+        assert_eq!(kinds, [(false, false), (true, false), (true, true)]);
+        assert_eq!(plan.entries[2].tag, "virtiofs_2");
+        assert_eq!(plan.entries[2].host_path, "/host/clients");
+        assert_eq!(
+            plan.env_var,
+            "virtiofs_0=/b;virtiofs_1=/data;virtiofs_2=/worker-clients"
+        );
+        for (rw, ro) in [
+            (vec!["/host:".to_string()], vec![]),
+            (vec![], vec!["/host:".to_string()]),
+        ] {
+            let err = build_virtiofs_mount_plan(&[], &rw, &ro).unwrap_err();
+            assert!(err.contains("Invalid mount format"), "{err}");
+        }
+    }
+
+    /// A worker's writable mount of the source dir stays writable: the source
+    /// dirs' rule is for the VM's own `--mount` of them only.
+    #[test]
+    fn a_writable_worker_mount_of_the_source_dir_stays_writable() {
+        use std::ffi::CString;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        let host = path.to_str().unwrap();
+        let plan = build_virtiofs_mount_plan(
+            &[format!("{host}:/mnt/host-src")],
+            &[format!("{host}:/data")],
+            &[format!("{host}:/worker-clients")],
+        )
+        .unwrap();
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 1,
+        };
+        for (sync, readonly) in [(Some(host), None), (None, Some(host))] {
+            for (i, writable) in [(0, false), (1, true), (2, false)] {
+                let fs = custom_share(&plan.entries[i], sync, readonly, &Hidden::default())
+                    .unwrap()
+                    .expect("a source share or a worker mount");
+                fs.init(FsOptions::empty()).unwrap();
+                let name = CString::new(format!("d{i}")).unwrap();
+                let made = fs.mkdir(ctx, 1, &name, 0o755, 0, Extensions::default());
+                if writable {
+                    made.unwrap_or_else(|e| panic!("entry {i}: {e}"));
+                } else {
+                    let err = made.err().expect("a read-only share");
+                    assert_eq!(err.raw_os_error(), Some(30), "entry {i}");
+                }
+                assert_eq!(path.join(format!("d{i}")).is_dir(), writable, "entry {i}");
+            }
+            std::fs::remove_dir(path.join("d1")).unwrap();
+        }
+    }
+
+    /// A worker mount serves a real `init.krun` at its root as a plain file,
+    /// read-only or not: the host's bytes, in both listings, and, writable,
+    /// unlink and create reach the host. The virtual init is the guest
+    /// root's, not a worker mount's.
+    #[test]
+    fn a_worker_mount_serves_a_real_init_krun_as_a_plain_file() {
+        use std::ffi::CString;
+        use std::os::unix::fs::FileExt;
+
+        struct Sink(Vec<u8>);
+        impl ZeroCopyWriter for Sink {
+            fn write_from(
+                &mut self,
+                f: &std::fs::File,
+                count: usize,
+                off: u64,
+            ) -> io::Result<usize> {
+                let mut buf = vec![0u8; count];
+                let n = f.read_at(&mut buf, off)?;
+                self.0.extend_from_slice(&buf[..n]);
+                Ok(n)
+            }
+        }
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 1,
+        };
+        let name = CString::new("init.krun").unwrap();
+        for read_only in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let host = root.join("init.krun");
+            std::fs::write(&host, b"host").unwrap();
+            let spec = vec![format!("{}:/data", root.display())];
+            let plan = if read_only {
+                build_virtiofs_mount_plan(&[], &[], &spec)
+            } else {
+                build_virtiofs_mount_plan(&[], &spec, &[])
+            };
+            let fs = worker_share(&plan.unwrap().entries[0], &Hidden::default()).unwrap();
+            fs.init(FsOptions::empty()).unwrap();
+
+            let entry = fs.lookup(ctx, 1, &name).unwrap();
+            let (handle, _) = fs
+                .open(ctx, entry.inode, false, libc::O_RDONLY as u32)
+                .unwrap();
+            let mut sink = Sink(Vec::new());
+            fs.read(
+                ctx,
+                entry.inode,
+                handle.unwrap(),
+                &mut sink,
+                1 << 20,
+                0,
+                None,
+                0,
+            )
+            .unwrap();
+            assert_eq!(sink.0, b"host", "read_only={read_only}");
+            for plus in [false, true] {
+                let names = share_listing(&*fs, 1, plus);
+                let inits = names.iter().filter(|n| *n == b"init.krun").count();
+                assert_eq!(inits, 1, "read_only={read_only} plus={plus}: {names:?}");
+            }
+            if !read_only {
+                fs.unlink(ctx, 1, &name).unwrap();
+                assert!(!host.exists());
+                fs.create(
+                    ctx,
+                    1,
+                    &name,
+                    0o644,
+                    false,
+                    libc::O_WRONLY as u32,
+                    0,
+                    Extensions::default(),
+                )
+                .unwrap();
+                assert!(host.exists());
+            }
+        }
+    }
+
+    /// A worker mount's root is opened with no symlink in any part: one in
+    /// the last part or a parent fails the boot with an error that names it.
+    /// (The swap after admission: `worker_vm`'s tests.)
+    #[test]
+    fn a_worker_mount_with_a_symlink_in_any_part_fails_the_boot() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        std::fs::create_dir_all(t.join("project/a/b")).unwrap();
+        std::fs::create_dir_all(t.join("outside/b")).unwrap();
+        std::os::unix::fs::symlink(t.join("outside/b"), t.join("project/last")).unwrap();
+        std::os::unix::fs::symlink(t.join("outside"), t.join("project/parent")).unwrap();
+        for read_only in [false, true] {
+            let share = |host: &std::path::Path| {
+                let spec = vec![format!("{}:/data", host.display())];
+                let plan = if read_only {
+                    build_virtiofs_mount_plan(&[], &[], &spec)
+                } else {
+                    build_virtiofs_mount_plan(&[], &spec, &[])
+                };
+                custom_share(&plan.unwrap().entries[0], None, None, &Hidden::default()).map(drop)
+            };
+            share(&t.join("project/a/b")).unwrap();
+            for (host, link) in [
+                (t.join("project/last"), t.join("project/last")),
+                (t.join("project/parent/b"), t.join("project/parent")),
+            ] {
+                let err = share(&host).expect_err("a symlink in the path");
+                assert!(
+                    err.contains(&format!("{} is a symlink", link.display())),
+                    "{err}"
+                );
+            }
+        }
+    }
+
+    /// A read-only mount (`worker.mounts`): guest root can remount it writable,
+    /// so the backend refuses every change, with the guest's EROFS, and shows
+    /// neither Compose's state nor the virtual init.krun.
+    #[test]
+    fn a_read_only_mount_refuses_every_change_with_erofs() {
+        use std::ffi::CString;
+
+        let dir = tempfile::tempdir().unwrap();
+        // Canonical, as admission sends it: on macOS the temp folder is under
+        // the `/var` symlink, which the boot-side open refuses.
+        let root = &std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("javascript")).unwrap();
+        std::fs::write(root.join("javascript/index.js"), b"js").unwrap();
+        std::fs::create_dir(root.join(".iii")).unwrap();
+        let host = root.to_str().unwrap();
+        let plan = build_virtiofs_mount_plan(
+            &[],
+            &[format!("{host}:/data")],
+            &[format!("{host}:/worker-clients")],
+        )
+        .unwrap();
+        let fs = custom_share(&plan.entries[1], None, None, &Hidden::default())
+            .unwrap()
+            .expect("a read-only mount gets the read-only backend");
+        fs.init(FsOptions::empty()).unwrap();
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 1,
+        };
+        let name = |n: &str| CString::new(n).unwrap();
+        let js = fs.lookup(ctx, 1, &name("javascript")).unwrap().inode;
+        let file = fs.lookup(ctx, js, &name("index.js")).unwrap().inode;
+        fs.open(ctx, file, false, libc::O_RDONLY as u32).unwrap();
+        let erofs = |r: io::Result<()>, op: &str| {
+            assert_eq!(r.err().and_then(|e| e.raw_os_error()), Some(30), "{op}");
+        };
+        let ext = Extensions::default;
+        erofs(
+            fs.mkdir(ctx, 1, &name("d"), 0o755, 0, ext()).map(drop),
+            "mkdir",
+        );
+        erofs(
+            fs.create(ctx, 1, &name("f"), 0o644, false, 0, 0, ext())
+                .map(drop),
+            "create",
+        );
+        erofs(
+            fs.mknod(ctx, 1, &name("f"), 0o644, 0, 0, ext()).map(drop),
+            "mknod",
+        );
+        erofs(fs.unlink(ctx, js, &name("index.js")), "unlink");
+        erofs(fs.rmdir(ctx, 1, &name("javascript")), "rmdir");
+        erofs(
+            fs.rename(ctx, js, &name("index.js"), 1, &name("moved"), 0),
+            "rename",
+        );
+        erofs(
+            fs.symlink(ctx, &name("index.js"), js, &name("l"), ext())
+                .map(drop),
+            "symlink",
+        );
+        erofs(fs.link(ctx, file, 1, &name("hard")).map(drop), "link");
+        let attr: stat64 = unsafe { std::mem::zeroed() };
+        erofs(
+            fs.setattr(ctx, file, attr, None, SetattrValid::empty())
+                .map(drop),
+            "setattr",
+        );
+        erofs(fs.setxattr(ctx, file, &name("user.x"), b"v", 0), "setxattr");
+        erofs(fs.removexattr(ctx, file, &name("user.x")), "removexattr");
+        erofs(fs.fallocate(ctx, file, 0, 0, 0, 1), "fallocate");
+        erofs(
+            fs.open(ctx, file, false, libc::O_WRONLY as u32).map(drop),
+            "open for write",
+        );
+        for plus in [false, true] {
+            let mut names = share_listing(&*fs, 1, plus);
+            names.retain(|n| n != b"." && n != b"..");
+            assert_eq!(names, [b"javascript".to_vec()], "readdirplus={plus}");
+        }
+        assert_eq!(
+            std::fs::read(root.join("javascript/index.js")).unwrap(),
+            b"js"
+        );
+        let mut left: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, [".iii", "javascript"]);
     }
 
     // --- 6.1: check_kvm_nonexistent_path (Linux only) ---
