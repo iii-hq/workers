@@ -1,0 +1,315 @@
+//! The router advertises models, the secrets worker stores key material, and
+//! the router configuration holds only its vault reference, as in the ADE.
+use super::{Catalog, recipe};
+use crate::engine::Engine;
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+fn rows<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>> {
+    value[key]
+        .as_array()
+        .with_context(|| format!("Missing {key} in engine response"))
+}
+
+pub(super) async fn catalog(engine: &Engine) -> Result<Catalog> {
+    let (models, providers, workers) = tokio::join!(
+        engine.call("router::models::list", json!({})),
+        engine.call("router::provider::list", json!({})),
+        engine.call_with_timeout("engine::workers::list", json!({}), 2_000)
+    );
+    let models = models?;
+    let providers = providers?;
+    let mut catalog = Catalog {
+        models: rows(&models, "models")?
+            .iter()
+            .cloned()
+            .map(serde_json::from_value)
+            .collect::<Result<_, _>>()?,
+        providers: rows(&providers, "providers")?
+            .iter()
+            .cloned()
+            .map(serde_json::from_value)
+            .collect::<Result<_, _>>()?,
+    };
+    // A disconnected provider can leave a cached declaration in the router.
+    if let Ok(workers) = workers
+        && let Some(list) = workers["workers"].as_array()
+    {
+        let names: Vec<_> = list.iter().filter_map(|w| w["name"].as_str()).collect();
+        if !names.is_empty() {
+            for p in &mut catalog.providers {
+                if recipe(&p.id).is_some()
+                    && !names.contains(&format!("provider-{}", p.id).as_str())
+                {
+                    p.available = false;
+                }
+            }
+        }
+    }
+    Ok(catalog)
+}
+
+pub(super) async fn signed_in(engine: &Engine) -> Vec<String> {
+    // ADE is optional. Only keep the public identifiers, never credential paths.
+    let Ok(scan) = engine
+        .call_with_timeout("ade::onboarding::scan", json!({}), 2_000)
+        .await
+    else {
+        return vec![];
+    };
+    scan["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["signed_in"] == true)
+        .filter_map(|t| {
+            t["provider_worker"]
+                .as_str()?
+                .strip_prefix("provider-")
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+async fn add_workers(engine: &Engine, workers: &[String]) -> Result<()> {
+    let worker = workers.join(", ");
+    let list = engine
+        .call("compose::list", json!({}))
+        .await
+        .context("Could not read the Compose project")?;
+    let projects = rows(&list, "projects")?;
+    let owners: Vec<_> = projects
+        .iter()
+        .filter(|p| {
+            p["containers"]
+                .as_array()
+                .is_some_and(|cs| cs.iter().any(|c| c["container"] == "llm-router"))
+        })
+        .collect();
+    let project = match owners.as_slice() {
+        [p] => *p,
+        [] if projects.len() == 1 => &projects[0],
+        _ => bail!(
+            "Could not identify the Compose project for llm-router. Add {worker} to that project and retry."
+        ),
+    };
+    let file = project["file"]
+        .as_str()
+        .context("Compose did not report a project file")?;
+    let accepted = engine
+        .call_with_timeout(
+            "compose::add",
+            json!({"file":file,"workers":workers}),
+            300_000,
+        )
+        .await
+        .context("Could not add the provider to the Compose project")?;
+    if let Some(operation) = accepted["operation_id"].as_str() {
+        loop {
+            let op = engine
+                .call("compose::operation", json!({"operation_id":operation}))
+                .await?;
+            match op["status"].as_str() {
+                Some("succeeded") => break,
+                Some("failed" | "cancelled") => {
+                    bail!("Compose could not start {worker}. Check the project's Compose logs.")
+                }
+                _ => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        }
+    }
+    Ok(())
+}
+
+fn router_id(list: &Value) -> Result<&str> {
+    let mut ids = rows(list, "configurations")?
+        .iter()
+        .filter(|c| {
+            c["id"] == "llm-router"
+                || c.pointer("/metadata/ui_form")
+                    .is_some_and(|v| v == "llm-router")
+        })
+        .filter_map(|c| c["id"].as_str());
+    let id = ids.next().context("The router configuration is missing")?;
+    ensure!(
+        ids.next().is_none(),
+        "Multiple routers are configured. Choose the router in ADE Settings."
+    );
+    Ok(id)
+}
+
+fn set_reference(config: &mut Value, id: &str, name: &str) -> Result<()> {
+    let mut node = config;
+    for key in ["providers", id] {
+        if node.is_null() {
+            *node = json!({});
+        }
+        node = node
+            .as_object_mut()
+            .context("Invalid router configuration")?
+            .entry(key)
+            .or_insert(Value::Null);
+    }
+    if node.is_null() {
+        *node = json!({});
+    }
+    node.as_object_mut()
+        .context("Invalid provider configuration")?
+        .insert("api_key".into(), json!(format!("secret://{name}")));
+    Ok(())
+}
+
+async fn save_key(engine: &Engine, provider: &str, name: &str, value: String) -> Result<()> {
+    let list = engine.call("configuration::list", json!({})).await?;
+    let router = router_id(&list)?;
+    let meta = engine
+        .call("secrets::get", json!({"name":name}))
+        .await
+        .map_err(|_| {
+            anyhow!("Could not read the key metadata. Check that the secrets worker is running.")
+        })?;
+    let mut consumers: Vec<String> = if meta.is_null() {
+        vec![]
+    } else {
+        serde_json::from_value(meta["consumers"].clone())
+            .context("Could not read existing key access")?
+    };
+    if !consumers.iter().any(|c| c == "llm-router") {
+        consumers.push("llm-router".into());
+    }
+    engine
+        .call(
+            "secrets::set",
+            json!({"name":name,"value":value.trim(),"consumers":consumers}),
+        )
+        .await
+        .map_err(|_| anyhow!("Could not store the API key. Check the secrets worker and retry."))?;
+    let mut current = engine
+        .call("configuration::get", json!({"id":router,"raw":true}))
+        .await?;
+    let config = current
+        .get_mut("value")
+        .context("The router did not return its configuration")?;
+    if config
+        .get("providers")
+        .and_then(|v| v.get(provider))
+        .and_then(|v| v.get("api_key"))
+        == Some(&json!(format!("secret://{name}")))
+    {
+        return Ok(());
+    }
+    set_reference(config, provider, name)?;
+    engine
+        .call("configuration::set", json!({"id":router,"value":config}))
+        .await
+        .map_err(|_| anyhow!("The key was stored, but the router could not save its reference."))?;
+    Ok(())
+}
+
+pub(super) async fn connect(
+    engine: &Engine,
+    id: &str,
+    install: bool,
+    key: Option<(String, String)>,
+) -> Result<Catalog> {
+    let mut additions = Vec::new();
+    if key.is_some() {
+        // llm-router normally brings the vault. Older projects may lack it.
+        let registered = engine.call("engine::workers::list", json!({})).await?;
+        let workers = rows(&registered, "workers")?;
+        if !workers.iter().any(|w| w["name"] == "secrets")
+            && engine
+                .call_with_timeout("secrets::status", json!({}), 2_000)
+                .await
+                .is_err()
+        {
+            additions.push("secrets".into());
+        }
+    }
+    if install {
+        ensure!(recipe(id).is_some(), "Unknown provider worker");
+        additions.push(format!("provider-{id}"));
+    }
+    if !additions.is_empty() {
+        tokio::time::timeout(Duration::from_secs(300), add_workers(engine, &additions))
+            .await
+            .context("The workers are still starting. Check Compose and retry.")??;
+    }
+    if additions.iter().any(|worker| worker == "secrets") {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while engine
+                .call_with_timeout("secrets::status", json!({}), 2_000)
+                .await
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        })
+        .await
+        .context("The secrets worker has not opened its vault. Check Compose and retry.")?;
+    }
+    let keyed = key.is_some();
+    if let Some((name, value)) = key {
+        save_key(engine, id, &name, value).await?;
+    }
+    let guidance = match id {
+        "claude-code" => "Sign in to Claude Code on the engine host, then retry.",
+        "llamacpp" => "Start llama-server on the engine host or set its API URL, then retry.",
+        "openai-codex" => "Run codex login on the engine host, then retry.",
+        _ if keyed => "Check the API key and its model access, then retry.",
+        _ => "Check the provider configuration and retry.",
+    };
+    let wait = async {
+        let mut refreshed = false;
+        loop {
+            let catalog = catalog(engine).await?;
+            if let Some(p) = catalog.provider(id)
+                && p.available
+                && (!keyed || p.configured)
+            {
+                if !refreshed {
+                    let result = engine
+                        .call(&format!("provider::{id}::refresh_models"), json!({}))
+                        .await;
+                    ensure!(
+                        result.is_ok_and(|r| r["count"].as_u64().is_some_and(|n| n > 0)),
+                        "Could not refresh the provider's chat models. {guidance}"
+                    );
+                    refreshed = true;
+                } else if catalog.usable(p) {
+                    return Ok(catalog);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(45), wait)
+        .await
+        .map_err(|_| anyhow!("No chat models are available yet. {guidance}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_reference_changes_only_the_selected_provider() {
+        let mut config = json!({"providers":{"alpha":{"api_url":"local"},"other":{"api_key":"env://OTHER"}},"routing":{"retries":3}});
+        set_reference(&mut config, "alpha", "KEY").unwrap();
+        assert_eq!(
+            config,
+            json!({"providers":{"alpha":{"api_url":"local","api_key":"secret://KEY"},"other":{"api_key":"env://OTHER"}},"routing":{"retries":3}})
+        );
+        assert!(set_reference(&mut json!({"providers":[]}), "alpha", "KEY").is_err());
+    }
+
+    #[test]
+    fn renamed_router_is_supported_and_ambiguous_router_is_rejected() {
+        let listing =
+            json!({"configurations":[{"id":"named","metadata":{"ui_form":"llm-router"}}]});
+        assert_eq!(router_id(&listing).unwrap(), "named");
+        let ambiguous = json!({"configurations":[{"id":"llm-router"},{"id":"named","metadata":{"ui_form":"llm-router"}}]});
+        assert!(router_id(&ambiguous).is_err());
+    }
+}

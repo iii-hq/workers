@@ -17,6 +17,7 @@ use ratatui::widgets::{
 };
 use serde_json::Value;
 
+use crate::app::connect::{Dialog as ConnectDialog, Status as ModelStatus};
 use crate::app::{
     App, ApprovalKey, AskState, ComposerOwner, Focus, Mode, Popup, Suggest, SuggestKind, View,
 };
@@ -604,10 +605,22 @@ fn draw_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App, focused: bool) {
         u16::try_from(approval_lines.len() + 2).unwrap_or(u16::MAX)
     };
     let queue_height = (app.queued.len() + app.held_messages().len()).min(3) as u16;
-    let [transcript, approval, queue, bottom] = Layout::vertical([
+    let connect_height = if focused && app.onboarding_card_visible() && app.popup.is_none() {
+        if app.connection.status == ModelStatus::Checking {
+            1
+        } else if main.width < 46 {
+            4
+        } else {
+            3
+        }
+    } else {
+        0
+    };
+    let [transcript, approval, queue, connect, bottom] = Layout::vertical([
         Constraint::Min(3),
         Constraint::Length(approval_height),
         Constraint::Length(queue_height),
+        Constraint::Length(connect_height),
         Constraint::Length(bottom_height),
     ])
     .areas(main);
@@ -618,6 +631,28 @@ fn draw_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App, focused: bool) {
     }
     if queue_height > 0 {
         draw_queue(frame, queue, app);
+    }
+    if connect_height > 0 {
+        match app.connection.status {
+            ModelStatus::Checking => frame.render_widget(
+                Paragraph::new(connect_progress(app.spinner, " Checking models…")),
+                connect,
+            ),
+            ModelStatus::Missing | ModelStatus::Unavailable => {
+                let (title, action) = if app.connection.status == ModelStatus::Missing {
+                    ("Connect a model", "Enter connect provider")
+                } else {
+                    ("Model router unavailable", "Enter retry")
+                };
+                frame.render_widget(
+                    Paragraph::new(format!("{action} · Esc browse sessions"))
+                        .wrap(Wrap { trim: false })
+                        .block(popup_block(title)),
+                    connect,
+                );
+            }
+            ModelStatus::Ready => {}
+        }
     }
     match &app.ask {
         Some(ask) if !ask.typing_other => draw_ask(frame, bottom, ask),
@@ -2052,6 +2087,88 @@ fn draw_review(
     );
 }
 
+fn connect_progress(tick: usize, label: &str) -> Line<'static> {
+    let mut spans = Vec::from(chat_activity_letters(tick));
+    spans.push(Span::styled(label.to_owned(), theme::muted()));
+    Line::from(spans)
+}
+
+fn draw_connect(frame: &mut Frame<'_>, screen: Rect, tick: usize, dialog: &ConnectDialog) {
+    let (title, lines) = match dialog {
+        ConnectDialog::Reading => (
+            "Connect a provider",
+            vec![connect_progress(tick, " Checking providers and sign-ins…")],
+        ),
+        ConnectDialog::Working(id) => (
+            "Connect a provider",
+            vec![
+                connect_progress(tick, &format!(" Connecting {id}…")),
+                Line::styled("Esc returns to chat while setup continues", theme::muted()),
+            ],
+        ),
+        ConnectDialog::Install(id) => (
+            "Add provider",
+            vec![
+                Line::from(format!(
+                    "Add provider-{id} to the engine's Compose project?"
+                )),
+                Line::styled("Enter add and connect · Esc cancel", theme::muted()),
+            ],
+        ),
+        ConnectDialog::Key {
+            provider,
+            input,
+            install,
+            configured,
+        } => {
+            let mut lines = vec![
+                Line::from(format!("API key for {provider}")),
+                Line::styled(
+                    "Uses the secrets worker (added if missing).",
+                    theme::muted(),
+                ),
+            ];
+            if *install {
+                lines.push(Line::from(format!(
+                    "Adds provider-{provider} to the engine's Compose project."
+                )));
+            }
+            lines.push(Line::styled(
+                if input.is_empty() {
+                    "Type or paste a key".into()
+                } else {
+                    "•".repeat(input.chars().count().min(42))
+                },
+                theme::accent(),
+            ));
+            lines.push(Line::styled(
+                if input.is_empty() && *configured {
+                    "Enter check current configuration · Esc cancel"
+                } else {
+                    "Enter save to vault and connect · Esc cancel"
+                },
+                theme::muted(),
+            ));
+            ("Connect with API key", lines)
+        }
+        ConnectDialog::Error { message, .. } => (
+            "Connection needs attention",
+            vec![
+                Line::from(message.as_str()),
+                Line::styled("Enter retry · Esc return to chat", theme::muted()),
+            ],
+        ),
+    };
+    let area = centered(screen, 72, 9);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(popup_block(title))
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
 fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
     let screen = frame.area();
     // The approvals popup clamps its argument scroll as it draws.
@@ -2072,6 +2189,7 @@ fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
             layout,
             ..
         } => draw_review(frame, file, hunks, *at, scroll, layout),
+        Popup::Connect(dialog) => draw_connect(frame, screen, app.spinner, dialog),
         Popup::Help => {
             let left = help_lines(HELP_LEFT);
             let right = help_lines(HELP_RIGHT);

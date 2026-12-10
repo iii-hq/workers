@@ -40,6 +40,23 @@ A conversation belongs to the folder it was started in (its
 most recent conversation, the console's conversations in that folder
 included; `--new` or `Ctrl-N` starts a new one.
 
+### Connect your first model
+
+When the router has no usable chat model, a card appears above the message
+field. Press `Enter` to connect a provider, or `Esc` to browse sessions.
+You can also use `:connect`, `/connect` or **Connect a model provider** in
+the command palette. If the router cannot answer, `Enter` retries the check.
+
+Choose a ready provider to see its models. When ADE is available, the picker
+also identifies supported CLI accounts already signed in on the engine host.
+For an API-key provider, type or paste the key in the masked field. Confirming
+saves it in the engine's secrets vault and points the router at its reference.
+Setup can add the provider worker and the secrets worker to the engine's
+Compose project when needed.
+
+The model picker highlights the provider's default. Choosing a model returns
+you to the composer with your draft intact. Press `Enter` to send it.
+
 ## Keys
 
 Vim bindings are on by default; `--no-vim` keeps a plain editor where `Esc`

@@ -919,6 +919,10 @@ impl ModelInfo {
 pub struct ProviderInfo {
     pub id: String,
     #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub credential_env_var: Option<String>,
+    #[serde(default)]
     pub available: bool,
     #[serde(default)]
     pub configured: bool,

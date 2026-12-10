@@ -87,6 +87,9 @@ impl App {
             return;
         }
         match self.popup.as_mut() {
+            Some(Popup::Connect(super::connect::Dialog::Key { input, .. })) => {
+                input.push_str(text.trim())
+            }
             Some(Popup::Picker(picker)) => {
                 picker.query.push_str(text.trim());
                 // The filter changed: the old index may point past the end.
@@ -219,6 +222,21 @@ impl App {
             self.pending.clear();
             self.window_key(&key);
             return;
+        }
+        if self.onboarding_card_visible() && self.focus == Focus::Composer && self.suggest.is_none()
+        {
+            match key.code {
+                KeyCode::Enter if key.modifiers.is_empty() && self.composer.is_empty() => {
+                    self.ensure_model_ready();
+                    return;
+                }
+                KeyCode::Esc if key.modifiers.is_empty() => {
+                    self.connection.dismissed = true;
+                    self.open_sessions();
+                    return;
+                }
+                _ => {}
+            }
         }
         if self.global_key(&key) {
             return;
@@ -1140,6 +1158,7 @@ impl App {
                     self.open_session(rest.to_string());
                 }
             }
+            "connect" => self.open_connect(),
             "model" | "m" => {
                 self.open_models();
                 self.prefill_picker(rest);
@@ -1476,6 +1495,7 @@ impl App {
 
     fn popup_key(&mut self, popup: Popup, key: &KeyEvent) {
         match popup {
+            Popup::Connect(dialog) => self.connect_key(dialog, key),
             Popup::Help => {}
             Popup::Review {
                 file,

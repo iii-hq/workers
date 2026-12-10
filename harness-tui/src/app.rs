@@ -3,6 +3,7 @@
 
 pub(crate) mod browse;
 pub(crate) mod changes;
+pub(crate) mod connect;
 pub(crate) mod drafts;
 mod field;
 mod keys;
@@ -61,6 +62,7 @@ pub const EFFORTS: &[&str] = &[
 const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/compact", "summarise the conversation and free context"),
     ("/new", "new conversation"),
+    ("/connect", "connect a model provider"),
     ("/model", "switch model"),
     ("/effort", "reasoning effort"),
     ("/agent", "agent profile of the next conversation"),
@@ -81,6 +83,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Ctrl-S  :sessions",
     ),
     ("edit", "Open conversation by ID", ":edit <session>  (:e)"),
+    ("connect", "Connect a model provider", ":connect"),
     ("model", "Switch model", "Ctrl-P  :model"),
     ("effort", "Reasoning effort", ":effort"),
     ("agent", "Agent profile (next conversation)", ":agent"),
@@ -174,6 +177,7 @@ pub struct PickItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
     Command,
+    Provider,
     Model,
     Effort,
     Agent,
@@ -325,6 +329,7 @@ impl ApprovalEvent {
 }
 
 pub enum Popup {
+    Connect(connect::Dialog),
     Help,
     Review {
         file: String,
@@ -512,8 +517,7 @@ pub struct App {
     /// the send happens once it lands.
     submit_waiting: Option<u64>,
 
-    pub models: Vec<ModelInfo>,
-    pub providers: Vec<ProviderInfo>,
+    pub(crate) connection: connect::Connection,
     pub agents: Vec<AgentInfo>,
     pub skills: Vec<SkillInfo>,
     /// The model the next send names, as `provider::model`.
@@ -829,8 +833,7 @@ impl App {
             images: ImageStore::default(),
             pastes_in_flight: Vec::new(),
             submit_waiting: None,
-            models: Vec::new(),
-            providers: Vec::new(),
+            connection: connect::Connection::default(),
             agents: Vec::new(),
             skills: Vec::new(),
             model: config.model.clone(),
@@ -866,6 +869,16 @@ impl App {
 
     pub fn start(&mut self, session: Option<String>) {
         let subs = vec![
+            self.engine.subscribe(
+                Topic::ModelCatalogChanged,
+                "router::models::on-changed",
+                None,
+            ),
+            self.engine.subscribe(
+                Topic::ModelCatalogChanged,
+                "router::provider::on-changed",
+                None,
+            ),
             self.engine
                 .subscribe(Topic::SessionCreated, "session::on-created", None),
             self.engine
@@ -977,8 +990,18 @@ impl App {
         if let Some(model) = self.agent_info().and_then(|a| a.model.as_deref()) {
             return short_model(model).to_string();
         }
-        self.default_model()
-            .map_or_else(|| "default model".to_string(), |(_, m)| m)
+        self.default_model().map_or_else(
+            || {
+                match self.connection.status {
+                    connect::Status::Missing => "no model connected",
+                    connect::Status::Unavailable => "model router unavailable",
+                    connect::Status::Checking => "checking models",
+                    connect::Status::Ready => "default model",
+                }
+                .to_string()
+            },
+            |(_, m)| m,
+        )
     }
 
     fn agent_info(&self) -> Option<&AgentInfo> {
@@ -987,10 +1010,7 @@ impl App {
 
     /// First configured provider's default model.
     fn default_model(&self) -> Option<(String, String)> {
-        self.providers
-            .iter()
-            .filter(|p| p.available && p.configured)
-            .find_map(|p| Some((p.id.clone(), p.default_model.clone()?)))
+        self.connection.catalog.default_model()
     }
 
     pub fn context_window(&self) -> Option<u64> {
@@ -999,7 +1019,9 @@ impl App {
             .as_deref()
             .or_else(|| self.current_meta().and_then(SessionMeta::model_key))?;
         let (provider, id) = key.split_once("::")?;
-        self.models
+        self.connection
+            .catalog
+            .models
             .iter()
             .find(|m| m.provider == provider && m.id == id)
             .and_then(|m| m.context_window)
@@ -1030,16 +1052,7 @@ impl App {
     }
 
     fn load_catalogs(&mut self) {
-        let engine = self.engine.clone();
-        self.spawn(async move {
-            let result = engine.call("router::models::list", json!({})).await;
-            Reply::Models(result.map(|v| list_of(&v, &["models"])).map_err(err))
-        });
-        let engine = self.engine.clone();
-        self.spawn(async move {
-            let result = engine.call("router::provider::list", json!({})).await;
-            Reply::Providers(result.map(|v| list_of(&v, &["providers"])).map_err(err))
-        });
+        self.load_model_catalog(false);
         let engine = self.engine.clone();
         self.spawn(async move {
             let result = engine.call("directory::agents::list", json!({})).await;
@@ -1911,6 +1924,9 @@ impl App {
             }
             self.composer = typed;
         }
+        if !self.ensure_model_ready() {
+            return;
+        }
         // A fresh field: undo must not bring the sent text back.
         self.composer = Composer::default();
         self.history.push(text.clone());
@@ -2531,41 +2547,11 @@ impl App {
     }
 
     fn open_models(&mut self) {
-        if self.models.is_empty() {
-            self.notify(
-                "The model catalog is empty (router::models::list)",
-                Tone::Warn,
-            );
-            return;
+        if self.connection.status == connect::Status::Ready {
+            self.pick_connected_model(None);
+        } else {
+            self.open_connect();
         }
-        let configured: HashSet<&str> = self
-            .providers
-            .iter()
-            .filter(|p| p.available && p.configured)
-            .map(|p| p.id.as_str())
-            .collect();
-        let mut models: Vec<&ModelInfo> = self.models.iter().collect();
-        models.sort_by_key(|m| {
-            (
-                !configured.contains(m.provider.as_str()),
-                m.provider.clone(),
-            )
-        });
-        let items = models
-            .into_iter()
-            .map(|m| PickItem {
-                label: m.label().to_string(),
-                detail: format!(
-                    "{}{}",
-                    m.provider,
-                    m.context_window
-                        .map(|w| format!(" · {} ctx", text::tokens(w)))
-                        .unwrap_or_default()
-                ),
-                value: m.key(),
-            })
-            .collect();
-        self.popup = Some(Popup::Picker(Picker::new("Model", Purpose::Model, items)));
     }
 
     fn open_efforts(&mut self) {
@@ -2724,6 +2710,7 @@ impl App {
             }
             "commands" => self.open_palette(),
             "model" => self.open_models(),
+            "connect" => self.open_connect(),
             "effort" => self.open_efforts(),
             "agent" => self.open_agents(),
             "compact" => self.compact(""),
@@ -2789,6 +2776,7 @@ impl App {
     fn choose(&mut self, purpose: Purpose, value: String) {
         match purpose {
             Purpose::Command => self.run_command(&value),
+            Purpose::Provider => self.choose_provider(&value),
             Purpose::Model | Purpose::Effort
                 if self
                     .current_meta()
@@ -3168,6 +3156,7 @@ impl App {
     }
 
     fn on_tick(&mut self) {
+        self.tick_connection();
         self.tick_search();
         self.save_due_draft();
         self.spinner = self.spinner.wrapping_add(1);
@@ -3212,6 +3201,9 @@ impl App {
             .to_string();
         let is_current = self.current.as_deref() == Some(session_id.as_str());
         match topic {
+            Topic::ModelCatalogChanged => {
+                self.connection.refresh_due = Some(Instant::now() + Duration::from_millis(300))
+            }
             Topic::SessionCreated => self.refresh_sessions_soon(),
             Topic::SessionMeta => {
                 let title = event
@@ -3769,8 +3761,16 @@ impl App {
                     }
                 }
             }
-            Reply::Models(Ok(models)) => self.models = models,
-            Reply::Providers(Ok(providers)) => self.providers = providers,
+            Reply::Catalog {
+                ticket,
+                result,
+                logins,
+            } => self.catalog_reply(ticket, result, logins),
+            Reply::Connected {
+                ticket,
+                provider,
+                result,
+            } => self.connected_reply(ticket, &provider, result),
             Reply::Agents(Ok(agents)) => self.agents = agents,
             Reply::Skills(Ok(skills)) => self.skills = skills,
             Reply::Functions { generation, result } => {
@@ -3940,9 +3940,7 @@ impl App {
                 }
             }
             Reply::Done(Err(e)) => self.notify(e, Tone::Error),
-            Reply::Models(Err(e)) | Reply::Providers(Err(e)) | Reply::Agents(Err(e)) => {
-                self.notify(e, Tone::Error)
-            }
+            Reply::Agents(Err(e)) => self.notify(e, Tone::Error),
             Reply::Skills(Err(_)) => {}
         }
     }

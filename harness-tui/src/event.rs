@@ -4,14 +4,14 @@ use serde_json::Value;
 
 use crate::images::PastedImage;
 use crate::model::{
-    AgentInfo, Approval, Entry, ModelInfo, ProviderInfo, SessionMeta, SkillInfo, StatusReport,
-    TailPage, TreeNode,
+    AgentInfo, Approval, Entry, SessionMeta, SkillInfo, StatusReport, TailPage, TreeNode,
 };
 use crate::traces::{SpanNode, TraceSummary};
 
 /// Which observer delivered a live event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Topic {
+    ModelCatalogChanged,
     SessionCreated,
     SessionMeta,
     SessionStatus,
@@ -102,8 +102,16 @@ pub enum Reply {
         generation: u64,
         result: Outcome<StatusReport>,
     },
-    Models(Outcome<Vec<ModelInfo>>),
-    Providers(Outcome<Vec<ProviderInfo>>),
+    Catalog {
+        ticket: u64,
+        result: Outcome<crate::app::connect::Catalog>,
+        logins: Vec<String>,
+    },
+    Connected {
+        ticket: u64,
+        provider: String,
+        result: Outcome<crate::app::connect::Catalog>,
+    },
     Agents(Outcome<Vec<AgentInfo>>),
     Skills(Outcome<Vec<SkillInfo>>),
     Tree {
