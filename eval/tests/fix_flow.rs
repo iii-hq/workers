@@ -659,3 +659,66 @@ async fn unfinished_edits_become_a_wip_commit_without_build_output() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Commits, then keeps "checking" past the limit.
+const CLAUDE_COMMITS_THEN_HANGS: &str = r#"#!/bin/sh
+mkdir -p @PATH@
+echo "// fixed" > @PATH@/fixed.rs
+git add -A
+git -c user.name=fake -c user.email=fake@example.com commit -qm "harness: stop repeating calls"
+echo '{"type":"system","subtype":"init","session_id":"sess-3"}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Committed; running the integration suite."}]}}'
+sleep 300
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_stopped_at_the_limit_after_committing_is_still_proved() {
+    // ponytail: waits out the real one-minute limit; max_minutes has no finer unit
+    let env = setup(CLAUDE_COMMITS_THEN_HANGS, "harness/src");
+    let mut cfg = env.app.cfg();
+    cfg.fix.max_minutes = 1;
+    env.app.set_config(cfg).unwrap();
+    let id = start(&env);
+    let f = wait_terminal(&env.app, &id).await;
+    assert_eq!(f.status, FixStatus::Done, "{:?}", f.error);
+    assert_eq!(f.commits.len(), 1);
+    assert!(f.proof.is_some() && remote_branch(&env, &id).is_some());
+    let s = f.claude.summary.unwrap_or_default();
+    assert!(
+        s.contains("1 minute limit after committing")
+            && s.contains("running the integration suite"),
+        "{s}"
+    );
+    std::fs::remove_dir_all(&env.dir).ok();
+}
+
+/// First run: commits, then ends with an error. Second run: reports what the
+/// branch holds.
+const CLAUDE_COMMITS_THEN_ERRS: &str = r#"#!/bin/sh
+if [ -e "@DIR@/second" ]; then
+  git log --format=%s -1 > "@DIR@/second-saw"
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"Kept it.","session_id":"s5"}'
+  exit 0
+fi
+touch "@DIR@/second"
+mkdir -p @PATH@
+echo "// fixed" > @PATH@/fixed.rs
+git add -A
+git -c user.name=fake -c user.email=fake@example.com commit -qm "harness: stop repeating calls"
+echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"overloaded","session_id":"s4"}'
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_keeps_commits_the_failed_session_made() {
+    let env = setup(CLAUDE_COMMITS_THEN_ERRS, "harness/src");
+    let id = start(&env);
+    let f = wait_terminal(&env.app, &id).await;
+    assert_eq!(f.status, FixStatus::Failed);
+    assert!(f.commits.is_empty(), "eval never recorded them");
+    fix::retry(&env.app, &id, "coding", None).unwrap();
+    let f = wait_terminal(&env.app, &id).await;
+    let saw = std::fs::read_to_string(env.dir.join("fake/second-saw")).unwrap();
+    assert_eq!(saw.trim(), "harness: stop repeating calls");
+    assert_eq!(f.commits.len(), 1, "{:?} {:?}", f.status, f.error);
+    std::fs::remove_dir_all(&env.dir).ok();
+}
