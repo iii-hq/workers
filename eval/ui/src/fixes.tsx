@@ -484,8 +484,14 @@ export function ScenarioField({ id, value, onChange, rates, placeholder, empty }
         <p className={`eval-ui-hint${power.repsNeeded > power.repetitions ? ' eval-ui-flag' : ''}`} role="status">
           {named.length ? 'A proof of ' : 'A proof of the scenarios where the pattern is most frequent, '}
           {power.scenarios.map((s, i) => <span key={s}>{i ? ', ' : ''}<code>{s}</code></span>)} at {power.repetitions} repetitions ({power.perSide} cases per side) reliably shows a drop of {power.drop >= 1 ? 'no size short of removing the pattern' : `${Math.round(power.drop * 100)}% of the CI mean or more`}.{' '}
-          Showing it halved takes about {power.halfPerSide} cases per side, and gone entirely about {power.fullPerSide}
-          {power.repsNeeded > power.repetitions ? <>: raise proof.repetitions in Settings from {power.repetitions} to {power.repsNeeded} (about {Math.ceil(power.repsNeeded / power.repetitions)}× the E2E cost), or eval won&rsquo;t dispatch the proof.</> : ', within the configured repetitions.'}
+          Showing it halved takes about {power.halfPerSide} cases per side, and gone entirely about {power.fullPerSide}.{' '}
+          {power.repsNeeded > power.repetitions ? (
+            <>Raise proof.repetitions in Settings from {power.repetitions} to {power.repsNeeded} (about {Math.ceil(power.repsNeeded / power.repetitions)}× the E2E cost), or eval won&rsquo;t dispatch the proof.</>
+          ) : power.halfPerSide > power.perSide ? (
+            <>At {power.repetitions} repetitions it can show the pattern gone, not halved; halving needs proof.repetitions {Math.ceil(power.halfPerSide / power.scenarios.length)}.</>
+          ) : (
+            <>At {power.repetitions} repetitions it can show the pattern halved or gone.</>
+          )}
         </p>
       ) : null}
       {warn.map((w) => <p key={w} className="eval-ui-hint eval-ui-flag" role="status">{w}</p>)}
