@@ -112,3 +112,42 @@ describe('background calls in a folded batch', () => {
     expect(container.querySelector('[data-background-chip]')).toBeNull()
   })
 })
+
+describe('a placeholder kept in sight by its running shell', () => {
+  // A paged read elides the inside of a long run of calls: the row comes as
+  // a placeholder with no arguments, which reads as a bare function id. A
+  // folded batch that keeps it for its live shell fetches it, so the row
+  // shows its title and command (acp-agents: never "agent::execute").
+  const placeholder: Message = {
+    id: 'e_dev:0',
+    role: 'function-call',
+    functionCallId: 'toolu_dev',
+    functionId: 'agent::execute',
+    input: undefined,
+    unloaded: true,
+    resultEntryId: 'e_dev_result',
+    createdAt: 1,
+  } as Message
+  const view = (value: BackgroundCalls, load: (ids: string[]) => undefined) => (
+    <BackgroundCallsContext.Provider value={value}>
+      <MessageList
+        messages={[placeholder, later, reply]}
+        onLoadActivityEntries={load}
+      />
+    </BackgroundCallsContext.Provider>
+  )
+
+  it('fetches its entry once while the shell runs', async () => {
+    const load = vi.fn((_ids: string[]) => undefined)
+    await act(() => root.render(view(calls(shell('running')), load)))
+    expect(load).toHaveBeenCalledWith(['e_dev', 'e_dev_result'])
+    await act(() => root.render(view(calls(shell('running')), load)))
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves it folded, and unfetched, once the shell ended', async () => {
+    const load = vi.fn((_ids: string[]) => undefined)
+    await act(() => root.render(view(calls(shell('exited')), load)))
+    expect(load).not.toHaveBeenCalled()
+  })
+})

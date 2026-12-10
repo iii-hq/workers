@@ -2214,6 +2214,24 @@ function FunctionCallGroup({
     for (const id of ids) requestedEntryIdsRef.current.add(id)
     return onLoadActivityEntries(ids)
   }
+  // A placeholder the folded batch keeps in sight for another reason than a
+  // `display` renderer (MessageList fetches those): a call whose background
+  // shell or monitor still runs, a waiting question. Fetched once, so the
+  // row shows its title and command, not a bare function id.
+  const keptUnloaded = expanded
+    ? []
+    : collapsedItems.flatMap((item) =>
+        item.kind === 'function-call' && item.message.unloaded
+          ? [item.message]
+          : [],
+      )
+  const keptUnloadedSignature = keptUnloaded
+    .map((call) => call.id)
+    .join('\u0000')
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the ids' signature is the set's identity; requestEntries asks once per id.
+  useEffect(() => {
+    if (keptUnloaded.length > 0) void requestEntries(keptUnloaded)
+  }, [keptUnloadedSignature])
   const toggleExpanded = () => {
     if (!expanded) requestEntries(unloadedCalls, true)
     expandedGroups.set(groupKey, !expanded)
