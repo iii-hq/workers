@@ -54,9 +54,16 @@ impl Subscription {
     }
 }
 
+/// Names this client apart from every other one on the same engine. A
+/// process id is only unique on one host and in one pid namespace, so two
+/// clients could share it and collide on the worker name and handler ids.
+fn new_instance() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 impl Engine {
     pub async fn connect(url: &str, tx: UnboundedSender<AppEvent>) -> Result<Self> {
-        let instance = std::process::id().to_string();
+        let instance = new_instance();
         let client = register_worker(
             url,
             InitOptions {
@@ -186,4 +193,21 @@ impl Call for Engine {
 /// Filter an observer to one session's calls.
 pub fn session_filter(session_id: &str) -> Value {
     json!({ "input.session_id": { "$eq": session_id } })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_clients_never_share_an_instance_name() {
+        assert_ne!(new_instance(), new_instance());
+    }
+
+    #[test]
+    fn instance_name_is_a_uuid_not_a_process_id() {
+        let instance = new_instance();
+        assert_ne!(instance, std::process::id().to_string());
+        assert!(uuid::Uuid::parse_str(&instance).is_ok());
+    }
 }
