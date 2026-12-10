@@ -18,19 +18,22 @@ OPTION_KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
 OPTION_VALUE = re.compile(r"[A-Za-z0-9_.,:/@+-]{0,64}")
 COMPOSER_OPTIONS = {"approve": ["on", "off"], "design": ["on", "off"], "finish": ["pr", "keep"],
                     "models": ["mixed", "own"], "budget_tokens": [""]}
-# What the direct path calls, preloaded in every session; the run protocol's own ids arrive with it.
-CORE_FUNCTIONS = ("harness::observe", "harness::ask", "harness::ask::withdraw", "harness::ask::list",
-                  "kanban::ticket::get", "fp::pipe", "fp::batch", "shell::exec", "coder::tree", "coder::read-file",
-                  "coder::search", "coder::update-file", "coder::create-file", "shell::exec_bg", "shell::status",
-                  "shell::kill", "browser::dynamic-fetch", "harness::agent::extend")
+# What the direct path calls on a short check, preloaded in every session; the run protocol's own ids arrive with
+# it, among them the four calls of the long-run recipe (`workflow-longcheck`) and `fp::pipe` / `fp::batch`.
+CORE_FUNCTIONS = ("harness::ask", "harness::ask::withdraw", "harness::ask::list", "kanban::ticket::get", "shell::exec",
+                  "coder::tree", "coder::read-file", "coder::search", "coder::update-file", "coder::create-file",
+                  "browser::dynamic-fetch", "directory::agents::get", "harness::agent::extend")
 RUN_FUNCTIONS = ("workflow::start", "workflow::status", "workflow::node-result", "workflow::stop", "workflow::pause",
-                 "workflow::resume", "workflow::skip", "harness::unobserve", "harness::observers::list",
-                 "harness::metrics", "harness::link-card", "harness::status", "state::compare-and-set", "state::get",
-                 "kanban::config::info", "kanban::project::create", "kanban::project::list", "kanban::ticket::create",
-                 "kanban::ticket::list", "kanban::ticket::update", "kanban::comment::create",
-                 "kanban::question::record", "router::models::list", "directory::agents::get", "fp::get",
-                 "fp::uniqBy", "fp::compact", "fp::map", "fp::flatten", "fp::countBy", "fp::sortBy", "fp::nth",
-                 "judge::evaluate", "github::pr::attention", "github::pr::reply")
+                 "workflow::resume", "workflow::skip", "harness::observe", "harness::unobserve",
+                 "harness::observers::list", "harness::metrics", "harness::link-card", "harness::status",
+                 "state::compare-and-set", "state::get", "kanban::config::info", "kanban::project::create",
+                 "kanban::project::list", "kanban::ticket::create", "kanban::ticket::list", "kanban::ticket::update",
+                 "kanban::comment::create", "kanban::question::record", "router::models::list", "shell::exec_bg",
+                 "shell::status", "shell::kill", "fp::pipe", "fp::batch", "fp::get", "fp::uniqBy", "fp::compact",
+                 "fp::map", "fp::flatten", "fp::countBy", "fp::sortBy", "fp::nth", "judge::evaluate",
+                 "github::pr::attention", "github::pr::reply")
+# The files the Workflow agent reads into its own conversation with directory::agents::get.
+DATA_FILES = ("workflow-list.md", "workflow-models.md", "workflow-longcheck.md")
 
 
 def frontmatter_functions(text):
@@ -171,7 +174,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.32", 'workflow: ">=0.3.17"', "harness: ^1.11.8", 'fp: ">=0.4.3"',
+                          ["version: 0.1.33", 'workflow: ">=0.3.17"', "harness: ^1.11.8", 'fp: ">=0.4.3"',
                            'iii-directory: ">=1.3.14"', "kanban: ^0.2.7", 'github: ">=0.6.1"'])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
@@ -1137,6 +1140,14 @@ class ProfileContractTests(unittest.TestCase):
         self.assertEqual([line for line in head.splitlines() if line.startswith(("extends:", "reasoning_effort:"))], [])
         self.assertTrue(body.startswith("# Workflow run protocol\n"), body[:60])
 
+    def test_a_node_profile_pin_is_read_as_one_field(self):
+        # A whole node profile is up to 50,000 characters: read directly, it stays in the conversation for the run.
+        self.assertIn('read only its `model`, with `fp::pipe {"through":[{"function":"directory::agents::get","payload":'
+                      '{"id":"<tier>"}},{"function":"fp::get","payload":{"path":"/model"}}]}`, never with '
+                      '`directory::agents::get` alone, which puts the whole profile in this conversation: a non-null '
+                      '`model` is a pin', self.annex)
+        self.assertNotIn('call `directory::agents::get {"id":"<tier>"}`', self.profile)
+
     def test_each_path_preloads_its_own_functions(self):
         core, run = frontmatter_functions(self.core), frontmatter_functions(self.annex)
         self.assertEqual(sorted(core), sorted(CORE_FUNCTIONS))
@@ -1173,12 +1184,46 @@ class ProfileContractTests(unittest.TestCase):
         self.assertGreaterEqual(len(annex), 14)
         self.assertEqual(core & annex, set())
 
-    def test_the_long_run_recipe_is_in_the_core_only(self):
+    def test_the_long_run_recipe_is_a_data_file_the_core_reads(self):
         recipe = "Long run (anything over ~90 s: a build or test run in a fresh worktree"
-        self.assertEqual((self.core.count(recipe), self.annex.count(recipe)), (1, 0))
-        self.assertIn("as one long run by the recipe below (", self.core)
+        longcheck = (KIT / "agents/workflow-longcheck.md").read_text()
+        self.assertEqual((longcheck.count(recipe), self.core.count(recipe), self.annex.count(recipe)), (1, 0, 0))
+        # The nodes keep their own copy.
+        for name in ("worker", "verifier"):
+            self.assertEqual((KIT / f"agents/workflow-{name}.md").read_text().count(recipe), 1, name)
+        self.assertHasAll(self.core, [
+            "as one long run by the recipe of `workflow-longcheck` (",
+            "Direct's copy is the data file `workflow-longcheck`. Call `directory::agents::get "
+            "{\"id\":\"workflow-longcheck\"}` directly before the long check, and again on its wake when that text is "
+            "no longer in this conversation, and follow its `system_prompt`."])
         self.assertIn("is handled as the recipe of Direct, item 3 says", self.annex)
         self.assertNotIn("recipe of Step A.3", self.profile)
+        # Its calls, pinned line by line: a later edit of the data file is caught here.
+        self.assertHasAll(longcheck.splitlines(), [
+            '1. shell::exec_bg {"command":"<cmd>","args":["<arg>",…],"cwd":"<Worktree>"} → {job_id}',
+            '2. harness::observe {"function_id":"shell::on-job-finished","args":{"job_id":"<job_id>"},"label":"job '
+            '<job_id>","action":"<what the command does, e.g. Test suite finished>","once":true,"lifecycle":'
+            '{"expires_in_ms":<(Left − 2) × 60000, at least 60000>}}',
+            '3. shell::status {"job_id":"<job_id>"}, once. A status other than `running` means the job already ended: '
+            'that record is the evidence and you do not wait. Otherwise end the turn with one line: '
+            '`waiting on <job_id>`. Never poll shell::status or sleep.',
+            'On `[notification] job <job_id>: {…"status":…,"exit_code":N}`: shell::status {"job_id":"<job_id>"}; the '
+            'evidence is exit_code and the tail of stdout. With several jobs, while another is still running, end the '
+            'turn with `waiting on <its job_id>`.',
+            'On `wake expired unfired`: shell::kill {"job_id":"<job_id>"}; the command did not finish.',
+            "Before you answer, shell::kill any job of yours still running."])
+
+    def test_data_files_are_hidden_and_small(self):
+        # A function result over about 20,000 tokens is cut in the middle before the model sees it, so a data file
+        # the agent reads into its conversation must stay well under that.
+        for name in DATA_FILES:
+            text = (KIT / "agents" / name).read_text()
+            head = text[len("---\n"):].split("\n---\n", 1)[0].splitlines()
+            self.assertIn("hidden: true", head, name)
+            self.assertEqual([line for line in head if line.startswith(("extends:", "functions:"))], [], name)
+            self.assertTrue(any(line.startswith('description: "Data for the workflow kit, not an agent') for line in head),
+                            name)
+            self.assertLessEqual(len(text.encode()), 40000, name)
 
     def test_changelog_readme_and_manifest_describe_0129(self):
         changelog = (KIT / "CHANGELOG.md").read_text()
@@ -1353,8 +1398,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_changelog_readme_and_manifest_describe_0132(self):
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.32\n\n- **A list in the goal is one ticket whose items run on their own.**"),
-                        changelog[:120])
+        self.assertIn("\n## 0.1.32\n\n- **A list in the goal is one ticket whose items run on their own.**", changelog)
         section = changelog.split("\n## 0.1.32\n", 1)[1].split("\n## 0.1.31\n", 1)[0]
         self.assertHasAll(section, ["**Its rules load only when a card has an `Items` bullet.**",
                                     "**What a list ticket does not have.**",
@@ -1365,7 +1409,6 @@ class ProfileContractTests(unittest.TestCase):
                                     "an older worker refuses the run of a list ticket",
                                     "The other worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
-        self.assertIn("version: 0.1.32\n", self.manifest)
         self.assertHasAll(self.manifest, ['workflow: ">=0.3.17"',
                                           "0.3.17, the first release after 0.3.16: a fanout that follows another fanout"])
         self.assertHasAll(self.readme, ["one **list ticket**", "`agents/workflow-list.md` is not an agent either",
@@ -1384,6 +1427,29 @@ class ProfileContractTests(unittest.TestCase):
                                         "a credential or permission ends the goal with that question instead"])
         self.assertEqual(self.readme.count("plain ticket of its own"), 0)
         self.assertIn("one or two work items as one workflow run each, with no ticket by default", self.manifest)
+
+    def test_changelog_readme_and_manifest_describe_0133(self):
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.33\n\n- **A small goal's session no longer carries "
+                                             "what only a run or a long check uses.**"), changelog[:120])
+        section = changelog.split("\n## 0.1.33\n", 1)[1].split("\n## 0.1.32\n", 1)[0]
+        self.assertHasAll(section, ["`harness::observe`, `fp::pipe`, `fp::batch`, `shell::exec_bg`, `shell::status` "
+                                    "and `shell::kill`", "`agents/workflow-run.md`", "`agents/workflow-longcheck.md`",
+                                    "only when a check runs over 120 s",
+                                    "A session that starts a run has the same function contracts as before.",
+                                    "now fetches the contracts of the four functions the recipe calls",
+                                    "Nothing else on the direct path changes.", "The worker floors do not change",
+                                    "**A node profile's model pin is read as one field.**",
+                                    "`fp::get` with path `/model`"])
+        self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
+        self.assertNotRegex(section, r"\d tokens")  # measured separately
+        self.assertIn("version: 0.1.33\n", self.manifest)
+        self.assertHasAll(self.readme, ["`agents/workflow-longcheck.md` is not an agent either",
+                                        "The Workflow agent reads it only before a check that runs over 120 s",
+                                        "preloads only the functions the direct path calls, those of a check over "
+                                        "120 s excepted"])
+        # Both lists together are the 53 a run preloaded before.
+        self.assertEqual(len(CORE_FUNCTIONS) + len(RUN_FUNCTIONS), 53)
 
     def test_board_auto_opens_tickets_by_size(self):
         # The default per size is one clause in each path bullet of the run protocol; the core says nothing new.
