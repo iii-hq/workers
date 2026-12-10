@@ -141,13 +141,15 @@ impl Input {
 
     /// The wait that ended at `deadline` is over. Held keys that may be
     /// typing go to the app; a recognized reply is dropped instead, and its
-    /// late rest is expected for one more wait.
+    /// late rest is expected for one more wait, an Esc the read ended with
+    /// still pending so that a late `\` closes it.
     fn expire(&mut self, deadline: Instant, emit: impl FnMut(AppEvent)) {
         if self.tail.take().is_some() {
             self.deadline = None;
-        } else if self.reply.as_ref().is_some_and(Reply::recognized) {
+        } else if let Some(reply) = self.reply.as_ref().filter(|reply| reply.recognized()) {
+            let escape = reply.escape;
             self.release(emit);
-            self.tail = Some(false);
+            self.tail = Some(escape);
             self.deadline = Some(deadline + REPLY_WAIT);
         } else {
             self.replay(emit);
@@ -374,6 +376,24 @@ mod tests {
                 vec![key('_', true), key('G', false), key('i', false)]
             )
         );
+    }
+
+    #[test]
+    fn a_late_terminator_after_a_stalled_reply_ending_in_esc_closes_the_tail() {
+        let t = Instant::now();
+        let mut input = Input::default();
+        let mut events = Vec::new();
+        let mut emit = |event| events.push(event);
+        input.route_at(esc(), t, &mut emit);
+        for c in "_Gi=31;OK".chars() {
+            input.route_at(key(c, false), t, &mut emit);
+        }
+        // The read ended with the Esc of the terminator.
+        input.route_at(esc(), t, &mut emit);
+        input.idle_at(t + REPLY_WAIT, &mut emit);
+        input.route_at(key('\\', false), t + ms(600), &mut emit);
+        input.route_at(key('a', false), t + ms(650), &mut emit);
+        assert_eq!(inputs(events), vec![key('a', false)]);
     }
 
     #[test]
