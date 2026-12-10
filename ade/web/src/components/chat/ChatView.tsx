@@ -1651,12 +1651,13 @@ export function ChatView({
    * generate step, once the transcript is ready and again each time a turn
    * ends; the estimate inside ContextUsage only stands in before the first
    * generate. Kept across a turn so the bar does not fall back to the
-   * estimate mid-stream. */
+   * estimate mid-stream. Keyed on the harness too: after a switch the new
+   * agent has no turn yet, so the old agent's report must not stand. */
   const [contextReport, setContextReport] = useState<{
     id: string
+    harness: string | undefined
     report: ContextUsageReport
   } | null>(null)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a harness switch re-reads the meter
   useEffect(() => {
     const contextUsage = backend.contextUsage
     if (
@@ -1670,7 +1671,11 @@ export function ChatView({
     void contextUsage(conversation.id)
       .then((report) => {
         if (alive && report !== null)
-          setContextReport({ id: conversation.id, report })
+          setContextReport({
+            id: conversation.id,
+            harness: conversation.harness,
+            report,
+          })
       })
       .catch(() => {})
     return () => {
@@ -1685,7 +1690,10 @@ export function ChatView({
     streamingIndicator,
   ])
   const reportedContext =
-    contextReport?.id === conversation.id ? contextReport.report : undefined
+    contextReport?.id === conversation.id &&
+    contextReport.harness === conversation.harness
+      ? contextReport.report
+      : undefined
   /* Auto-compact (chat-projects phase 3, D164): the setting chain as the
    * engine resolves it (conversation, project, global; a side chat follows
    * its conversation, read from the engine when it isn't loaded here),
