@@ -286,6 +286,9 @@ function TargetedSection({ api, o, t, rates, onChanged }: { api: EvalApi; o: Opp
       onChanged()
     }
   }
+  const reprobe = async () => {
+    if (await a.act('probe', () => api.probeScenario(o.id))) onChanged()
+  }
   const probe = probeLine(t?.probe)
   return (
     <Section
@@ -317,7 +320,12 @@ function TargetedSection({ api, o, t, rates, onChanged }: { api: EvalApi; o: Opp
             onChange={(e) => setNotes(e.target.value)}
           />
           <div className="eval-ui-actions">
-            <Button variant={t?.status === 'ready' ? 'secondary' : 'primary'} onClick={write} disabled={a.busy !== null || o.status === 'dismissed'}>
+            {t?.status === 'failed' && t.spec ? (
+              <Button variant="primary" onClick={reprobe} disabled={a.busy !== null || o.status === 'dismissed'}>
+                {a.busy === 'probe' ? 'Starting…' : 'Probe it again'}
+              </Button>
+            ) : null}
+            <Button variant={t?.status === 'ready' || (t?.status === 'failed' && t.spec) ? 'secondary' : 'primary'} onClick={write} disabled={a.busy !== null || o.status === 'dismissed'}>
               {a.busy === 'write' ? 'Starting…' : t ? 'Write it again' : 'Write a targeted scenario'}
             </Button>
           </div>

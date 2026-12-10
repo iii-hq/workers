@@ -1159,7 +1159,7 @@ fn pick_scenarios(
 }
 
 /// The first error line of a failed run's log (`gh run view --log-failed`).
-async fn run_failure(app: &App, cfg: &Config, run: u64) -> String {
+pub(crate) async fn run_failure(app: &App, cfg: &Config, run: u64) -> String {
     let log = gh::gh(
         &app.gh_bin,
         &[
@@ -1195,10 +1195,38 @@ async fn run_failure(app: &App, cfg: &Config, run: u64) -> String {
                 .map_or(msg, |(_, m)| m);
             msg.trim().trim_start_matches("##[error]").to_string()
         });
-    line.map_or_else(
-        || "the run failed; its log has no error line".into(),
-        |l| crate::measure::truncate(&l, 200),
+    if let Some(l) = line {
+        return crate::measure::truncate(&l, 200);
+    }
+    // a job refused before its first step (an environment's protection
+    // rules) leaves no log, only an annotation on its check run
+    let jobs = gh::api_json(
+        &app.gh_bin,
+        &format!("repos/{}/actions/runs/{run}/jobs", cfg.e2e_repo),
+        &[],
     )
+    .await
+    .unwrap_or(Value::Null);
+    let failed = jobs["jobs"]
+        .as_array()
+        .and_then(|j| j.iter().find(|j| j["conclusion"] == "failure"))
+        .and_then(|j| j["id"].as_u64());
+    if let Some(id) = failed {
+        let notes = gh::api_json(
+            &app.gh_bin,
+            &format!("repos/{}/check-runs/{id}/annotations", cfg.e2e_repo),
+            &[],
+        )
+        .await
+        .unwrap_or(Value::Null);
+        if let Some(m) = notes
+            .as_array()
+            .and_then(|a| a.iter().find_map(|n| n["message"].as_str()))
+        {
+            return crate::measure::truncate(m, 200);
+        }
+    }
+    "the run failed; its log has no error line".into()
 }
 
 fn new_side(request: String, commit: String) -> ProofSide {

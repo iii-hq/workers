@@ -326,6 +326,46 @@ pub fn write(app: &Arc<App>, opp_id: &str, notes: Option<String>) -> R<TargetedS
     Ok(t)
 }
 
+/// Probe the written scenario again, as written: for a probe whose run never
+/// got to its cases (a refused dispatch, a broken stack).
+pub fn reprobe(app: &Arc<App>, opp_id: &str) -> R<TargetedScenario> {
+    let opp = opportunities::current(app)
+        .opportunities
+        .into_iter()
+        .find(|o| o.id == opp_id)
+        .ok_or_else(|| ApiError::not_found(format!("opportunity {opp_id}")))?;
+    let t =
+        get(app, opp_id).ok_or_else(|| ApiError::not_found(format!("scenario for {opp_id}")))?;
+    if busy(&t) {
+        return Err(ApiError::conflict(
+            "a scenario is already being written or probed",
+        ));
+    }
+    if t.spec.is_none() {
+        return Err(ApiError::conflict(
+            "no scenario was written for this opportunity yet: write one first",
+        ));
+    }
+    let t = update(app, opp_id, |t| {
+        t.status = "probing".into();
+        t.probe = None;
+        t.detail = format!(
+            "Running it {PROBE_REPETITIONS} times on the current Harness (the control alone) to see that it provokes the pattern."
+        );
+    })?;
+    let app = app.clone();
+    tokio::spawn(async move {
+        let id = opp.id.clone();
+        if let Err(message) = probe(&app, &opp).await {
+            let _ = update(&app, &id, |t| {
+                t.status = "failed".into();
+                t.detail = message;
+            });
+        }
+    });
+    Ok(t)
+}
+
 /// After a worker restart: a probe in flight is waited for again; a session
 /// that was writing is gone, so that scenario has to be written again.
 pub fn recover(app: &Arc<App>) {
@@ -651,7 +691,20 @@ async fn probe(app: &Arc<App>, opp: &Opportunity) -> Result<(), String> {
         .map(|m| (values.iter().map(|v| (v - m).powi(2)).sum::<f64>() / (n as f64 - 1.0)).sqrt());
     let shows = values.iter().filter(|v| **v > 0.0).count();
     let needed = repetitions_needed(&values);
+    // a run that died before any case says nothing about the scenario
+    let died = if n == 0 && run.conclusion.as_deref() != Some("success") {
+        Some(crate::proof::run_failure(app, &cfg, run.database_id).await)
+    } else {
+        None
+    };
     let (status, detail) = match (n, needed) {
+        (0, _) if died.is_some() => (
+            "failed",
+            format!(
+                "The probe run failed before any case ran: {}. The scenario stays as written: probe it again once that is fixed.",
+                died.unwrap_or_default()
+            ),
+        ),
         (0, _) => (
             "unusable",
             format!(
