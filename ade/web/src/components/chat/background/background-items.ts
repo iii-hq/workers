@@ -56,6 +56,12 @@ export interface BackgroundItem {
   lastLine?: string
   /** How much output `read` can serve (a shell). */
   bytes: number
+  /**
+   * A shell's output generation: up when its output starts over (Claude
+   * Code's file replaced or rewritten). The output held so far is then gone:
+   * `bytes` and `lastLine` count from the new start.
+   */
+  outputGen?: number
   /** A monitor's events so far. */
   eventCount?: number
   /**
@@ -104,6 +110,8 @@ export interface ShellRead {
   text: string
   more: boolean
   truncated: boolean
+  /** The output generation the bytes belong to (see `BackgroundItem`). */
+  outputGen?: number
 }
 
 export interface MonitorRead {
@@ -167,6 +175,8 @@ export function parseBackgroundItem(raw: unknown): BackgroundItem | null {
   }
   const rev = count(o.rev)
   if (rev !== undefined) item.rev = rev
+  const outputGen = count(o.output_gen)
+  if (outputGen !== undefined) item.outputGen = outputGen
   const transcript = text(o.transcript_session_id)
   if (transcript) item.transcriptSessionId = transcript
   const subagent = text(o.subagent_session_id)
@@ -269,13 +279,16 @@ export function parseShellRead(raw: unknown): ShellRead | null {
   const from = count(o?.from)
   const next = count(o?.next)
   if (!o || from === undefined || next === undefined) return null
-  return {
+  const read: ShellRead = {
     from,
     next,
     text: typeof o.text === 'string' ? o.text : '',
     more: o.more === true,
     truncated: o.truncated === true,
   }
+  const outputGen = count(o.output_gen)
+  if (outputGen !== undefined) read.outputGen = outputGen
+  return read
 }
 
 export function parseMonitorRead(raw: unknown): MonitorRead | null {
@@ -582,21 +595,39 @@ export function mergeNotice(
 ): BackgroundItem {
   const incoming = notice.item
   if (!current) return incoming
-  // The counts and the last line go with the most output seen.
-  const ahead = incoming.bytes > current.bytes
+  // The counts and the last line go with the most output seen, within one
+  // output generation; a newer generation's start over is the truth, even
+  // with fewer bytes, and an older one's counts are past.
+  const genIn = incoming.outputGen ?? 0
+  const genNow = current.outputGen ?? 0
+  const ahead =
+    genIn > genNow || (genIn === genNow && incoming.bytes > current.bytes)
   const counts = (base: BackgroundItem): BackgroundItem => {
     const merged: BackgroundItem = {
       ...base,
-      bytes: Math.max(incoming.bytes, current.bytes),
+      bytes:
+        genIn === genNow
+          ? Math.max(incoming.bytes, current.bytes)
+          : ahead
+            ? incoming.bytes
+            : current.bytes,
     }
+    const outputGen = ahead ? incoming.outputGen : current.outputGen
+    if (outputGen === undefined) delete merged.outputGen
+    else merged.outputGen = outputGen
     if (incoming.eventCount !== undefined || current.eventCount !== undefined)
       merged.eventCount = Math.max(
         incoming.eventCount ?? 0,
         current.eventCount ?? 0,
       )
-    const lastLine = ahead
-      ? (incoming.lastLine ?? current.lastLine)
-      : (current.lastLine ?? incoming.lastLine)
+    const lastLine =
+      genIn !== genNow
+        ? ahead
+          ? incoming.lastLine
+          : current.lastLine
+        : ahead
+          ? (incoming.lastLine ?? current.lastLine)
+          : (current.lastLine ?? incoming.lastLine)
     if (lastLine === undefined) delete merged.lastLine
     else merged.lastLine = lastLine
     return merged

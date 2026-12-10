@@ -13,6 +13,7 @@ import {
   itemTone,
   MONITOR_EVENTS_KEPT,
   mergeListed,
+  mergeNotice,
   monitorOutcome,
   oldestLiveStart,
   parseBackgroundItem,
@@ -425,6 +426,33 @@ describe('merging', () => {
     expect(
       mergeListed(current, listed, new Set()).find((i) => i.id === 'a')?.state,
     ).toBe('running')
+  })
+
+  it("takes a newer output_gen's bytes and last line, fewer too, and leaves an older one's", () => {
+    expect(parseBackgroundItem(wire({ output_gen: 2 }))?.outputGen).toBe(2)
+    expect(
+      parseShellRead({ from: 0, next: 3, text: 'ok\n', output_gen: 2 })
+        ?.outputGen,
+    ).toBe(2)
+    const current = item({ bytes: 9000, lastLine: 'step 40', outputGen: 0 })
+    const fresh = item({ bytes: 8, lastLine: 'new run', outputGen: 1 })
+    const reset = mergeNotice(current, { change: 'output', item: fresh })
+    expect(reset).toMatchObject({ bytes: 8, lastLine: 'new run', outputGen: 1 })
+    // A late notice of the old output changes none of it, nor does a stale one.
+    const old = item({ bytes: 9100, lastLine: 'step 41', outputGen: 0 })
+    expect(mergeNotice(reset, { change: 'output', item: old })).toMatchObject({
+      bytes: 8,
+      lastLine: 'new run',
+      outputGen: 1,
+    })
+    expect(
+      mergeNotice(reset, { change: 'output', item: old }, true),
+    ).toMatchObject({ bytes: 8, lastLine: 'new run', outputGen: 1 })
+    // Within one generation, the most output seen still wins.
+    const more = item({ bytes: 20, lastLine: 'done', outputGen: 1 })
+    expect(
+      mergeNotice(more, { change: 'output', item: fresh }, true),
+    ).toMatchObject({ bytes: 20, lastLine: 'done' })
   })
 
   it("merges a monitor's events by seq, a gap's read landing late", () => {

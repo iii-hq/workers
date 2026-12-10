@@ -35,6 +35,7 @@ function item(extra: Partial<BackgroundItem> = {}): BackgroundItem {
 /** A shell whose output file holds `text`; reads slice it like acp-client. */
 function shellFile(initial: string) {
   let text = initial
+  let gen = 0
   const reads: Array<number | undefined> = []
   const readShell = vi.fn(async (_id: string, after?: number) => {
     reads.push(after)
@@ -45,6 +46,7 @@ function shellFile(initial: string) {
       text: text.slice(from),
       more: false,
       truncated: false,
+      outputGen: gen,
     } satisfies ShellRead
   })
   return {
@@ -53,6 +55,12 @@ function shellFile(initial: string) {
     append(more: string) {
       text += more
       return text.length
+    },
+    /** The file replaced: its output starts over, a generation up. */
+    reset(fresh: string) {
+      text = fresh
+      gen += 1
+      return { bytes: text.length, outputGen: gen }
     },
   }
 }
@@ -131,6 +139,69 @@ describe("a shell's output", () => {
     await render({ ...props, item: item({ bytes }) })
     expect(output()).toBe('ready\nGET / 200\n')
     expect(file.reads).toEqual([undefined, 6])
+  })
+
+  it('starts over when the output does (output_gen): drops what it shows and reads from 0', async () => {
+    const file = shellFile('old build\nstep 2\n')
+    const props = await render({
+      readShell: file.readShell,
+      item: item({ bytes: 17, outputGen: 0 }),
+    })
+    expect(output()).toBe('old build\nstep 2\n')
+    const fresh = file.reset('new run\n')
+    await render({ ...props, item: item(fresh) })
+    expect(output()).toBe('new run\n')
+    expect(file.reads).toEqual([undefined, 0])
+    const bytes = file.append('done\n')
+    await render({ ...props, item: item({ bytes, outputGen: 1 }) })
+    expect(output()).toBe('new run\ndone\n')
+    expect(file.reads).toEqual([undefined, 0, 8])
+  })
+
+  it('drops a read of the old output that lands after it started over', async () => {
+    let release: (answer: ShellRead) => void = () => {}
+    const reads: Array<number | undefined> = []
+    const readShell = vi.fn((_id: string, after?: number) => {
+      reads.push(after)
+      if (after === undefined)
+        return Promise.resolve({
+          from: 0,
+          next: 4,
+          text: 'old\n',
+          more: false,
+          truncated: false,
+          outputGen: 0,
+        } satisfies ShellRead)
+      if (after === 4)
+        return new Promise<ShellRead>((resolve) => (release = resolve))
+      return Promise.resolve({
+        from: 0,
+        next: 4,
+        text: 'new\n',
+        more: false,
+        truncated: false,
+        outputGen: 1,
+      } satisfies ShellRead)
+    })
+    const props = await render({ readShell, item: item({ bytes: 4 }) })
+    // More old output, read from 4 and still out when the file is replaced.
+    await render({ ...props, item: item({ bytes: 9 }) })
+    await render({ ...props, item: item({ bytes: 4, outputGen: 1 }) })
+    await act(async () =>
+      release({
+        from: 4,
+        next: 9,
+        text: 'more\n',
+        more: false,
+        truncated: false,
+        outputGen: 0,
+      }),
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(output()).toBe('new\n')
+    expect(reads).toEqual([undefined, 4, 0])
   })
 
   it("shows a progress bar's last frame, as a terminal does", async () => {

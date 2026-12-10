@@ -442,6 +442,10 @@ export function useShellOutput(
   const retryRef = useRef<number | null>(null)
   const bytesRef = useRef(item.bytes)
   bytesRef.current = item.bytes
+  // The output generation the item is at, and the one the text shown is
+  // from: a read of another generation is dropped.
+  const gen = item.outputGen ?? 0
+  const shownGenRef = useRef(gen)
   const liveRef = useRef(isLive(item))
   liveRef.current = isLive(item)
   const readRef = useRef(readShell)
@@ -463,10 +467,18 @@ export function useShellOutput(
     }
     busyRef.current = true
     againRef.current = false
+    const current = (answer: ShellRead, asked: number) =>
+      shownGenRef.current === asked &&
+      (answer.outputGen === undefined || answer.outputGen === asked)
     try {
       if (!loadedRef.current) {
+        const asked = shownGenRef.current
         const answer = await readRef.current(id)
         if (!mountedRef.current) return
+        if (!current(answer, asked)) {
+          againRef.current = shownGenRef.current !== asked
+          return
+        }
         loadedRef.current = true
         nextRef.current = answer.next
         setState({
@@ -479,8 +491,13 @@ export function useShellOutput(
       }
       // Read on while there is more than this view holds.
       for (let i = 0; i < 16 && bytesRef.current > nextRef.current; i++) {
+        const asked = shownGenRef.current
         const answer = await readRef.current(id, nextRef.current)
         if (!mountedRef.current) return
+        if (!current(answer, asked)) {
+          againRef.current = shownGenRef.current !== asked
+          break
+        }
         if (answer.next <= nextRef.current) break
         nextRef.current = answer.next
         setState((prev) => {
@@ -523,6 +540,18 @@ export function useShellOutput(
     // Something changed while the read was out: once more.
     if (againRef.current && mountedRef.current) void pump()
   }, [id])
+
+  // The output started over (acp-client's `output_gen`): what is shown is
+  // gone; read the new output from its start.
+  useEffect(() => {
+    if (gen === shownGenRef.current) return
+    shownGenRef.current = gen
+    loadedRef.current = true
+    nextRef.current = 0
+    failuresRef.current = 0
+    setState({ text: '', next: 0, truncated: false, loaded: true, error: null })
+    void pump()
+  }, [gen, pump])
 
   const bytes = item.bytes
   const itemState = item.state
