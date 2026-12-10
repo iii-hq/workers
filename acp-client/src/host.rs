@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::FunctionRef;
-use iii_sdk::{CallRequest, IIIClient, RegisterFunction};
+use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use serde_json::{Value, json};
 
 pub type CallFuture = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
@@ -42,7 +42,18 @@ pub trait Host: Send + Sync + 'static {
         payload: Value,
         timeout_ms: u64,
     ) -> Result<Value, String>;
+
+    /// Calls the worker's own event function `function_id`, which observers
+    /// watch, without waiting for it. The engine skips it while nothing
+    /// observes it; a failure is only logged.
+    async fn emit(&self, function_id: &str, payload: Value) {
+        if let Err(error) = self.call(function_id, payload, EMIT_TIMEOUT_MS).await {
+            tracing::debug!(%function_id, %error, "an event call failed");
+        }
+    }
 }
+
+const EMIT_TIMEOUT_MS: u64 = 5_000;
 
 /// The `Host` of a running worker.
 pub struct EngineHost {
@@ -94,6 +105,21 @@ impl Host for EngineHost {
             })
             .await
             .map_err(|e| e.to_string())
+    }
+
+    async fn emit(&self, function_id: &str, payload: Value) {
+        if !self.iii.is_observed(function_id) {
+            return;
+        }
+        let request = CallRequest {
+            function_id: function_id.into(),
+            payload,
+            action: Some(CallAction::Void),
+            timeout_ms: None,
+        };
+        if let Err(error) = self.iii.call(request).await {
+            tracing::debug!(%function_id, %error, "an event call failed");
+        }
     }
 }
 
