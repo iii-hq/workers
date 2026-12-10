@@ -4467,6 +4467,13 @@ export function ChatView({
           <footer className={footerPad}>
             <div className="mx-auto max-w-[760px]">
               {modelSwitchPanel}
+              {/* An ACP sub-agent's transcript is read-only, and its
+                  background items are its own: their tray, and the view its
+                  chips and monitor cards open. */}
+              <ConversationBackground
+                store={backgroundStore}
+                onShowInTranscript={showBackgroundCall}
+              />
               <p className="text-sm text-ink-faint">
                 This conversation is read-only.
               </p>
