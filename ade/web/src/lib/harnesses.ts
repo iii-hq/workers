@@ -198,6 +198,38 @@ export function harnessPickable(entry: HarnessEntry): boolean {
   return entry.state === 'ready'
 }
 
+/**
+ * Why a started chat can't switch to `target` (null: it can). Reads the
+ * catalogue directly, never `sessionHarnessId` (legacy fallback) or
+ * `harnessEntry` (every control for an unknown id).
+ */
+export function harnessSwitchBlock(
+  catalog: HarnessCatalog,
+  chat: {
+    harness?: string
+    legacyHarness?: boolean
+    parentId?: string
+    idle: boolean
+  },
+  target: HarnessEntry,
+): string | null {
+  if (
+    !chat.harness ||
+    chat.harness === DEFAULT_HARNESS_ID ||
+    chat.legacyHarness ||
+    chat.parentId
+  )
+    return 'This chat can’t switch yet'
+  // Not listed means a disabled or removed agent, which may leave.
+  const source = catalog.harnesses.find((h) => h.id === chat.harness)
+  if (source && !source.capabilities.switch_from)
+    return `${source.name} can’t hand this chat over`
+  if (!chat.idle) return 'Wait for the current turn to finish'
+  if (!target.capabilities.switch_to)
+    return `${target.name} can’t take over a chat yet`
+  return null
+}
+
 /** The state as the selector and Settings show it. */
 export function harnessStateLabel(
   entry: HarnessEntry,

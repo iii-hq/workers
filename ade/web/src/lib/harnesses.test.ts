@@ -8,6 +8,7 @@ import {
   harnessEntry,
   harnessPickable,
   harnessStateLabel,
+  harnessSwitchBlock,
   parseHarnessCatalog,
   refreshHarnessCatalog,
   sessionHarnessId,
@@ -203,5 +204,87 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     mocks.call.mockRejectedValueOnce(new Error('timeout'))
     await refreshHarnessCatalog()
     expect(getHarnessCatalog().harnesses).toHaveLength(5)
+  })
+})
+
+describe('switching a started chat', () => {
+  const catalog = parseHarnessCatalog({
+    default: 'iii',
+    harnesses: [
+      { id: 'iii', name: 'iii', state: 'ready' },
+      {
+        id: 'codex',
+        name: 'Codex',
+        state: 'ready',
+        capabilities: { switch_from: true, switch_to: true },
+      },
+      {
+        id: 'claude-code',
+        name: 'Claude Code',
+        state: 'ready',
+        capabilities: { switch_from: true, switch_to: true },
+      },
+      {
+        id: 'pinned',
+        name: 'Pinned',
+        state: 'ready',
+        capabilities: { switch_to: true },
+      },
+    ],
+  })
+  const [iii, , claude] = catalog.harnesses
+  const idle = { idle: true }
+
+  it('lets an idle chat move between agents that both switch', () => {
+    expect(
+      harnessSwitchBlock(catalog, { ...idle, harness: 'codex' }, claude),
+    ).toBeNull()
+  })
+  it('keeps iii, legacy and sub-agent chats where they are', () => {
+    for (const chat of [
+      { ...idle },
+      { ...idle, harness: 'iii' },
+      { ...idle, harness: 'claude-code', legacyHarness: true },
+      { ...idle, harness: 'codex', parentId: 'parent' },
+    ]) {
+      expect(harnessSwitchBlock(catalog, chat, claude)).toBe(
+        'This chat can’t switch yet',
+      )
+    }
+  })
+  it('lets a chat leave an agent the catalogue no longer lists', () => {
+    expect(
+      harnessSwitchBlock(
+        catalog,
+        { ...idle, harness: 'removed-agent' },
+        claude,
+      ),
+    ).toBeNull()
+  })
+  it('names a listed harness that cannot hand a chat over', () => {
+    expect(
+      harnessSwitchBlock(catalog, { ...idle, harness: 'pinned' }, claude),
+    ).toBe('Pinned can’t hand this chat over')
+  })
+  it('waits for the turn to finish', () => {
+    expect(
+      harnessSwitchBlock(catalog, { idle: false, harness: 'codex' }, claude),
+    ).toBe('Wait for the current turn to finish')
+  })
+  it('names a target that cannot take a chat over, iii included', () => {
+    expect(
+      harnessSwitchBlock(catalog, { ...idle, harness: 'codex' }, iii),
+    ).toBe('iii can’t take over a chat yet')
+  })
+  it('enables no row before the catalogue loads', () => {
+    for (const row of BUILT_IN_CATALOG.harnesses) {
+      expect(
+        harnessSwitchBlock(
+          BUILT_IN_CATALOG,
+          { ...idle, harness: 'codex' },
+          row,
+        ),
+      ).not.toBeNull()
+    }
   })
 })
