@@ -263,11 +263,12 @@ async fn fixes_cancel(app: Arc<App>, v: Value) -> R<Value> {
 struct RetryArg {
     id: String,
     from: String,
+    notes: Option<String>,
 }
 
 async fn fixes_retry(app: Arc<App>, v: Value) -> R<Value> {
     let a: RetryArg = arg(v)?;
-    Ok(json!({"fix": fix::retry(&app, &a.id, &a.from)?}))
+    Ok(json!({"fix": fix::retry(&app, &a.id, &a.from, a.notes)?}))
 }
 
 async fn fixes_open_pr(app: Arc<App>, v: Value) -> R<Value> {

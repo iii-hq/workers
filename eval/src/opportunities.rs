@@ -94,7 +94,10 @@ pub fn case_metric(opp: Option<(Kind, &str)>, case: &Case) -> Option<f64> {
         Kind::CallError => m
             .errors_by_signature
             .iter()
-            .filter(|(k, _)| k.split_once(" · ").is_some_and(|(_, sig)| sig == key))
+            .filter(|(k, _)| {
+                k.split_once(" · ")
+                    .is_some_and(|(func, sig)| crate::measure::error_group(func, sig) == key)
+            })
             .map(|(_, n)| *n as f64)
             .sum(),
         Kind::RepeatedCall => m.by_function.get(key).map_or(0, |f| f.repeats) as f64,
@@ -130,6 +133,8 @@ struct Facts<'a> {
     total: u64,
     occurrences: usize,
     scenarios: &'a [String],
+    /// distinct full signatures (call errors) or prefix change kinds, most frequent first
+    sigs: Vec<(String, usize)>,
 }
 
 fn describe(f: &Facts) -> (String, String) {
@@ -142,26 +147,38 @@ fn describe(f: &Facts) -> (String, String) {
     let key = f.key;
     match f.kind {
         Kind::CallError => {
-            let names: Vec<String> = f
-                .funcs
-                .iter()
-                .map(|n| format!("`{}`", short_id(n)))
-                .collect();
-            let who = match names.as_slice() {
-                [one] => format!("{one} fails"),
-                [a, b] => format!("{a} and {b} fail"),
-                [a, b, rest @ ..] => format!("{a}, {b} and {} more fail", rest.len()),
-                [] => "A call fails".to_string(),
+            let (worker, class) = key.split_once(" · ").unwrap_or(("", key));
+            let who = if worker == "e2e fixture" {
+                "E2E fixture functions fail".to_string()
+            } else {
+                format!("`{worker}` calls fail")
             };
+            let mut names: Vec<String> = f.funcs.iter().map(|n| short_id(n)).collect();
+            let more = names.len().saturating_sub(8);
+            names.truncate(8);
+            let funcs = if more > 0 {
+                format!("{} and {more} more", names.join(", "))
+            } else {
+                names.join(", ")
+            };
+            let sigs: Vec<String> = f
+                .sigs
+                .iter()
+                .take(5)
+                .map(|(s, n)| format!("«{s}» ×{n}"))
+                .collect();
+            let rest = f.sigs.len().saturating_sub(5);
             (
-                format!("{who} with «{key}» {sc}"),
+                format!("{who} with «{class}» {sc}"),
                 format!(
-                    "{seen} Functions: {}. Each error costs a model step and usually a retry ({:.2} errors per case).",
-                    f.funcs
-                        .iter()
-                        .map(|n| short_id(n))
-                        .collect::<Vec<_>>()
-                        .join(", "),
+                    "{seen} Functions: {funcs}. {} distinct signature(s): {}{}. Each error costs a model step and usually a retry ({:.2} errors per case).",
+                    f.sigs.len(),
+                    sigs.join("; "),
+                    if rest > 0 {
+                        format!("; and {rest} more")
+                    } else {
+                        String::new()
+                    },
                     f.per_case
                 ),
             )
@@ -193,10 +210,16 @@ fn describe(f: &Facts) -> (String, String) {
         ),
         Kind::PrefixChange => (
             format!("The cached prefix (system prompt or tools) changes mid-session {sc}"),
-            format!(
-                "{seen} Each change invalidates the cache and resends the history as new input ({:.2} changes per case).",
-                f.per_case
-            ),
+            {
+                let n = |k: &str| f.sigs.iter().find(|(s, _)| s == k).map_or(0, |(_, n)| *n);
+                format!(
+                    "{seen} Of the changes, the system prompt changed {} times, the tools {} times, both {} times. Each change invalidates the cache and resends the history as new input ({:.2} changes per case).",
+                    n("system"),
+                    n("tools"),
+                    n("both"),
+                    f.per_case
+                )
+            },
         ),
         Kind::FirstStepMiss => (
             format!(
@@ -227,17 +250,23 @@ type HitRef<'a> = (&'a RunFile, &'a CaseRec, &'a Hit);
 fn pick_evidence(hits: &[HitRef], e2e_repo: &str) -> Vec<Evidence> {
     let mut order: Vec<usize> = (0..hits.len()).collect();
     order.sort_by(|a, b| hits[*b].2.weight.total_cmp(&hits[*a].2.weight));
-    let mut seen = BTreeSet::new();
-    let (mut first, mut rest) = (vec![], vec![]);
+    // first the heaviest of each distinct signature, then one per case, then the rest
+    let (mut sigs, mut cases) = (BTreeSet::new(), BTreeSet::new());
+    let (mut first, mut second, mut rest) = (vec![], vec![], vec![]);
     for i in order {
-        if seen.insert(&hits[i].1.case.key) {
+        let new_sig = sigs.insert(&hits[i].2.sig);
+        let new_case = cases.insert(&hits[i].1.case.key);
+        if new_sig && !hits[i].2.sig.is_empty() {
             first.push(i);
+        } else if new_case {
+            second.push(i);
         } else {
             rest.push(i);
         }
     }
     first
         .into_iter()
+        .chain(second)
         .chain(rest)
         .take(10)
         .map(|i| {
@@ -255,6 +284,53 @@ fn pick_evidence(hits: &[HitRef], e2e_repo: &str) -> Vec<Evidence> {
             }
         })
         .collect()
+}
+
+/// A plain sentence on why an opportunity may not be a Harness problem worth fixing.
+fn caveat(
+    kind: Kind,
+    per_case: f64,
+    affected: u64,
+    total: u64,
+    funcs: &[String],
+    sigs: &[(String, usize)],
+    scenarios: &[String],
+) -> Option<String> {
+    let share = affected as f64 / total.max(1) as f64;
+    let say = |t: &str| Some(t.to_string());
+    if kind == Kind::CriterionFailure && per_case >= 0.95 {
+        return say(
+            "Fails in almost every case of this scenario: likely a bar no model meets today or a scenario baseline, not a Harness regression.",
+        );
+    }
+    if share >= 0.99 {
+        return say(
+            "Present in nearly every case: this is how the Harness works today. Worth it only if the text can be made smaller or moved into the cached prefix.",
+        );
+    }
+    if kind == Kind::FirstStepMiss {
+        return say(
+            "A session's first step cannot read the cache; this pays off only if more of the first prompt becomes cacheable across sessions.",
+        );
+    }
+    if kind == Kind::CallError {
+        if !funcs.is_empty()
+            && funcs.iter().all(|f| f.starts_with("fp::"))
+            && sigs.iter().any(|(s, _)| s.contains("refused"))
+        {
+            return say(
+                "These are refusals by design; check whether the model could have known before calling.",
+            );
+        }
+        if scenarios.len() == 1
+            || (!funcs.is_empty() && funcs.iter().all(|f| crate::measure::is_fixture(f)))
+        {
+            return say(
+                "Seen in one scenario only: may come from that scenario's fixture or task, not the Harness.",
+            );
+        }
+    }
+    None
 }
 
 pub fn compute(
@@ -328,6 +404,18 @@ pub fn compute(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        let mut sig_counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for h in &hits {
+            if !h.2.sig.is_empty() {
+                *sig_counts.entry(&h.2.sig).or_default() += 1;
+            }
+        }
+        let mut sigs: Vec<(String, usize)> = sig_counts
+            .into_iter()
+            .map(|(k, n)| (k.to_string(), n))
+            .collect();
+        sigs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let cav = caveat(kind, per_case, affected, total, &funcs, &sigs, &scenarios);
         let (title, detail) = describe(&Facts {
             kind,
             key,
@@ -337,9 +425,10 @@ pub fn compute(
             total,
             occurrences: hits.len(),
             scenarios: &scenarios,
+            sigs,
         });
         let (name, unit) = match kind {
-            Kind::CallError => (format!("errors_by_signature[* · {key}]"), "errors/case"),
+            Kind::CallError => (format!("errors_by_signature[{key}]"), "errors/case"),
             Kind::RepeatedCall => (format!("by_function[{key}].repeats"), "repeats/case"),
             Kind::Rediscovery => ("rediscoveries".to_string(), "rediscoveries/case"),
             Kind::NoticeWeight => (format!("notice_chars_by_kind[{key}]"), "chars/case"),
@@ -384,6 +473,16 @@ pub fn compute(
                 cases_affected: affected,
                 cases_total: total,
             },
+            total: OppTotal {
+                value: hits.iter().map(|h| h.2.weight).sum::<f64>(),
+                unit: if kind == Kind::CriterionFailure {
+                    "points"
+                } else {
+                    "tokens"
+                }
+                .into(),
+            },
+            caveat: cav,
             impact: Impact {
                 value: hits.iter().map(|h| h.2.weight).sum::<f64>() / n,
                 unit: if kind == Kind::CriterionFailure {
@@ -403,15 +502,12 @@ pub fn compute(
             fix_ids: mine.iter().map(|f| f.fix.id.clone()).collect(),
         });
     }
-    let rank = |g: Group| match g {
-        Group::Reliability => 0,
-        Group::Efficiency => 1,
-        Group::Quality => 2,
-    };
+    // no caveat first, token totals before point totals, biggest total first
     out.sort_by(|a, b| {
-        rank(a.group)
-            .cmp(&rank(b.group))
-            .then(b.impact.value.total_cmp(&a.impact.value))
+        let key = |o: &Opportunity| (o.caveat.is_some(), o.total.unit == "points");
+        key(a)
+            .cmp(&key(b))
+            .then(b.total.value.total_cmp(&a.total.value))
             .then(a.id.cmp(&b.id))
     });
     Computed {
@@ -458,6 +554,7 @@ mod tests {
             kind,
             key: key.into(),
             func: func.into(),
+            sig: key.into(),
             entry_id: Some("e1".into()),
             excerpt: "x".into(),
             count: 1.0,
@@ -520,7 +617,7 @@ mod tests {
 
     #[test]
     fn needs_three_cases_in_two_campaigns() {
-        let sig = "invalid_args";
+        let sig = "coder · invalid_args";
         let mk = || vec![hit(Kind::CallError, sig, "coder::edit", 100.0)];
         // 3 affected cases but all in one campaign
         let one_run = run_file(
@@ -550,8 +647,16 @@ mod tests {
         assert!((o.impact.value - 400.0 / 6.0).abs() < 1e-9);
         assert_eq!(
             o.title,
-            "`coder::edit` fails with «invalid_args» in 4 of 6 s cases"
+            "`coder` calls fail with «invalid_args» in 4 of 6 s cases"
         );
+        assert!(
+            o.caveat
+                .as_deref()
+                .unwrap()
+                .starts_with("Seen in one scenario only")
+        );
+        assert_eq!(o.total.unit, "tokens");
+        assert!((o.total.value - 400.0).abs() < 1e-9, "impact x cases_total");
         assert_eq!(o.key, sig);
         assert_eq!(o.id, opportunity_id(Kind::CallError, sig), "ids are stable");
         assert!(o.evidence[0].run_url.contains("/actions/runs/"));
@@ -559,7 +664,7 @@ mod tests {
 
     #[test]
     fn denominators_are_the_cases_of_the_scenarios_where_it_happened() {
-        let mk = || vec![hit(Kind::CallError, "sig", "coder::edit", 10.0)];
+        let mk = || vec![hit(Kind::CallError, "coder · sig", "coder::edit", 10.0)];
         let mut runs = two_runs("shell", 4, 2, mk);
         // 20 unrelated cases of another scenario must not dilute the numbers
         runs.push(run_file(
@@ -573,7 +678,7 @@ mod tests {
         assert_eq!((o.metric.cases_affected, o.metric.cases_total), (4, 8));
         assert_eq!(
             o.title,
-            "`coder::edit` fails with «sig» in 4 of 8 shell cases"
+            "`coder` calls fail with «sig» in 4 of 8 shell cases"
         );
         assert_eq!(o.scenarios, vec!["shell"]);
     }
@@ -592,7 +697,7 @@ mod tests {
                             "a",
                             vec![hit(
                                 Kind::CallError,
-                                "did not run: args",
+                                "coder · did not run: args",
                                 "coder::create-file",
                                 5.0,
                             )],
@@ -604,7 +709,7 @@ mod tests {
                             "b",
                             vec![hit(
                                 Kind::CallError,
-                                "did not run: args",
+                                "coder · did not run: args",
                                 "coder::update-file",
                                 5.0,
                             )],
@@ -619,7 +724,7 @@ mod tests {
         let o = &c.opportunities[0];
         assert_eq!(
             o.title,
-            "`coder::create-file` and `coder::update-file` fail with «did not run: args» in 4 of 4 cases of 2 scenarios"
+            "`coder` calls fail with «did not run: args» in 4 of 4 cases of 2 scenarios"
         );
         assert!(o.detail.contains("coder::create-file, coder::update-file"));
     }
@@ -717,17 +822,18 @@ mod tests {
         let id = opportunity_id(Kind::CallError, "e");
         let dismissed = BTreeMap::from([(id.clone(), "noise".to_string())]);
         let c = compute(&Config::default(), &map, &dismissed, &BTreeMap::new(), NOW);
+        // the call error sits in one scenario, so it carries a caveat and ranks after the repeat
         assert_eq!(
             c.opportunities[0].kind,
-            Kind::CallError,
-            "reliability first"
+            Kind::RepeatedCall,
+            "no caveat first"
         );
-        assert_eq!(c.opportunities[0].status, OppStatus::Dismissed);
+        assert_eq!(c.opportunities[0].status, OppStatus::Open);
+        assert_eq!(c.opportunities[1].status, OppStatus::Dismissed);
         assert_eq!(
-            c.opportunities[0].dismissed_reason.as_deref(),
+            c.opportunities[1].dismissed_reason.as_deref(),
             Some("noise")
         );
-        assert_eq!(c.opportunities[1].status, OppStatus::Open);
     }
 
     #[test]
@@ -738,14 +844,118 @@ mod tests {
             .insert("a::x · refused".into(), 2);
         c.metrics
             .errors_by_signature
-            .insert("b::y · refused".into(), 1);
+            .insert("a::y · refused".into(), 1);
         c.metrics
             .errors_by_signature
             .insert("b::y · other".into(), 5);
         assert_eq!(
-            case_metric(Some((Kind::CallError, "refused")), &c),
+            case_metric(Some((Kind::CallError, "a · refused")), &c),
             Some(3.0)
         );
         assert_eq!(case_metric(None, &c), Some(11.0));
+    }
+
+    #[test]
+    fn caveats_total_and_ordering() {
+        // criterion failing everywhere (a), a notice in every case (b), fp refusals (e), a real error without caveat
+        let runs: Vec<RunFile> = (1..=2)
+            .map(|r| {
+                run_file(
+                    r,
+                    RunSource::Ci,
+                    (1..=3)
+                        .map(|n| {
+                            let scenario = if n <= 2 { "a" } else { "b" };
+                            let mut hits = vec![hit(Kind::NoticeWeight, "hook:x", "", 50.0)];
+                            if n != 2 {
+                                hits.push(hit(
+                                    Kind::CallError,
+                                    "fp · refused: batch",
+                                    "fp::batch",
+                                    30.0,
+                                ));
+                            }
+                            if n <= 2 {
+                                hits.push(hit(Kind::CriterionFailure, "a · crit", "", 5.0));
+                            }
+                            if n == 2 || n == 3 {
+                                hits.push(hit(Kind::CallError, "coder · real", "coder::edit", 1.0));
+                            }
+                            case(r, n, scenario, hits, 10)
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        let c = compute_for(runs);
+        let by = |key: &str| c.opportunities.iter().find(|o| o.key == key).unwrap();
+        assert!(
+            by("a · crit")
+                .caveat
+                .as_deref()
+                .unwrap()
+                .starts_with("Fails in almost every case")
+        );
+        assert!(
+            by("hook:x")
+                .caveat
+                .as_deref()
+                .unwrap()
+                .starts_with("Present in nearly every case")
+        );
+        assert!(
+            by("fp · refused: batch")
+                .caveat
+                .as_deref()
+                .unwrap()
+                .contains("refusals by design")
+        );
+        assert_eq!(by("coder · real").caveat.as_deref(), None);
+        assert_eq!(c.opportunities[0].key, "coder · real", "no caveat first");
+        let units: Vec<&str> = c
+            .opportunities
+            .iter()
+            .map(|o| o.total.unit.as_str())
+            .collect();
+        let last_tokens = units.iter().rposition(|u| *u == "tokens").unwrap();
+        let first_points = units.iter().position(|u| *u == "points").unwrap();
+        assert!(
+            last_tokens < first_points,
+            "token totals before point totals: {units:?}"
+        );
+    }
+
+    #[test]
+    fn prefix_detail_breaks_changes_down() {
+        let mk = |sig: &str| Hit {
+            sig: sig.into(),
+            ..hit(Kind::PrefixChange, "", "", 1.0)
+        };
+        let runs: Vec<RunFile> = (1..=2)
+            .map(|r| {
+                run_file(
+                    r,
+                    RunSource::Ci,
+                    (1..=4)
+                        .map(|n| {
+                            case(
+                                r,
+                                n,
+                                "s",
+                                vec![mk(["system", "tools", "both", "both"][n as usize - 1])],
+                                10,
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        let o = &compute_for(runs).opportunities[0];
+        assert!(
+            o.detail
+                .contains("the system prompt changed 2 times, the tools 2 times, both 4 times"),
+            "{}",
+            o.detail
+        );
     }
 }

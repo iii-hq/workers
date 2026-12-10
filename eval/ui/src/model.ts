@@ -7,6 +7,7 @@ import type {
   MetricComparison,
   Opportunity,
   OpportunityGroup,
+  ProofSide,
   Verdict,
 } from './types'
 
@@ -167,34 +168,49 @@ export const GROUP_LABEL: Record<OpportunityGroup, string> = {
   quality: 'Quality',
 }
 
-export const GROUP_HINT: Record<OpportunityGroup, string> = {
-  reliability: 'Calls that fail',
-  efficiency: 'Tokens spent for nothing',
-  quality: 'Criteria that fail',
+
+export type GroupFilter = OpportunityGroup | 'all'
+
+export interface RankedOpportunities {
+  main: Opportunity[] // ranked as the backend sorts them (total desc), no caveat
+  caveat: Opportunity[] // may not be Harness problems; collapsed by default
+  dismissed: Opportunity[]
 }
 
-export interface OpportunityGroupView {
-  key: OpportunityGroup | 'dismissed'
-  label: string
-  items: Opportunity[]
+/** One ranked list. The backend already sorts it (no caveat first, then total desc); this only splits and filters. */
+export function rankOpportunities(list: Opportunity[], filter: GroupFilter): RankedOpportunities {
+  const shown = list.filter((o) => filter === 'all' || o.group === filter)
+  return {
+    main: shown.filter((o) => o.status !== 'dismissed' && !o.caveat),
+    caveat: shown.filter((o) => o.status !== 'dismissed' && o.caveat),
+    dismissed: shown.filter((o) => o.status === 'dismissed'),
+  }
 }
 
-/** Reliability, Efficiency, Quality (impact desc inside each); dismissed ones last, in their own group. */
-export function groupOpportunities(list: Opportunity[]): OpportunityGroupView[] {
-  const byImpact = (a: Opportunity, b: Opportunity) => b.impact.value - a.impact.value
-  const live = list.filter((o) => o.status !== 'dismissed')
-  const groups: OpportunityGroupView[] = GROUP_ORDER.map((g) => ({
-    key: g,
-    label: GROUP_LABEL[g],
-    items: live.filter((o) => o.group === g).sort(byImpact),
-  }))
-  groups.push({
-    key: 'dismissed',
-    label: 'Dismissed',
-    items: list.filter((o) => o.status === 'dismissed').sort(byImpact),
-  })
-  return groups.filter((g) => g.items.length > 0)
+/** Null when the backend sent no total (older worker). */
+export function totalLabel(o: Pick<Opportunity, 'total'>): string | null {
+  if (!o.total) return null
+  return `≈ ${fmtNum(o.total.value, 1)} ${o.total.unit} over the window`
 }
+
+/** A proof side in human words. */
+export function sideStatus(s: Pick<ProofSide, 'status' | 'conclusion' | 'failure'>): string {
+  const failed = (why: string | null) => (why ? `failed: ${why}` : 'failed')
+  switch (s.status) {
+    case 'dispatching':
+      return 'starting'
+    case 'queued':
+      return 'queued'
+    case 'in_progress':
+      return 'running'
+    case 'not_found':
+      return 'run not found'
+    case 'completed':
+      return s.conclusion === 'success' && !s.failure ? 'finished' : failed(s.failure)
+  }
+}
+
+export const GUARDRAIL_NAMES = ['pass rate', 'mean score']
 
 // ---------- fixes ----------
 
@@ -293,7 +309,7 @@ export function stageTimeline(fix: Fix): TimelineStep[] {
     prepare: fix.branch ? `${fix.branch}${fix.base_sha ? ` from ${shortSha(fix.base_sha)}` : ''}` : 'Creates a worktree from origin/main',
     claude: claudeBits.length ? claudeBits.join(', ') : 'Edits the code in the worktree',
     proof: fix.proof
-      ? `Control ${fix.proof.control.status.replace('_', ' ')}, candidate ${fix.proof.candidate.status.replace('_', ' ')}`
+      ? `Control ${sideStatus(fix.proof.control)}, candidate ${sideStatus(fix.proof.candidate)}`
       : 'Runs the same E2E with the base and the fixed harness',
     result: fix.verdict ? VERDICT_LABEL[fix.verdict] : 'Compares the metric and the guardrails',
     pr: fix.pull_request ? `#${fix.pull_request.number}${fix.pull_request.draft ? ' (draft)' : ''}` : 'Opens a pull request for review',

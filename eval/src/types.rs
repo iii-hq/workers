@@ -338,6 +338,12 @@ pub struct OppMetric {
     pub cases_total: u64,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct OppTotal {
+    pub value: f64,
+    pub unit: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Impact {
     pub value: f64,
@@ -355,6 +361,12 @@ pub struct Opportunity {
     pub detail: String,
     pub metric: OppMetric,
     pub impact: Impact,
+    /// The estimate over the whole window: impact.value x cases_total.
+    #[serde(default)]
+    pub total: OppTotal,
+    /// Why this may not be a Harness problem worth fixing, or null.
+    #[serde(default)]
+    pub caveat: Option<String>,
     pub scenarios: Vec<String>,
     pub evidence: Vec<Evidence>,
     pub first_seen: String,
@@ -443,6 +455,9 @@ pub struct Guardrail {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Proof {
+    /// The decision rule in one sentence, from the real thresholds.
+    #[serde(default)]
+    pub rule: String,
     pub suite_id: String,
     pub scenarios: Vec<String>,
     pub repetitions: u64,
@@ -512,12 +527,31 @@ pub struct Fix {
     pub error: Option<FixError>,
 }
 
+/// One finished attempt of a fix, as the next Claude Code session is told about it.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Attempt {
+    pub summary: Option<String>,
+    pub commits: Vec<CommitInfo>,
+    pub verdict: Option<Verdict>,
+    pub verdict_reason: Option<String>,
+    pub comparison: Option<MetricComparison>,
+}
+
 /// What the page never sees: the opportunity snapshot the fix was started
 /// from and the proof attempt counter (a retry dispatches new requests).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct FixRec {
     pub fix: Fix,
+    /// Earlier attempts (oldest first), kept when a retry from coding starts over.
+    #[serde(default)]
+    pub attempts: Vec<Attempt>,
     pub opp: Option<Opportunity>,
     #[serde(default)]
     pub attempt: u64,
+    /// The running Claude Code session: it is detached from the worker and
+    /// writes to `claude_log`, so a worker restart picks it up again.
+    #[serde(default)]
+    pub claude_pid: Option<u32>,
+    #[serde(default)]
+    pub claude_log: Option<String>,
 }

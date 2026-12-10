@@ -97,6 +97,28 @@ pub fn now_iso() -> String {
     iso(now_secs())
 }
 
+/// Epoch seconds from `iso`'s own format (`YYYY-MM-DDTHH:MM:SSZ`); the inverse
+/// of the civil date above (Hinnant's days-from-civil).
+pub fn parse_iso(s: &str) -> Option<i64> {
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (hh, mm, ss) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146_097 + doe - 719_468) * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
+#[test]
+fn parse_iso_inverts_iso() {
+    for t in [0, 951_782_400, 1_796_870_000, 4_102_444_799] {
+        assert_eq!(parse_iso(&iso(t)), Some(t));
+    }
+    assert_eq!(parse_iso("nope"), None);
+}
+
 /// 8 hex chars that differ per call (time, pid, counter); not a secret.
 pub fn short_id() -> String {
     use sha2::{Digest, Sha256};

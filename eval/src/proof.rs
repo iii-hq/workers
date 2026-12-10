@@ -15,6 +15,10 @@ use crate::opportunities::case_metric;
 use crate::store::{ApiError, App, R};
 use crate::types::*;
 
+/// The decision thresholds, one place for the verdict and the sentence that states it.
+const IMPROVE_PCT: f64 = 5.0;
+const ALPHA: f64 = 0.1;
+
 const NOT_FOUND_AFTER: Duration = Duration::from_secs(20 * 60);
 
 pub fn request(fix_id: &str, attempt: u64, side: Side) -> String {
@@ -283,6 +287,13 @@ pub fn compare(
     }
 }
 
+/// The rule the verdict follows, in one sentence, from the real thresholds.
+pub fn rule(metric: &str) -> String {
+    format!(
+        "Improved when {metric} per case drops by at least {IMPROVE_PCT:.0}% with p ≤ {ALPHA:.2} (Mann-Whitney, two-sided) and pass rate and mean score stay within one case of the control; a regression when it rises with p ≤ {ALPHA:.2} or a guardrail fails; inconclusive when either side is missing cases."
+    )
+}
+
 fn decide(
     main: &MetricComparison,
     guards: &[Guardrail],
@@ -323,9 +334,9 @@ fn decide(
                 .map_or("n/a".to_string(), |d| format!("{d:+.0}%"))
         )
     };
-    if p <= 0.1 && km > cm {
+    if p <= ALPHA && km > cm {
         (Verdict::Regression, sentence("rose", "."))
-    } else if p <= 0.1 && main.delta_pct.is_some_and(|d| d <= -5.0) {
+    } else if p <= ALPHA && main.delta_pct.is_some_and(|d| d <= -IMPROVE_PCT) {
         (
             Verdict::Improved,
             sentence("dropped", ", and pass rate and mean score held."),
@@ -512,6 +523,11 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
         let scenarios = scenarios_for(app, &cfg, &rec).await?;
         let attempt = rec.attempt.max(1);
         let proof = Proof {
+            rule: rule(
+                rec.opp
+                    .as_ref()
+                    .map_or("tokens", |o| o.metric.name.as_str()),
+            ),
             suite_id: format!("eval-{id}"),
             scenarios,
             repetitions: cfg.proof.repetitions,
@@ -885,7 +901,9 @@ mod tests {
     fn opportunity_metric_drives_the_comparison() {
         let mk = |errors: u64| {
             let mut c = case(true, 90.0, 1000, 0);
-            c.metrics.errors_by_signature.insert("f · e".into(), errors);
+            c.metrics
+                .errors_by_signature
+                .insert("a::f · e".into(), errors);
             c
         };
         let ctrl: Vec<Case> = (0..5).map(|_| mk(3)).collect();
@@ -894,8 +912,8 @@ mod tests {
         let o = compare(
             Some((
                 Kind::CallError,
-                "e",
-                "errors_by_signature[* · e]",
+                "a · e",
+                "errors_by_signature[a · e]",
                 "errors/case",
             )),
             &c,
@@ -911,6 +929,12 @@ mod tests {
             3,
             "tokens, call_errors and steps stay as secondary"
         );
+    }
+
+    #[test]
+    fn the_rule_states_the_real_thresholds() {
+        let r = rule("prefix_changes");
+        assert!(r.starts_with("Improved when prefix_changes per case drops by at least 5% with p ≤ 0.10 (Mann-Whitney, two-sided) and pass rate and mean score stay within one case of the control"), "{r}");
     }
 
     #[test]

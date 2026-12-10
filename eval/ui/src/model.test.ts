@@ -16,7 +16,9 @@ import {
   fmtP,
   fmtPct,
   fmtUsd,
-  groupOpportunities,
+  rankOpportunities,
+  sideStatus,
+  totalLabel,
   resumeCommand,
   retryOptions,
   stageTimeline,
@@ -170,18 +172,30 @@ describe('actions', () => {
   })
 })
 
-describe('groupOpportunities', () => {
-  const opp = (id: string, group: Opportunity['group'], value: number, status: Opportunity['status'] = 'open') =>
-    ({ id, group, status, impact: { value } }) as Opportunity
-  it('orders groups reliability, efficiency, quality, impact desc, dismissed last, empty groups dropped', () => {
-    const groups = groupOpportunities([
-      opp('q', 'quality', 5),
-      opp('e1', 'efficiency', 10),
-      opp('e2', 'efficiency', 99),
-      opp('d', 'reliability', 1000, 'dismissed'),
-    ])
-    expect(groups.map((g) => g.key)).toEqual(['efficiency', 'quality', 'dismissed'])
-    expect(groups[0].items.map((o) => o.id)).toEqual(['e2', 'e1'])
+describe('rankOpportunities', () => {
+  const opp = (id: string, group: Opportunity['group'], status: Opportunity['status'] = 'open', caveat: string | null = null) =>
+    ({ id, group, status, caveat }) as Opportunity
+  const list = [opp('a', 'efficiency'), opp('b', 'reliability'), opp('c', 'quality', 'open', 'cold start'), opp('d', 'reliability', 'dismissed')]
+  it('keeps the backend order, folds caveats and dismissed ones', () => {
+    const r = rankOpportunities(list, 'all')
+    expect(r.main.map((o) => o.id)).toEqual(['a', 'b'])
+    expect(r.caveat.map((o) => o.id)).toEqual(['c'])
+    expect(r.dismissed.map((o) => o.id)).toEqual(['d'])
+  })
+  it('filters by group', () => {
+    expect(rankOpportunities(list, 'reliability').main.map((o) => o.id)).toEqual(['b'])
+  })
+  it('labels the total', () => {
+    expect(totalLabel({ total: { value: 4.2e6, unit: 'tokens' } })).toBe('≈ 4.2M tokens over the window')
+  })
+})
+
+describe('sideStatus', () => {
+  it('speaks human', () => {
+    expect(sideStatus({ status: 'in_progress', conclusion: null, failure: null })).toBe('running')
+    expect(sideStatus({ status: 'completed', conclusion: 'success', failure: null })).toBe('finished')
+    expect(sideStatus({ status: 'completed', conclusion: 'failure', failure: 'stack build failed' })).toBe('failed: stack build failed')
+    expect(sideStatus({ status: 'completed', conclusion: 'failure', failure: null })).toBe('failed')
   })
 })
 

@@ -21,6 +21,9 @@ pub struct Hit {
     /// The function involved (call errors, repeats); empty otherwise.
     #[serde(default)]
     pub func: String,
+    /// The full failure signature (call errors) or what changed (prefix: system, tools, both).
+    #[serde(default)]
+    pub sig: String,
     pub entry_id: Option<String>,
     pub excerpt: String,
     pub count: f64,
@@ -103,6 +106,37 @@ pub fn error_signature(text: &str, func: &str) -> String {
         .chars()
         .take(80)
         .collect()
+}
+
+/// An E2E fixture function: no worker prefix, a hashed name, or the `e2etest` worker.
+pub fn is_fixture(func: &str) -> bool {
+    match func.split_once("::") {
+        None => true,
+        Some((worker, _)) => {
+            worker.starts_with("e2e") || crate::opportunities::short_id(func) != func
+        }
+    }
+}
+
+/// "<worker> · <class>": the worker prefix (or "e2e fixture") and the first two
+/// ": "-separated segments of the signature, without a trailing parenthetical.
+pub fn error_group(func: &str, sig: &str) -> String {
+    let worker = if is_fixture(func) {
+        "e2e fixture"
+    } else {
+        func.split("::").next().unwrap_or(func)
+    };
+    let class: String = sig.split(": ").take(2).collect::<Vec<_>>().join(": ");
+    let class = match class.rfind('(') {
+        Some(i)
+            if class[i..].matches(')').count() == 0
+                || class.ends_with(')') && class[i..].matches(')').count() == 1 =>
+        {
+            class[..i].trim_end().to_string()
+        }
+        _ => class,
+    };
+    format!("{worker} · {}", class.trim())
 }
 
 fn only_unchanged(text: &str) -> bool {
@@ -192,6 +226,7 @@ pub fn measure(
             hits.push(Hit {
                 kind: Kind::NoticeWeight,
                 func: String::new(),
+                sig: String::new(),
                 key,
                 entry_id: id,
                 excerpt: truncate(&text, 400),
@@ -239,6 +274,12 @@ pub fn measure(
                             hits.push(Hit {
                                 kind: Kind::PrefixChange,
                                 func: String::new(),
+                                sig: match what {
+                                    "system prompt and tools" => "both",
+                                    "system prompt" => "system",
+                                    _ => "tools",
+                                }
+                                .to_string(),
                                 key: String::new(),
                                 entry_id: id.clone(),
                                 excerpt: format!(
@@ -316,6 +357,7 @@ pub fn measure(
                     hits.push(Hit {
                         kind: Kind::RepeatedCall,
                         func: func.clone(),
+                        sig: String::new(),
                         key: func.clone(),
                         entry_id: call.entry.clone(),
                         excerpt: truncate(&format!("{func} {}", call.canon), 400),
@@ -335,7 +377,8 @@ pub fn measure(
                     hits.push(Hit {
                         kind: Kind::CallError,
                         func: func.clone(),
-                        key: sig,
+                        key: error_group(&func, &sig),
+                        sig,
                         entry_id: id,
                         excerpt: truncate(&format!("{func}: {text}"), 400),
                         count: 1.0,
@@ -346,6 +389,7 @@ pub fn measure(
                     hits.push(Hit {
                         kind: Kind::Rediscovery,
                         func: String::new(),
+                        sig: String::new(),
                         key: String::new(),
                         entry_id: id,
                         excerpt: truncate(&text, 400),
@@ -370,6 +414,7 @@ pub fn measure(
         hits.push(Hit {
             kind: Kind::FirstStepMiss,
             func: String::new(),
+            sig: String::new(),
             key: String::new(),
             entry_id: first_entry,
             excerpt: format!(
@@ -397,6 +442,7 @@ pub fn measure(
         hits.push(Hit {
             kind: Kind::CriterionFailure,
             func: String::new(),
+            sig: String::new(),
             key: format!("{scenario} · {}", c.id),
             entry_id: None,
             excerpt: truncate(&c.summary, 400),
@@ -585,6 +631,38 @@ mod tests {
         );
         let err = hits.iter().find(|h| h.kind == Kind::CallError).unwrap();
         assert_eq!(err.weight, 110.0, "tokens of the step that made the call");
+    }
+
+    #[test]
+    fn errors_group_by_worker_and_class() {
+        let g = |f: &str, sig: &str| error_group(f, sig);
+        assert_eq!(
+            g(
+                "coder::update-file",
+                "remote error (invocation_failed): serialization error: missing field `x` at line 1"
+            ),
+            "coder · remote error (invocation_failed): serialization error"
+        );
+        assert_eq!(
+            g(
+                "coder::create-file",
+                "did not run: its arguments are not valid JSON (expected ',' or '}' in an object, "
+            ),
+            "coder · did not run: its arguments are not valid JSON"
+        );
+        assert_eq!(
+            g("shell::exec", "invocation timed out"),
+            "shell · invocation timed out"
+        );
+        assert_eq!(
+            g("kanban_eval_321539da590794a6ab80::exec", "boom: x"),
+            "e2e fixture · boom: x"
+        );
+        assert_eq!(
+            g("e2etest::number_archive_447f06df", "nope"),
+            "e2e fixture · nope"
+        );
+        assert!(is_fixture("plain") && !is_fixture("fp::batch"));
     }
 
     #[test]

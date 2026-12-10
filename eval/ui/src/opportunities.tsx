@@ -1,10 +1,9 @@
 import {
   Button,
   Chip,
+  SegmentedControl,
   EmptyState,
   List,
-  ListGroup,
-  ListGroupLabel,
   ListItem,
   ShadcnTextarea,
   Skeleton,
@@ -20,15 +19,17 @@ import {
   fmtDay,
   fmtNum,
   fmtShare,
-  GROUP_HINT,
   fmtFixed,
   GROUP_LABEL,
-  groupOpportunities,
+  type GroupFilter,
+  rankOpportunities,
+  totalLabel,
   impactLabel,
   quotaLine,
   readingView,
   shortTitle,
 } from './model'
+
 import { ErrorPanel, ExtLink, Facts, OppChip, Section, Split, useAct, useLoad } from './shared'
 import type { Opportunity } from './types'
 
@@ -43,6 +44,8 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
   const cfg = useLoad(api.config, [], (d) => (d?.ingest.state === 'reading' || Date.now() < watchUntil.current ? 2000 : false))
   const opps = useLoad(api.opportunities, [])
   const read = useAct()
+  const [filter, setFilter] = useState<GroupFilter>('all')
+  const [open, setOpen] = useState({ caveat: false, dismissed: false })
 
   // A finished read changes the data under the list.
   const finished = cfg.data?.ingest.last_finished_at ?? null
@@ -138,33 +141,56 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
         />
       )
   } else {
+    const ranked = rankOpportunities(list, filter)
+    const row = (o: Opportunity) => (
+      <ListItem
+        key={o.id}
+        selected={o.id === selected}
+        label={shortTitle(o.title)}
+        description={
+          <span className="eval-ui-row-meta">
+            <span><Chip>{GROUP_LABEL[o.group]}</Chip></span>
+            {totalLabel(o) ? <span>{totalLabel(o)} (estimate)</span> : null}
+            <span>{impactLabel(o.impact)}</span>
+            <span>{casesLabel(o)}</span>
+            <span>{o.scenarios.length} scenario{o.scenarios.length === 1 ? '' : 's'}</span>
+          </span>
+        }
+        trailing={<OppChip status={o.status} />}
+        onClick={() => setSelected(o.id)}
+      />
+    )
+    const fold = (key: 'caveat' | 'dismissed', label: string, items: Opportunity[]) =>
+      items.length === 0 ? null : (
+        <>
+          <Button variant="ghost" size="sm" className="eval-ui-fold" aria-expanded={open[key]} onClick={() => setOpen({ ...open, [key]: !open[key] })}>
+            {open[key] ? 'Hide' : 'Show'} {label}
+          </Button>
+          {open[key] ? items.map(row) : null}
+        </>
+      )
     listBody = (
-      <List aria-label="Opportunities">
-        {groupOpportunities(list).map((g) => (
-          <ListGroup key={g.key}>
-            <ListGroupLabel>
-              {g.label} <span className="eval-ui-count">{g.items.length}</span>
-              {g.key !== 'dismissed' ? <span className="eval-ui-hint"> · {GROUP_HINT[g.key]}</span> : null}
-            </ListGroupLabel>
-            {g.items.map((o) => (
-              <ListItem
-                key={o.id}
-                selected={o.id === selected}
-                label={shortTitle(o.title)}
-                description={
-                  <span className="eval-ui-row-meta">
-                    <span>{impactLabel(o.impact)} (estimate)</span>
-                    <span>{casesLabel(o)}</span>
-                    <span>{o.scenarios.length} scenario{o.scenarios.length === 1 ? '' : 's'}</span>
-                  </span>
-                }
-                trailing={<OppChip status={o.status} />}
-                onClick={() => setSelected(o.id)}
-              />
-            ))}
-          </ListGroup>
-        ))}
-      </List>
+      <>
+        <SegmentedControl<GroupFilter>
+          variant="tabs"
+          aria-label="Filter by group"
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: 'all', icon: false, label: 'All' },
+            { value: 'reliability', icon: false, label: 'Reliability' },
+            { value: 'efficiency', icon: false, label: 'Efficiency' },
+            { value: 'quality', icon: false, label: 'Quality' },
+          ]}
+        />
+        <p className="eval-ui-hint">Ranked by estimated total over the window, biggest first.</p>
+        <List aria-label="Opportunities">
+          {ranked.main.map(row)}
+          {ranked.main.length === 0 && ranked.caveat.length === 0 && ranked.dismissed.length === 0 ? <p className="eval-ui-hint">Nothing in this group.</p> : null}
+          {fold('caveat', `${ranked.caveat.length} more that may not be Harness problems`, ranked.caveat)}
+          {fold('dismissed', `${ranked.dismissed.length} dismissed`, ranked.dismissed)}
+        </List>
+      </>
     )
   }
 
@@ -223,6 +249,7 @@ function OpportunityDetail({ api, o, nav, onChanged }: { api: EvalApi; o: Opport
       </div>
       <h2 className="eval-ui-title">{o.title}</h2>
       <p className="eval-ui-prose">{o.detail}</p>
+      {o.caveat ? <StatusPanel variant="info" headline="This may not be a Harness problem" detail={<span className="eval-ui-wrap">{o.caveat}</span>} /> : null}
 
       {a.error ? <ErrorPanel headline="That did not work" message={a.error} /> : null}
 
@@ -240,6 +267,7 @@ function OpportunityDetail({ api, o, nav, onChanged }: { api: EvalApi; o: Opport
           ['Metric to lower', <><code>{o.metric.name}</code></>],
           ['Average', `${fmtFixed(o.metric.per_case, 2)} ${o.metric.unit}, over all ${o.metric.cases_total} cases of the window`],
           ['Cases affected', `${o.metric.cases_affected} of ${o.metric.cases_total} (${fmtShare(o.metric.cases_affected, o.metric.cases_total)})`],
+          ...(totalLabel(o) ? [['Estimated total', <>{totalLabel(o)} <Chip>Estimate</Chip></>] as [string, React.ReactNode]] : []),
           ['Estimated impact', <>{impactLabel(o.impact)} <Chip>Estimate</Chip> <span className="eval-ui-hint">{o.impact.note}</span></>],
           ['Scenarios', o.scenarios.length ? <span className="eval-ui-mono-list">{o.scenarios.map((s) => <code key={s}>{s}</code>)}</span> : 'unknown'],
           ['First seen', fmtDateTime(o.first_seen)],

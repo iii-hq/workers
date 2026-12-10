@@ -35,6 +35,8 @@ import {
   fmtP,
   fmtPct,
   fmtUsd,
+  GUARDRAIL_NAMES,
+  sideStatus,
   originLabel,
   originShort,
   shortTitle,
@@ -198,6 +200,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
   const a = useAct()
   const { confirm, dialog } = useConfirm()
   const [from, setFrom] = useState<RetryFrom | null>(null)
+  const [retryNotes, setRetryNotes] = useState('')
 
   // Keep the list's row in step with what the detail learns.
   const stamp = got.data?.fix.updated_at
@@ -269,7 +272,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
               options={options.map((o) => ({ value: o, label: `From ${RETRY_LABEL[o]}` }))}
               onChange={setFrom}
             />
-            <Button variant="secondary" onClick={() => run('retry', () => api.retryFix(fix.id, retryFrom))} disabled={a.busy !== null}>
+            <Button variant="secondary" onClick={() => run('retry', () => api.retryFix(fix.id, retryFrom, retryFrom === 'coding' ? retryNotes.trim() || undefined : undefined))} disabled={a.busy !== null}>
               Retry
             </Button>
           </span>
@@ -278,6 +281,19 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
           <Button variant="primary" onClick={openPr} disabled={a.busy !== null}>Open PR anyway</Button>
         ) : null}
       </div>
+      {options.length && retryFrom === 'coding' ? (
+        <div className="eval-ui-form eval-ui-retry-notes">
+          <label className="eval-ui-label" htmlFor={`retry-${fix.id}`}>Notes for the retry (optional)</label>
+          <ShadcnTextarea
+            id={`retry-${fix.id}`}
+            rows={2}
+            value={retryNotes}
+            placeholder="Tell Claude Code what to do differently"
+            onChange={(e) => setRetryNotes(e.target.value)}
+          />
+          <p className="eval-ui-hint">Tell Claude Code what to do differently (the previous attempt, its commits and the proof result are passed along).</p>
+        </div>
+      ) : null}
       {dialog}
       {fix.verdict ? <StatusPanel variant={VERDICT_PANEL[fix.verdict]} headline={verdictSentence(fix) ?? ''} /> : null}
 
@@ -338,7 +354,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
         )}
       </Section>
 
-      <Section title="Continue in a terminal" hint="Opens the same Claude Code session in the fix's worktree.">
+      <Section title="Continue in a terminal" hint="Opens the same Claude Code session in the fix's worktree. Run this on the machine that runs eval (ssh there first).">
         {command ? (
           <TerminalCommandLine command={command} copy />
         ) : (
@@ -396,12 +412,18 @@ const VERDICT_PANEL: Record<Verdict, 'success' | 'info' | 'alert' | 'warn'> = {
 function Proof({ fix }: { fix: Fix }) {
   const p = fix.proof
   if (!p) return null
+  const pending = fix.verdict === null
   return (
     <>
-      {fix.verdict ? null : <p className="eval-ui-hint">No verdict yet: it comes when both sides have finished.</p>}
+      {pending ? <p className="eval-ui-hint">No verdict yet: it comes when both sides have finished and been read.</p> : null}
       <Facts
         rows={[
-          ['Setup', `${p.scenarios.length} scenario${p.scenarios.length === 1 ? '' : 's'} × ${p.repetitions} repetitions, ${p.model}`],
+          ['Control', <>origin/main at <code>{shortSha(p.control.commit)}</code> when the fix started</>],
+          ['Candidate', <>the fix&rsquo;s commit <code>{shortSha(p.candidate.commit)}</code></>],
+          ['Scenarios', p.scenarios.length ? <span className="eval-ui-mono-list">{p.scenarios.map((s) => <code key={s}>{s}</code>)}</span> : 'unknown'],
+          ['Size', `${p.scenarios.length} scenario${p.scenarios.length === 1 ? '' : 's'} × ${p.repetitions} repetitions × 2 sides, ${p.model}`],
+          ['Rule', p.rule || '—'],
+          ['Proof cost', p.cost_usd === null && pending ? 'known once the runs are read' : `${fmtUsd(p.cost_usd)} (model cost of both E2E sides)`],
         ]}
       />
       <TableViewport>
@@ -411,58 +433,62 @@ function Proof({ fix }: { fix: Fix }) {
               <TableRow><TableHead>Side</TableHead><TableHead>Harness commit</TableHead><TableHead>E2E run</TableHead><TableHead>Cases read</TableHead></TableRow>
             </TableHeader>
             <TableBody>
-              <SideRow label="Control (base)" s={p.control} />
-              <SideRow label="Candidate (fix)" s={p.candidate} />
+              <SideRow label="Control" s={p.control} />
+              <SideRow label="Candidate" s={p.candidate} />
             </TableBody>
           </Table>
         </TableFrame>
       </TableViewport>
 
       <h4 className="eval-ui-subtitle">Main metric</h4>
-      {p.comparison ? <ComparisonTable rows={[p.comparison]} /> : <p className="eval-ui-hint">Not compared yet.</p>}
+      {p.comparison ? <ComparisonTable rows={[p.comparison]} /> : <p className="eval-ui-hint">Pending: compared once both sides are read.</p>}
       {p.secondary.length ? (
         <>
           <h4 className="eval-ui-subtitle">Other metrics</h4>
           <ComparisonTable rows={p.secondary} />
         </>
       ) : null}
-      {p.guardrails.length ? (
-        <>
-          <h4 className="eval-ui-subtitle">Guardrails (must not get worse)</h4>
-          <TableViewport>
-            <TableFrame>
-              <Table density="compact" aria-label="Guardrails">
-                <TableHeader>
-                  <TableRow><TableHead>Guardrail</TableHead><TableHead>Control</TableHead><TableHead>Candidate</TableHead><TableHead>Result</TableHead></TableRow>
-                </TableHeader>
-                <TableBody>
-                  {p.guardrails.map((g) => (
+      <h4 className="eval-ui-subtitle">Guardrails (must not get worse)</h4>
+      <TableViewport>
+        <TableFrame>
+          <Table density="compact" aria-label="Guardrails">
+            <TableHeader>
+              <TableRow><TableHead>Guardrail</TableHead><TableHead>Control</TableHead><TableHead>Candidate</TableHead><TableHead>Result</TableHead></TableRow>
+            </TableHeader>
+            <TableBody>
+              {p.guardrails.length
+                ? p.guardrails.map((g) => (
                     <TableRow key={g.name}>
                       <TableCell>{g.name}</TableCell>
                       <TableCell className="eval-ui-num">{fmtNum(g.control, 2)}</TableCell>
                       <TableCell className="eval-ui-num">{fmtNum(g.candidate, 2)}</TableCell>
                       <TableCell>{g.ok ? 'Held' : 'Got worse'}</TableCell>
                     </TableRow>
+                  ))
+                : GUARDRAIL_NAMES.map((name) => (
+                    <TableRow key={name}>
+                      <TableCell>{name}</TableCell>
+                      <TableCell className="eval-ui-num">pending</TableCell>
+                      <TableCell className="eval-ui-num">pending</TableCell>
+                      <TableCell>pending</TableCell>
+                    </TableRow>
                   ))}
-                </TableBody>
-              </Table>
-            </TableFrame>
-          </TableViewport>
-        </>
-      ) : null}
+            </TableBody>
+          </Table>
+        </TableFrame>
+      </TableViewport>
     </>
   )
 }
 
 function SideRow({ label, s }: { label: string; s: ProofSide }) {
-  const state = s.conclusion ? `${s.status}, ${s.conclusion}` : s.status.replace('_', ' ')
+  const state = sideStatus(s)
   return (
     <TableRow>
       <TableCell>{label}</TableCell>
       <TableCell><code>{shortSha(s.commit)}</code></TableCell>
       <TableCell>
         {s.url ? <ExtLink href={s.url}>{state}</ExtLink> : state}
-        {s.failure ? <div className="eval-ui-muted">Failed before any case: {s.failure}</div> : null}
       </TableCell>
       <TableCell className="eval-ui-num">{s.cases}</TableCell>
     </TableRow>

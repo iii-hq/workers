@@ -562,7 +562,7 @@ pub fn spawn_loop(app: Arc<App>) {
     });
 }
 
-const MEASURE_VERSION: &str = "3";
+const MEASURE_VERSION: &str = "4";
 
 /// When the measurement changed, redo it from the kept results.json and
 /// transcript.json: no GitHub calls. Runs once per version, marked in the data dir.

@@ -562,7 +562,7 @@ async fn a_failed_pr_keeps_the_proof_and_retries_from_pull_request() {
     assert!(f.proof.is_some() && f.pull_request.is_none());
 
     std::fs::remove_file(env.dir.join("fake/fail-pr")).unwrap();
-    fix::retry(&env.app, &id, "pull_request").unwrap();
+    fix::retry(&env.app, &id, "pull_request", None).unwrap();
     let f = wait_terminal(&env.app, &id).await;
     assert_eq!(f.status, FixStatus::Done, "{:?}", f.error);
     assert_eq!(f.pull_request.unwrap().number, 77);

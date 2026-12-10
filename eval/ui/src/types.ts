@@ -186,7 +186,9 @@ export interface Opportunity {
     cases_affected: number
     cases_total: number
   }
-  impact: { value: number; unit: string; note: string } // estimate used for ranking, e.g. {value: 1200, unit: "tokens/case", note: "estimated"}
+  impact: { value: number; unit: string; note: string } // estimate per case of its scenarios, e.g. {value: 1200, unit: "tokens/case", note: "how it is estimated, one plain sentence"}
+  total: { value: number; unit: string } // the estimate over the whole window = impact.value × cases_total, e.g. {value: 4.2e6, unit: "tokens"}; the default ranking key
+  caveat: string | null // why this may not be a Harness problem worth fixing (scenario baseline, by design, fixture, cold start); null when nothing suggests that
   scenarios: string[]
   evidence: Evidence[] // ≤ 10
   first_seen: Iso
@@ -198,7 +200,7 @@ export interface Opportunity {
 
 export interface OpportunitiesResponse {
   window: { from: Iso; to: Iso; runs: number; cases: number }
-  opportunities: Opportunity[] // sorted: group order reliability, efficiency, quality; then impact desc
+  opportunities: Opportunity[] // sorted: no caveat first; then total.value desc (token totals before point totals)
 }
 
 // ---------- fixes ----------
@@ -278,7 +280,8 @@ export interface Fix {
     comparison: MetricComparison | null
     secondary: MetricComparison[] // tokens, call_errors, steps
     guardrails: Guardrail[]
-    cost_usd: number | null // Σ known subject cost of both sides
+    rule: string // the decision rule in one sentence, e.g. "Improved when prefix_changes per case drops by at least 5% with p ≤ 0.10 (Mann-Whitney, two-sided) and pass rate and mean score stay within one case of the control."
+    cost_usd: number | null // Σ known subject cost of both sides; known once the runs are read
   } | null
   verdict: Verdict | null
   verdict_reason: string | null // one sentence
