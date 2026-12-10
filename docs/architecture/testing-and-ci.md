@@ -110,7 +110,11 @@ inventory digests. This is publication evidence, not a deployment smoke: no
 worker function or external backend is invoked. Behavioral coverage remains in
 the dedicated E2E workflows below. When `config.collect.yaml` exists, its digest
 is part of the descriptor and prepare verifies the same-source bytes before
-using the file for capture-only startup defaults.
+using the file for capture-only startup defaults. When the worker source has a
+committed `interface.json` (iii fx), prepare sets `III_INTERFACE` to it for a
+binary or a bundle (not for an OCI image), so the SDK sends the effects of each
+function. Each row then has `effects`, `grade` and `laws`; a function with no
+effects has none of the three keys.
 
 ## Dedicated e2e workflows
 

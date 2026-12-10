@@ -139,6 +139,7 @@ def test_required_rust_capture_stages_only_prepared_bytes_with_absolute_paths(
     assert deployment_interface.stage(argparse.Namespace(
         descriptor=descriptor,
         prepared=prepared,
+        source_root=None,
         out=stage_path,
         github_output=None,
     )) == 0
@@ -218,6 +219,7 @@ def test_required_bundle_capture_stages_prepared_archive(
     assert deployment_interface.stage(argparse.Namespace(
         descriptor=descriptor,
         prepared=prepared,
+        source_root=None,
         out=stage_path,
         github_output=None,
     )) == 0
@@ -488,3 +490,148 @@ def test_run_worker_applies_descriptor_environment_and_engine_url(tmp_path: Path
         engine_url="ws://127.0.0.1:1234",
         log=tmp_path / "worker.log",
     )) == 0
+
+
+def _binary_selection(source_path: str) -> dict:
+    return {
+        "worker": "smoke",
+        "source_sha": "a" * 40,
+        "descriptor_sha256": "b" * 64,
+        "interface_capture": "required",
+        "source": {"path": source_path, "package_manifest": "Cargo.toml"},
+        "artifact": {
+            "kind": "rust-binary",
+            "binary": "smoke",
+            "targets": ["x86_64-unknown-linux-gnu"],
+            "toolchain": {"name": "rust", "version": "1.97.1"},
+        },
+        "runtime": {"exec": ["smoke"], "environment": {}, "resources": {}},
+        "build_units": [{
+            "id": "rust-x86_64-unknown-linux-gnu",
+            "kind": "rust-binary",
+            "target": "x86_64-unknown-linux-gnu",
+        }],
+    }
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_required_capture_stages_the_committed_interface_file(
+    tmp_path: Path, committed: bool
+) -> None:
+    """iii fx: the stage names the worker's committed `interface.json`, so
+    `run-worker` gives it to the SDK; `None` when the source has no file."""
+    descriptor, prepared = write_archive_prepared_inputs(
+        tmp_path,
+        selected=_binary_selection("workers/smoke"),
+        member_name="smoke",
+        member_bytes=b"prepared executable",
+        unit="rust-x86_64-unknown-linux-gnu",
+        role="binary",
+    )
+    worker_dir = tmp_path / "source" / "workers" / "smoke"
+    worker_dir.mkdir(parents=True)
+    if committed:
+        (worker_dir / "interface.json").write_text('{"worker": "smoke"}\n', encoding="utf-8")
+    stage_path = tmp_path / "interface" / "stage.json"
+
+    assert deployment_interface.stage(argparse.Namespace(
+        descriptor=descriptor,
+        prepared=prepared,
+        source_root=tmp_path / "source",
+        out=stage_path,
+        github_output=None,
+    )) == 0
+
+    stage = json.loads(stage_path.read_text(encoding="utf-8"))
+    expected = str((worker_dir / "interface.json").resolve()) if committed else None
+    assert stage["interface_file"] == expected
+
+
+def test_oci_capture_stages_no_interface_file(tmp_path: Path) -> None:
+    """An OCI image runs in a container: the host path means nothing there."""
+    selected = {
+        **_binary_selection("smoke"),
+        "artifact": {"kind": "oci-image"},
+        "build_units": [{"id": "oci-amd64", "kind": "oci-image", "platform": "linux/amd64"}],
+    }
+    descriptor, prepared = write_archive_prepared_inputs(
+        tmp_path,
+        selected=selected,
+        member_name="index.json",
+        member_bytes=b"{}",
+        unit="oci-amd64",
+        role="oci-platform",
+    )
+    (tmp_path / "source" / "smoke").mkdir(parents=True)
+    (tmp_path / "source" / "smoke" / "interface.json").write_text("{}\n", encoding="utf-8")
+    stage_path = tmp_path / "interface" / "stage.json"
+
+    assert deployment_interface.stage(argparse.Namespace(
+        descriptor=descriptor,
+        prepared=prepared,
+        source_root=tmp_path / "source",
+        out=stage_path,
+        github_output=None,
+    )) == 0
+
+    assert json.loads(stage_path.read_text(encoding="utf-8"))["interface_file"] is None
+
+
+@pytest.mark.parametrize("named", ["present", "missing", None])
+def test_run_worker_names_the_interface_file_only_when_it_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str | None
+) -> None:
+    """iii fx: `III_INTERFACE` names the committed `interface.json`, so the
+    SDK sends each function's effects. No file: the variable is not set."""
+    monkeypatch.delenv("III_INTERFACE", raising=False)
+    interface_file = tmp_path / "interface.json"
+    if named == "present":
+        interface_file.write_text("{}\n", encoding="utf-8")
+    check = (
+        f"assert os.environ['III_INTERFACE'] == {str(interface_file)!r}"
+        if named == "present"
+        else "assert 'III_INTERFACE' not in os.environ"
+    )
+    metadata = tmp_path / "stage.json"
+    metadata.write_text(
+        json.dumps({
+            "contract": "deployment-interface-stage",
+            "interface_capture": "required",
+            "kind": "rust-binary",
+            "cwd": str(tmp_path),
+            "prepare": [],
+            "command": ["python3", "-c", f"import os; {check}"],
+            "environment": {},
+            "interface_file": None if named is None else str(interface_file),
+        }),
+        encoding="utf-8",
+    )
+
+    assert deployment_interface.run_worker(argparse.Namespace(
+        metadata=metadata,
+        engine_url="ws://127.0.0.1:1234",
+        log=tmp_path / "worker.log",
+    )) == 0, (tmp_path / "worker.log").read_text(encoding="utf-8")
+
+
+def test_required_capture_refuses_a_linked_interface_file(tmp_path: Path) -> None:
+    descriptor, prepared = write_archive_prepared_inputs(
+        tmp_path,
+        selected=_binary_selection("smoke"),
+        member_name="smoke",
+        member_bytes=b"prepared executable",
+        unit="rust-x86_64-unknown-linux-gnu",
+        role="binary",
+    )
+    (tmp_path / "source" / "smoke").mkdir(parents=True)
+    (tmp_path / "elsewhere.json").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "source" / "smoke" / "interface.json").symlink_to(tmp_path / "elsewhere.json")
+
+    with pytest.raises(SystemExit, match="interface.json must be a regular file"):
+        deployment_interface.stage(argparse.Namespace(
+            descriptor=descriptor,
+            prepared=prepared,
+            source_root=tmp_path / "source",
+            out=tmp_path / "interface" / "stage.json",
+            github_output=None,
+        ))

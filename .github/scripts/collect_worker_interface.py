@@ -110,7 +110,8 @@ def enrich_functions_with_schemas(
     plus `metadata`). Without this enrichment every collected schema normalizes
     to the empty `{}` that blocks publish. The detail's observe fields
     (`args_format`, `private`, `observable`) replace the list row's, so the
-    row describes the function as `::info` does."""
+    row describes the function as `::info` does. iii fx: only `::info` shows
+    the `effects` that the worker registered (`{list, grade, laws}`)."""
     rows_by_id = {
         f.get("function_id"): f for f in functions if isinstance(f, dict)
     }
@@ -129,6 +130,7 @@ def enrich_functions_with_schemas(
             "args_format",
             "private",
             "observable",
+            "effects",
         ):
             value = detail.get(key)
             if value is not None:
