@@ -5608,13 +5608,30 @@ fn runtime_change_notice(frozen: &str, current: &str, latest: Option<&str>) -> O
     }
 }
 
+// Bound the variable part of the frozen prompt in bytes, not the number of IDs.
+const POLICY_LIST_BYTES: usize = 8 * 1024;
+
+/// Render only whole patterns (and their separators). Return the number not shown.
+fn policy_list_preview(entries: &[impl AsRef<str>], budget: usize) -> (String, usize) {
+    let mut shown = String::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let sep = if index == 0 { "" } else { ", " };
+        let entry = entry.as_ref();
+        if sep.len() + entry.len() > budget - shown.len() {
+            return (shown, entries.len() - index);
+        }
+        shown.push_str(sep);
+        shown.push_str(entry);
+    }
+    (shown, 0)
+}
+
 /// The dispatch-policy aid line for a narrowed turn, `None` when the surface
 /// is unrestricted (a `*` allow — the prompt's discovery doctrine is correct
 /// there). A narrowed agent is never otherwise shown its allow-list, so it
 /// dutifully follows that doctrine into a denied `engine::functions::list` on
 /// its very first step; telling it the exact surface makes discovery moot.
 fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
-    const MAX_LISTED: usize = 30;
     let denied_all = "Function dispatch is entirely disabled this turn — do not call any function.";
     let Some(p) = policy else {
         return Some(denied_all.to_string());
@@ -5628,28 +5645,48 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
     let mut allow: Vec<&str> = p.allow.iter().map(String::as_str).collect();
     allow.sort_unstable();
     allow.dedup();
-    let over = allow.len() > MAX_LISTED;
-    let shown = allow[..allow.len().min(MAX_LISTED)].join(", ");
-    let ellipsis = if over { ", …" } else { "" };
-    let deny = if p.deny.is_empty() {
-        String::new()
-    } else {
-        format!(" Deny-listed on top: {}.", p.deny.join(", "))
-    };
+    // Denies take precedence, so reserve room for them first.
+    let (denied, omitted_denies) = policy_list_preview(&p.deny, POLICY_LIST_BYTES);
+    let (shown, omitted_allows) = policy_list_preview(&allow, POLICY_LIST_BYTES - denied.len());
+    let compiled = CompiledPolicy::from(Some(p));
     // The built-in prompt says to observe future work and not to poll; it stays
     // byte-identical across policies (shared cache prefix), so a turn that cannot
     // observe gets the correction here instead.
-    let observe = if CompiledPolicy::from(Some(p)).allows("harness::observe") {
+    let observe = if compiled.allows("harness::observe") {
         ""
     } else {
         " harness::observe is not available in this turn, so the guidance to observe future \
          work and not to poll does not apply: if an outcome depends on future events, wait for \
          it inside your allowed calls before you end the turn."
     };
+    let discovery_override = "This narrowed-policy instruction OVERRIDES the general discovery \
+        requirement for this turn: call the listed target ids directly when the task already \
+        supplies their arguments.";
+    if omitted_allows != 0 || omitted_denies != 0 {
+        let permission = |id| {
+            if compiled.allows(id) {
+                "allowed"
+            } else {
+                "denied"
+            }
+        };
+        return Some(format!(
+            "Your narrowed dispatch policy is only partially shown. Allow patterns: [{shown}] \
+             ({omitted_allows} omitted). Deny patterns take precedence: [{denied}] \
+             ({omitted_denies} omitted). Absence from this preview does not mean denial. \
+             In their implicit namespaces, engine::functions::list is {} and engine::functions::info is {}. \
+             {discovery_override} Use permitted discovery when needed; do not guess contracts or probe denied functions.{observe}",
+            permission("engine::functions::list"),
+            permission("engine::functions::info"),
+        ));
+    }
+    let deny = if p.deny.is_empty() {
+        String::new()
+    } else {
+        format!(" Deny-listed on top: {denied}.")
+    };
     Some(format!(
-        "Your dispatch policy allows ONLY these functions: {shown}{ellipsis}.{deny} This \
-         narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: \
-         call the listed target ids directly when the task already supplies their arguments. \
+        "Your dispatch policy allows ONLY these functions: {shown}.{deny} {discovery_override} \
          Anything else — including discovery (engine::functions::list / ::info) unless listed \
          above — is denied. Do not probe: if the task genuinely needs an unlisted function or an \
          unknown contract, report that blocker and finish.{observe}"
@@ -8561,15 +8598,96 @@ mod tests {
                 .unwrap()
                 .contains(observe_note)
         );
-        // Long allow-lists are capped, not dumped.
-        let long = FunctionPolicy {
-            allow: (0..40).map(|i| format!("w{i:02}::fn")).collect(),
+    }
+
+    #[test]
+    fn policy_aid_lists_every_allowed_entry_even_when_discovery_sorts_last() {
+        use crate::types::turn::FunctionPolicy;
+
+        let mut allow: Vec<_> = (1..=31)
+            .map(|i| format!("default/a::capability::f{i:02}"))
+            .collect();
+        allow.push("engine::functions::info".into());
+        let expected = allow.join(", ");
+        allow.reverse();
+        let policy = FunctionPolicy {
+            allow,
             ..Default::default()
         };
-        let aid = super::policy_aid(Some(&long)).unwrap();
-        assert!(aid.contains("w00::fn"));
-        assert!(!aid.contains("w39::fn"));
-        assert!(aid.contains("…"));
+
+        let aid = super::policy_aid(Some(&policy)).unwrap();
+        assert!(aid.contains(&format!("ONLY these functions: {expected}.")));
+    }
+
+    #[test]
+    fn policy_aid_bounds_large_lists_and_reports_effective_discovery_permissions() {
+        use crate::types::turn::FunctionPolicy;
+
+        let mut allow: Vec<_> = (0..1000).map(|i| format!("default/a::f{i:04}")).collect();
+        allow.push("engine::functions::*".into());
+        let policy = FunctionPolicy {
+            allow,
+            deny: vec!["engine::functions::list".into()],
+            ..Default::default()
+        };
+        let aid = super::policy_aid(Some(&policy)).unwrap();
+        let shown = aid.matches("default/a::f").count();
+        assert!((1..1000).contains(&shown));
+        assert!(aid.contains(&format!("({} omitted). Deny patterns", 1001 - shown)));
+        assert!(aid.contains("[engine::functions::list] (0 omitted)"));
+        assert!(
+            aid.contains(
+                "engine::functions::list is denied and engine::functions::info is allowed"
+            )
+        );
+        assert!(!aid.contains("ONLY these functions"));
+        assert!(aid.len() < super::POLICY_LIST_BYTES + 1024);
+    }
+
+    #[test]
+    fn policy_aid_keeps_direct_calls_available_without_discovery_in_a_partial_preview() {
+        let policy = crate::types::turn::FunctionPolicy {
+            allow: (0..1000).map(|i| format!("default/a::f{i:04}")).collect(),
+            ..Default::default()
+        };
+        let aid = super::policy_aid(Some(&policy)).unwrap();
+        assert!(aid.contains("Allow patterns: [default/a::f0000"));
+        assert!(
+            aid.contains("engine::functions::list is denied and engine::functions::info is denied")
+        );
+        assert!(aid.contains("OVERRIDES the general discovery requirement for this turn: call the listed target ids directly when the task already supplies their arguments."));
+        assert!(aid.contains("do not guess contracts or probe denied functions"));
+    }
+
+    #[test]
+    fn policy_aid_does_not_present_omitted_denies_as_allowed() {
+        use crate::types::turn::FunctionPolicy;
+
+        let mut deny: Vec<_> = (0..1000).map(|i| format!("default/a::f{i:04}")).collect();
+        deny.push("engine::functions::info".into());
+        let policy = FunctionPolicy {
+            allow: vec!["engine::functions::*".into()],
+            deny,
+            ..Default::default()
+        };
+        let aid = super::policy_aid(Some(&policy)).unwrap();
+        let shown = aid.matches("default/a::f").count();
+        assert!((1..1000).contains(&shown));
+        assert!(aid.contains(&format!("({} omitted). Absence", 1001 - shown)));
+        assert!(
+            aid.contains(
+                "engine::functions::list is allowed and engine::functions::info is denied"
+            )
+        );
+        assert!(aid.len() < super::POLICY_LIST_BYTES + 1024);
+    }
+
+    #[test]
+    fn policy_list_preview_counts_separator_bytes_and_never_splits_a_pattern() {
+        let patterns = ["a", "é"];
+        assert_eq!(super::policy_list_preview(&patterns, 5), ("a, é".into(), 0));
+        assert_eq!(super::policy_list_preview(&patterns, 4), ("a".into(), 1));
+        assert_eq!(super::policy_list_preview(&patterns, 0), (String::new(), 2));
     }
 
     /// Prevents: a turn whose policy denies harness::observe following the
