@@ -15,6 +15,7 @@ use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
+use crate::handoff::{Omitted, range_hint};
 use crate::manager::Manager;
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
@@ -45,6 +46,26 @@ const MAX_UNSHOWN_QUESTION_NOTICES: u32 = 3;
 /// ACP has no system prompt. `turn_idle` is how long a silent agent keeps its
 /// turn, which an `iii observe` must stay under.
 pub fn iii_cli_note(turn_idle: Duration) -> String {
+    note_with_tail(
+        turn_idle,
+        "Use these only when the person's request is about iii or needs one of its functions. The person's message follows.",
+    )
+}
+
+/// [`iii_cli_note`] for a prompt that carries the earlier part of the
+/// conversation before the person's message; `omitted` names what that part
+/// left out.
+pub fn iii_cli_note_before_context(turn_idle: Duration, omitted: Option<&Omitted>) -> String {
+    let hint = omitted.map(|o| range_hint(o) + "\n").unwrap_or_default();
+    note_with_tail(
+        turn_idle,
+        &format!(
+            "{hint}Use these only when the person's request is about iii or needs one of its functions. The earlier part of this conversation follows, then the person's message."
+        ),
+    )
+}
+
+fn note_with_tail(turn_idle: Duration, tail: &str) -> String {
     let limit = turn_idle.as_millis();
     let bound = limit / 2;
     format!(
@@ -61,7 +82,7 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - When the `directory::` functions exist, the full guide to iii is `iii call directory::skills::get id=iii`.
 - Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these two answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
 - Adding a worker runs new code and removing one takes its functions away: say what you are about to add, remove or restart before you do it. Always name one `container` when you restart, and never restart `acp-client`: a restart of the whole project, `compose::update`, `compose::down` and `compose::stop` can end this conversation, so leave those to the person.
-Use these only when the person's request is about iii or needs one of its functions. The person's message follows."#
+{tail}"#
     )
 }
 

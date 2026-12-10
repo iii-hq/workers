@@ -7,6 +7,7 @@ pub mod configuration;
 pub mod describe;
 pub mod elicitation;
 pub mod functions;
+pub mod handoff;
 pub mod host;
 pub mod manager;
 pub mod permission;
