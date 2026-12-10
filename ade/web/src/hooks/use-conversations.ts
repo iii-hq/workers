@@ -978,6 +978,9 @@ export function applyConversationMetadataEvent(
     return newest ? { ...conversation, workingDir: newest } : conversation
   }
   const md = event.metadata ?? {}
+  const moved =
+    event.harness !== undefined &&
+    event.harness !== conversationHarnessId(conversation)
   const { systemPrompt, agentProfile, skills, legacySkillMigration } =
     decodeSessionSelections(
       md,
@@ -990,10 +993,11 @@ export function applyConversationMetadataEvent(
     title: event.title || conversation.title,
     titleManual: md.title_manual === true || conversation.titleManual,
     ...conversationProjectFields(event.description, md),
+    harness: moved ? event.harness : conversation.harness,
     model:
       typeof md.model === 'string' && md.model.length > 0
         ? md.model
-        : (agentProfile?.model ?? conversation.model),
+        : (agentProfile?.model ?? (moved ? null : conversation.model)),
     thinkingLevel:
       typeof md.thinking_level === 'string' && md.thinking_level.length > 0
         ? md.thinking_level

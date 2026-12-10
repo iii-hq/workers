@@ -717,6 +717,74 @@ describe('unordered directory events', () => {
   })
 })
 
+describe('a harness switch made in another tab', () => {
+  const metaEvent = (
+    timestamp: number,
+    harness?: string,
+  ): MetaUpdatedEvent => ({
+    session_id: 'console-1',
+    title: 'old session',
+    description: '',
+    metadata: {},
+    timestamp,
+    ...(harness ? { harness } : {}),
+  })
+
+  it('follows the new harness and drops the old model', () => {
+    const before = conversation({
+      harness: 'codex',
+      model: 'codex::gpt-5.5',
+      thinkingLevel: 'high',
+      speed: 'fast',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    expect(
+      applyConversationMetadataEvent(before, metaEvent(3_000, 'claude-code')),
+    ).toMatchObject({
+      harness: 'claude-code',
+      model: null,
+      thinkingLevel: 'default',
+      speed: 'standard',
+    })
+  })
+
+  it('keeps the model when the event names the harness it holds (a tab that already switched), or none', () => {
+    const acp = conversation({
+      harness: 'claude-code',
+      model: 'claude-code::one',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    expect(
+      applyConversationMetadataEvent(acp, metaEvent(3_000, 'claude-code'))
+        .model,
+    ).toBe('claude-code::one')
+    expect(applyConversationMetadataEvent(acp, metaEvent(3_000))).toMatchObject(
+      {
+        harness: 'claude-code',
+        model: 'claude-code::one',
+      },
+    )
+    // An iii chat stores no harness; an event naming iii is no change.
+    const iii = conversation({
+      model: 'provider::m',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    expect(
+      applyConversationMetadataEvent(iii, metaEvent(3_000, 'iii')).model,
+    ).toBe('provider::m')
+  })
+
+  it('ignores an older switch', () => {
+    const before = conversation({
+      harness: 'claude-code',
+      serverMetadataUpdatedAt: 4_000,
+    })
+    expect(
+      applyConversationMetadataEvent(before, metaEvent(3_000, 'codex')),
+    ).toBe(before)
+  })
+})
+
 describe('working directory moved by the harness', () => {
   const open = conversation({
     workingDir: '/repo',
