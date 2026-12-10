@@ -1,0 +1,485 @@
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  EmptyState,
+  List,
+  ListItem,
+  Select,
+  ShadcnTextarea,
+  Skeleton,
+  StatusPanel,
+  Table,
+  TableBody,
+  TableCell,
+  TableFrame,
+  TableHead,
+  TableHeader,
+  TableRow,
+  TableViewport,
+  TerminalCommandLine,
+  uiClasses,
+  useConfirm,
+} from '@iii-dev/console-ui'
+import { formatRelative } from '@iii-dev/console-ui/format'
+import { Check, Circle, GitPullRequest, Loader, Minus, Wrench, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import type { EvalApi } from './api'
+import {
+  ago,
+  canOpenPrAnyway,
+  fmtDateTime,
+  fmtNum,
+  fmtP,
+  fmtPct,
+  fmtUsd,
+  isActive,
+  RETRY_LABEL,
+  type RetryFrom,
+  retryOptions,
+  resumeCommand,
+  shortSha,
+  type StepState,
+  stageTimeline,
+  verdictSentence,
+} from './model'
+import { ErrorPanel, ExtLink, Facts, FixChip, Section, Split, useAct, useLoad, VerdictChip } from './shared'
+import type { Fix, MetricComparison, ProofSide, Verdict } from './types'
+
+export function FixesTab({
+  api,
+  narrow,
+  selected,
+  setSelected,
+}: {
+  api: EvalApi
+  narrow: boolean
+  selected: string | null
+  setSelected: (id: string | null) => void
+}) {
+  const list = useLoad(api.fixes, [], (d) => (d?.fixes.some(isActive) ? 5000 : false))
+  const [creating, setCreating] = useState(false)
+  const fixes = list.data?.fixes ?? []
+
+  const listBody = (
+    <>
+      <div className="eval-ui-toolbar">
+        <span className="eval-ui-hint">{fixes.length ? `${fixes.length} fix${fixes.length === 1 ? '' : 'es'}` : ' '}</span>
+        <Button variant="primary" size="sm" onClick={() => setCreating(true)}>New fix</Button>
+      </div>
+      {list.loading ? (
+        <div className="eval-ui-skeletons" aria-busy="true">
+          {[0, 1, 2].map((i) => <Skeleton key={i} className="eval-ui-skel-row" />)}
+        </div>
+      ) : list.error && !list.data ? (
+        <ErrorPanel headline="Could not load fixes" message={list.error} onRetry={list.reload} />
+      ) : fixes.length === 0 ? (
+        <EmptyState
+          icon={Wrench}
+          title="No fixes yet"
+          description="A fix is Claude Code changing the Harness in its own worktree, then proven with two E2E runs. Start one from an opportunity, or describe your own objective."
+          action={{ label: 'New fix', onClick: () => setCreating(true) }}
+        />
+      ) : (
+        <List aria-label="Fixes">
+          {fixes.map((f) => (
+            <ListItem
+              key={f.id}
+              selected={f.id === selected}
+              label={f.objective}
+              description={
+                <span className="eval-ui-row-meta">
+                  <span>{f.stage_detail || 'No details yet'}</span>
+                  <span><code>{f.id}</code> · {ago(formatRelative(f.created_at))}</span>
+                </span>
+              }
+              trailing={f.verdict && f.status === 'done' ? <VerdictChip verdict={f.verdict} /> : <FixChip status={f.status} />}
+              onClick={() => setSelected(f.id)}
+            />
+          ))}
+        </List>
+      )}
+    </>
+  )
+
+  return (
+    <div className="eval-ui-tab">
+      <div className="eval-ui-tab__body">
+        {fixes.length === 0 ? (
+          <div className="eval-ui-scroll">{listBody}</div>
+        ) : (
+        <Split
+          narrow={narrow}
+          list={listBody}
+          detail={selected ? <FixDetail key={selected} api={api} id={selected} listed={fixes.find((f) => f.id === selected) ?? null} onChanged={list.reload} /> : null}
+          placeholder={
+            <EmptyState
+              compact
+              title="Pick a fix"
+              description="You will see its stages, the Claude Code log, the proof table and the pull request."
+            />
+          }
+          detailKey={selected}
+          onBack={() => setSelected(null)}
+          backLabel="Fixes"
+        />
+        )}
+      </div>
+      <NewFixDialog
+        api={api}
+        open={creating}
+        onClose={() => setCreating(false)}
+        onCreated={(id) => {
+          setCreating(false)
+          list.reload()
+          setSelected(id)
+        }}
+      />
+    </div>
+  )
+}
+
+function NewFixDialog({ api, open, onClose, onCreated }: { api: EvalApi; open: boolean; onClose: () => void; onCreated: (id: string) => void }) {
+  const [objective, setObjective] = useState('')
+  const [notes, setNotes] = useState('')
+  const a = useAct()
+  const submit = async () => {
+    const res = await a.act('start', () =>
+      api.startFix({ objective: objective.trim(), ...(notes.trim() ? { notes: notes.trim() } : {}) }),
+    )
+    if (res) {
+      setObjective('')
+      setNotes('')
+      onCreated(res.fix.id)
+    }
+  }
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <DialogTitle>New fix</DialogTitle>
+        <DialogDescription>
+          Describe what Claude Code should improve in the Harness. It works in a separate worktree, and nothing is merged.
+        </DialogDescription>
+        <div className="eval-ui-form">
+          <label className="eval-ui-label" htmlFor="eval-objective">Objective</label>
+          <ShadcnTextarea
+            id="eval-objective"
+            rows={3}
+            autoFocus
+            value={objective}
+            placeholder="e.g. Stop the agent from re-reading function contracts it already has"
+            onChange={(e) => setObjective(e.target.value)}
+          />
+          <label className="eval-ui-label" htmlFor="eval-notes">Notes (optional)</label>
+          <ShadcnTextarea id="eval-notes" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+          {a.error ? <ErrorPanel headline="Could not start the fix" message={a.error} /> : null}
+          <div className="eval-ui-actions">
+            <Button variant="ghost" onClick={onClose}>Cancel</Button>
+            <Button variant="primary" onClick={submit} disabled={!objective.trim() || a.busy !== null}>
+              {a.busy ? 'Starting…' : 'Start fix'}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function FixDetail({ api, id, listed, onChanged }: { api: EvalApi; id: string; listed: Fix | null; onChanged: () => void }) {
+  const got = useLoad(() => api.fix(id), [id], (d) => (d && !isActive(d.fix) ? false : d ? 3000 : 6000))
+  const fix = got.data?.fix ?? listed
+  const a = useAct()
+  const { confirm, dialog } = useConfirm()
+  const [from, setFrom] = useState<RetryFrom | null>(null)
+
+  // Keep the list's row in step with what the detail learns.
+  const stamp = got.data?.fix.updated_at
+  useEffect(() => {
+    if (stamp) onChanged()
+  }, [stamp])
+
+  if (!fix) {
+    return got.error ? (
+      <ErrorPanel headline="Could not load this fix" message={got.error} onRetry={got.reload} />
+    ) : (
+      <div className="eval-ui-skeletons" aria-busy="true"><Skeleton className="eval-ui-skel-row" /><Skeleton className="eval-ui-skel-row" /></div>
+    )
+  }
+
+  const run = async (name: string, fn: () => Promise<unknown>) => {
+    const ok = await a.act(name, fn)
+    if (ok) {
+      got.reload()
+      onChanged()
+    }
+  }
+  const options = retryOptions(fix)
+  const retryFrom = from && options.includes(from) ? from : options[0]
+  const command = resumeCommand(fix)
+
+  const cancel = async () => {
+    if (await confirm({ title: 'Cancel this fix?', description: 'Claude Code and any running proof are stopped. You can retry later.', tone: 'danger', confirmLabel: 'Cancel fix' })) {
+      await run('cancel', () => api.cancelFix(fix.id))
+    }
+  }
+  const openPr = async () => {
+    if (await confirm({ title: 'Open the pull request anyway?', description: `The proof verdict is “${fix.verdict}”, not improved. The pull request is opened as configured (draft or ready) and carries the proof table.`, confirmLabel: 'Open pull request' })) {
+      await run('pr', () => api.openPr(fix.id))
+    }
+  }
+
+  return (
+    <article className="eval-ui-detail">
+      <div className="eval-ui-chips">
+        <FixChip status={fix.status} />
+        {fix.verdict ? <VerdictChip verdict={fix.verdict} /> : null}
+      </div>
+      <h2 className="eval-ui-title">{fix.objective}</h2>
+      <p className="eval-ui-prose">{fix.stage_detail}</p>
+      {got.error && got.data ? <ErrorPanel headline="Could not refresh this fix" message={got.error} onRetry={got.reload} /> : null}
+      {fix.error ? (
+        <StatusPanel variant="alert" role="alert" headline={`Failed at ${fix.error.stage}`} detail={<span className="eval-ui-wrap">{fix.error.message}</span>} />
+      ) : null}
+      {a.error ? <ErrorPanel headline="That did not work" message={a.error} /> : null}
+
+      <div className="eval-ui-actions">
+        {isActive(fix) ? <Button variant="secondary" onClick={cancel} disabled={a.busy !== null}>Cancel</Button> : null}
+        {options.length ? (
+          <span className="eval-ui-retry">
+            <Select<RetryFrom>
+              aria-label="Retry from"
+              value={retryFrom}
+              options={options.map((o) => ({ value: o, label: `From ${RETRY_LABEL[o]}` }))}
+              onChange={setFrom}
+            />
+            <Button variant="secondary" onClick={() => run('retry', () => api.retryFix(fix.id, retryFrom))} disabled={a.busy !== null}>
+              Retry
+            </Button>
+          </span>
+        ) : null}
+        {canOpenPrAnyway(fix) ? (
+          <Button variant="primary" onClick={openPr} disabled={a.busy !== null}>Open PR anyway</Button>
+        ) : null}
+      </div>
+      {dialog}
+      {fix.verdict ? <StatusPanel variant={VERDICT_PANEL[fix.verdict]} headline={verdictSentence(fix) ?? ''} /> : null}
+
+      <Section title="Progress">
+        <Timeline fix={fix} />
+      </Section>
+
+      <Section title="Claude Code" hint="Claude Code's cost is notional: it runs on the host's subscription and is not billed per token.">
+        <Facts
+          rows={[
+            ['Turns', fmtNum(fix.claude.num_turns, 0)],
+            ['Notional cost', fmtUsd(fix.claude.cost_usd)],
+            ['Branch', fix.branch ? <code>{fix.branch}</code> : '—'],
+            ['Base commit', <code>{shortSha(fix.base_sha)}</code>],
+            ['Change', fix.diff_stat ?? (fix.commits.length ? 'unknown' : '—')],
+          ]}
+        />
+        {fix.claude.summary ? <p className="eval-ui-prose eval-ui-summary-text">{fix.claude.summary}</p> : null}
+        <h4 className="eval-ui-subtitle">Commits</h4>
+        {fix.commits.length ? (
+          <ul className="eval-ui-commits">
+            {fix.commits.map((c) => (
+              <li key={c.sha}><code>{shortSha(c.sha)}</code> <span>{c.title}</span></li>
+            ))}
+          </ul>
+        ) : (
+          <p className="eval-ui-hint">{isActive(fix) ? 'No commits yet.' : 'Claude Code made no commits.'}</p>
+        )}
+        {fix.changed_paths.length ? (
+          <details className="eval-ui-details">
+            <summary>{fix.changed_paths.length} changed file{fix.changed_paths.length === 1 ? '' : 's'}</summary>
+            <ul className="eval-ui-paths">{fix.changed_paths.map((p) => <li key={p}><code>{p}</code></li>)}</ul>
+          </details>
+        ) : null}
+        <h4 className="eval-ui-subtitle">Recent activity</h4>
+        {fix.claude.log.length ? (
+          <pre className="eval-ui-log" tabIndex={0} aria-label="Claude Code log, last events">{fix.claude.log.join('\n')}</pre>
+        ) : (
+          <p className="eval-ui-hint">The log appears once Claude Code starts working.</p>
+        )}
+      </Section>
+
+      <Section title="Proof" hint="The same E2E runs twice: control with the harness built from the base commit, candidate with the harness built from the fix. Lower is better for every metric below.">
+        {fix.proof ? <Proof fix={fix} /> : <p className="eval-ui-hint">{isActive(fix) ? 'The proof starts once Claude Code has pushed a commit.' : 'No proof was run for this fix.'}</p>}
+      </Section>
+
+      <Section title="Pull request">
+        {fix.pull_request ? (
+          <p className="eval-ui-prose eval-ui-inline">
+            <GitPullRequest size={16} aria-hidden /> <ExtLink href={fix.pull_request.url}>Pull request #{fix.pull_request.number}</ExtLink>
+            {fix.pull_request.draft ? ' (draft)' : ''}
+          </p>
+        ) : (
+          <p className="eval-ui-hint">
+            {fix.status === 'done'
+              ? 'No pull request was opened.'
+              : 'A pull request is opened after the proof if the verdict is improved. Otherwise you can open it yourself.'}
+          </p>
+        )}
+      </Section>
+
+      <Section title="Continue in a terminal" hint="Opens the same Claude Code session in the fix's worktree.">
+        {command ? (
+          <TerminalCommandLine command={command} copy />
+        ) : (
+          <p className="eval-ui-hint">Available once the worktree exists and Claude Code has started a session.</p>
+        )}
+      </Section>
+      <p className="eval-ui-hint">Created {fmtDateTime(fix.created_at)} · updated {ago(formatRelative(fix.updated_at))} · <code>{fix.id}</code></p>
+    </article>
+  )
+}
+
+const STEP_ICON: Record<StepState, typeof Check> = {
+  done: Check,
+  active: Loader,
+  failed: X,
+  cancelled: X,
+  pending: Circle,
+  skipped: Minus,
+}
+const STEP_WORD: Record<StepState, string> = {
+  done: 'Done',
+  active: 'In progress',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+  pending: 'Waiting',
+  skipped: 'Skipped',
+}
+
+function Timeline({ fix }: { fix: Fix }) {
+  return (
+    <ol className="eval-ui-steps">
+      {stageTimeline(fix).map((s) => {
+        const Icon = STEP_ICON[s.state]
+        return (
+          <li key={s.key} className="eval-ui-step" data-state={s.state} aria-current={s.state === 'active' ? 'step' : undefined}>
+            <span className="eval-ui-step__icon"><Icon size={16} aria-hidden className={s.state === 'active' ? uiClasses.spin : undefined} /></span>
+            <span className="eval-ui-step__body">
+              <span className="eval-ui-step__label">{s.label} <span className="eval-ui-hint">{STEP_WORD[s.state]}</span></span>
+              <span className="eval-ui-step__detail eval-ui-wrap">{s.detail}</span>
+            </span>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+const VERDICT_PANEL: Record<Verdict, 'success' | 'info' | 'alert' | 'warn'> = {
+  improved: 'success',
+  no_change: 'info',
+  regression: 'alert',
+  inconclusive: 'warn',
+}
+
+function Proof({ fix }: { fix: Fix }) {
+  const p = fix.proof
+  if (!p) return null
+  return (
+    <>
+      {fix.verdict ? null : <p className="eval-ui-hint">No verdict yet: it comes when both sides have finished.</p>}
+      <Facts
+        rows={[
+          ['Setup', `${p.scenarios.length} scenario${p.scenarios.length === 1 ? '' : 's'} × ${p.repetitions} repetitions, ${p.model}`],
+          ['Proof cost', `${fmtUsd(p.cost_usd)} (model cost of both sides)`],
+        ]}
+      />
+      <TableViewport>
+        <TableFrame>
+          <Table density="compact" aria-label="Proof runs">
+            <TableHeader>
+              <TableRow><TableHead>Side</TableHead><TableHead>Harness commit</TableHead><TableHead>E2E run</TableHead><TableHead>Cases read</TableHead></TableRow>
+            </TableHeader>
+            <TableBody>
+              <SideRow label="Control (base)" s={p.control} />
+              <SideRow label="Candidate (fix)" s={p.candidate} />
+            </TableBody>
+          </Table>
+        </TableFrame>
+      </TableViewport>
+
+      <h4 className="eval-ui-subtitle">Main metric</h4>
+      {p.comparison ? <ComparisonTable rows={[p.comparison]} /> : <p className="eval-ui-hint">Not compared yet.</p>}
+      {p.secondary.length ? (
+        <>
+          <h4 className="eval-ui-subtitle">Other metrics</h4>
+          <ComparisonTable rows={p.secondary} />
+        </>
+      ) : null}
+      {p.guardrails.length ? (
+        <>
+          <h4 className="eval-ui-subtitle">Guardrails (must not get worse)</h4>
+          <TableViewport>
+            <TableFrame>
+              <Table density="compact" aria-label="Guardrails">
+                <TableHeader>
+                  <TableRow><TableHead>Guardrail</TableHead><TableHead>Control</TableHead><TableHead>Candidate</TableHead><TableHead>Result</TableHead></TableRow>
+                </TableHeader>
+                <TableBody>
+                  {p.guardrails.map((g) => (
+                    <TableRow key={g.name}>
+                      <TableCell>{g.name}</TableCell>
+                      <TableCell className="eval-ui-num">{fmtNum(g.control, 2)}</TableCell>
+                      <TableCell className="eval-ui-num">{fmtNum(g.candidate, 2)}</TableCell>
+                      <TableCell>{g.ok ? 'Held' : 'Got worse'}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableFrame>
+          </TableViewport>
+        </>
+      ) : null}
+    </>
+  )
+}
+
+function SideRow({ label, s }: { label: string; s: ProofSide }) {
+  const state = s.conclusion ? `${s.status}, ${s.conclusion}` : s.status.replace('_', ' ')
+  return (
+    <TableRow>
+      <TableCell>{label}</TableCell>
+      <TableCell><code>{shortSha(s.commit)}</code></TableCell>
+      <TableCell>{s.url ? <ExtLink href={s.url}>{state}</ExtLink> : state}</TableCell>
+      <TableCell className="eval-ui-num">{s.cases}</TableCell>
+    </TableRow>
+  )
+}
+
+function ComparisonTable({ rows }: { rows: MetricComparison[] }) {
+  return (
+    <TableViewport>
+      <TableFrame>
+        <Table density="compact" aria-label="Metric comparison">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Metric</TableHead>
+              <TableHead>Control mean (cases)</TableHead>
+              <TableHead>Candidate mean (cases)</TableHead>
+              <TableHead>Change</TableHead>
+              <TableHead>p-value</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((c) => (
+              <TableRow key={c.name}>
+                <TableCell>{c.name} <span className="eval-ui-hint">{c.unit}</span></TableCell>
+                <TableCell className="eval-ui-num">{fmtNum(c.control.mean, 1)} ({c.control.n})</TableCell>
+                <TableCell className="eval-ui-num">{fmtNum(c.candidate.mean, 1)} ({c.candidate.n})</TableCell>
+                <TableCell className="eval-ui-num">{fmtPct(c.delta_pct)}</TableCell>
+                <TableCell className="eval-ui-num">{fmtP(c.p_value)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </TableFrame>
+    </TableViewport>
+  )
+}

@@ -1,0 +1,379 @@
+//! Read E2E campaigns with `gh`: list, download the case artifacts, measure.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::gh;
+use crate::measure::{mean, measure};
+use crate::store::{ApiError, App, CaseRec, R, RunFile, iso, now_iso, now_secs, write_atomic};
+use crate::types::*;
+
+pub struct Title {
+    pub suite: String,
+    pub model: String,
+    pub request: Option<String>,
+}
+
+/// `E2E run · <suite> · <provider/model>[ · <request>]`
+pub fn parse_title(title: &str) -> Option<Title> {
+    let rest = title.strip_prefix("E2E run · ")?;
+    let mut parts = rest.split(" · ");
+    let suite = parts.next()?.trim().to_string();
+    let model = parts.next()?.trim().to_string();
+    let request = parts.collect::<Vec<_>>().join(" · ");
+    (!suite.is_empty() && !model.is_empty()).then(|| Title {
+        suite,
+        model,
+        request: (!request.trim().is_empty()).then(|| request.trim().to_string()),
+    })
+}
+
+/// `eval-<fix id>[-a<attempt>]-control|candidate` marks a proof run.
+pub fn proof_tag(request: &str) -> Option<ProofTag> {
+    let rest = request.strip_prefix("eval-")?;
+    let side = if rest.ends_with("-control") {
+        Side::Control
+    } else if rest.ends_with("-candidate") {
+        Side::Candidate
+    } else {
+        return None;
+    };
+    let id: String = rest.chars().take(11).collect();
+    (id.starts_with("fx_") && id.len() == 11).then_some(ProofTag { fix_id: id, side })
+}
+
+/// `...-pr-r01-case-x-gh-1` -> 1
+pub fn repetition_of(artifact: &str) -> Option<u64> {
+    let head = artifact.split("-case-").next()?;
+    let last = head.rsplit('-').next()?;
+    last.strip_prefix('r')?.parse().ok()
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct GhRun {
+    pub database_id: u64,
+    pub display_title: String,
+    pub conclusion: Option<String>,
+    pub status: Option<String>,
+    pub created_at: String,
+}
+
+pub async fn list_runs(app: &App, cfg: &Config, extra: &[&str]) -> R<Vec<GhRun>> {
+    let mut args = vec![
+        "run",
+        "list",
+        "-R",
+        &cfg.e2e_repo,
+        "--workflow",
+        &cfg.e2e_workflow,
+        "--json",
+        "databaseId,displayTitle,conclusion,status,createdAt",
+    ];
+    args.extend_from_slice(extra);
+    Ok(serde_json::from_str(&gh::gh(&app.gh_bin, &args).await?)?)
+}
+
+fn find_file(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if depth > 0
+                && let Some(f) = find_file(&p, name, depth - 1)
+            {
+                return Some(f);
+            }
+        } else if p.file_name().is_some_and(|n| n == name) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Download one case artifact, keep results.json + transcript.json, drop the rest.
+async fn read_case(app: &App, repo: &str, run_id: u64, artifact: &str) -> R<Option<CaseRec>> {
+    let tmp = app.dir.join("tmp").join(format!("{run_id}-{artifact}"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    let result = async {
+        let id = run_id.to_string();
+        let dest = tmp.to_string_lossy().into_owned();
+        gh::gh(
+            &app.gh_bin,
+            &[
+                "run", "download", &id, "-R", repo, "-n", artifact, "-D", &dest,
+            ],
+        )
+        .await?;
+        // A case that died before it ran leaves only failure.json: nothing to measure.
+        let Ok(results_raw) = std::fs::read(tmp.join("results.json")) else {
+            return Ok(None);
+        };
+        let results: Value = serde_json::from_slice(&results_raw)?;
+        let transcript_raw = find_file(&tmp.join("native"), "transcript.json", 5)
+            .map(std::fs::read)
+            .transpose()?;
+        let transcript: Value = match &transcript_raw {
+            Some(raw) => serde_json::from_slice(raw)?,
+            None => Value::Null, // a case that died before the Harness spoke measures as empty
+        };
+        let keep = app.dir.join("cases").join(id).join(artifact);
+        write_atomic(&keep.join("results.json"), &results_raw)?;
+        if let Some(raw) = &transcript_raw {
+            write_atomic(&keep.join("transcript.json"), raw)?;
+        }
+        let (case, hits) = measure(
+            &results,
+            &transcript,
+            run_id,
+            artifact,
+            repetition_of(artifact),
+        );
+        Ok(Some(CaseRec { case, hits }))
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&tmp);
+    result.map_err(|e: ApiError| ApiError::new(e.code, format!("{artifact}: {}", e.message)))
+}
+
+async fn read_cases(app: &Arc<App>, repo: &str, run_id: u64) -> R<Vec<CaseRec>> {
+    let pages = gh::api_json(
+        &app.gh_bin,
+        &format!("repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"),
+        &["--paginate", "--slurp"],
+    )
+    .await?;
+    let prefix = format!("e2e-observation-{run_id}-");
+    let mut names: Vec<String> = pages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|p| p["artifacts"].as_array().cloned().unwrap_or_default())
+        .filter(|a| a["expired"] != true)
+        .filter_map(|a| a["name"].as_str().map(str::to_string))
+        .filter(|n| n.starts_with(&prefix) && n.contains("case-"))
+        .collect();
+    names.sort();
+    let mut cases = vec![];
+    for chunk in names.chunks(4) {
+        let mut set = tokio::task::JoinSet::new();
+        for name in chunk {
+            let (app, repo, name) = (app.clone(), repo.to_string(), name.clone());
+            set.spawn(async move { read_case(&app, &repo, run_id, &name).await });
+        }
+        while let Some(joined) = set.join_next().await {
+            cases.extend(joined.map_err(|e| ApiError::new("internal", e.to_string()))??);
+        }
+    }
+    cases.sort_by(|a, b| a.case.artifact.cmp(&b.case.artifact));
+    Ok(cases)
+}
+
+/// Read one campaign. Never fails: an error becomes `ingest_error`, and the
+/// campaign is tried again on the next round.
+pub async fn read_run(app: &Arc<App>, cfg: &Config, g: &GhRun, tag: Option<ProofTag>) -> RunFile {
+    let title = parse_title(&g.display_title);
+    let (cases, error) = match read_cases(app, &cfg.e2e_repo, g.database_id).await {
+        Ok(c) => (c, None),
+        Err(e) => (vec![], Some(e.message)),
+    };
+    let tokens: Vec<f64> = cases.iter().map(|c| c.case.metrics.tokens as f64).collect();
+    let errors: Vec<f64> = cases
+        .iter()
+        .map(|c| c.case.metrics.call_errors as f64)
+        .collect();
+    let run = Run {
+        gh_run_id: g.database_id,
+        url: format!(
+            "https://github.com/{}/actions/runs/{}",
+            cfg.e2e_repo, g.database_id
+        ),
+        title: g.display_title.clone(),
+        suite: title.as_ref().map(|t| t.suite.clone()).unwrap_or_default(),
+        model: title.as_ref().map(|t| t.model.clone()).unwrap_or_default(),
+        request: title.and_then(|t| t.request),
+        created_at: g.created_at.clone(),
+        conclusion: if g.conclusion.as_deref() == Some("success") {
+            "success"
+        } else {
+            "failure"
+        }
+        .into(),
+        source: if tag.is_some() {
+            RunSource::Proof
+        } else {
+            RunSource::Ci
+        },
+        proof: tag,
+        harness_build: cases.iter().find_map(|c| c.case.harness_build.clone()),
+        case_keys: cases.iter().map(|c| c.case.key.clone()).collect(),
+        cases_passed: cases.iter().filter(|c| c.case.passed).count() as u64,
+        cases_total: cases.len() as u64,
+        tokens_per_case: mean(&tokens),
+        errors_per_case: mean(&errors),
+        ingest_error: error,
+    };
+    RunFile { run, cases }
+}
+
+async fn round_inner(app: &Arc<App>) -> R<()> {
+    let cfg = app.cfg();
+    let cutoff = iso(now_secs() - cfg.ingest.days as i64 * 86_400);
+    let day = &cutoff[..10];
+    let created = format!(">={day}");
+    let mut listed = list_runs(
+        app,
+        &cfg,
+        &[
+            "--status",
+            "completed",
+            "--limit",
+            "300",
+            "--created",
+            &created,
+        ],
+    )
+    .await?;
+    listed.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    let todo: Vec<GhRun> = {
+        let st = app.st();
+        listed
+            .into_iter()
+            .filter(|g| {
+                matches!(g.conclusion.as_deref(), Some("success" | "failure"))
+                    && g.created_at >= cutoff
+            })
+            .filter(|g| {
+                st.runs
+                    .get(&g.database_id)
+                    .is_none_or(|r| r.run.ingest_error.is_some())
+            })
+            .filter(|g| {
+                parse_title(&g.display_title).is_some_and(|t| {
+                    t.request.as_deref().is_none_or(|r| !r.starts_with("eval-"))
+                        && (cfg.ingest.suites.is_empty() || cfg.ingest.suites.contains(&t.suite))
+                })
+            })
+            .take(cfg.ingest.max_runs as usize)
+            .collect()
+    };
+    let mut failed = vec![];
+    for g in todo {
+        let rf = read_run(app, &cfg, &g, None).await;
+        let limited = rf
+            .run
+            .ingest_error
+            .as_deref()
+            .is_some_and(|e| e.contains("rate limit"));
+        if let Some(e) = &rf.run.ingest_error {
+            failed.push(format!(
+                "run {}: {}",
+                g.database_id,
+                crate::measure::truncate(e, 160)
+            ));
+        }
+        app.save_run(rf)?;
+        if limited {
+            // Stop burning the quota; the unread runs are tried next round.
+            break;
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::new("ingest", failed.join("; ")))
+    }
+}
+
+/// Start a round unless one is running. Returns whether it started.
+pub fn start(app: &Arc<App>) -> bool {
+    {
+        let mut st = app.st();
+        if st.ingest.running {
+            return false;
+        }
+        st.ingest.running = true;
+        st.ingest.last_started_at = Some(now_iso());
+    }
+    let app = app.clone();
+    tokio::spawn(async move {
+        let result = round_inner(&app).await;
+        let mut st = app.st();
+        st.ingest.running = false;
+        st.ingest.last_finished_at = Some(now_iso());
+        st.ingest.last_error = result.err().map(|e| e.message);
+        if let Some(e) = &st.ingest.last_error {
+            tracing::warn!(error = %e, "ingest round finished with errors");
+        }
+    });
+    true
+}
+
+/// Every `ingest.every_minutes` while `ingest.enabled`.
+pub fn spawn_loop(app: Arc<App>) {
+    tokio::spawn(async move {
+        let mut last: Option<Instant> = None;
+        loop {
+            let cfg = app.cfg();
+            let due = last
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(cfg.ingest.every_minutes * 60));
+            if cfg.ingest.enabled && due && start(&app) {
+                last = Some(Instant::now());
+            }
+            tokio::time::sleep(Duration::from_secs(20)).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_parse() {
+        let t =
+            parse_title("E2E run · pr · deepseek/deepseek-flash · wf-study-workflow-3").unwrap();
+        assert_eq!(
+            (t.suite.as_str(), t.model.as_str(), t.request.as_deref()),
+            ("pr", "deepseek/deepseek-flash", Some("wf-study-workflow-3"))
+        );
+        let t = parse_title("E2E run · regression · zai/glm-5").unwrap();
+        assert_eq!(t.request, None);
+        let t = parse_title("E2E run · custom suite · a/b · eval-fx_0123abcd-control").unwrap();
+        assert_eq!(t.suite, "custom suite");
+        assert!(parse_title("E2E · 5b5f0e3e-0000-4000-8000-000000000000").is_none());
+        assert!(parse_title("Execute exact-stack Harness E2E campaign").is_none());
+    }
+
+    #[test]
+    fn proof_requests_are_recognized() {
+        let tag = proof_tag("eval-fx_0123abcd-control").unwrap();
+        assert_eq!(
+            (tag.fix_id.as_str(), tag.side),
+            ("fx_0123abcd", Side::Control)
+        );
+        assert_eq!(
+            proof_tag("eval-fx_0123abcd-a2-candidate").unwrap().side,
+            Side::Candidate
+        );
+        assert!(proof_tag("wf-study-workflow-3").is_none());
+        assert!(proof_tag("eval-something-control").is_none());
+    }
+
+    #[test]
+    fn repetition_comes_from_the_artifact_name() {
+        assert_eq!(
+            repetition_of("e2e-observation-48439006648-pr-r01-case-shell-coder-sandbox-gh-1"),
+            Some(1)
+        );
+        assert_eq!(
+            repetition_of("e2e-observation-1-regression-r12-case-timer-gh-1"),
+            Some(12)
+        );
+        assert_eq!(repetition_of("e2e-observation-1-case-timer-gh-1"), None);
+    }
+}

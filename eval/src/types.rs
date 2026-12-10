@@ -1,0 +1,481 @@
+//! The 0.4 wire contract, mirrored from `ui/src/types.ts`. Change both together.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+// ---------- configuration ----------
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub repo_path: String,
+    pub workers_repo: String,
+    pub e2e_repo: String,
+    pub e2e_workflow: String,
+    pub ingest: IngestCfg,
+    pub proof: ProofCfg,
+    pub fix: FixCfg,
+    pub pull_request: PrCfg,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct IngestCfg {
+    pub enabled: bool,
+    pub every_minutes: u64,
+    pub days: u64,
+    pub max_runs: u64,
+    pub suites: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProofCfg {
+    pub repetitions: u64,
+    pub model: String,
+    pub stack: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct FixCfg {
+    pub claude_bin: String,
+    pub model: Option<String>,
+    pub max_minutes: u64,
+    pub max_concurrent: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PrCfg {
+    pub enabled: bool,
+    pub draft: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            repo_path: "/home/ubuntu/workers".into(),
+            workers_repo: "iii-hq/workers".into(),
+            e2e_repo: "iii-hq/harness-e2e".into(),
+            e2e_workflow: "exact-stack-e2e.yml".into(),
+            ingest: IngestCfg::default(),
+            proof: ProofCfg::default(),
+            fix: FixCfg::default(),
+            pull_request: PrCfg::default(),
+        }
+    }
+}
+impl Default for IngestCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            every_minutes: 30,
+            days: 7,
+            max_runs: 60,
+            suites: vec![],
+        }
+    }
+}
+impl Default for ProofCfg {
+    fn default() -> Self {
+        Self {
+            repetitions: 5,
+            model: "deepseek/deepseek-flash".into(),
+            stack: "default".into(),
+        }
+    }
+}
+impl Default for FixCfg {
+    fn default() -> Self {
+        Self {
+            claude_bin: "claude".into(),
+            model: None,
+            max_minutes: 60,
+            max_concurrent: 1,
+        }
+    }
+}
+impl Default for PrCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            draft: true,
+        }
+    }
+}
+
+impl Config {
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = [
+            ("ingest.every_minutes", self.ingest.every_minutes),
+            ("ingest.days", self.ingest.days),
+            ("ingest.max_runs", self.ingest.max_runs),
+            ("proof.repetitions", self.proof.repetitions),
+            ("fix.max_minutes", self.fix.max_minutes),
+            ("fix.max_concurrent", self.fix.max_concurrent),
+        ];
+        if let Some((name, _)) = positive.iter().find(|(_, v)| *v == 0) {
+            return Err(format!("{name} must be at least 1"));
+        }
+        let texts = [
+            ("repo_path", &self.repo_path),
+            ("workers_repo", &self.workers_repo),
+            ("e2e_repo", &self.e2e_repo),
+            ("e2e_workflow", &self.e2e_workflow),
+            ("proof.model", &self.proof.model),
+            ("proof.stack", &self.proof.stack),
+            ("fix.claude_bin", &self.fix.claude_bin),
+        ];
+        if let Some((name, _)) = texts.iter().find(|(_, v)| v.trim().is_empty()) {
+            return Err(format!("{name} must not be empty"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct IngestState {
+    pub running: bool,
+    pub last_started_at: Option<String>,
+    pub last_finished_at: Option<String>,
+    pub last_error: Option<String>,
+    pub runs: u64,
+    pub cases: u64,
+}
+
+// ---------- runs and cases ----------
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunSource {
+    Ci,
+    Proof,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Control,
+    Candidate,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ProofTag {
+    pub fix_id: String,
+    pub side: Side,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Run {
+    pub gh_run_id: u64,
+    pub url: String,
+    pub title: String,
+    pub suite: String,
+    pub model: String,
+    pub request: Option<String>,
+    pub created_at: String,
+    pub conclusion: String,
+    pub source: RunSource,
+    pub proof: Option<ProofTag>,
+    pub harness_build: Option<String>,
+    pub case_keys: Vec<String>,
+    pub cases_passed: u64,
+    pub cases_total: u64,
+    pub tokens_per_case: Option<f64>,
+    pub errors_per_case: Option<f64>,
+    pub ingest_error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct FunctionStats {
+    pub calls: u64,
+    pub errors: u64,
+    pub repeats: u64,
+    pub result_chars: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Metrics {
+    pub steps: u64,
+    pub calls: u64,
+    pub call_errors: u64,
+    pub repeated_calls: u64,
+    pub rediscoveries: u64,
+    pub input_uncached: u64,
+    pub cache_read: u64,
+    pub output: u64,
+    pub reasoning: u64,
+    pub tokens: u64,
+    pub cost_usd: Option<f64>,
+    pub first_step_uncached: u64,
+    pub prefix_changes: u64,
+    pub notices: u64,
+    pub notice_chars: u64,
+    pub notice_chars_by_kind: BTreeMap<String, u64>,
+    pub result_chars: u64,
+    pub by_function: BTreeMap<String, FunctionStats>,
+    pub errors_by_signature: BTreeMap<String, u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Criterion {
+    pub id: String,
+    pub outcome: String,
+    pub awarded: f64,
+    pub possible: f64,
+    pub summary: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Score {
+    pub awarded: f64,
+    pub possible: f64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Case {
+    pub key: String,
+    pub gh_run_id: u64,
+    pub artifact: String,
+    pub scenario_id: String,
+    pub repetition: Option<u64>,
+    pub model: String,
+    pub provider: String,
+    pub harness_build: Option<String>,
+    pub passed: bool,
+    pub score: Score,
+    pub criteria: Vec<Criterion>,
+    pub metrics: Metrics,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+// ---------- opportunities ----------
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    CallError,
+    RepeatedCall,
+    Rediscovery,
+    NoticeWeight,
+    PrefixChange,
+    FirstStepMiss,
+    CriterionFailure,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Group {
+    Efficiency,
+    Reliability,
+    Quality,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum OppStatus {
+    Open,
+    Fixing,
+    Fixed,
+    Dismissed,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Evidence {
+    pub case_key: String,
+    pub gh_run_id: u64,
+    pub run_url: String,
+    pub scenario_id: String,
+    pub entry_id: Option<String>,
+    pub excerpt: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct OppMetric {
+    pub name: String,
+    pub unit: String,
+    pub per_case: f64,
+    pub cases_affected: u64,
+    pub cases_total: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Impact {
+    pub value: f64,
+    pub unit: String,
+    pub note: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Opportunity {
+    pub id: String,
+    pub kind: Kind,
+    pub group: Group,
+    pub key: String,
+    pub title: String,
+    pub detail: String,
+    pub metric: OppMetric,
+    pub impact: Impact,
+    pub scenarios: Vec<String>,
+    pub evidence: Vec<Evidence>,
+    pub first_seen: String,
+    pub last_seen: String,
+    pub status: OppStatus,
+    pub dismissed_reason: Option<String>,
+    pub fix_ids: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct Window {
+    pub from: String,
+    pub to: String,
+    pub runs: u64,
+    pub cases: u64,
+}
+
+// ---------- fixes ----------
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum FixStatus {
+    Queued,
+    Preparing,
+    Coding,
+    Pushed,
+    Proving,
+    Comparing,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl FixStatus {
+    pub fn is_active(self) -> bool {
+        !matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Improved,
+    NoChange,
+    Regression,
+    Inconclusive,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ProofSide {
+    pub request: String,
+    pub commit: String,
+    pub gh_run_id: Option<u64>,
+    pub url: Option<String>,
+    pub status: String, // dispatching | queued | in_progress | completed | not_found
+    pub conclusion: Option<String>,
+    pub cases: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SideStat {
+    pub mean: Option<f64>,
+    pub n: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct MetricComparison {
+    pub name: String,
+    pub unit: String,
+    pub control: SideStat,
+    pub candidate: SideStat,
+    pub delta_pct: Option<f64>,
+    pub p_value: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Guardrail {
+    pub name: String,
+    pub control: Option<f64>,
+    pub candidate: Option<f64>,
+    pub ok: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Proof {
+    pub suite_id: String,
+    pub scenarios: Vec<String>,
+    pub repetitions: u64,
+    pub model: String,
+    pub control: ProofSide,
+    pub candidate: ProofSide,
+    pub comparison: Option<MetricComparison>,
+    pub secondary: Vec<MetricComparison>,
+    pub guardrails: Vec<Guardrail>,
+    pub cost_usd: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ClaudeInfo {
+    pub session_id: Option<String>,
+    pub started_at: Option<String>,
+    pub ended_at: Option<String>,
+    pub num_turns: Option<u64>,
+    pub cost_usd: Option<f64>,
+    pub summary: Option<String>,
+    pub log: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct CommitInfo {
+    pub sha: String,
+    pub title: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct PullRequest {
+    pub url: String,
+    pub number: u64,
+    pub draft: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct FixError {
+    pub stage: FixStatus,
+    pub message: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Fix {
+    pub id: String,
+    pub opportunity_id: Option<String>,
+    pub objective: String,
+    pub notes: Option<String>,
+    pub status: FixStatus,
+    pub stage_detail: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub base_sha: Option<String>,
+    pub branch: Option<String>,
+    pub worktree: Option<String>,
+    pub claude: ClaudeInfo,
+    pub commits: Vec<CommitInfo>,
+    pub diff_stat: Option<String>,
+    pub changed_paths: Vec<String>,
+    pub proof: Option<Proof>,
+    pub verdict: Option<Verdict>,
+    pub verdict_reason: Option<String>,
+    pub pull_request: Option<PullRequest>,
+    pub error: Option<FixError>,
+}
+
+/// What the page never sees: the opportunity snapshot the fix was started
+/// from and the proof attempt counter (a retry dispatches new requests).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct FixRec {
+    pub fix: Fix,
+    pub opp: Option<Opportunity>,
+    #[serde(default)]
+    pub attempt: u64,
+}

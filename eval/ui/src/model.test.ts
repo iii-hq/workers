@@ -1,313 +1,206 @@
 import { describe, expect, it } from 'vitest'
 import {
-  briefMarkdown,
-  entryLabel,
-  formatCost,
-  formatStamp,
-  formatTokens,
-  matchesFilter,
-  monitorSummary,
-  pipeline,
-  planMarkdown,
-  rowDetail,
-  statusPresentation,
-  suggestionsUsing,
+  canOpenPrAnyway,
+  configPatch,
+  ago,
+  fmtFixed,
+  fmtInt,
+  fmtNum,
+  fmtP,
+  fmtPct,
+  fmtUsd,
+  groupOpportunities,
+  resumeCommand,
+  retryOptions,
+  stageTimeline,
+  toForm,
+  verdictSentence,
 } from './model'
-import type { AnalysisRecord, Diagnostic, Snapshot, Suggestion } from './types'
+import type { Config, Fix, Opportunity } from './types'
 
-const T0 = Date.UTC(2026, 9, 2, 19, 24, 0)
+const fix = (over: Partial<Fix> = {}): Fix => ({
+  id: 'fx_1a2b3c4d',
+  opportunity_id: null,
+  objective: 'Cut repeated calls',
+  notes: null,
+  status: 'queued',
+  stage_detail: '',
+  created_at: '2026-12-10T00:00:00Z',
+  updated_at: '2026-12-10T00:00:00Z',
+  base_sha: null,
+  branch: null,
+  worktree: null,
+  claude: { session_id: null, started_at: null, ended_at: null, num_turns: null, cost_usd: null, summary: null, log: [] },
+  commits: [],
+  diff_stat: null,
+  changed_paths: [],
+  proof: null,
+  verdict: null,
+  verdict_reason: null,
+  pull_request: null,
+  error: null,
+  ...over,
+})
 
-function record(overrides: Partial<AnalysisRecord> = {}): AnalysisRecord {
-  return {
-    schema_version: 1,
-    evaluation_id: 'eval_1',
-    observation_key: 'k',
-    origin: 'automatic',
-    session_id: 's_root',
-    turn_id: 't_aaa',
-    model: { model: 'm', provider: 'p' },
-    config_revision: 'r',
-    rules_version: 'session-monitor-rules/1',
-    criteria_version: 'c',
-    status: 'queued',
-    step: 0,
-    created_at: T0,
-    updated_at: T0,
-    deadline: T0 + 180_000,
-    observe_since: T0,
-    counters: { sessions: 0, entries: 0, diagnostics: 0, suggestions: 0, rejected_suggestions: 0, validations: 0 },
-    stages: [{ status: 'queued', at: T0 }],
-    usage: { judge_calls: 0, judge_input_tokens: 0, judge_output_tokens: 0, judge_usage_complete: false },
-    ...overrides,
+const states = (f: Fix) => stageTimeline(f).map((s) => s.state)
+
+describe('formatting unknowns', () => {
+  it('never turns an unknown into zero', () => {
+    expect(fmtNum(null)).toBe('—')
+    expect(fmtNum(undefined)).toBe('—')
+    expect(fmtNum(0)).toBe('0')
+    expect(fmtPct(null)).toBe('—')
+    expect(fmtP(null)).toBe('—')
+    expect(fmtUsd(null)).toBe('unknown')
+  })
+  it('formats known values', () => {
+    expect(fmtNum(1234)).toBe('1,234')
+    expect(fmtNum(12500)).toBe('12.5k')
+    expect(fmtNum(0.456)).toBe('0.5')
+    expect(fmtPct(-32.46)).toBe('−32.5%')
+    expect(fmtPct(4)).toBe('+4.0%')
+    expect(fmtP(0.0004)).toBe('< 0.001')
+    expect(fmtP(0.0345)).toBe('0.035')
+    expect(fmtUsd(0.1234)).toBe('$0.123')
+    expect(fmtInt(50800)).toBe('50,800')
+    expect(fmtInt(null)).toBe('—')
+    expect(fmtFixed(1, 1)).toBe('1.0')
+    expect(fmtFixed(null)).toBe('—')
+    expect(ago('30m')).toBe('30m ago')
+    expect(ago('just now')).toBe('just now')
+  })
+})
+
+describe('stageTimeline', () => {
+  it('marks earlier steps done and the current one active', () => {
+    expect(states(fix({ status: 'coding' }))).toEqual(['done', 'active', 'pending', 'pending', 'pending'])
+    expect(states(fix({ status: 'proving' }))).toEqual(['done', 'done', 'active', 'pending', 'pending'])
+    expect(states(fix({ status: 'comparing' }))).toEqual(['done', 'done', 'done', 'active', 'pending'])
+  })
+  it('queued has nothing active', () => {
+    expect(states(fix({ status: 'queued' }))).toEqual(['pending', 'pending', 'pending', 'pending', 'pending'])
+  })
+  it('puts the failure at the stage in the error and shows its message', () => {
+    const f = fix({ status: 'failed', error: { stage: 'proving', message: 'E2E run not found' } })
+    expect(states(f)).toEqual(['done', 'done', 'failed', 'pending', 'pending'])
+    expect(stageTimeline(f)[2].detail).toBe('E2E run not found')
+  })
+  it('a failure after the verdict is a pull request failure', () => {
+    expect(states(fix({ status: 'failed', error: { stage: 'done', message: 'gh failed' } }))).toEqual([
+      'done', 'done', 'done', 'done', 'failed',
+    ])
+  })
+  it('a finished fix with a PR is all done; without one the PR step is skipped', () => {
+    const pr = { url: 'https://github.com/x/y/pull/1', number: 1, draft: true }
+    expect(states(fix({ status: 'done', verdict: 'improved', commits: [{ sha: 'a', title: 't' }], pull_request: pr }))).toEqual([
+      'done', 'done', 'done', 'done', 'done',
+    ])
+    expect(states(fix({ status: 'done', verdict: 'no_change', commits: [{ sha: 'a', title: 't' }] }))[4]).toBe('skipped')
+  })
+  it('no commits means nothing to prove', () => {
+    expect(states(fix({ status: 'done', verdict: 'no_change' }))).toEqual(['done', 'done', 'skipped', 'skipped', 'skipped'])
+  })
+  it('a cancelled fix stops where it had got to', () => {
+    const f = fix({ status: 'cancelled', base_sha: 'abc', claude: { ...fix().claude, started_at: '2026-12-10T00:01:00Z' } })
+    expect(states(f)).toEqual(['done', 'cancelled', 'pending', 'pending', 'pending'])
+  })
+})
+
+describe('verdictSentence', () => {
+  const comparison = {
+    name: 'tokens',
+    unit: 'tokens/case',
+    control: { mean: 1000, n: 5 },
+    candidate: { mean: 700, n: 5 },
+    delta_pct: -30,
+    p_value: 0.02,
   }
-}
+  const proof = { comparison, guardrails: [{ name: 'pass rate', control: 1, candidate: 0.6, ok: false }] } as unknown as Fix['proof']
 
-const completed = record({
-  status: 'completed',
-  completed_at: T0 + 47_300,
-  counters: { sessions: 3, entries: 252, diagnostics: 2, suggestions: 1, rejected_suggestions: 0, validations: 0 },
-  routing: { investigate: true, reasons: ['diagnostics'] },
-  stages: [
-    { status: 'queued', at: T0 },
-    { status: 'collecting', at: T0 + 200 },
-    { status: 'judging', at: T0 + 2_300 },
-    { status: 'investigating', at: T0 + 6_100 },
-    { status: 'completed', at: T0 + 47_300 },
-  ],
-})
-
-describe('status presentation', () => {
-  it('describes the monitor, never the task', () => {
-    expect(statusPresentation(completed)).toEqual({ label: '1 suggestion', tone: 'ok' })
-    expect(statusPresentation(record({ status: 'completed' }))).toEqual({ label: 'No suggestions', tone: 'ok' })
-    expect(
-      statusPresentation(record({ status: 'collecting', pending_reason: 'descendant sessions are still running' })),
-    ).toEqual({ label: 'Collecting · waiting', tone: 'warn' })
-    expect(statusPresentation(record({ status: 'judging' }))).toEqual({ label: 'Triage', tone: 'accent' })
+  it('is null without a verdict', () => {
+    expect(verdictSentence(fix())).toBeNull()
   })
-
-  it('never shows a failure as healthy', () => {
-    const failed = (code: string, stage: AnalysisRecord['status']) =>
-      statusPresentation(record({ status: 'failed', failure: { code, stage, message: 'x' } }))
-    expect(failed('judge_provider_unavailable', 'judging')).toEqual({ label: 'Failed at triage', tone: 'alert' })
-    expect(failed('external_outcome_unknown', 'judging').label).toBe('Failed · outcome unknown')
-    expect(failed('source_advanced', 'collecting').label).toBe('Failed · session changed')
-    expect(failed('coverage_insufficient', 'collecting')).toEqual({ label: 'Insufficient evidence', tone: 'warn' })
+  it('prefers the backend reason', () => {
+    expect(verdictSentence(fix({ verdict: 'improved', verdict_reason: 'Tokens fell 30%.' }))).toBe('Tokens fell 30%.')
+  })
+  it('builds a sentence from the numbers', () => {
+    expect(verdictSentence(fix({ verdict: 'improved', proof }))).toBe(
+      'Improved: tokens fell 30.0% (mean 1,000 to 700 tokens/case, p = 0.020), and no guardrail got worse.',
+    )
+    expect(verdictSentence(fix({ verdict: 'regression', proof }))).toBe('Regression: pass rate got worse.')
+  })
+  it('explains an empty fix and an incomplete proof', () => {
+    expect(verdictSentence(fix({ verdict: 'no_change' }))).toBe('Claude Code made no change to the repository.')
+    expect(verdictSentence(fix({ verdict: 'inconclusive' }))).toContain('Inconclusive')
   })
 })
 
-describe('row detail', () => {
-  it('names the most useful fact', () => {
-    expect(rowDetail(completed)).toBe('2 signals')
-    expect(rowDetail(record({ status: 'collecting', pending_reason: 'descendant sessions are still running' }))).toBe(
-      'children running',
+describe('actions', () => {
+  it('offers PR anyway only for a finished, non-improved fix with commits and no PR', () => {
+    const base = { status: 'done' as const, commits: [{ sha: 'a', title: 't' }] }
+    expect(canOpenPrAnyway(fix({ ...base, verdict: 'no_change' }))).toBe(true)
+    expect(canOpenPrAnyway(fix({ ...base, verdict: 'improved' }))).toBe(false)
+    expect(canOpenPrAnyway(fix({ verdict: 'no_change', status: 'done' }))).toBe(false)
+    expect(canOpenPrAnyway(fix({ ...base, verdict: 'regression', pull_request: { url: 'u', number: 1, draft: true } }))).toBe(false)
+  })
+  it('suggests the retry stage from the failure and never while active', () => {
+    expect(retryOptions(fix({ status: 'coding' }))).toEqual([])
+    const failed = fix({ status: 'failed', commits: [{ sha: 'a', title: 't' }], error: { stage: 'proving', message: 'x' } })
+    expect(retryOptions(failed)).toEqual(['proving', 'coding'])
+    expect(retryOptions(fix({ status: 'failed', error: { stage: 'coding', message: 'x' } }))).toEqual(['coding'])
+  })
+  it('builds the terminal command only when both parts exist', () => {
+    expect(resumeCommand(fix())).toBeNull()
+    expect(resumeCommand(fix({ worktree: '/data/worktrees/fx_1', claude: { ...fix().claude, session_id: 'abc-123' } }))).toBe(
+      "cd /data/worktrees/fx_1 && claude --resume abc-123",
     )
-    // What routed an analysis is the detail's to say; a row names the signals.
-    expect(rowDetail(record({ status: 'completed', routing: { investigate: true, reasons: ['audit_sample'] } }))).toBe(
-      'no signals',
+    expect(resumeCommand(fix({ worktree: '/my data/wt', claude: { ...fix().claude, session_id: 's' } }))).toBe(
+      "cd '/my data/wt' && claude --resume s",
     )
-    expect(
-      rowDetail(
-        record({ status: 'failed', failure: { code: 'judge_provider_unavailable', stage: 'judging', message: '' } }),
-      ),
-    ).toBe('provider unavailable')
-    expect(
-      rowDetail(
-        record({
-          status: 'cancelled',
-          stages: [
-            { status: 'queued', at: T0 },
-            { status: 'investigating', at: T0 + 5 },
-            { status: 'cancelled', at: T0 + 9 },
-          ],
-        }),
-      ),
-    ).toBe('during investigation')
   })
 })
 
-describe('pipeline', () => {
-  it('times every finished step from the stage starts', () => {
-    const steps = pipeline(completed, T0 + 60_000)
-    expect(steps.map((step) => step.state)).toEqual(['done', 'done', 'done', 'done', 'done'])
-    expect(steps.map((step) => step.durationMs)).toEqual([200, 2_100, 3_800, 41_200, 47_300])
-  })
-
-  it('marks the running, waiting, failed and skipped steps', () => {
-    const waiting = pipeline(
-      record({
-        status: 'collecting',
-        pending_reason: 'descendant sessions are still running',
-        stages: [
-          { status: 'queued', at: T0 },
-          { status: 'collecting', at: T0 + 100 },
-        ],
-      }),
-      T0 + 1_100,
-    )
-    expect(waiting.map((step) => step.state)).toEqual(['done', 'waiting', 'pending', 'pending', 'pending'])
-    expect(waiting[1].durationMs).toBe(1_000)
-
-    const failed = pipeline(
-      record({
-        status: 'failed',
-        failure: { code: 'judge_provider_unavailable', stage: 'judging', message: '' },
-        completed_at: T0 + 40_000,
-        stages: [
-          { status: 'queued', at: T0 },
-          { status: 'collecting', at: T0 + 100 },
-          { status: 'judging', at: T0 + 2_000 },
-          { status: 'failed', at: T0 + 40_000 },
-        ],
-      }),
-      T0 + 50_000,
-    )
-    expect(failed.map((step) => step.state)).toEqual(['done', 'done', 'failed', 'pending', 'failed'])
-
-    const quiet = pipeline(
-      record({
-        status: 'completed',
-        completed_at: T0 + 5_000,
-        routing: { investigate: false, reasons: [] },
-        stages: [
-          { status: 'queued', at: T0 },
-          { status: 'collecting', at: T0 + 100 },
-          { status: 'judging', at: T0 + 2_000 },
-          { status: 'completed', at: T0 + 5_000 },
-        ],
-      }),
-      T0 + 6_000,
-    )
-    expect(quiet.map((step) => step.state)).toEqual(['done', 'done', 'done', 'skipped', 'done'])
-    expect(quiet[2].durationMs).toBe(3_000)
+describe('groupOpportunities', () => {
+  const opp = (id: string, group: Opportunity['group'], value: number, status: Opportunity['status'] = 'open') =>
+    ({ id, group, status, impact: { value } }) as Opportunity
+  it('orders groups reliability, efficiency, quality, impact desc, dismissed last, empty groups dropped', () => {
+    const groups = groupOpportunities([
+      opp('q', 'quality', 5),
+      opp('e1', 'efficiency', 10),
+      opp('e2', 'efficiency', 99),
+      opp('d', 'reliability', 1000, 'dismissed'),
+    ])
+    expect(groups.map((g) => g.key)).toEqual(['efficiency', 'quality', 'dismissed'])
+    expect(groups[0].items.map((o) => o.id)).toEqual(['e2', 'e1'])
   })
 })
 
-describe('filters and summary', () => {
-  it('filters by what the user is looking for', () => {
-    expect(matchesFilter(completed, 'suggestions')).toBe(true)
-    expect(matchesFilter(completed, 'active')).toBe(false)
-    expect(matchesFilter(record({ status: 'judging' }), 'active')).toBe(true)
+describe('config patch', () => {
+  const config: Config = {
+    repo_path: '/home/ubuntu/workers',
+    workers_repo: 'iii-hq/workers',
+    e2e_repo: 'iii-hq/harness-e2e',
+    e2e_workflow: 'exact-stack-e2e.yml',
+    ingest: { enabled: true, every_minutes: 30, days: 7, max_runs: 60, suites: [] },
+    proof: { repetitions: 5, model: 'deepseek/deepseek-flash', stack: 'default' },
+    fix: { claude_bin: 'claude', model: null, max_minutes: 60, max_concurrent: 1 },
+    pull_request: { enabled: true, draft: true },
+  }
+  it('is empty when nothing changed', () => {
+    expect(configPatch(config, toForm(config))).toEqual({ patch: {}, errors: {} })
   })
-
-  it('counts running and pending work and keeps unknown cost unknown', () => {
-    const now = T0 + 1_000
-    const summary = monitorSummary(
-      [
-        record({ status: 'judging' }),
-        record({ status: 'queued' }),
-        { ...completed, usage: { ...completed.usage, llm_input_tokens: 9_000, llm_cost_usd: 0.084 } },
-        { ...completed, usage: { ...completed.usage, llm_input_tokens: 9_000 } },
-      ],
-      now,
-    )
-    expect(summary).toMatchObject({ running: 1, pending: 1, today: 4, todayCostUnknown: 1 })
-    expect(summary.todayCostUsd).toBeCloseTo(0.084)
-  })
-})
-
-describe('formatting', () => {
-  it('never turns unknown cost into zero', () => {
-    expect(formatCost(undefined)).toBe('not reported')
-    expect(formatCost(0.0851)).toBe('$0.0851')
-    expect(formatTokens(61_300)).toBe('61.3k')
-    expect(formatTokens(1_204)).toBe('1,204')
-    expect(formatTokens(undefined)).toBe('—')
-  })
-
-  it('labels evidence chips from the preview the models saw', () => {
-    const snapshot = {
-      sessions: [
-        {
-          session_id: 's_root',
-          preview: [
-            { entry_id: 'e_t_aaa_c2', message: { role: 'function_result', function_id: 'engine::functions::info' } },
-            { entry_id: 'e_t_aaa_1_notice_0', custom: { custom_type: 'model_notice' } },
-          ],
-        },
-      ],
-    } as unknown as Snapshot
-    expect(entryLabel(snapshot, { session_id: 's_root', entry_id: 'e_t_aaa_c2' })).toBe('c2 · functions::info')
-    expect(entryLabel(snapshot, { session_id: 's_root', entry_id: 'e_t_aaa_1_notice_0' })).toBe(
-      '1_notice_0 · model_notice',
-    )
-    expect(entryLabel(snapshot, { session_id: 's_root', entry_id: 'e_t_aaa_7_assistant' })).toBe('7_assistant')
-  })
-
-  it('links signals to the suggestions that cite them', () => {
-    const diagnostic = {
-      evidence: [{ session_id: 's', entry_id: 'a' }],
-    } as Diagnostic
-    expect(
-      suggestionsUsing(diagnostic, [
-        { evidence: [{ session_id: 's', entry_id: 'b' }] },
-        { evidence: [{ session_id: 's', entry_id: 'a' }] },
-      ]),
-    ).toEqual([2])
-  })
-
-  it('copies a plan someone can run', () => {
-    const markdown = planMarkdown('Scope the notice', {
-      scenario_id: null,
-      reproduction: 'Change an unrelated function.',
-      invariants: ['schedule once'],
-      primary_metric: 'redundant lookups',
-      expectation: 'fewer lookups',
-      non_regression_controls: ['real change still recovers'],
+  it('sends only the changed fields, nested', () => {
+    const form = { ...toForm(config), 'ingest.days': '14', 'ingest.suites': 'pr, nightly', 'fix.model': 'opus', repo_path: '/srv/w' }
+    expect(configPatch(config, form).patch).toEqual({
+      repo_path: '/srv/w',
+      ingest: { days: 14, suites: ['pr', 'nightly'] },
+      fix: { model: 'opus' },
     })
-    expect(markdown).toContain('Scenario: new case needed')
-    expect(markdown).toContain('- schedule once')
   })
-})
-
-describe('briefMarkdown', () => {
-  const suggestion: Suggestion = {
-    title: 'Scope the notice',
-    observation: 'The model called engine::functions::info again.',
-    hypothesis: 'A broad notice prompts a new lookup.',
-    harness_component: 'Model notices',
-    proposed_change: 'Emit the notice only when a function in context changes.',
-    expected_effect: 'Fewer repeated lookups.',
-    evidence: [{ session_id: 's', entry_id: 'e_t_1_fc_02' }],
-    code_refs: [
-      { path: 'harness/src/notice.rs', line_from: 120, line_to: 148 },
-      { path: 'harness/src/a.rs', line_from: 9, line_to: 9 },
-    ],
-    limitations: '',
-    validation: {
-      scenario_id: 'tool_contract_recovery',
-      reproduction: 'r',
-      invariants: ['schedule once'],
-      primary_metric: 'lookups per run',
-      expectation: 'fewer',
-      non_regression_controls: ['recovery still happens'],
-    },
-  }
-  const input = {
-    analysisId: 'eval_1',
-    sessionId: 's_root',
-    turnId: 't_aaa',
-    harnessVersion: '1.8.42',
-    index: 0,
-    suggestion,
-    status: 'Accepted by layon, 02 Oct 21:14',
-    criterion: 'lookups per run · lower is better · at least 50 % lower · 5 runs per side',
-    codeRoot: '/work/workers',
-  }
-
-  it('hands over the stored fields, section by section', () => {
-    const brief = briefMarkdown(input)
-    expect(brief.split('\n')[0]).toBe('# Implement: Scope the notice')
-    expect(brief).toContain('Analysis eval_1 · S1 · observed session s_root · turn t_aaa · Harness 1.8.42')
-    expect(brief).toContain('Status: Accepted by layon, 02 Oct 21:14')
-    expect(brief).toContain('## Hypothesis (not proven)')
-    expect(brief).toContain('Harness area: Model notices')
-    expect(brief).toContain('In /work/workers\n- harness/src/notice.rs:120-148\n- harness/src/a.rs:9')
-    expect(brief).toContain('e_t_1_fc_02 (open eval_1 for the entries)')
-    expect(brief).toContain('Criterion: lookups per run')
-    expect(brief).toContain('- schedule once\n- recovery still happens')
-  })
-
-  it('leaves out what it has nothing to say about', () => {
-    const brief = briefMarkdown({
-      ...input,
-      status: undefined,
-      criterion: undefined,
-      codeRoot: undefined,
-      harnessVersion: undefined,
-      suggestion: { ...suggestion, code_refs: [], evidence: [] },
-    })
-    expect(brief).not.toContain('## Limitations')
-    expect(brief).not.toContain('## Code read')
-    expect(brief).not.toContain('## Evidence')
-    expect(brief).not.toContain('Status:')
-    expect(brief).not.toContain('Criterion:')
-    expect(brief).not.toContain('Harness 1')
-  })
-})
-
-describe('formatStamp', () => {
-  it('reads day, month and local time', () => {
-    expect(formatStamp(new Date(2026, 9, 3, 10, 12).getTime())).toBe('03 Oct 10:12')
+  it('clears a nullable field and reports bad numbers', () => {
+    const withModel = { ...config, fix: { ...config.fix, model: 'opus' } }
+    expect(configPatch(withModel, { ...toForm(withModel), 'fix.model': '' }).patch).toEqual({ fix: { model: null } })
+    const bad = configPatch(config, { ...toForm(config), 'proof.repetitions': '0', 'ingest.days': 'abc' })
+    expect(Object.keys(bad.errors)).toEqual(['ingest.days', 'proof.repetitions'])
   })
 })

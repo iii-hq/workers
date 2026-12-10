@@ -1,0 +1,853 @@
+//! The proof: a custom suite and two pinned stacks, dispatched twice (control
+//! at the base commit, candidate at the fix), compared with Mann-Whitney.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::fix::{Stop, check_cancel, set_stage};
+use crate::gh;
+use crate::ingest::{self, GhRun};
+use crate::measure::mean;
+use crate::opportunities::case_metric;
+use crate::store::{ApiError, App, R};
+use crate::types::*;
+
+const NOT_FOUND_AFTER: Duration = Duration::from_secs(20 * 60);
+
+pub fn request(fix_id: &str, attempt: u64, side: Side) -> String {
+    let side = if side == Side::Control {
+        "control"
+    } else {
+        "candidate"
+    };
+    if attempt <= 1 {
+        format!("eval-{fix_id}-{side}")
+    } else {
+        format!("eval-{fix_id}-a{attempt}-{side}")
+    }
+}
+
+pub fn suite_json(
+    fix_id: &str,
+    scenarios: &[String],
+    repetitions: u64,
+    label: &str,
+    purpose: &str,
+) -> Value {
+    json!({
+        "id": format!("eval-{fix_id}"),
+        "label": label,
+        "purpose": purpose,
+        "scenarios": scenarios,
+        "repetitions": repetitions,
+        "technical_retries": 0,
+        "lane": "local-pr",
+        "metrics": ["completion_rate"],
+        "modules": [],
+    })
+}
+
+/// Rewrite a stack so each of `dirs` is built from `commit` of `repo`.
+/// Containers are matched by name or by `package://<dir>`; an absent one is added.
+pub fn pin_stack(yaml: &str, repo: &str, commit: &str, dirs: &[String]) -> R<String> {
+    use serde_yaml_ng::{Mapping, Value as Y};
+    let mut doc: Y =
+        serde_yaml_ng::from_str(yaml).map_err(|e| ApiError::new("stack", e.to_string()))?;
+    let containers = doc
+        .get_mut("containers")
+        .and_then(Y::as_mapping_mut)
+        .ok_or_else(|| ApiError::new("stack", "the stack has no `containers` mapping"))?;
+    for dir in dirs {
+        let package = format!("package://{dir}");
+        let found = containers
+            .iter()
+            .find(|(k, v)| {
+                k.as_str() == Some(dir) || v.get("worker").and_then(Y::as_str) == Some(&package)
+            })
+            .map(|(k, _)| k.clone());
+        let entry = match found {
+            Some(k) => containers.get_mut(&k).and_then(Y::as_mapping_mut),
+            None => {
+                let mut m = Mapping::new();
+                m.insert("worker".into(), package.clone().into());
+                containers.insert(dir.clone().into(), Y::Mapping(m));
+                containers.get_mut(dir.as_str()).and_then(Y::as_mapping_mut)
+            }
+        }
+        .ok_or_else(|| ApiError::new("stack", format!("container {dir} is not a mapping")))?;
+        entry.remove("version");
+        entry.insert("commit".into(), commit.into());
+        entry.insert("repository".into(), repo.into());
+        entry.insert("path".into(), dir.clone().into());
+    }
+    serde_yaml_ng::to_string(&doc).map_err(|e| ApiError::new("stack", e.to_string()))
+}
+
+// ---------- Mann-Whitney ----------
+
+fn phi(z: f64) -> f64 {
+    // Abramowitz-Stegun 7.1.26 erf, |error| < 1.5e-7
+    let x = z.abs() / std::f64::consts::SQRT_2;
+    let t = 1.0 / (1.0 + 0.327_591_1 * x);
+    let poly = t
+        * (0.254_829_592
+            + t * (-0.284_496_736
+                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    let erf = 1.0 - poly * (-x * x).exp();
+    if z >= 0.0 {
+        0.5 * (1.0 + erf)
+    } else {
+        0.5 * (1.0 - erf)
+    }
+}
+
+/// Two-sided Mann-Whitney U p-value. Exact (permutation of the midranks)
+/// up to 24 observations, normal approximation with tie and continuity
+/// correction beyond. `None` when a side is empty.
+pub fn mann_whitney(a: &[f64], b: &[f64]) -> Option<f64> {
+    let (n1, n2) = (a.len(), b.len());
+    if n1 == 0 || n2 == 0 {
+        return None;
+    }
+    let n = n1 + n2;
+    let mut all: Vec<(f64, bool)> = a
+        .iter()
+        .map(|v| (*v, true))
+        .chain(b.iter().map(|v| (*v, false)))
+        .collect();
+    all.sort_by(|x, y| x.0.total_cmp(&y.0));
+    // doubled midranks, so they stay integers: rank i..=j (1-based) -> i + j
+    let mut doubled = vec![0usize; n];
+    let mut tie_term = 0.0;
+    let mut i = 0;
+    while i < n {
+        let mut j = i;
+        while j + 1 < n && all[j + 1].0 == all[i].0 {
+            j += 1;
+        }
+        for d in doubled.iter_mut().take(j + 1).skip(i) {
+            *d = i + j + 2;
+        }
+        let t = (j - i + 1) as f64;
+        tie_term += t * t * t - t;
+        i = j + 1;
+    }
+    let observed: usize = (0..n).filter(|k| all[*k].1).map(|k| doubled[k]).sum();
+    if n <= 24 {
+        let max: usize = doubled.iter().sum();
+        let mut dp = vec![vec![0f64; max + 1]; n1 + 1];
+        dp[0][0] = 1.0;
+        for w in &doubled {
+            for k in (0..n1).rev() {
+                for s in (0..=max - w).rev() {
+                    let c = dp[k][s];
+                    if c > 0.0 {
+                        dp[k + 1][s + w] += c;
+                    }
+                }
+            }
+        }
+        let total: f64 = dp[n1].iter().sum();
+        let le: f64 = dp[n1][..=observed].iter().sum::<f64>() / total;
+        let ge: f64 = dp[n1][observed..].iter().sum::<f64>() / total;
+        return Some((2.0 * le.min(ge)).min(1.0));
+    }
+    let (f1, f2, fnn) = (n1 as f64, n2 as f64, n as f64);
+    let u = observed as f64 / 2.0 - f1 * (f1 + 1.0) / 2.0;
+    let var = f1 * f2 / 12.0 * ((fnn + 1.0) - tie_term / (fnn * (fnn - 1.0)));
+    if var <= 0.0 {
+        return Some(1.0);
+    }
+    let z = ((u - f1 * f2 / 2.0).abs() - 0.5).max(0.0) / var.sqrt();
+    Some((2.0 * (1.0 - phi(z))).clamp(0.0, 1.0))
+}
+
+// ---------- comparison and verdict ----------
+
+pub struct Outcome {
+    pub comparison: MetricComparison,
+    pub secondary: Vec<MetricComparison>,
+    pub guardrails: Vec<Guardrail>,
+    pub verdict: Verdict,
+    pub reason: String,
+}
+
+fn side_stat(values: &[f64]) -> SideStat {
+    SideStat {
+        mean: mean(values),
+        n: values.len() as u64,
+    }
+}
+
+fn comparison(name: &str, unit: &str, c: &[f64], k: &[f64]) -> MetricComparison {
+    let (cs, ks) = (side_stat(c), side_stat(k));
+    let delta_pct = match (cs.mean, ks.mean) {
+        (Some(cm), Some(km)) if cm > 0.0 => Some((km - cm) / cm * 100.0),
+        _ => None,
+    };
+    MetricComparison {
+        name: name.into(),
+        unit: unit.into(),
+        control: cs,
+        candidate: ks,
+        delta_pct,
+        p_value: mann_whitney(c, k),
+    }
+}
+
+/// `opp` is the opportunity's (kind, key, metric name, unit); `None` compares tokens.
+/// `expected` is scenarios x repetitions; `complete` is whether both runs finished.
+pub fn compare(
+    opp: Option<(Kind, &str, &str, &str)>,
+    ctrl: &[&Case],
+    cand: &[&Case],
+    expected: usize,
+    complete: bool,
+) -> Outcome {
+    let sel = opp.map(|(k, key, _, _)| (k, key));
+    let values = |cases: &[&Case]| {
+        cases
+            .iter()
+            .filter_map(|c| case_metric(sel, c))
+            .collect::<Vec<f64>>()
+    };
+    let (name, unit) = opp.map_or(("tokens", "tokens/case"), |(_, _, n, u)| (n, u));
+    let main = comparison(name, unit, &values(ctrl), &values(cand));
+    let all = |cases: &[&Case], f: &dyn Fn(&Case) -> f64| {
+        cases.iter().map(|c| f(c)).collect::<Vec<f64>>()
+    };
+    let mut secondary = vec![];
+    for (n, u, f) in [
+        (
+            "tokens",
+            "tokens/case",
+            (|c: &Case| c.metrics.tokens as f64) as fn(&Case) -> f64,
+        ),
+        ("call_errors", "errors/case", |c| {
+            c.metrics.call_errors as f64
+        }),
+        ("steps", "steps/case", |c| c.metrics.steps as f64),
+    ] {
+        if n != name {
+            secondary.push(comparison(n, u, &all(ctrl, &f), &all(cand, &f)));
+        }
+    }
+    // Guardrails: no worse than the control, with a tolerance of one case.
+    let pass = |cases: &[&Case]| mean(&all(cases, &|c| f64::from(c.passed)));
+    let score = |cases: &[&Case]| {
+        mean(
+            &cases
+                .iter()
+                .filter(|c| c.score.possible > 0.0)
+                .map(|c| c.score.awarded / c.score.possible)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let tol = if cand.is_empty() {
+        0.0
+    } else {
+        1.0 / cand.len() as f64
+    };
+    let guard = |n: &str, c: Option<f64>, k: Option<f64>| Guardrail {
+        name: n.into(),
+        control: c,
+        candidate: k,
+        ok: match (c, k) {
+            (Some(c), Some(k)) => k + 1e-9 >= c - tol,
+            _ => true,
+        },
+    };
+    let guardrails = vec![
+        guard("pass rate", pass(ctrl), pass(cand)),
+        guard("mean score", score(ctrl), score(cand)),
+    ];
+
+    let (verdict, reason) = decide(
+        &main,
+        &guardrails,
+        ctrl.len(),
+        cand.len(),
+        expected,
+        complete,
+    );
+    Outcome {
+        comparison: main,
+        secondary,
+        guardrails,
+        verdict,
+        reason,
+    }
+}
+
+fn decide(
+    main: &MetricComparison,
+    guards: &[Guardrail],
+    nc: usize,
+    nk: usize,
+    expected: usize,
+    complete: bool,
+) -> (Verdict, String) {
+    if !complete || nc != expected || nk != expected || expected == 0 {
+        return (
+            Verdict::Inconclusive,
+            format!(
+                "Missing cases or unfinished run: control {nc}, candidate {nk}, expected {expected} per side."
+            ),
+        );
+    }
+    if let Some(g) = guards.iter().find(|g| !g.ok) {
+        return (
+            Verdict::Regression,
+            format!(
+                "Guardrail \"{}\" got worse ({:.2} to {:.2}).",
+                g.name,
+                g.control.unwrap_or(0.0),
+                g.candidate.unwrap_or(0.0)
+            ),
+        );
+    }
+    let p = main.p_value.unwrap_or(1.0);
+    let (cm, km) = (
+        main.control.mean.unwrap_or(0.0),
+        main.candidate.mean.unwrap_or(0.0),
+    );
+    let sentence = |verb: &str, tail: &str| {
+        format!(
+            "{} {verb} from {cm:.2} to {km:.2} per case ({}, p={p:.3}){tail}",
+            main.name,
+            main.delta_pct
+                .map_or("n/a".to_string(), |d| format!("{d:+.0}%"))
+        )
+    };
+    if p <= 0.1 && km > cm {
+        (Verdict::Regression, sentence("rose", "."))
+    } else if p <= 0.1 && main.delta_pct.is_some_and(|d| d <= -5.0) {
+        (
+            Verdict::Improved,
+            sentence("dropped", ", and pass rate and mean score held."),
+        )
+    } else {
+        (
+            Verdict::NoChange,
+            sentence("did not change significantly", "."),
+        )
+    }
+}
+
+// ---------- orchestration ----------
+
+fn dirs_touched(rec: &FixRec) -> Vec<String> {
+    let wt = rec.fix.worktree.clone().unwrap_or_default();
+    let mut dirs = vec!["harness".to_string()];
+    for p in &rec.fix.changed_paths {
+        if let Some((top, _)) = p.split_once('/')
+            && !dirs.iter().any(|d| d == top)
+            && std::path::Path::new(&wt)
+                .join(top)
+                .join("Cargo.toml")
+                .exists()
+        {
+            dirs.push(top.to_string());
+        }
+    }
+    dirs
+}
+
+async fn scenarios_for(app: &App, cfg: &Config, rec: &FixRec) -> R<Vec<String>> {
+    if let Some(o) = &rec.opp
+        && !o.scenarios.is_empty()
+    {
+        return Ok(o.scenarios.clone());
+    }
+    let plan: Value = serde_json::from_str(
+        &gh::raw_file(&app.gh_bin, &cfg.e2e_repo, "config/test-plan.json").await?,
+    )?;
+    let found = plan["suites"]
+        .as_array()
+        .and_then(|s| s.iter().find(|s| s["id"] == "pr"))
+        .and_then(|s| s["scenarios"].as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if found.is_empty() {
+        Err(ApiError::new(
+            "proof",
+            "suite `pr` not found in test-plan.json",
+        ))
+    } else {
+        Ok(found)
+    }
+}
+
+fn new_side(request: String, commit: String) -> ProofSide {
+    ProofSide {
+        request,
+        commit,
+        gh_run_id: None,
+        url: None,
+        status: "dispatching".into(),
+        conclusion: None,
+        cases: 0,
+    }
+}
+
+fn side_mut(p: &mut Proof, side: Side) -> &mut ProofSide {
+    if side == Side::Control {
+        &mut p.control
+    } else {
+        &mut p.candidate
+    }
+}
+
+fn found_run<'a>(runs: &'a [GhRun], request: &str, since: &str) -> Option<&'a GhRun> {
+    let suffix = format!(" · {request}");
+    runs.iter()
+        .filter(|r| r.display_title.ends_with(&suffix) && r.created_at.as_str() >= since)
+        .max_by_key(|r| r.database_id)
+}
+
+/// Dispatch what is not dispatched yet, wait for both runs, ingest them and
+/// compare. Resumable: every step reads what the fix file already holds.
+pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
+    let cfg = app.cfg();
+    let mut rec = app.fix_rec(id)?;
+    if rec.fix.proof.is_none() {
+        let base = rec
+            .fix
+            .base_sha
+            .clone()
+            .ok_or_else(|| Stop::Failed("no base commit recorded".into()))?;
+        let head = rec
+            .fix
+            .commits
+            .last()
+            .map(|c| c.sha.clone())
+            .ok_or_else(|| Stop::Failed("no commit to prove".into()))?;
+        let scenarios = scenarios_for(app, &cfg, &rec).await?;
+        let attempt = rec.attempt.max(1);
+        let proof = Proof {
+            suite_id: format!("eval-{id}"),
+            scenarios,
+            repetitions: cfg.proof.repetitions,
+            model: cfg.proof.model.clone(),
+            control: new_side(request(id, attempt, Side::Control), base),
+            candidate: new_side(request(id, attempt, Side::Candidate), head),
+            comparison: None,
+            secondary: vec![],
+            guardrails: vec![],
+            cost_usd: None,
+        };
+        app.update_fix(id, |r| r.fix.proof = Some(proof))?;
+        rec = app.fix_rec(id)?;
+    }
+    set_stage(
+        app,
+        id,
+        FixStatus::Proving,
+        "Disparando o E2E de controle e de candidato no GitHub.",
+    )?;
+
+    // Dispatch each side that has no run yet (a run may exist if we crashed mid-dispatch).
+    let proof = rec
+        .fix
+        .proof
+        .clone()
+        .ok_or_else(|| Stop::Failed("proof missing".into()))?;
+    let since = rec.fix.created_at.clone();
+    let mut stack_yaml: Option<String> = None;
+    for side in [Side::Control, Side::Candidate] {
+        let s = if side == Side::Control {
+            &proof.control
+        } else {
+            &proof.candidate
+        };
+        if s.gh_run_id.is_some() || s.status != "dispatching" {
+            continue;
+        }
+        let runs = ingest::list_runs(app, &cfg, &["--limit", "100"]).await?;
+        if found_run(&runs, &s.request, &since).is_none() {
+            let yaml = match &stack_yaml {
+                Some(y) => y.clone(),
+                None => {
+                    let y = gh::raw_file(
+                        &app.gh_bin,
+                        &cfg.e2e_repo,
+                        &format!("stacks/{}.yaml", cfg.proof.stack),
+                    )
+                    .await?;
+                    stack_yaml = Some(y.clone());
+                    y
+                }
+            };
+            let stack = pin_stack(&yaml, &cfg.workers_repo, &s.commit, &dirs_touched(&rec))?;
+            let suite = suite_json(
+                id,
+                &proof.scenarios,
+                proof.repetitions,
+                &format!("eval proof {id}"),
+                &rec.fix.objective,
+            )
+            .to_string();
+            gh::gh(
+                &app.gh_bin,
+                &[
+                    "workflow",
+                    "run",
+                    &cfg.e2e_workflow,
+                    "-R",
+                    &cfg.e2e_repo,
+                    "-f",
+                    &format!("suite={suite}"),
+                    "-f",
+                    &format!("stack={stack}"),
+                    "-f",
+                    &format!("model={}", cfg.proof.model),
+                    "-f",
+                    &format!("request={}", s.request),
+                ],
+            )
+            .await?;
+        }
+        app.update_fix(id, |r| {
+            if let Some(p) = r.fix.proof.as_mut() {
+                side_mut(p, side).status = "queued".into();
+            }
+        })?;
+    }
+
+    // Wait for both, ingest as they complete.
+    let started = Instant::now();
+    let mut tries: HashMap<u64, u32> = HashMap::new();
+    loop {
+        check_cancel(app, id)?;
+        let proof = app
+            .fix_rec(id)?
+            .fix
+            .proof
+            .ok_or_else(|| Stop::Failed("proof missing".into()))?;
+        let runs = ingest::list_runs(app, &cfg, &["--limit", "100"]).await?;
+        for side in [Side::Control, Side::Candidate] {
+            let s = if side == Side::Control {
+                proof.control.clone()
+            } else {
+                proof.candidate.clone()
+            };
+            if s.status == "not_found" || (s.status == "completed" && s.cases > 0) {
+                continue;
+            }
+            let Some(g) = found_run(&runs, &s.request, &since) else {
+                if started.elapsed() > NOT_FOUND_AFTER {
+                    app.update_fix(id, |r| {
+                        if let Some(p) = r.fix.proof.as_mut() {
+                            side_mut(p, side).status = "not_found".into();
+                        }
+                    })?;
+                }
+                continue;
+            };
+            let status = match g.status.as_deref() {
+                Some("completed") => "completed",
+                Some("in_progress") => "in_progress",
+                _ => "queued",
+            };
+            let mut cases = s.cases;
+            if status == "completed" {
+                let n = tries.entry(g.database_id).or_default();
+                if *n < 3 {
+                    *n += 1;
+                    let tag = ProofTag {
+                        fix_id: id.to_string(),
+                        side,
+                    };
+                    let rf = ingest::read_run(app, &cfg, g, Some(tag)).await;
+                    cases = rf.cases.len() as u64;
+                    let failed = rf.run.ingest_error.is_some();
+                    app.save_run(rf)?;
+                    if failed {
+                        cases = 0;
+                    }
+                }
+            }
+            let (run_id, url, conclusion) = (
+                g.database_id,
+                format!(
+                    "https://github.com/{}/actions/runs/{}",
+                    cfg.e2e_repo, g.database_id
+                ),
+                g.conclusion.clone(),
+            );
+            app.update_fix(id, |r| {
+                if let Some(p) = r.fix.proof.as_mut() {
+                    let s = side_mut(p, side);
+                    s.gh_run_id = Some(run_id);
+                    s.url = Some(url);
+                    s.status = status.into();
+                    s.conclusion = conclusion;
+                    s.cases = cases;
+                }
+            })?;
+        }
+        let p = app
+            .fix_rec(id)?
+            .fix
+            .proof
+            .ok_or_else(|| Stop::Failed("proof missing".into()))?;
+        let done = |s: &ProofSide| {
+            s.status == "not_found"
+                || (s.status == "completed"
+                    && (s.cases > 0
+                        || s.gh_run_id
+                            .is_some_and(|i| tries.get(&i).copied().unwrap_or(0) >= 3)))
+        };
+        let detail = format!(
+            "Esperando o E2E: controle {}, candidato {}.",
+            p.control.status, p.candidate.status
+        );
+        set_stage(app, id, FixStatus::Proving, &detail)?;
+        if done(&p.control) && done(&p.candidate) {
+            break;
+        }
+        tokio::time::sleep(app.poll).await;
+    }
+
+    set_stage(
+        app,
+        id,
+        FixStatus::Comparing,
+        "Comparando controle e candidato.",
+    )?;
+    let rec = app.fix_rec(id)?;
+    let p = rec
+        .fix
+        .proof
+        .clone()
+        .ok_or_else(|| Stop::Failed("proof missing".into()))?;
+    let cases_of = |s: &ProofSide| -> Vec<Case> {
+        let st = app.st();
+        s.gh_run_id
+            .and_then(|i| st.runs.get(&i))
+            .map(|rf| rf.cases.iter().map(|c| c.case.clone()).collect())
+            .unwrap_or_default()
+    };
+    let (ctrl, cand) = (cases_of(&p.control), cases_of(&p.candidate));
+    let complete = [&p.control, &p.candidate]
+        .iter()
+        .all(|s| s.status == "completed");
+    let expected = p.scenarios.len() * p.repetitions as usize;
+    let metric = rec.opp.as_ref().map(|o| {
+        (
+            o.kind,
+            o.key.as_str(),
+            o.metric.name.as_str(),
+            o.metric.unit.as_str(),
+        )
+    });
+    let (cr, kr): (Vec<&Case>, Vec<&Case>) = (ctrl.iter().collect(), cand.iter().collect());
+    let out = compare(metric, &cr, &kr, expected, complete);
+    let known: Vec<f64> = ctrl
+        .iter()
+        .chain(cand.iter())
+        .filter_map(|c| c.metrics.cost_usd)
+        .collect();
+    app.update_fix(id, |r| {
+        if let Some(pr) = r.fix.proof.as_mut() {
+            pr.comparison = Some(out.comparison);
+            pr.secondary = out.secondary;
+            pr.guardrails = out.guardrails;
+            pr.cost_usd = (!known.is_empty()).then(|| known.iter().sum());
+        }
+        r.fix.verdict = Some(out.verdict);
+        r.fix.verdict_reason = Some(out.reason);
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case(passed: bool, awarded: f64, tokens: u64, errors: u64) -> Case {
+        Case {
+            key: "k".into(),
+            gh_run_id: 1,
+            artifact: "a".into(),
+            scenario_id: "s".into(),
+            repetition: None,
+            model: "m".into(),
+            provider: "p".into(),
+            harness_build: None,
+            passed,
+            score: Score {
+                awarded,
+                possible: 100.0,
+            },
+            criteria: vec![],
+            metrics: Metrics {
+                tokens,
+                call_errors: errors,
+                steps: 5,
+                ..Default::default()
+            },
+            started_at: None,
+            completed_at: None,
+        }
+    }
+
+    #[test]
+    fn mann_whitney_known_values() {
+        // textbook: complete separation of 5 vs 5 -> 2 / C(10,5) = 2/252
+        let p = mann_whitney(&[1.0, 2.0, 3.0, 4.0, 5.0], &[6.0, 7.0, 8.0, 9.0, 10.0]).unwrap();
+        assert!((p - 2.0 / 252.0).abs() < 1e-12, "{p}");
+        // symmetric overlap -> p = 1
+        assert_eq!(mann_whitney(&[1.0, 4.0], &[2.0, 3.0]).unwrap(), 1.0);
+        // all tied -> 1
+        assert_eq!(mann_whitney(&[3.0; 4], &[3.0; 4]).unwrap(), 1.0);
+        assert_eq!(mann_whitney(&[], &[1.0]), None);
+        // exact 3 vs 3 with one overlap: U=1 -> p = 2 * (2/20)
+        let p = mann_whitney(&[1.0, 2.0, 4.0], &[3.0, 5.0, 6.0]).unwrap();
+        assert!((p - 0.2).abs() < 1e-12, "{p}");
+    }
+
+    #[test]
+    fn normal_approximation_agrees_with_the_exact_test_near_the_cutoff() {
+        let a: Vec<f64> = (0..13).map(f64::from).collect();
+        let b: Vec<f64> = (5..18).map(f64::from).collect();
+        let p = mann_whitney(&a, &b).unwrap(); // 26 observations -> normal path
+        // computed independently with python's math.erfc: U=32, var=379.21, z=2.6703 (continuity corrected)
+        assert!((p - 0.0075779).abs() < 1e-5, "{p}");
+    }
+
+    #[test]
+    fn verdicts() {
+        let ctrl: Vec<Case> = (0..5).map(|i| case(true, 90.0, 1000 + i * 10, 2)).collect();
+        let better: Vec<Case> = (0..5).map(|i| case(true, 90.0, 500 + i * 10, 0)).collect();
+        let (c, b): (Vec<&Case>, Vec<&Case>) = (ctrl.iter().collect(), better.iter().collect());
+        let o = compare(None, &c, &b, 5, true);
+        assert_eq!(o.verdict, Verdict::Improved, "{}", o.reason);
+        assert!(o.comparison.delta_pct.unwrap() < -40.0);
+        assert!(o.comparison.p_value.unwrap() < 0.02);
+        assert_eq!(
+            o.secondary
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["call_errors", "steps"]
+        );
+
+        let o = compare(None, &b, &c, 5, true);
+        assert_eq!(o.verdict, Verdict::Regression);
+
+        let same = compare(None, &c, &c, 5, true);
+        assert_eq!(same.verdict, Verdict::NoChange);
+
+        // a guardrail beyond one case turns an improvement into a regression
+        let worse_pass: Vec<Case> = (0..5).map(|i| case(i < 3, 90.0, 500, 0)).collect();
+        let w: Vec<&Case> = worse_pass.iter().collect();
+        let o = compare(None, &c, &w, 5, true);
+        assert_eq!(o.verdict, Verdict::Regression);
+        assert!(o.reason.contains("pass rate"));
+        // one case lost is within the tolerance
+        let one_lost: Vec<Case> = (0..5).map(|i| case(i < 4, 90.0, 500 + i * 10, 0)).collect();
+        let l: Vec<&Case> = one_lost.iter().collect();
+        assert_eq!(compare(None, &c, &l, 5, true).verdict, Verdict::Improved);
+
+        // missing cases or an unfinished side are inconclusive
+        assert_eq!(
+            compare(None, &c, &b[..3], 5, true).verdict,
+            Verdict::Inconclusive
+        );
+        assert_eq!(
+            compare(None, &c, &b, 5, false).verdict,
+            Verdict::Inconclusive
+        );
+    }
+
+    #[test]
+    fn opportunity_metric_drives_the_comparison() {
+        let mk = |errors: u64| {
+            let mut c = case(true, 90.0, 1000, 0);
+            c.metrics.errors_by_signature.insert("f · e".into(), errors);
+            c
+        };
+        let ctrl: Vec<Case> = (0..5).map(|_| mk(3)).collect();
+        let cand: Vec<Case> = (0..5).map(|_| mk(0)).collect();
+        let (c, k): (Vec<&Case>, Vec<&Case>) = (ctrl.iter().collect(), cand.iter().collect());
+        let o = compare(
+            Some((
+                Kind::CallError,
+                "f · e",
+                "errors_by_signature[f · e]",
+                "errors/case",
+            )),
+            &c,
+            &k,
+            5,
+            true,
+        );
+        assert_eq!(o.verdict, Verdict::Improved);
+        assert_eq!(o.comparison.control.mean, Some(3.0));
+        assert_eq!(o.comparison.delta_pct, Some(-100.0));
+        assert_eq!(
+            o.secondary.len(),
+            3,
+            "tokens, call_errors and steps stay as secondary"
+        );
+    }
+
+    #[test]
+    fn suite_json_has_the_dispatch_shape() {
+        let s = suite_json("fx_1", &["a".into(), "b".into()], 5, "L", "P");
+        assert_eq!(
+            s,
+            json!({"id":"eval-fx_1","label":"L","purpose":"P","scenarios":["a","b"],"repetitions":5,"technical_retries":0,
+                   "lane":"local-pr","metrics":["completion_rate"],"modules":[]})
+        );
+        assert_eq!(request("fx_1", 1, Side::Control), "eval-fx_1-control");
+        assert_eq!(
+            request("fx_1", 3, Side::Candidate),
+            "eval-fx_1-a3-candidate"
+        );
+    }
+
+    #[test]
+    fn stack_pinning_rewrites_harness_and_adds_missing_workers() {
+        let yaml = include_str!("../tests/fixtures/stack-default.yaml");
+        let out = pin_stack(
+            yaml,
+            "iii-hq/workers",
+            "abc123",
+            &["harness".into(), "coder".into()],
+        )
+        .unwrap();
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&out).unwrap();
+        let h = &doc["containers"]["harness"];
+        assert_eq!(h["worker"].as_str(), Some("package://harness"));
+        assert_eq!(h["commit"].as_str(), Some("abc123"));
+        assert_eq!(h["repository"].as_str(), Some("iii-hq/workers"));
+        assert_eq!(h["path"].as_str(), Some("harness"));
+        assert!(
+            h.get("version").is_none(),
+            "a pinned container carries no version"
+        );
+        assert_eq!(
+            doc["containers"]["coder"]["commit"].as_str(),
+            Some("abc123"),
+            "absent worker added"
+        );
+        assert_eq!(
+            doc["containers"]["coder"]["worker"].as_str(),
+            Some("package://coder")
+        );
+        // untouched containers and the rest of the stack stay as they were
+        assert_eq!(doc["containers"]["fp"]["version"].as_str(), Some("latest"));
+        assert_eq!(doc["startup_timeout"].as_str(), Some("5m"));
+        assert_eq!(doc["iii"].as_str(), Some("latest"));
+        assert!(pin_stack("iii: latest\n", "r", "c", &["harness".into()]).is_err());
+    }
+}

@@ -1,0 +1,299 @@
+import {
+  Button,
+  Chip,
+  EmptyState,
+  List,
+  ListGroup,
+  ListGroupLabel,
+  ListItem,
+  ShadcnTextarea,
+  Skeleton,
+  StatusPanel,
+} from '@iii-dev/console-ui'
+import { formatRelative } from '@iii-dev/console-ui/format'
+import { Lightbulb } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import type { EvalApi } from './api'
+import {
+  casesLabel,
+  fmtDateTime,
+  fmtDay,
+  fmtNum,
+  fmtShare,
+  GROUP_HINT,
+  ago,
+  fmtFixed,
+  GROUP_LABEL,
+  groupOpportunities,
+  impactLabel,
+} from './model'
+import { ErrorPanel, ExtLink, Facts, OppChip, Section, Split, useAct, useLoad } from './shared'
+import type { Opportunity } from './types'
+
+export interface Nav {
+  openFix: (id: string) => void
+  openCase: (key: string) => void
+}
+
+export function OpportunitiesTab({ api, narrow, nav }: { api: EvalApi; narrow: boolean; nav: Nav }) {
+  const watchUntil = useRef(0)
+  const cfg = useLoad(api.config, [], (d) => (d?.ingest.running || Date.now() < watchUntil.current ? 2000 : false))
+  const opps = useLoad(api.opportunities, [])
+  const read = useAct()
+  const [selected, setSelected] = useState<string | null>(null)
+
+  // A finished read changes the data under the list.
+  const finished = cfg.data?.ingest.last_finished_at ?? null
+  const seen = useRef<string | null | undefined>(undefined)
+  useEffect(() => {
+    if (seen.current !== undefined && seen.current !== finished) opps.reload()
+    seen.current = finished
+  }, [finished])
+
+  const ingest = cfg.data?.ingest
+  const reading = Boolean(ingest?.running)
+  const readNow = async () => {
+    watchUntil.current = Date.now() + 8000
+    const ok = await read.act('read', api.ingest)
+    if (ok) cfg.reload()
+  }
+
+  const win = opps.data?.window
+  const list = opps.data?.opportunities ?? []
+  const current = list.find((o) => o.id === selected) ?? null
+
+  const header = (
+    <header className="eval-ui-summary">
+      <div className="eval-ui-summary__text">
+        <p className="eval-ui-summary__line">
+          {win && win.runs === 0 ? (
+            'No campaigns analyzed yet'
+          ) : win ? (
+            <>
+              <strong>{fmtNum(win.runs)}</strong> campaigns · <strong>{fmtNum(win.cases)}</strong> cases analyzed, from{' '}
+              {fmtDay(win.from)} to {fmtDay(win.to)}
+            </>
+          ) : opps.error ? (
+            'Analysis unavailable'
+          ) : (
+            <Skeleton className="eval-ui-skel-line" />
+          )}
+        </p>
+        <p className="eval-ui-hint">
+          {reading
+            ? 'Reading campaigns from GitHub now…'
+            : ingest
+              ? `${ingest.last_finished_at ? `Last read ${ago(formatRelative(ingest.last_finished_at))}` : 'Not read yet'}. Campaigns are also read automatically on a schedule (see Settings).`
+              : cfg.error
+                ? 'Last read time unavailable.'
+                : ' '}
+        </p>
+      </div>
+      <Button variant="primary" onClick={readNow} disabled={reading || read.busy === 'read'}>
+        {reading ? 'Reading…' : 'Read now'}
+      </Button>
+    </header>
+  )
+
+  const banners = (
+    <>
+      {read.error ? <ErrorPanel headline="Could not start reading" message={read.error} /> : null}
+      {cfg.error && !cfg.data ? <ErrorPanel headline="Could not read the ingest state" message={cfg.error} onRetry={cfg.reload} /> : null}
+      {ingest?.last_error ? (
+        <StatusPanel variant="warn" headline="The last read had an error" detail={<span className="eval-ui-wrap">{ingest.last_error}</span>} />
+      ) : null}
+    </>
+  )
+
+  let listBody
+  if (opps.loading) {
+    listBody = (
+      <div className="eval-ui-skeletons" aria-busy="true">
+        {[0, 1, 2, 3].map((i) => (
+          <Skeleton key={i} className="eval-ui-skel-row" />
+        ))}
+      </div>
+    )
+  } else if (opps.error && !opps.data) {
+    listBody = <ErrorPanel headline="Could not load opportunities" message={opps.error} onRetry={opps.reload} />
+  } else if (list.length === 0) {
+    listBody =
+      win && win.runs > 0 ? (
+        <EmptyState
+          icon={Lightbulb}
+          title="No opportunities in this window"
+          description="A pattern becomes an opportunity when it repeats at least twice in at least two cases. Read again later, or widen the window in Settings."
+        />
+      ) : (
+        <EmptyState
+          icon={Lightbulb}
+          title="No campaigns read yet"
+          description="Opportunities come from the Harness E2E campaigns that run in CI. Read them to find calls that fail and tokens that are wasted."
+          action={{ label: 'Read now', onClick: readNow }}
+        />
+      )
+  } else {
+    listBody = (
+      <List aria-label="Opportunities">
+        {groupOpportunities(list).map((g) => (
+          <ListGroup key={g.key}>
+            <ListGroupLabel>
+              {g.label} <span className="eval-ui-count">{g.items.length}</span>
+              {g.key !== 'dismissed' ? <span className="eval-ui-hint"> · {GROUP_HINT[g.key]}</span> : null}
+            </ListGroupLabel>
+            {g.items.map((o) => (
+              <ListItem
+                key={o.id}
+                selected={o.id === selected}
+                label={o.title}
+                description={
+                  <span className="eval-ui-row-meta">
+                    <span>{impactLabel(o.impact)} (estimate)</span>
+                    <span>{casesLabel(o)}</span>
+                    <span>{o.scenarios.length} scenario{o.scenarios.length === 1 ? '' : 's'}</span>
+                  </span>
+                }
+                trailing={<OppChip status={o.status} />}
+                onClick={() => setSelected(o.id)}
+              />
+            ))}
+          </ListGroup>
+        ))}
+      </List>
+    )
+  }
+
+  return (
+    <div className="eval-ui-tab">
+      <div className="eval-ui-tab__top">
+        {header}
+        {banners}
+      </div>
+      <div className="eval-ui-tab__body">
+        {list.length === 0 ? (
+          <div className="eval-ui-scroll">{listBody}</div>
+        ) : (
+        <Split
+          narrow={narrow}
+          list={listBody}
+          detail={current ? <OpportunityDetail key={current.id} api={api} o={current} nav={nav} onChanged={opps.reload} /> : null}
+          placeholder={
+            <EmptyState
+              compact
+              title="Pick an opportunity"
+              description="It shows what was seen, the evidence in real runs and a button that asks Claude Code to fix it."
+            />
+          }
+          detailKey={selected}
+          onBack={() => setSelected(null)}
+          backLabel="Opportunities"
+        />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function OpportunityDetail({ api, o, nav, onChanged }: { api: EvalApi; o: Opportunity; nav: Nav; onChanged: () => void }) {
+  const [notes, setNotes] = useState('')
+  const a = useAct()
+
+  const fix = async () => {
+    const res = await a.act('fix', () => api.startFix({ opportunity_id: o.id, ...(notes.trim() ? { notes: notes.trim() } : {}) }))
+    if (res) {
+      onChanged()
+      nav.openFix(res.fix.id)
+    }
+  }
+  const toggle = async () => {
+    const res = await a.act('toggle', () => (o.status === 'dismissed' ? api.restore(o.id) : api.dismiss(o.id)))
+    if (res) onChanged()
+  }
+
+  return (
+    <article className="eval-ui-detail">
+      <div className="eval-ui-chips">
+        <Chip>{GROUP_LABEL[o.group]}</Chip>
+        <OppChip status={o.status} />
+      </div>
+      <h2 className="eval-ui-title">{o.title}</h2>
+      <p className="eval-ui-prose">{o.detail}</p>
+
+      {a.error ? <ErrorPanel headline="That did not work" message={a.error} /> : null}
+
+      {o.status === 'dismissed' ? (
+        <StatusPanel
+          variant="info"
+          headline="Dismissed"
+          detail={o.dismissed_reason ?? 'This opportunity is hidden from the active list.'}
+          action={<Button variant="secondary" size="sm" onClick={toggle} disabled={a.busy !== null}>Restore</Button>}
+        />
+      ) : null}
+
+      <Facts
+        rows={[
+          ['Metric to lower', <><code>{o.metric.name}</code></>],
+          ['Average', `${fmtFixed(o.metric.per_case, 2)} ${o.metric.unit}, over all ${o.metric.cases_total} cases of the window`],
+          ['Cases affected', `${o.metric.cases_affected} of ${o.metric.cases_total} (${fmtShare(o.metric.cases_affected, o.metric.cases_total)})`],
+          ['Estimated impact', <>{impactLabel(o.impact)} <Chip>Estimate</Chip> <span className="eval-ui-hint">{o.impact.note}</span></>],
+          ['Scenarios', o.scenarios.length ? <span className="eval-ui-mono-list">{o.scenarios.map((s) => <code key={s}>{s}</code>)}</span> : 'unknown'],
+          ['First seen', fmtDateTime(o.first_seen)],
+          ['Last seen', fmtDateTime(o.last_seen)],
+        ]}
+      />
+
+      <Section title={`Evidence (${o.evidence.length})`} hint="Real cases where this was seen. The estimate above is built from them.">
+        {o.evidence.length === 0 ? (
+          <p className="eval-ui-hint">No evidence was kept for this opportunity.</p>
+        ) : (
+          <ul className="eval-ui-evidence">
+            {o.evidence.map((e) => (
+              <li key={`${e.case_key}:${e.entry_id ?? ''}`} className="eval-ui-evidence__item">
+                <div className="eval-ui-evidence__head">
+                  <code>{e.scenario_id}</code>
+                  {e.entry_id ? <span className="eval-ui-hint">entry <code>{e.entry_id}</code></span> : null}
+                </div>
+                <pre className="eval-ui-excerpt">{e.excerpt}</pre>
+                <div className="eval-ui-actions">
+                  <ExtLink href={e.run_url}>Open run on GitHub</ExtLink>
+                  <Button variant="ghost" size="sm" onClick={() => nav.openCase(e.case_key)}>View case metrics</Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Section>
+
+      <Section
+        title="Fix with Claude Code"
+        hint="Claude Code gets a briefing with this opportunity and its evidence, works in its own worktree, and the fix is then proven with a control and a candidate E2E before any pull request."
+      >
+        <label className="eval-ui-label" htmlFor={`notes-${o.id}`}>Notes for Claude Code (optional)</label>
+        <ShadcnTextarea
+          id={`notes-${o.id}`}
+          rows={3}
+          value={notes}
+          placeholder="Where to look, what to avoid, constraints…"
+          onChange={(e) => setNotes(e.target.value)}
+        />
+        <div className="eval-ui-actions">
+          <Button variant="primary" onClick={fix} disabled={a.busy !== null || o.status === 'dismissed' || o.status === 'fixing'}>
+            {a.busy === 'fix' ? 'Starting…' : 'Fix with Claude Code'}
+          </Button>
+          {o.status === 'dismissed' ? null : (
+            <Button variant="secondary" onClick={toggle} disabled={a.busy !== null}>Dismiss</Button>
+          )}
+        </div>
+        {o.status === 'fixing' ? <p className="eval-ui-hint">A fix is already running for this opportunity.</p> : null}
+        {o.fix_ids.length ? (
+          <p className="eval-ui-hint">
+            Earlier fixes:{' '}
+            {o.fix_ids.map((id) => (
+              <Button key={id} variant="ghost" size="sm" onClick={() => nav.openFix(id)}><code>{id}</code></Button>
+            ))}
+          </p>
+        ) : null}
+      </Section>
+    </article>
+  )
+}

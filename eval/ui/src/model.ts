@@ -1,401 +1,407 @@
-// Pure presentation logic for the session monitor: labels, tones, the
-// pipeline, filters and aggregates. No React, no host — unit-tested.
+// Pure derivation and formatting for the eval page. No React, no host calls.
 import type {
-  AnalysisRecord,
-  AnalysisStatus,
-  Diagnostic,
-  EntryRef,
-  Failure,
-  JsonValue,
-  MonitorUsage,
-  SignalAssessment,
-  Snapshot,
-  Suggestion,
+  Config,
+  Fix,
+  FixStatus,
+  MetricComparison,
+  Opportunity,
+  OpportunityGroup,
+  Verdict,
 } from './types'
 
-export type Tone = 'ok' | 'accent' | 'warn' | 'alert' | 'neutral'
+// ---------- formatting (unknown is "—" or "unknown", never 0) ----------
 
-export const ACTIVE: AnalysisStatus[] = ['queued', 'collecting', 'judging', 'investigating']
+export const UNKNOWN = '—'
 
-export function isActive(status: AnalysisStatus): boolean {
-  return ACTIVE.includes(status)
+export function fmtNum(n: number | null | undefined, digits = 1): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return UNKNOWN
+  if (Math.abs(n) >= 10000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`
+  if (Number.isInteger(n)) return n.toLocaleString('en-US')
+  return n.toLocaleString('en-US', { maximumFractionDigits: digits })
 }
 
-export const STAGE_LABEL: Record<AnalysisStatus, string> = {
+/** Exact count with thousands separators. */
+export function fmtInt(n: number | null | undefined): string {
+  return n === null || n === undefined || !Number.isFinite(n) ? UNKNOWN : n.toLocaleString('en-US')
+}
+
+/** Fixed decimals, for means that should line up (0.5, 1.0). */
+export function fmtFixed(n: number | null | undefined, digits = 1): string {
+  return n === null || n === undefined || !Number.isFinite(n) ? UNKNOWN : n.toFixed(digits)
+}
+
+/** "30m" becomes "30m ago"; "just now" stays. */
+export function ago(relative: string): string {
+  return /^\d/.test(relative) ? `${relative} ago` : relative
+}
+
+export function fmtPct(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return UNKNOWN
+  const sign = n > 0 ? '+' : n < 0 ? '−' : ''
+  return `${sign}${Math.abs(n).toFixed(1)}%`
+}
+
+export function fmtP(p: number | null | undefined): string {
+  if (p === null || p === undefined || !Number.isFinite(p)) return UNKNOWN
+  return p < 0.001 ? '< 0.001' : p.toFixed(3)
+}
+
+export function fmtUsd(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return 'unknown'
+  return `$${n.toFixed(n < 1 ? 3 : 2)}`
+}
+
+/** A share (0..1) as a percentage; unknown when the total is zero. */
+export function fmtShare(part: number, total: number): string {
+  return total > 0 ? `${Math.round((part / total) * 100)}%` : UNKNOWN
+}
+
+/** Local-time calendar day, e.g. "Dec 10". */
+export function fmtDay(iso: string | null | undefined): string {
+  const d = iso ? new Date(iso) : null
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : UNKNOWN
+}
+
+/** Local-time day and clock, e.g. "Dec 10, 14:05". */
+export function fmtDateTime(iso: string | null | undefined): string {
+  const d = iso ? new Date(iso) : null
+  if (!d || Number.isNaN(d.getTime())) return UNKNOWN
+  const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+  return `${fmtDay(iso)}, ${time}`
+}
+
+export function shortSha(sha: string | null | undefined): string {
+  return sha ? sha.slice(0, 7) : UNKNOWN
+}
+
+/** `"deepseek/deepseek-flash"` stays whole; only an empty value is unknown. */
+export function orUnknown(s: string | null | undefined): string {
+  return s && s.trim() ? s : UNKNOWN
+}
+
+export function impactLabel(impact: Opportunity['impact']): string {
+  return `≈ ${fmtNum(impact.value, 1)} ${impact.unit}`
+}
+
+export function casesLabel(o: Pick<Opportunity, 'metric'>): string {
+  return `${o.metric.cases_affected} of ${o.metric.cases_total} cases`
+}
+
+// ---------- opportunities ----------
+
+export const GROUP_ORDER: OpportunityGroup[] = ['reliability', 'efficiency', 'quality']
+
+export const GROUP_LABEL: Record<OpportunityGroup, string> = {
+  reliability: 'Reliability',
+  efficiency: 'Efficiency',
+  quality: 'Quality',
+}
+
+export const GROUP_HINT: Record<OpportunityGroup, string> = {
+  reliability: 'Calls that fail',
+  efficiency: 'Tokens spent for nothing',
+  quality: 'Criteria that fail',
+}
+
+export interface OpportunityGroupView {
+  key: OpportunityGroup | 'dismissed'
+  label: string
+  items: Opportunity[]
+}
+
+/** Reliability, Efficiency, Quality (impact desc inside each); dismissed ones last, in their own group. */
+export function groupOpportunities(list: Opportunity[]): OpportunityGroupView[] {
+  const byImpact = (a: Opportunity, b: Opportunity) => b.impact.value - a.impact.value
+  const live = list.filter((o) => o.status !== 'dismissed')
+  const groups: OpportunityGroupView[] = GROUP_ORDER.map((g) => ({
+    key: g,
+    label: GROUP_LABEL[g],
+    items: live.filter((o) => o.group === g).sort(byImpact),
+  }))
+  groups.push({
+    key: 'dismissed',
+    label: 'Dismissed',
+    items: list.filter((o) => o.status === 'dismissed').sort(byImpact),
+  })
+  return groups.filter((g) => g.items.length > 0)
+}
+
+// ---------- fixes ----------
+
+const ACTIVE: FixStatus[] = ['queued', 'preparing', 'coding', 'pushed', 'proving', 'comparing']
+
+export const isActive = (fix: Pick<Fix, 'status'>): boolean => ACTIVE.includes(fix.status)
+
+export const STATUS_LABEL: Record<FixStatus, string> = {
   queued: 'Queued',
-  collecting: 'Collecting',
-  judging: 'Triage',
-  investigating: 'Investigating',
-  completed: 'Completed',
+  preparing: 'Preparing',
+  coding: 'Claude Code working',
+  pushed: 'Branch pushed',
+  proving: 'Proving',
+  comparing: 'Comparing',
+  done: 'Done',
   failed: 'Failed',
   cancelled: 'Cancelled',
 }
 
-const FAILURE_LABEL: Record<string, string> = {
-  external_outcome_unknown: 'Failed · outcome unknown',
-  source_advanced: 'Failed · session changed',
-  inconsistent_evidence: 'Failed · session changed',
-  deadline: 'Failed · deadline',
+export const VERDICT_LABEL: Record<Verdict, string> = {
+  improved: 'Improved',
+  no_change: 'No change',
+  regression: 'Regression',
+  inconclusive: 'Inconclusive',
 }
 
-function plural(count: number, one: string, many = `${one}s`): string {
-  return `${count} ${count === 1 ? one : many}`
-}
+export type StepKey = 'prepare' | 'claude' | 'proof' | 'result' | 'pr'
+export type StepState = 'done' | 'active' | 'failed' | 'cancelled' | 'pending' | 'skipped'
 
-/** The status pill: what the monitor did, never a verdict on the task. */
-export function statusPresentation(record: AnalysisRecord): { label: string; tone: Tone } {
-  const { status, failure, counters, pending_reason } = record
-  switch (status) {
-    case 'queued':
-      return { label: 'Queued', tone: 'accent' }
-    case 'collecting':
-      return pending_reason ? { label: 'Collecting · waiting', tone: 'warn' } : { label: 'Collecting', tone: 'accent' }
-    case 'judging':
-      return { label: 'Triage', tone: 'accent' }
-    case 'investigating':
-      return { label: 'Investigating', tone: 'accent' }
-    case 'completed':
-      return counters.suggestions > 0
-        ? { label: plural(counters.suggestions, 'suggestion'), tone: 'ok' }
-        : { label: 'No suggestions', tone: 'ok' }
-    case 'cancelled':
-      return { label: 'Cancelled', tone: 'neutral' }
-    case 'failed':
-      if (failure?.code === 'coverage_insufficient') {
-        return { label: 'Insufficient evidence', tone: 'warn' }
-      }
-      return {
-        label: (failure && FAILURE_LABEL[failure.code]) ?? `Failed at ${stageName(failure?.stage)}`,
-        tone: 'alert',
-      }
-  }
-}
-
-function stageName(stage: AnalysisStatus | undefined): string {
-  switch (stage) {
-    case 'judging':
-      return 'triage'
-    case 'investigating':
-      return 'investigation'
-    case 'collecting':
-    case 'queued':
-      return 'collection'
-    default:
-      return 'an unknown stage'
-  }
-}
-
-/** The quiet second line of a history row. */
-export function rowDetail(record: AnalysisRecord): string {
-  if (record.status === 'collecting' && record.pending_reason) {
-    return record.pending_reason.includes('descendant') ? 'children running' : 'waiting'
-  }
-  if (record.status === 'failed' && record.failure) return failureShort(record.failure)
-  if (record.status === 'cancelled') {
-    const at = [...record.stages].reverse().find((stage) => stage.status !== 'cancelled')
-    return at ? `during ${stageName(at.status)}` : 'cancelled'
-  }
-  if (record.counters.diagnostics > 0) return plural(record.counters.diagnostics, 'signal')
-  return record.status === 'completed' ? 'no signals' : STAGE_LABEL[record.status].toLowerCase()
-}
-
-function failureShort(failure: Failure): string {
-  if (failure.code.startsWith('judge_')) return failure.code.slice('judge_'.length).replaceAll('_', ' ')
-  if (failure.code === 'coverage_insufficient') return 'over the evidence limit'
-  return failure.code.replaceAll('_', ' ')
-}
-
-export type Filter = 'all' | 'active' | 'suggestions' | 'failed'
-
-export function matchesFilter(record: AnalysisRecord, filter: Filter): boolean {
-  switch (filter) {
-    case 'all':
-      return true
-    case 'active':
-      return isActive(record.status)
-    case 'suggestions':
-      return record.status === 'completed' && record.counters.suggestions > 0
-    case 'failed':
-      return record.status === 'failed'
-  }
-}
-
-export type StepState = 'done' | 'running' | 'waiting' | 'failed' | 'cancelled' | 'skipped' | 'pending'
-
-export interface PipelineStep {
-  key: 'queued' | 'collecting' | 'judging' | 'investigating' | 'done'
+export interface TimelineStep {
+  key: StepKey
   label: string
   state: StepState
-  /** Time spent in the step, when it started and ended. */
-  durationMs?: number
+  detail: string
 }
 
-const STEPS: Array<Pick<PipelineStep, 'key' | 'label'>> = [
-  { key: 'queued', label: 'Queued' },
-  { key: 'collecting', label: 'Collecting' },
-  { key: 'judging', label: 'Triage' },
-  { key: 'investigating', label: 'Investigating' },
-  { key: 'done', label: 'Completed' },
-]
+const STEP_LABEL: Record<StepKey, string> = {
+  prepare: 'Prepare',
+  claude: 'Claude Code',
+  proof: 'Proof',
+  result: 'Result',
+  pr: 'Pull request',
+}
+const STEPS: StepKey[] = ['prepare', 'claude', 'proof', 'result', 'pr']
 
-/**
- * The five steps with their state and duration, from the recorded stage
- * start times. An investigation the routing skipped is `skipped`.
- */
-export function pipeline(record: AnalysisRecord, now: number): PipelineStep[] {
-  const started = new Map<string, number>()
-  for (const stage of record.stages) {
-    if (!started.has(stage.status)) started.set(stage.status, stage.at)
+/** The step a status (or the status a failure happened in) belongs to. `queued` precedes every step. */
+function stepOf(status: FixStatus): number {
+  switch (status) {
+    case 'queued':
+      return -1
+    case 'preparing':
+      return 0
+    case 'coding':
+      return 1
+    case 'pushed':
+    case 'proving':
+      return 2
+    case 'comparing':
+      return 3
+    // `done` as a failed stage means the pull request step.
+    default:
+      return 4
   }
-  const endOf = (index: number): number | undefined => {
-    for (let next = index + 1; next < STEPS.length; next += 1) {
-      const key = STEPS[next].key === 'done' ? undefined : started.get(STEPS[next].key)
-      if (key !== undefined) return key
-    }
-    return record.completed_at
+}
+
+/** Where a cancelled fix stopped, from what it has recorded. */
+function reachedStep(fix: Fix): number {
+  if (fix.proof) return 2
+  if (fix.claude.started_at || fix.claude.session_id) return 1
+  if (fix.base_sha) return 0
+  return -1
+}
+
+export function stageTimeline(fix: Fix): TimelineStep[] {
+  const noChange = fix.status === 'done' && fix.verdict === 'no_change' && fix.commits.length === 0
+  let cursor: number // index of the step that is current (active/failed/cancelled); steps before it are done
+  let endState: StepState = 'active'
+  if (fix.status === 'done') {
+    cursor = STEPS.length
+  } else if (fix.status === 'failed') {
+    cursor = stepOf(fix.error?.stage ?? 'failed')
+    endState = 'failed'
+  } else if (fix.status === 'cancelled') {
+    cursor = reachedStep(fix)
+    endState = 'cancelled'
+  } else {
+    cursor = stepOf(fix.status)
   }
-  const failedAt = record.status === 'failed' ? (record.failure?.stage ?? 'queued') : undefined
-  const cancelledAt =
-    record.status === 'cancelled'
-      ? ([...record.stages].reverse().find((stage) => stage.status !== 'cancelled')?.status ?? 'queued')
-      : undefined
-  const stopIndex = STEPS.findIndex((step) => step.key === (failedAt ?? cancelledAt ?? record.status))
-  return STEPS.map((step, index) => {
-    if (step.key === 'done') {
-      const state: StepState =
-        record.status === 'completed' ? 'done' : record.status === 'failed' ? 'failed' : 'pending'
-      return {
-        ...step,
-        label: record.status === 'failed' ? 'Failed' : record.status === 'cancelled' ? 'Cancelled' : 'Completed',
-        state: record.status === 'cancelled' ? 'cancelled' : state,
-        durationMs: record.completed_at ? record.completed_at - record.created_at : undefined,
-      }
-    }
-    const start = started.get(step.key)
-    const end = endOf(index)
+
+  const claudeBits = [
+    fix.claude.num_turns !== null ? `${fix.claude.num_turns} turns` : null,
+    fix.commits.length ? `${fix.commits.length} commit${fix.commits.length === 1 ? '' : 's'}` : null,
+  ].filter(Boolean)
+
+  const details: Record<StepKey, string> = {
+    prepare: fix.branch ? `${fix.branch}${fix.base_sha ? ` from ${shortSha(fix.base_sha)}` : ''}` : 'Creates a worktree from origin/main',
+    claude: claudeBits.length ? claudeBits.join(', ') : 'Edits the code in the worktree',
+    proof: fix.proof
+      ? `Control ${fix.proof.control.status}, candidate ${fix.proof.candidate.status}`
+      : 'Runs the same E2E with the base and the fixed harness',
+    result: fix.verdict ? VERDICT_LABEL[fix.verdict] : 'Compares the metric and the guardrails',
+    pr: fix.pull_request ? `#${fix.pull_request.number}${fix.pull_request.draft ? ' (draft)' : ''}` : 'Opens a pull request for review',
+  }
+
+  return STEPS.map((key, i) => {
     let state: StepState
-    if (failedAt === step.key) state = 'failed'
-    else if (cancelledAt === step.key) state = 'cancelled'
-    else if (start !== undefined && (end !== undefined || index < stopIndex)) state = 'done'
-    else if (record.status === step.key) {
-      state = step.key === 'collecting' && record.pending_reason ? 'waiting' : 'running'
-    } else if (
-      step.key === 'investigating' &&
-      record.status === 'completed' &&
-      record.routing &&
-      !record.routing.investigate
-    ) {
-      state = 'skipped'
-    } else state = 'pending'
-    const durationMs =
-      start !== undefined ? (end ?? (state === 'running' || state === 'waiting' ? now : undefined)) : undefined
-    return {
-      ...step,
-      state,
-      durationMs: start !== undefined && durationMs !== undefined ? durationMs - start : undefined,
-    }
+    if (i < cursor) state = 'done'
+    else if (i === cursor) state = endState
+    else state = 'pending'
+    // A fix that ended without code never proves or opens a PR; one that ended without a PR never opened one.
+    if (fix.status === 'done' && !fix.pull_request && key === 'pr') state = 'skipped'
+    if (noChange && (key === 'proof' || key === 'result')) state = 'skipped'
+    let detail = details[key]
+    if (state === 'failed' && fix.error) detail = fix.error.message
+    if (state === 'skipped') detail = key === 'pr' ? 'No pull request opened' : 'Nothing to prove: no commits'
+    if (state === 'cancelled') detail = 'Cancelled here'
+    return { key, label: STEP_LABEL[key], state, detail }
   })
 }
 
-/** Remaining budget, or `null` once terminal. */
-export function remainingMs(record: AnalysisRecord, now: number): number | null {
-  return isActive(record.status) ? Math.max(0, record.deadline - now) : null
+function comparisonSentence(c: MetricComparison): string {
+  if (c.delta_pct === null || c.control.mean === null || c.candidate.mean === null) {
+    return `${c.name} could not be compared`
+  }
+  const dir = c.delta_pct < 0 ? 'fell' : c.delta_pct > 0 ? 'rose' : 'did not change'
+  const move = c.delta_pct === 0 ? dir : `${dir} ${Math.abs(c.delta_pct).toFixed(1)}%`
+  return `${c.name} ${move} (mean ${fmtNum(c.control.mean)} to ${fmtNum(c.candidate.mean)} ${c.unit}, p = ${fmtP(c.p_value)})`
 }
 
-export interface MonitorSummary {
-  running: number
-  pending: number
-  today: number
-  /** Known LLM cost of today's analyses; Jev cost is never reported. */
-  todayCostUsd: number
-  /** Today's analyses whose cost is unknown. */
-  todayCostUnknown: number
-}
-
-export function monitorSummary(records: AnalysisRecord[], now: number): MonitorSummary {
-  const midnight = new Date(now)
-  midnight.setHours(0, 0, 0, 0)
-  const today = records.filter((record) => record.created_at >= midnight.getTime())
-  return {
-    running: records.filter((record) => ['collecting', 'judging', 'investigating'].includes(record.status)).length,
-    pending: records.filter((record) => record.status === 'queued').length,
-    today: today.length,
-    todayCostUsd: today.reduce((sum, record) => sum + (record.usage.llm_cost_usd ?? 0), 0),
-    todayCostUnknown: today.filter(
-      (record) => record.usage.llm_cost_usd === undefined && record.usage.llm_input_tokens !== undefined,
-    ).length,
+/** The verdict as one plain sentence. Null while there is no verdict yet. */
+export function verdictSentence(fix: Fix): string | null {
+  if (!fix.verdict) return null
+  if (fix.verdict_reason?.trim()) return fix.verdict_reason.trim()
+  const c = fix.proof?.comparison ?? null
+  const failed = (fix.proof?.guardrails ?? []).filter((g) => !g.ok).map((g) => g.name)
+  switch (fix.verdict) {
+    case 'improved':
+      return c ? `Improved: ${comparisonSentence(c)}, and no guardrail got worse.` : 'Improved.'
+    case 'regression':
+      if (failed.length) return `Regression: ${failed.join(' and ')} got worse.`
+      return c ? `Regression: ${comparisonSentence(c)}.` : 'Regression.'
+    case 'no_change':
+      if (fix.commits.length === 0) return 'Claude Code made no change to the repository.'
+      return c ? `No clear change: ${comparisonSentence(c)}.` : 'No clear change.'
+    case 'inconclusive': {
+      const side = fix.proof ? `control ${fix.proof.control.cases} cases, candidate ${fix.proof.candidate.cases} cases` : 'no proof'
+      return `Inconclusive: a side is incomplete (${side}).`
+    }
   }
 }
 
-export function totalTokens(usage: MonitorUsage): { judge: number; llm?: number } {
-  const llm =
-    usage.llm_input_tokens === undefined && usage.llm_output_tokens === undefined
-      ? undefined
-      : (usage.llm_input_tokens ?? 0) + (usage.llm_output_tokens ?? 0)
-  return { judge: usage.judge_input_tokens + usage.judge_output_tokens, llm }
+export type RetryFrom = 'coding' | 'proving' | 'pull_request'
+
+export const RETRY_LABEL: Record<RetryFrom, string> = {
+  coding: 'Claude Code',
+  proving: 'Proof',
+  pull_request: 'Pull request',
 }
 
-/** `61.3k`, `1,204`, `—` for unknown. */
-export function formatTokens(tokens: number | undefined): string {
-  if (tokens === undefined || !Number.isFinite(tokens)) return '—'
-  if (tokens >= 10_000) return `${(tokens / 1000).toFixed(1)}k`
-  return new Intl.NumberFormat('en-US').format(tokens)
+/** Stages a finished fix can be retried from, with the most likely one first. */
+export function retryOptions(fix: Fix): RetryFrom[] {
+  if (isActive(fix)) return []
+  const all: RetryFrom[] = ['coding']
+  if (fix.commits.length > 0) all.push('proving')
+  if (fix.verdict) all.push('pull_request')
+  const stage = fix.error ? stepOf(fix.error.stage) : fix.status === 'cancelled' ? reachedStep(fix) : -1
+  const likely: RetryFrom = stage >= 4 ? 'pull_request' : stage >= 2 ? 'proving' : 'coding'
+  return all.includes(likely) ? [likely, ...all.filter((s) => s !== likely)] : all
 }
 
-/** Unknown cost stays unknown, never `$0`. */
-export function formatCost(usd: number | undefined | null): string {
-  if (usd === undefined || usd === null || !Number.isFinite(usd)) return 'not reported'
-  return usd < 1 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`
+/** "Open PR anyway": a finished proof whose verdict is not improved, with code to propose and no PR yet. */
+export function canOpenPrAnyway(fix: Fix): boolean {
+  return fix.status === 'done' && !fix.pull_request && fix.commits.length > 0 && fix.verdict !== null && fix.verdict !== 'improved'
 }
 
-export function shortHash(value: string | undefined): string {
-  if (!value) return '—'
-  const bare = value.includes(':') ? value.slice(value.indexOf(':') + 1) : value
-  return bare.length > 10 ? `${bare.slice(0, 4)}…${bare.slice(-3)}` : bare
+function shellQuote(s: string): string {
+  return /^[\w@%+=:,./~-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`
 }
 
-/** The preview entry a reference points to, if it was shown to the models. */
-export function previewEntry(snapshot: Snapshot | undefined, ref: EntryRef): Record<string, JsonValue> | undefined {
-  const session = snapshot?.sessions.find((candidate) => candidate.session_id === ref.session_id)
-  const entry = session?.preview.find(
-    (item) => typeof item === 'object' && item !== null && !Array.isArray(item) && item.entry_id === ref.entry_id,
-  )
-  return entry as Record<string, JsonValue> | undefined
+/** The terminal command that continues the Claude Code session; null until both parts exist. */
+export function resumeCommand(fix: Pick<Fix, 'worktree' | 'claude'>): string | null {
+  if (!fix.worktree || !fix.claude.session_id) return null
+  return `cd ${shellQuote(fix.worktree)} && claude --resume ${shellQuote(fix.claude.session_id)}`
 }
 
-/** A short chip label for an evidence reference: `c2 · functions::info`. */
-export function entryLabel(snapshot: Snapshot | undefined, ref: EntryRef): string {
-  const entry = previewEntry(snapshot, ref)
-  const message = entry?.message as Record<string, JsonValue> | undefined
-  const custom = entry?.custom as Record<string, JsonValue> | undefined
-  const tail = ref.entry_id.replace(/^e_t_[0-9a-z]+_/i, '')
-  const id = tail.length > 14 ? `${tail.slice(0, 12)}…` : tail
-  const kind =
-    (typeof message?.function_id === 'string' && message.function_id.split('::').slice(-2).join('::')) ||
-    (typeof custom?.custom_type === 'string' && custom.custom_type) ||
-    (typeof message?.role === 'string' && message.role) ||
-    ''
-  return kind ? `${id} · ${kind}` : id
+// ---------- settings ----------
+
+export type FieldKind = 'text' | 'int' | 'bool' | 'list' | 'nullable'
+
+export interface FieldDef {
+  id: string
+  path: [string] | [string, string]
+  kind: FieldKind
+  section: 'Repositories' | 'Reading' | 'Proof' | 'Claude Code' | 'Pull request'
+  label: string
+  description: string
 }
 
-export function assessmentFor(
-  diagnostic: Diagnostic,
-  assessments: SignalAssessment[] | undefined,
-): SignalAssessment | undefined {
-  return assessments?.find((assessment) => assessment.fingerprint === diagnostic.fingerprint)
+export const FIELDS: FieldDef[] = [
+  { id: 'repo_path', path: ['repo_path'], kind: 'text', section: 'Repositories', label: 'Local checkout', description: 'Path of the iii-hq/workers clone on this machine. Fixes get a worktree from its origin/main.' },
+  { id: 'workers_repo', path: ['workers_repo'], kind: 'text', section: 'Repositories', label: 'Workers repository', description: 'owner/name that receives the pull requests.' },
+  { id: 'e2e_repo', path: ['e2e_repo'], kind: 'text', section: 'Repositories', label: 'E2E repository', description: 'owner/name whose CI campaigns are read and where proofs run.' },
+  { id: 'e2e_workflow', path: ['e2e_workflow'], kind: 'text', section: 'Repositories', label: 'E2E workflow', description: 'Workflow file that produces the campaigns.' },
+  { id: 'ingest.enabled', path: ['ingest', 'enabled'], kind: 'bool', section: 'Reading', label: 'Read automatically', description: 'Look for new campaigns on a schedule. “Read now” works either way.' },
+  { id: 'ingest.every_minutes', path: ['ingest', 'every_minutes'], kind: 'int', section: 'Reading', label: 'Every (minutes)', description: 'How often new campaigns are looked for.' },
+  { id: 'ingest.days', path: ['ingest', 'days'], kind: 'int', section: 'Reading', label: 'Window (days)', description: 'Only campaigns from the last N days are read and analyzed.' },
+  { id: 'ingest.max_runs', path: ['ingest', 'max_runs'], kind: 'int', section: 'Reading', label: 'New campaigns per read', description: 'Upper bound for one read.' },
+  { id: 'ingest.suites', path: ['ingest', 'suites'], kind: 'list', section: 'Reading', label: 'Only these suites', description: 'Comma-separated suite names. Empty reads every suite.' },
+  { id: 'proof.repetitions', path: ['proof', 'repetitions'], kind: 'int', section: 'Proof', label: 'Repetitions per scenario', description: 'More repetitions make the comparison stronger and cost more tokens.' },
+  { id: 'proof.model', path: ['proof', 'model'], kind: 'text', section: 'Proof', label: 'Model', description: 'provider/model both sides run with.' },
+  { id: 'proof.stack', path: ['proof', 'stack'], kind: 'text', section: 'Proof', label: 'Stack', description: 'Name of the stacks/<name>.yaml file in the E2E repository.' },
+  { id: 'fix.claude_bin', path: ['fix', 'claude_bin'], kind: 'text', section: 'Claude Code', label: 'Claude Code command', description: 'The executable that runs the official Claude Code CLI.' },
+  { id: 'fix.model', path: ['fix', 'model'], kind: 'nullable', section: 'Claude Code', label: 'Model', description: 'Empty uses the CLI default.' },
+  { id: 'fix.max_minutes', path: ['fix', 'max_minutes'], kind: 'int', section: 'Claude Code', label: 'Time limit (minutes)', description: 'Claude Code is stopped after this long.' },
+  { id: 'fix.max_concurrent', path: ['fix', 'max_concurrent'], kind: 'int', section: 'Claude Code', label: 'Fixes at once', description: 'More fixes wait in the queue.' },
+  { id: 'pull_request.enabled', path: ['pull_request', 'enabled'], kind: 'bool', section: 'Pull request', label: 'Open pull requests', description: 'Open one automatically when the proof says improved.' },
+  { id: 'pull_request.draft', path: ['pull_request', 'draft'], kind: 'bool', section: 'Pull request', label: 'As draft', description: 'Draft pull requests are not ready for review.' },
+]
+
+export type FormValue = string | boolean
+export type ConfigForm = Record<string, FormValue>
+
+function read(config: Config, path: FieldDef['path']): unknown {
+  const root = config as unknown as Record<string, Record<string, unknown>>
+  return path.length === 1 ? (config as unknown as Record<string, unknown>)[path[0]] : root[path[0]][path[1]]
 }
 
-/** Suggestions (1-based) that cite at least one of the signal's entries. */
-export function suggestionsUsing(diagnostic: Diagnostic, suggestions: Array<{ evidence: EntryRef[] }>): number[] {
-  const refs = new Set(diagnostic.evidence.map((ref) => `${ref.session_id}\u0000${ref.entry_id}`))
-  return suggestions
-    .map((suggestion, index) =>
-      suggestion.evidence.some((ref) => refs.has(`${ref.session_id}\u0000${ref.entry_id}`)) ? index + 1 : 0,
-    )
-    .filter((index) => index > 0)
+function toForm1(kind: FieldKind, v: unknown): FormValue {
+  if (kind === 'bool') return Boolean(v)
+  if (kind === 'list') return Array.isArray(v) ? v.join(', ') : ''
+  return v === null || v === undefined ? '' : String(v)
 }
 
-/** The E2E plan as Markdown, for "Copy E2E plan". */
-export function planMarkdown(
-  title: string,
-  plan: {
-    scenario_id: string | null
-    reproduction: string
-    invariants: string[]
-    primary_metric: string
-    expectation: string
-    non_regression_controls: string[]
-  },
-): string {
-  return [
-    `## E2E plan · ${title}`,
-    `Scenario: ${plan.scenario_id ?? 'new case needed'}`,
-    '',
-    `Reproduction: ${plan.reproduction}`,
-    '',
-    'Invariants:',
-    ...plan.invariants.map((item) => `- ${item}`),
-    '',
-    `Primary metric: ${plan.primary_metric}`,
-    `Expectation: ${plan.expectation}`,
-    '',
-    'Non-regression controls:',
-    ...plan.non_regression_controls.map((item) => `- ${item}`),
-  ].join('\n')
+export function toForm(config: Config): ConfigForm {
+  return Object.fromEntries(FIELDS.map((f) => [f.id, toForm1(f.kind, read(config, f.path))]))
 }
 
-/** `03 Oct 10:12`, local time: when something was decided. */
-export function formatStamp(ms: number): string {
-  const date = new Date(ms)
-  const month = date.toLocaleString('en-US', { month: 'short' })
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return `${pad(date.getDate())} ${month} ${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-export interface BriefInput {
-  analysisId: string
-  sessionId: string
-  turnId: string
-  harnessVersion?: string
-  /** 0-based. */
-  index: number
-  suggestion: Suggestion
-  /** Where the suggestion stands, as a sentence (`Accepted by layon, 02 Oct 21:14`). */
-  status?: string
-  /** The registered success criterion, as a sentence. */
-  criterion?: string
-  /** What the replay at the decision point showed, as a sentence. */
-  replay?: string
-  /** The directory the investigation read code in. */
-  codeRoot?: string
-}
-
-/**
- * The handoff to whoever implements a suggestion, from stored fields only: a
- * person or a chat reads it, a model never summarizes it. A section with
- * nothing to say is left out.
- */
-export function briefMarkdown(input: BriefInput): string {
-  const { suggestion, index } = input
-  const { validation } = suggestion
-  const section = (title: string, lines: string[]): string[] => {
-    const kept = lines.filter((line) => line.trim() !== '')
-    return kept.length > 0 ? ['', `## ${title}`, ...kept] : []
+function fromForm1(f: FieldDef, v: FormValue): { value: unknown } | { error: string } {
+  switch (f.kind) {
+    case 'bool':
+      return { value: v === true }
+    case 'int': {
+      const s = String(v).trim()
+      const n = Number(s)
+      return s !== '' && Number.isInteger(n) && n >= 1 ? { value: n } : { error: 'Enter a whole number, 1 or more.' }
+    }
+    case 'list':
+      return { value: String(v).split(',').map((s) => s.trim()).filter(Boolean) }
+    case 'nullable':
+      return { value: String(v).trim() === '' ? null : String(v).trim() }
+    case 'text': {
+      const s = String(v).trim()
+      return s ? { value: s } : { error: 'Required.' }
+    }
   }
-  const codeRefs = suggestion.code_refs.map((ref) =>
-    ref.line_from === ref.line_to ? `- ${ref.path}:${ref.line_from}` : `- ${ref.path}:${ref.line_from}-${ref.line_to}`,
-  )
-  const entries = suggestion.evidence.map((ref) => ref.entry_id)
-  const controls = [...validation.invariants, ...validation.non_regression_controls]
-  return [
-    `# Implement: ${suggestion.title}`,
-    [
-      `Analysis ${input.analysisId}`,
-      `S${index + 1}`,
-      `observed session ${input.sessionId}`,
-      `turn ${input.turnId}`,
-      input.harnessVersion ? `Harness ${input.harnessVersion}` : '',
-    ]
-      .filter(Boolean)
-      .join(' · '),
-    ...(input.status ? [`Status: ${input.status}`] : []),
-    ...section('Observation', [suggestion.observation]),
-    ...section('Hypothesis (not proven)', [suggestion.hypothesis]),
-    ...section('Proposed change', [`Harness area: ${suggestion.harness_component}`, suggestion.proposed_change]),
-    ...section('Expected effect', [suggestion.expected_effect]),
-    ...section('Code read', codeRefs.length > 0 && input.codeRoot ? [`In ${input.codeRoot}`, ...codeRefs] : codeRefs),
-    ...section(
-      'Evidence in the analysis',
-      entries.length > 0 ? [`${entries.join(', ')} (open ${input.analysisId} for the entries)`] : [],
-    ),
-    ...section('Limitations', [suggestion.limitations]),
-    ...section('Replay at the decision point', input.replay ? [input.replay] : []),
-    ...section('Non-regression in E2E', [
-      `Scenario: ${validation.scenario_id ?? 'none named'}`,
-      ...(input.criterion ? [`Criterion: ${input.criterion}`] : []),
-      `Primary metric: ${validation.primary_metric}`,
-      `Expectation: ${validation.expectation}`,
-      ...(controls.length > 0 ? ['Controls:', ...controls.map((control) => `- ${control}`)] : []),
-    ]),
-  ].join('\n')
+}
+
+/** Only the fields whose value differs from the saved config, as a nested partial config, plus per-field errors. */
+export function configPatch(
+  config: Config,
+  form: ConfigForm,
+): { patch: Record<string, unknown>; errors: Record<string, string> } {
+  const patch: Record<string, Record<string, unknown> | unknown> = {}
+  const errors: Record<string, string> = {}
+  for (const f of FIELDS) {
+    const parsed = fromForm1(f, form[f.id])
+    if ('error' in parsed) {
+      errors[f.id] = parsed.error
+      continue
+    }
+    if (JSON.stringify(parsed.value) === JSON.stringify(read(config, f.path))) continue
+    if (f.path.length === 1) patch[f.path[0]] = parsed.value
+    else {
+      const group = (patch[f.path[0]] ?? {}) as Record<string, unknown>
+      group[f.path[1]] = parsed.value
+      patch[f.path[0]] = group
+    }
+  }
+  return { patch, errors }
 }

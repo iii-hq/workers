@@ -2,7 +2,7 @@
 
 [package]
 name = "eval"
-version = "0.3.11"
+version = "0.4.0"
 edition = "2024"
 publish = false
 
@@ -15,27 +15,15 @@ name = "eval"
 path = "src/lib.rs"
 
 [dependencies]
-harness = { path = "../harness" }
-judge-contract = { path = "../crates/judge-contract" }
 iii-sdk = "=0.27.0"
-iii-helpers = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "process", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-anyhow = "1"
-thiserror = "2"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
-clap = { version = "4", features = ["derive", "env"] }
-schemars = "0.8"
-sha2 = "0.10"
-uuid = { version = "1", features = ["v4"] }
-serde_yaml_ng = "0.10"
-
-[dev-dependencies]
-futures-util = "0.3"
-tokio-tungstenite = "0.28"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

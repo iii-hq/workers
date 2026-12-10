@@ -6,12 +6,6 @@ iii_engine_version: ">=0.26.0"
 manifest: Cargo.toml
 license: Apache-2.0
 bin: eval
-tags: [evaluation, monitoring, sessions, metrics, harness, diagnostics]
-description: Session monitor for the Harness (deterministic diagnostics, Jev triage through judge, investigation by the user-chosen LLM, E2E validation plans; inactive until configured).
+tags: [evaluation, harness, e2e, opportunities, fixes]
+description: Finds where the Harness wastes or fails in real E2E campaigns (read with gh), fixes the pattern with Claude Code in a git worktree, proves it with a controlled before/after E2E and opens the PR. State lives in JSON files; no worker dependencies.
 
-dependencies:
-  state: "latest"
-  queue: "latest"
-  cron: "latest"
-  iii-observability: "latest"
-  judge: "latest"
