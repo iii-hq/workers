@@ -174,6 +174,26 @@ impl WorkerConfig {
         self.signing_secret = self.signing_secret.map(|v| expand_env_with(&v, &lookup));
         self.public_base_url = self.public_base_url.map(|v| expand_env_with(&v, &lookup));
         self.default_channel = self.default_channel.map(|v| expand_env_with(&v, &lookup));
+        self.allowed_channels = self
+            .allowed_channels
+            .into_iter()
+            .map(|v| expand_env_with(&v, &lookup))
+            .collect();
+        self.allowed_teams = self
+            .allowed_teams
+            .into_iter()
+            .map(|v| expand_env_with(&v, &lookup))
+            .collect();
+        self.default_model = self.default_model.map(|m| ModelRef {
+            provider: expand_env_with(&m.provider, &lookup),
+            id: expand_env_with(&m.id, &lookup),
+        });
+        self.system_prompt = self.system_prompt.map(|v| expand_env_with(&v, &lookup));
+        self.functions_allow = self
+            .functions_allow
+            .into_iter()
+            .map(|v| expand_env_with(&v, &lookup))
+            .collect();
         self
     }
 
@@ -311,12 +331,15 @@ where
         rest = &rest[start + 2..];
         if let Some(end) = rest.find('}') {
             let expr = &rest[..end];
-            let (name, default_val) = if let Some((n, d)) = expr.split_once(":-") {
-                (n, Some((d, true)))
-            } else if let Some((n, d)) = expr.split_once(':') {
-                (n, Some((d, false)))
-            } else {
-                (expr, None)
+            let (name, default_val) = match expr.split_once(':') {
+                Some((n, after_colon)) => {
+                    if let Some(d) = after_colon.strip_prefix('-') {
+                        (n, Some((d, true)))
+                    } else {
+                        (n, Some((after_colon, false)))
+                    }
+                }
+                None => (expr, None),
             };
             match (lookup(name), default_val) {
                 (Some(val), Some((def, true))) if val.is_empty() => out.push_str(def),
@@ -477,6 +500,8 @@ mod tests {
         let env = |name: &str| match name {
             "SLACK_BOT_TOKEN" => Some("xoxb-worker".into()),
             "EMPTY_VAR" => Some(String::new()),
+            "TEAM_ID" => Some("T123".into()),
+            "MODEL_PROVIDER" => Some("anthropic".into()),
             _ => None,
         };
 
@@ -484,7 +509,15 @@ mod tests {
             bot_token: "${SLACK_BOT_TOKEN}".into(),
             signing_secret: Some("${SLACK_SIGNING_SECRET:-fallback-secret}".into()),
             user_token: Some("${EMPTY_VAR:-xoxp-default}".into()),
-            public_base_url: Some("${SLACK_PUBLIC_URL:https://slack.example}".into()),
+            public_base_url: Some("${SLACK_PUBLIC_URL:https://slack.example/a:-b}".into()),
+            allowed_channels: vec!["${CHANNEL:C123}".into(), "C999".into()],
+            allowed_teams: vec!["${TEAM_ID}".into()],
+            default_model: Some(ModelRef {
+                provider: "${MODEL_PROVIDER}".into(),
+                id: "${MODEL_ID:-claude-sonnet}".into(),
+            }),
+            system_prompt: Some("Hello ${PROMPT_TAG:world}".into()),
+            functions_allow: vec!["${FN_GLOB:slack::*}".into()],
             ..WorkerConfig::default()
         }
         .expand_process_env_with(env)
@@ -495,7 +528,18 @@ mod tests {
         assert_eq!(cfg.user_token.as_deref(), Some("xoxp-default"));
         assert_eq!(
             cfg.public_base_url.as_deref(),
-            Some("https://slack.example")
+            Some("https://slack.example/a:-b")
         );
+        assert_eq!(cfg.allowed_channels, vec!["C123", "C999"]);
+        assert_eq!(cfg.allowed_teams, vec!["T123"]);
+        assert_eq!(
+            cfg.default_model,
+            Some(ModelRef {
+                provider: "anthropic".into(),
+                id: "claude-sonnet".into(),
+            })
+        );
+        assert_eq!(cfg.system_prompt.as_deref(), Some("Hello world"));
+        assert_eq!(cfg.functions_allow, vec!["slack::*"]);
     }
 }

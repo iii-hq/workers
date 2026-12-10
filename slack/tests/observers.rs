@@ -110,6 +110,10 @@ async fn spawn_engine() -> Result<Engine, String> {
         .arg(&config_path)
         .current_dir(&dir)
         .env("III_TELEMETRY_ENABLED", "false")
+        .env_remove("SLACK_BOT_TOKEN")
+        .env_remove("SLACK_USER_TOKEN")
+        .env_remove("SLACK_APP_TOKEN")
+        .env_remove("SLACK_SIGNING_SECRET")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -275,12 +279,12 @@ async fn worker_boots_using_process_env_when_config_is_blank_or_unexpanded_templ
                 String::from_utf8_lossy(&out.stderr)
             );
         }
-        if let Ok(list) = call(&inspector, "engine::workers::list", json!({})).await {
-            let found = list["workers"]
+        if let Ok(list) = call(&inspector, "engine::functions::list", json!({})).await {
+            let found = list["functions"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .any(|w| w["name"] == "slack");
+                .any(|f| f["function_id"] == "slack::config-status");
             if found {
                 registered = true;
                 break;
