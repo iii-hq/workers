@@ -19,6 +19,7 @@
  * | `autocompact`    | `harness::autocompact::models` | no Auto-compact setting, section, row, tick or chip (phase 3, D168) |
  * | `harnesses`      | `harness::harnesses::list`  | no Harness chip, marks or Settings section; every chat is iii's (chat harnesses M2) |
  * | `harnessModels`  | `harness::harnesses::models` | the model picker reads `llm-router` directly (chat harnesses D15) |
+ * | `acpBackground`  | `acp-client::background::list` | no background tray, chips or monitor cards in an `acp-<key>` chat (acp-agents §3, §4) |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
  * has `harness::retry`, `tmux::accounts::credential` and `session::patch-meta`
@@ -67,6 +68,12 @@ export interface ChatCapabilities {
   harnesses: boolean
   /** `harness::harnesses::models`: each harness's model list (chat harnesses D15). */
   harnessModels: boolean
+  /**
+   * `acp-client::background::list`: an acp-client that follows Claude Code's
+   * background shells and monitors (acp-agents §3, §4). Internal, so only
+   * this catalogue (`include_internal`) sees it.
+   */
+  acpBackground: boolean
 }
 
 /** The flags that are one function each; `claudeAccounts` is three of them. */
@@ -89,6 +96,7 @@ export const CAPABILITY_FUNCTIONS = {
   autocompact: 'harness::autocompact::models',
   harnesses: 'harness::harnesses::list',
   harnessModels: 'harness::harnesses::models',
+  acpBackground: 'acp-client::background::list',
 } as const satisfies Record<FunctionCapability, string>
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
@@ -107,6 +115,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   autocompact: false,
   harnesses: false,
   harnessModels: false,
+  acpBackground: false,
 }
 
 const WATCH_FN = 'ade::chat-capabilities-watch'
@@ -166,6 +175,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     autocompact: ids.has(CAPABILITY_FUNCTIONS.autocompact),
     harnesses: ids.has(CAPABILITY_FUNCTIONS.harnesses),
     harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
+    acpBackground: ids.has(CAPABILITY_FUNCTIONS.acpBackground),
   }
 }
 

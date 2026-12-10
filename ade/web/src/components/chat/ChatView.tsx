@@ -991,6 +991,7 @@ export function ChatView({
     sessionId: conversation.id,
     enabled:
       realBackend &&
+      chatCaps.acpBackground &&
       !side &&
       conversation.draft !== true &&
       isAcpHarness(conversation.harness),

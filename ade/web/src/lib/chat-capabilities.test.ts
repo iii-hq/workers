@@ -65,6 +65,7 @@ describe('chat capabilities (spec §0.2)', () => {
       autocompact: false,
       harnesses: false,
       harnessModels: false,
+      acpBackground: false,
     })
   })
 
@@ -94,6 +95,7 @@ describe('chat capabilities (spec §0.2)', () => {
       autocompact: false,
       harnesses: false,
       harnessModels: false,
+      acpBackground: false,
     })
   })
 
@@ -154,6 +156,22 @@ describe('chat capabilities (spec §0.2)', () => {
       caps(['harness::harnesses::list', 'harness::harnesses::models']),
     ).toMatchObject({ harnesses: true, harnessModels: true })
     expect(caps([])).toMatchObject({ harnesses: false, harnessModels: false })
+  })
+
+  it("turns the background tray on with acp-client's internal background::list (acp-agents §3)", () => {
+    expect(CAPABILITY_FUNCTIONS.acpBackground).toBe(
+      'acp-client::background::list',
+    )
+    const caps = (ids: string[]) =>
+      capabilitiesFromCatalog({
+        functions: ids.map((function_id) => ({ function_id })),
+      })
+    // The observable alone (not internal) is not enough: list, read and
+    // stop are what the tray calls.
+    expect(caps(['acp-client::background::on-changed']).acpBackground).toBe(
+      false,
+    )
+    expect(caps(['acp-client::background::list']).acpBackground).toBe(true)
   })
 
   it('turns auto-compact on with harness::autocompact::models, read with internal functions (D168)', async () => {

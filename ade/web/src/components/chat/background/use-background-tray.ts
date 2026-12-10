@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { errText } from '@/lib/errors'
-import { functionRegistered } from '@/lib/function-presence'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import {
   appendEvents,
@@ -31,13 +30,10 @@ export type BackgroundClient = Pick<
 
 export interface BackgroundTrayDeps {
   getClient: () => Promise<BackgroundClient>
-  /** Whether acp-client serves the background functions (an older one does not). */
-  registered: (functionId: string) => Promise<boolean>
 }
 
 const DEFAULT_DEPS: BackgroundTrayDeps = {
   getClient: getIiiClient,
-  registered: functionRegistered,
 }
 
 export interface BackgroundTray {
@@ -85,8 +81,10 @@ function initial(sessionId: string | null): State {
  * The background shells and monitors of one conversation, live: `list`
  * once (with `all`, so a chip on an old call still reads its outcome), then
  * every `on-changed` notice for the session, and `list` again after a
- * reconnect. Inert (`available: false`) unless `enabled` and acp-client
- * registers `acp-client::background::list`.
+ * reconnect. Inert (`available: false`) unless `enabled`: the caller turns
+ * it on for an `acp-<key>` conversation when the engine's catalogue has
+ * `acp-client::background::list` (`useChatCapabilities().acpBackground`;
+ * the function is internal, so the ADE's default catalogue never lists it).
  */
 export function useBackgroundTray({
   sessionId,
@@ -213,10 +211,9 @@ export function useBackgroundTray({
     }
 
     void (async () => {
-      const { getClient, registered } = depsRef.current
+      const { getClient } = depsRef.current
       let client: BackgroundClient
       try {
-        if (!(await registered(BACKGROUND_LIST_FN))) return
         client = await getClient()
       } catch {
         return

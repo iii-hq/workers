@@ -92,12 +92,9 @@ function Probe(props: Parameters<typeof useBackgroundTray>[0]) {
 
 async function mount(
   fake: ReturnType<typeof fakeClient>,
-  extra: { registered?: boolean; sessionId?: string; enabled?: boolean } = {},
+  extra: { sessionId?: string; enabled?: boolean } = {},
 ) {
-  const deps = {
-    getClient: async () => fake.client,
-    registered: async () => extra.registered ?? true,
-  }
+  const deps = { getClient: async () => fake.client }
   await act(async () => {
     root.render(
       <Probe
@@ -127,18 +124,11 @@ afterEach(async () => {
 })
 
 describe('useBackgroundTray', () => {
-  it('stays inert when acp-client has no background functions', async () => {
-    const fake = fakeClient({})
-    await mount(fake, { registered: false })
-    expect(latest.available).toBe(false)
-    expect(fake.calls).toEqual([])
-    expect(fake.observers).toEqual([])
-  })
-
-  it('stays inert when not enabled (not an acp-<key> conversation)', async () => {
+  it('stays inert when not enabled (no acp-client background functions, or not an acp-<key> conversation)', async () => {
     const fake = fakeClient({})
     await mount(fake, { enabled: false })
     expect(latest.available).toBe(false)
+    expect(fake.calls).toEqual([])
     expect(fake.observers).toEqual([])
   })
 
