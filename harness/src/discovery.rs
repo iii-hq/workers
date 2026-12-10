@@ -72,16 +72,18 @@ pub struct FunctionsSnapshot {
 }
 
 impl FunctionsSnapshot {
-    /// One digest per function `policy` permits, sorted: what a session can
-    /// call, each contract on its own. Comparing two of these tells a
-    /// function that changed or left (a contract the session may hold went
-    /// stale) from one that only joined (nothing the session holds changed).
+    /// Two digests per function `policy` permits, sorted: its contract
+    /// ([`function_digest`]) and its presence ([`presence_digest`], tagged
+    /// with [`PRESENCE_BIT`]). Comparing two of these tells a function that
+    /// left (its presence digest is gone) from one whose contract changed
+    /// (only its contract digest is gone) and from one that only joined
+    /// (nothing acknowledged is gone).
     pub fn permitted_digests(&self, policy: &crate::policy::CompiledPolicy) -> Vec<u32> {
         let mut digests: Vec<u32> = self
             .functions
             .iter()
             .filter(|f| policy.allows_in(&f.namespace, &f.function_id))
-            .map(function_digest)
+            .flat_map(|f| [function_digest(f), presence_digest(f)])
             .collect();
         digests.sort_unstable();
         digests.dedup();
@@ -104,8 +106,18 @@ impl FunctionsSnapshot {
     }
 }
 
+/// Set on a [`FunctionsSnapshot::permitted_digests`] digest that records a
+/// function's presence (namespace and id) rather than its contract.
+pub const PRESENCE_BIT: u32 = 1 << 31;
+
 fn function_digest(f: &FunctionDescriptor) -> u32 {
-    fingerprint_of(std::iter::once(f)) as u32
+    fingerprint_of(std::iter::once(f)) as u32 & !PRESENCE_BIT
+}
+
+fn presence_digest(f: &FunctionDescriptor) -> u32 {
+    let mut hasher = DefaultHasher::new();
+    (f.namespace.as_str(), f.function_id.as_str()).hash(&mut hasher);
+    hasher.finish() as u32 | PRESENCE_BIT
 }
 
 /// `function_id` is certainly not registered: the snapshot has been seeded

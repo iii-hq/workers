@@ -1011,9 +1011,10 @@ async fn generate_step(
     );
     // Registry-change notice: if a function this session used (called in its
     // window, or holds a fetched contract for) changed or left since it last
-    // acknowledged them, name it so the model re-fetches that contract. First
-    // sighting stamps silently, and so does any change to a function the
-    // session never used (its own workers registering, other workers' churn).
+    // acknowledged them, name it so the model re-fetches that contract; any
+    // permitted function that left, used or not, is counted too. First
+    // sighting stamps silently, and so does a function joining or a contract
+    // change to one the session never used (its own workers registering).
     let current_surface = functions.permitted_digests(&policy);
     let registry_changed = registry_notice(
         record.functions_acknowledged.as_deref(),
@@ -6046,8 +6047,9 @@ const RUNTIME_CONTEXT_NOTICE_KIND: &str = "runtime-context";
 const HOOK_NOTICE_KIND: &str = "hook";
 
 /// The single-line notice delivered as a tail message when a function the
-/// session used changed after it had acknowledged the earlier set; the
-/// functions named after it are always ones the session used.
+/// session used changed, or any function it may call left, after it had
+/// acknowledged the earlier set; the functions named after it are always
+/// ones the session used (others that left are only counted).
 const REGISTRY_CHANGED_NOTICE: &str = "NOTE: the function registry changed:";
 
 /// How either notice tells the model to re-check contracts: name
@@ -6081,11 +6083,13 @@ fn notice_message(text: String) -> Value {
 /// Decide the registry-change notice for a step. `None` while every function
 /// the session acknowledged is still live and unchanged
 /// ([`FunctionsSnapshot::permitted_digests`]), or when it is being stamped for
-/// the first time; `Some` only when a function the session `used` (called, or
-/// holds a fetched contract for) changed or left, naming those functions. A
-/// change to any other function (a worker the session registers itself, a
-/// function that only joined) is no staleness: nothing the session relies on
-/// describes it. The caller stamps the current digests regardless.
+/// the first time; `Some` when a function the session `used` (called, or
+/// holds a fetched contract for) changed or left, naming those functions, or
+/// when any permitted function left, used or not (counted). A contract change
+/// to a function the session never used, or a function that only joined (a
+/// worker the session registers itself), is no staleness: nothing the
+/// session relies on describes it. The caller stamps the current digests
+/// regardless.
 ///
 /// [`FunctionsSnapshot::permitted_digests`]: crate::discovery::FunctionsSnapshot::permitted_digests
 pub(crate) fn registry_notice(
@@ -6103,6 +6107,14 @@ pub(crate) fn registry_notice(
     {
         return None;
     }
+    // Functions that left, used or not: their presence digest is gone. Any
+    // function the session could call disappearing is news to it.
+    let removed = acknowledged
+        .iter()
+        .filter(|digest| *digest & crate::discovery::PRESENCE_BIT != 0)
+        .filter(|digest| current.binary_search(digest).is_err())
+        .count();
+    let mut used_removed = 0;
     let stale: Vec<&str> = used
         .iter()
         .filter(|id| policy.allows(id))
@@ -6110,7 +6122,9 @@ pub(crate) fn registry_notice(
             let digests = snapshot.digests_of(id, policy);
             if digests.is_empty() {
                 // Left: only when the registry is sure it is gone.
-                crate::discovery::known_absent(snapshot, id)
+                let gone = crate::discovery::known_absent(snapshot, id);
+                used_removed += usize::from(gone);
+                gone
             } else {
                 // Changed: its current contract is not one it acknowledged.
                 digests
@@ -6120,23 +6134,28 @@ pub(crate) fn registry_notice(
         })
         .map(String::as_str)
         .collect();
-    (!stale.is_empty()).then(|| {
-        format!(
-            "{REGISTRY_CHANGED_NOTICE} {}. {}",
-            stale_names(&stale),
-            refetch_hint(policy, snapshot)
-        )
-    })
+    // Unused functions that left are counted, not named.
+    let unnamed_removed = removed.saturating_sub(used_removed);
+    let what = match (stale.is_empty(), unnamed_removed) {
+        (true, 0) => return None,
+        (true, 1) => "1 function was removed".to_string(),
+        (true, n) => format!("{n} functions were removed"),
+        (false, extra) => stale_names(&stale, extra),
+    };
+    Some(format!(
+        "{REGISTRY_CHANGED_NOTICE} {what}. {}",
+        refetch_hint(policy, snapshot)
+    ))
 }
 
-/// How many changed functions the registry notice names; the rest are
-/// counted, so the notice stays bounded however many workers a session
-/// rebuilds.
+/// How many changed functions the registry notice names; the rest (and any
+/// unused function that left) are counted, so the notice stays bounded
+/// however many workers a session rebuilds.
 const REGISTRY_NOTICE_MAX_NAMES: usize = 3;
 
-fn stale_names(stale: &[&str]) -> String {
+fn stale_names(stale: &[&str], extra: usize) -> String {
     let named = stale[..stale.len().min(REGISTRY_NOTICE_MAX_NAMES)].join(", ");
-    match stale.len().saturating_sub(REGISTRY_NOTICE_MAX_NAMES) {
+    match stale.len().saturating_sub(REGISTRY_NOTICE_MAX_NAMES) + extra {
         0 => named,
         more => format!("{named} and {more} more"),
     }
@@ -8552,6 +8571,62 @@ mod tests {
             super::registry_notice(Some(&acknowledged), &current, &both, &broad, &after).unwrap();
         assert!(notice.contains("route::match"), "{notice}");
         assert!(!notice.contains("shell::exec"), "{notice}");
+    }
+
+    /// dispatch_pipeline's contract: the session calls `pipe_echo`, then
+    /// `pipe_held`; while that call is held, `pipe_gone` (visible, never
+    /// called) is unregistered. The resumed step must hear the registry
+    /// changed, though no function it used did; a function only joining
+    /// stays silent.
+    #[test]
+    fn registry_notice_fires_when_a_visible_unused_function_is_removed() {
+        let broad =
+            crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+                allow: vec!["*".into()],
+                ..Default::default()
+            }));
+        let f = |id: &str| exec_fn(id, serde_json::json!({"type": "object"}));
+        let before = snap(&[f("pipe_echo"), f("pipe_held"), f("pipe_gone")]);
+        let acknowledged = before.permitted_digests(&broad);
+        let mut after = snap(&[f("pipe_echo"), f("pipe_held")]);
+        after.generation = 2;
+        after
+            .internal_ids
+            .insert("engine::functions::info".to_string());
+        let current = after.permitted_digests(&broad);
+        let pipes = used(&["pipe_echo", "pipe_held"]);
+        let notice =
+            super::registry_notice(Some(&acknowledged), &current, &pipes, &broad, &after).unwrap();
+        assert!(
+            notice.starts_with("NOTE: the function registry changed"),
+            "{notice}"
+        );
+        assert!(notice.contains("1 function was removed"), "{notice}");
+        assert!(!notice.contains("pipe_echo"), "{notice}");
+
+        // A used function changed and the unused one left: named plus counted.
+        let mut changed = snap(&[
+            f("pipe_echo"),
+            exec_fn(
+                "pipe_held",
+                serde_json::json!({"type": "object", "required": ["x"]}),
+            ),
+        ]);
+        changed.generation = 2;
+        let current = changed.permitted_digests(&broad);
+        let notice =
+            super::registry_notice(Some(&acknowledged), &current, &pipes, &broad, &changed)
+                .unwrap();
+        assert!(notice.contains("pipe_held and 1 more"), "{notice}");
+
+        // A function only joining: silent.
+        let mut joined = snap(&[f("pipe_echo"), f("pipe_held"), f("pipe_gone"), f("new")]);
+        joined.generation = 2;
+        let current = joined.permitted_digests(&broad);
+        assert!(
+            super::registry_notice(Some(&acknowledged), &current, &pipes, &broad, &joined)
+                .is_none()
+        );
     }
 
     /// A session that rebuilds many of the functions it used gets a notice of
