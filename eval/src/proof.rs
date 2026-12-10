@@ -856,11 +856,20 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
         app.update_fix(id, |r| r.fix.proof = Some(proof))?;
         rec = app.fix_rec(id)?;
     }
+    let dispatched = rec
+        .fix
+        .proof
+        .as_ref()
+        .is_some_and(|p| p.control.gh_run_id.is_some() && p.candidate.gh_run_id.is_some());
     set_stage(
         app,
         id,
         FixStatus::Proving,
-        "Dispatching the control and candidate E2E runs on GitHub.",
+        if dispatched {
+            "Waiting for the E2E runs on GitHub."
+        } else {
+            "Dispatching the control and candidate E2E runs on GitHub."
+        },
     )?;
 
     // Dispatch each side that has no run yet (a run may exist if we crashed mid-dispatch).

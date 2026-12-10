@@ -633,7 +633,10 @@ async fn code(app: &Arc<App>, id: &str) -> S<()> {
                 .map_err(|e| Stop::Failed(e.to_string()))?;
             let brief = briefing(&rec, &cfg, &cases_dir);
             // kept for the page: what this attempt was told
-            let _ = std::fs::write(dir.join(format!("briefing-{}.md", rec.attempt.max(1))), &brief);
+            let _ = std::fs::write(
+                dir.join(format!("briefing-{}.md", rec.attempt.max(1))),
+                &brief,
+            );
             let mut cmd = std::process::Command::new(&cfg.fix.claude_bin);
             cmd.current_dir(&wt).args([
                 "-p",
@@ -1038,7 +1041,13 @@ pub fn view(app: &App, id: &str) -> R<Fix> {
         fix.pr_preview = Some(PrPreview { title, body });
     }
     let brief = |n: u64| {
-        std::fs::read_to_string(app.dir.join("fixes").join(id).join(format!("briefing-{n}.md"))).ok()
+        std::fs::read_to_string(
+            app.dir
+                .join("fixes")
+                .join(id)
+                .join(format!("briefing-{n}.md")),
+        )
+        .ok()
     };
     fix.attempt = rec.attempt.max(1);
     fix.briefing = brief(fix.attempt);
