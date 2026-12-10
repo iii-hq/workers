@@ -1,0 +1,557 @@
+#![cfg(feature = "test-fixtures")]
+//! Claude Code's background shells and monitors, tracked: the tool-call
+//! updates of a real Claude Code 2.1.333 conversation (recorded through
+//! acp-client, `tests/fixtures/background`) replayed by the fake agent, and
+//! the `.output` files that conversation left, written as Claude Code writes
+//! them.
+
+mod support;
+
+use std::path::Path;
+use std::time::Duration;
+
+use acp_client::background::{
+    self, ListRequest, ON_CHANGED_FN, ReadRequest, SCOPE, STEER_METHOD, StopRequest,
+};
+use acp_client::config::RawConfig;
+use acp_client::runtime::RunTimings;
+use serde_json::{Value, json};
+use support::{Started, boot, eventually, fast_run};
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/background");
+const TICK: &str = "bpn6s5zzb";
+const MONITOR: &str = "b835g81ao";
+
+/// The recorded updates of `scenes`, in order, with `{TASKS}` set to `tasks`.
+fn scenes(names: &[&str], tasks: &Path) -> Vec<Value> {
+    let text = std::fs::read_to_string(format!("{FIXTURES}/claude-2.1.333.json")).unwrap();
+    let text = text.replace("{TASKS}", tasks.to_str().unwrap());
+    let recorded: Value = serde_json::from_str(&text).unwrap();
+    names
+        .iter()
+        .flat_map(|name| recorded["scenes"][*name].as_array().unwrap().clone())
+        .collect()
+}
+
+/// The `.output` file `id` the real conversation left.
+fn recorded_output(id: &str) -> Vec<u8> {
+    std::fs::read(format!("{FIXTURES}/{id}.output")).unwrap()
+}
+
+fn append(path: &Path, data: &[u8]) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    file.write_all(data).unwrap();
+}
+
+async fn list(s: &Started, all: bool) -> Vec<Value> {
+    let req = ListRequest {
+        session_id: "s1".into(),
+        all,
+    };
+    let answer = s.manager.background_list(req).await.unwrap();
+    answer["items"].as_array().unwrap().clone()
+}
+
+async fn item(s: &Started, id: &str) -> Option<Value> {
+    list(s, true).await.into_iter().find(|i| i["id"] == id)
+}
+
+async fn state_of(s: &Started, id: &str) -> Option<String> {
+    item(s, id)
+        .await
+        .and_then(|i| i["state"].as_str().map(str::to_string))
+}
+
+async fn read(s: &Started, id: &str, after: Option<u64>) -> Result<Value, String> {
+    let req = ReadRequest {
+        session_id: "s1".into(),
+        id: id.into(),
+        after,
+        limit: None,
+    };
+    s.manager.background_read(req).await
+}
+
+async fn stop(s: &Started, id: &str) -> Result<Value, String> {
+    let req = StopRequest {
+        session_id: "s1".into(),
+        id: id.into(),
+    };
+    s.manager.background_stop(req).await
+}
+
+/// The payloads of `acp-client::background::on-changed` so far.
+fn notices(s: &Started) -> Vec<Value> {
+    s.host
+        .calls()
+        .into_iter()
+        .filter(|(id, _)| id == ON_CHANGED_FN)
+        .map(|(_, payload)| payload)
+        .collect()
+}
+
+fn steers(s: &Started) -> Vec<Value> {
+    s.log()
+        .into_iter()
+        .filter(|f| f["method"] == STEER_METHOD)
+        .map(|f| f["params"].clone())
+        .collect()
+}
+
+async fn run_turn(s: &Started, turn: &str) {
+    s.turn("s1", turn, json!({})).await.unwrap();
+    s.completed("s1", turn).await;
+}
+
+async fn until_state(s: &Started, id: &str, state: &str) {
+    eventually(&format!("{id} is {state}"), || async {
+        state_of(s, id).await.as_deref() == Some(state)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
+    let tasks = tempfile::tempdir().unwrap();
+    let updates = scenes(&["t1_shell", "t2_monitor"], tasks.path());
+    let s = boot(
+        json!({"prompts": [{"updates": updates}]}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    run_turn(&s, "t1").await;
+
+    let items = list(&s, false).await;
+    assert_eq!(items.len(), 2, "{items:?}");
+    let (shell, monitor) = (&items[0], &items[1]);
+    assert_eq!(shell["id"], TICK);
+    assert_eq!(shell["kind"], "shell");
+    assert_eq!(shell["n"], 1);
+    assert_eq!(shell["tool_call_id"], "toolu_01Xv8fwCk5H2sqXkQbk6Fw5v");
+    assert_eq!(
+        shell["command"],
+        "for i in $(seq 1 20); do echo tick $i; sleep 3; done"
+    );
+    assert_eq!(shell["description"], "Executa contagem em segundo plano");
+    assert_eq!(shell["state"], "running");
+    assert_eq!(shell["bytes"], 0);
+    let started = shell["started_at_ms"].as_u64().unwrap();
+    assert_eq!(
+        shell["deadline_ms"].as_u64().unwrap(),
+        started + 30 * 60 * 1000
+    );
+    assert_eq!(monitor["id"], MONITOR);
+    assert_eq!(monitor["kind"], "monitor");
+    assert_eq!(monitor["n"], 1);
+    assert_eq!(monitor["event_count"], 0);
+    let started = monitor["started_at_ms"].as_u64().unwrap();
+    assert_eq!(monitor["deadline_ms"].as_u64().unwrap(), started + 60_000);
+
+    // The tick loop's file, as the real conversation wrote it, in two parts.
+    let tick = recorded_output(TICK);
+    let shell_file = tasks.path().join(format!("{TICK}.output"));
+    append(&shell_file, &tick[..14]);
+    eventually("the first ticks are read", || async {
+        item(&s, TICK)
+            .await
+            .is_some_and(|i| i["last_line"] == "tick 2")
+    })
+    .await;
+    assert_eq!(item(&s, TICK).await.unwrap()["bytes"], 14);
+    append(&shell_file, &tick[14..]);
+    until_state(&s, TICK, "stopped").await;
+    let shell = item(&s, TICK).await.unwrap();
+    assert_eq!(shell["last_line"], "tick 10");
+    assert!(shell.get("exit_code").is_none(), "{shell}");
+    assert!(shell["ended_at_ms"].as_u64().is_some());
+    let text: String = (1..=10).map(|i| format!("tick {i}\n")).collect();
+    assert_eq!(shell["bytes"], text.len());
+    let out = read(&s, TICK, None).await.unwrap();
+    assert_eq!(out["text"], text);
+    assert_eq!(
+        (out["from"].as_u64(), out["next"].as_u64()),
+        (Some(0), Some(text.len() as u64))
+    );
+    assert_eq!(
+        (out["more"].as_bool(), out["truncated"].as_bool()),
+        (Some(false), Some(false))
+    );
+    let out = read(&s, TICK, Some(7)).await.unwrap();
+    assert_eq!(out["text"], &text[7..]);
+
+    // The monitor's file: its lines are events, then it exits 0.
+    append(
+        &tasks.path().join(format!("{MONITOR}.output")),
+        &recorded_output(MONITOR),
+    );
+    until_state(&s, MONITOR, "exited").await;
+    let monitor = item(&s, MONITOR).await.unwrap();
+    assert_eq!(monitor["exit_code"], 0);
+    assert_eq!(monitor["event_count"], 3);
+    assert_eq!(monitor["last_line"], "event 3");
+    let out = read(&s, MONITOR, Some(1)).await.unwrap();
+    let lines: Vec<&str> = out["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["line"].as_str().unwrap())
+        .collect();
+    assert_eq!(lines, ["event 2", "event 3"]);
+    assert_eq!(out["next"], 3);
+
+    // The notices: each item added, the output, the events and the endings.
+    let notices = notices(&s);
+    let of = |id: &str, change: &str| {
+        notices
+            .iter()
+            .filter(|n| n["id"] == id && n["change"] == change)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of(TICK, "added").len(), 1);
+    assert_eq!(of(MONITOR, "added").len(), 1);
+    assert!(notices.iter().all(|n| n["session_id"] == "s1"));
+    assert!(!of(TICK, "output").is_empty());
+    let ended = of(MONITOR, "state");
+    assert_eq!(ended.last().unwrap()["state"], "exited");
+    let events: Vec<Value> = of(MONITOR, "events")
+        .iter()
+        .chain(&ended)
+        .flat_map(|n| n["events"].as_array().cloned().unwrap_or_default())
+        .map(|e| e["line"].clone())
+        .collect();
+    assert_eq!(events, ["event 1", "event 2", "event 3"]);
+
+    // The outcomes are kept, without the output.
+    let kept = s.host.state_value(SCOPE, "s1").unwrap();
+    let states: Vec<(&str, &str)> = kept["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["id"].as_str().unwrap(), i["state"].as_str().unwrap()))
+        .collect();
+    assert_eq!(states, [(TICK, "stopped"), (MONITOR, "exited")]);
+}
+
+#[tokio::test]
+async fn shells_a_steer_moved_and_a_taskstop_ended_are_read_as_the_real_run_left_them() {
+    let tasks = tempfile::tempdir().unwrap();
+    let updates = scenes(&["t3_shell_and_foreground", "t4_steered"], tasks.path());
+    let s = boot(
+        json!({"prompts": [{"updates": updates}]}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    run_turn(&s, "t1").await;
+
+    let items = list(&s, true).await;
+    let rows: Vec<(&str, u64, &str)> = items
+        .iter()
+        .map(|i| {
+            (
+                i["id"].as_str().unwrap(),
+                i["n"].as_u64().unwrap(),
+                i["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    // The foreground `sleep 15` and the two `cat` calls are no items.
+    assert_eq!(
+        rows,
+        [
+            ("b7i3yk0v8", 1, "running"),
+            ("b6v21932z", 2, "running"),
+            ("bf7ub5vs7", 3, "stopped"),
+            ("bkwix5n7o", 4, "running"),
+        ]
+    );
+    let moved = &items[3];
+    assert_eq!(moved["command"], "sleep 20; echo slept");
+    assert_eq!(moved["tool_call_id"], "toolu_01SqTK1VtqYDSqVVczQiXxzY");
+    // It was no background call: its 2 min foreground timeout is no deadline.
+    let started = moved["started_at_ms"].as_u64().unwrap();
+    assert_eq!(
+        moved["deadline_ms"].as_u64().unwrap(),
+        started + 30 * 60 * 1000
+    );
+
+    for id in ["b7i3yk0v8", "bkwix5n7o", "bf7ub5vs7"] {
+        append(
+            &tasks.path().join(format!("{id}.output")),
+            &recorded_output(id),
+        );
+    }
+    until_state(&s, "bkwix5n7o", "exited").await;
+    until_state(&s, "b7i3yk0v8", "exited").await;
+    let out = read(&s, "bkwix5n7o", None).await.unwrap();
+    assert_eq!(out["text"], "slept\n");
+    assert_eq!(out["exit_code"], 0);
+    let out = read(&s, "b7i3yk0v8", None).await.unwrap();
+    assert_eq!(
+        (out["text"].as_str(), out["next"].as_u64()),
+        (Some(""), Some(0))
+    );
+    // TaskStop ended it first; its `[killed]` changes nothing.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(state_of(&s, "bf7ub5vs7").await.as_deref(), Some("stopped"));
+    assert_eq!(state_of(&s, "b6v21932z").await.as_deref(), Some("running"));
+}
+
+#[tokio::test]
+async fn stop_with_no_turn_running_asks_for_a_short_turn() {
+    let tasks = tempfile::tempdir().unwrap();
+    let script = json!({
+        "prompts": [{"updates": scenes(&["t1_shell"], tasks.path())}],
+        "answers": {STEER_METHOD: {"result": {"outcome": "startedNewTurn"}}},
+        "after": {STEER_METHOD: scenes(&["s1_stop_idle"], tasks.path())},
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    run_turn(&s, "t1").await;
+    let shell_file = tasks.path().join(format!("{TICK}.output"));
+    append(&shell_file, b"tick 1\n");
+
+    let answer = stop(&s, TICK).await.unwrap();
+    assert_eq!(
+        answer,
+        json!({"id": TICK, "state": "stopping", "via": "turn"})
+    );
+    let steer = steers(&s);
+    assert_eq!(steer.len(), 1);
+    assert_eq!(steer[0]["sessionId"], "fake-1");
+    let text = background::stop_text(TICK, "Executa contagem em segundo plano");
+    assert_eq!(steer[0]["prompt"], json!([{"type": "text", "text": text}]));
+    assert!(
+        steer[0].get("_meta").is_none(),
+        "no opt-in: an idle agent starts a turn"
+    );
+    // TaskStop's hook, sent after the answer, ends it.
+    until_state(&s, TICK, "stopped").await;
+    let notices = notices(&s);
+    let states: Vec<&str> = notices
+        .iter()
+        .filter(|n| n["id"] == TICK && n["change"] == "state")
+        .map(|n| n["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["stopping", "stopped"]);
+    let stopping = notices.iter().find(|n| n["state"] == "stopping").unwrap();
+    assert!(stopping["stop_requested_at_ms"].as_u64().is_some());
+
+    // An ended item, and an unknown one, cannot be stopped.
+    let error = stop(&s, TICK).await.unwrap_err();
+    assert!(error.contains("already ended (stopped)"), "{error}");
+    let error = stop(&s, "b00000000").await.unwrap_err();
+    assert!(error.contains("no background task b00000000"), "{error}");
+    assert_eq!(steers(&s).len(), 1);
+}
+
+#[tokio::test]
+async fn stop_while_a_tool_call_runs_waits_for_it_to_end() {
+    let tasks = tempfile::tempdir().unwrap();
+    // A foreground call opens first and ends after the shell started, as a
+    // steer would move it to the background (W1-P2).
+    let foreground = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "toolu_fg", "status": "pending",
+        "title": "Terminal", "kind": "execute", "rawInput": {},
+        "_meta": {"claudeCode": {"toolName": "Bash"}},
+    });
+    let ended = json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "toolu_fg", "status": "completed",
+        "rawOutput": "slept", "_meta": {"claudeCode": {"toolName": "Bash"}},
+    });
+    let mut updates = vec![foreground];
+    updates.extend(scenes(&["t1_shell"], tasks.path()));
+    updates.push(
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "."}}),
+    );
+    updates.push(ended);
+    let script = json!({
+        "prompts": [{"updates": updates, "delay_ms": 250}],
+        "answers": {STEER_METHOD: {"result": {"outcome": "injected"}}},
+        "after": {STEER_METHOD: scenes(&["s1_stop_idle"], tasks.path())},
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the shell is listed", || async {
+        item(&s, TICK).await.is_some()
+    })
+    .await;
+    let answer = stop(&s, TICK).await.unwrap();
+    assert_eq!(answer["via"], "after_call");
+    assert_eq!(state_of(&s, TICK).await.as_deref(), Some("stopping"));
+    assert!(steers(&s).is_empty(), "no steer while the call runs");
+    // A second stop while it is stopping changes nothing.
+    assert_eq!(stop(&s, TICK).await.unwrap()["via"], "pending");
+    eventually("the steer goes once the call ended", || async {
+        !steers(&s).is_empty()
+    })
+    .await;
+    until_state(&s, TICK, "stopped").await;
+    s.completed("s1", "t1").await;
+    assert_eq!(steers(&s).len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_steer_gives_the_item_back_as_running() {
+    let tasks = tempfile::tempdir().unwrap();
+    let script = json!({
+        "prompts": [{"updates": scenes(&["t1_shell"], tasks.path())}],
+        "answers": {STEER_METHOD: {"error": {"code": -32601, "message": "Method not found"}}},
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    run_turn(&s, "t1").await;
+    let error = stop(&s, TICK).await.unwrap_err();
+    assert!(error.contains("Method not found"), "{error}");
+    assert_eq!(state_of(&s, TICK).await.as_deref(), Some("running"));
+    let back = || notices(&s).into_iter().rfind(|n| n["change"] == "state");
+    eventually("the notice says it runs again", || async {
+        back().is_some_and(|n| n["state"] == "running")
+    })
+    .await;
+    let back = back().unwrap();
+    assert!(
+        back["stop_error"]
+            .as_str()
+            .unwrap()
+            .contains("Method not found")
+    );
+}
+
+#[tokio::test]
+async fn a_running_shell_holds_off_the_idle_stop_until_it_ends() {
+    let tasks = tempfile::tempdir().unwrap();
+    let run = RunTimings {
+        idle: Some(Duration::from_millis(300)),
+        ..fast_run()
+    };
+    let script = json!({"prompts": [{"updates": scenes(&["t1_shell"], tasks.path())}]});
+    let s = boot(script, json!({}), run).await;
+    run_turn(&s, "t1").await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(s.manager.list().await.agents[0].live_sessions, 1);
+    assert!(!s.methods().contains(&"session/close".to_string()));
+
+    append(
+        &tasks.path().join(format!("{TICK}.output")),
+        b"done\n\n[exited with code 3]\n",
+    );
+    until_state(&s, TICK, "exited").await;
+    assert_eq!(item(&s, TICK).await.unwrap()["exit_code"], 3);
+    eventually("the idle stop comes once the shell ended", || async {
+        s.manager.list().await.agents[0].live_sessions == 0
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn items_still_running_are_lost_when_their_agent_process_goes() {
+    let tasks = tempfile::tempdir().unwrap();
+    let script =
+        json!({"prompts": [{"updates": scenes(&["t1_shell", "t2_monitor"], tasks.path())}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    run_turn(&s, "t1").await;
+    append(&tasks.path().join(format!("{TICK}.output")), b"tick 1\n");
+    append(
+        &tasks.path().join(format!("{MONITOR}.output")),
+        b"event 1\n",
+    );
+
+    // The agent is removed: its process stops, and what it ran is lost.
+    let raw = RawConfig::from_value(&json!({"agents": {}, "auto_allow": false}));
+    s.manager.apply_config(raw).await;
+    eventually("the kept items are lost", || async {
+        s.host.state_value(SCOPE, "s1").is_some_and(|v| {
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|i| i["state"] == "lost")
+        })
+    })
+    .await;
+    // The worker forgot the conversation: list answers from the store.
+    let items = list(&s, true).await;
+    assert_eq!(items.len(), 2);
+    assert!(
+        items
+            .iter()
+            .all(|i| i["state"] == "lost" && i["ended_at_ms"].is_u64())
+    );
+    // The last read before the end got what the files held.
+    let lost: Vec<Value> = notices(&s)
+        .into_iter()
+        .filter(|n| n["change"] == "state" && n["state"] == "lost")
+        .collect();
+    assert_eq!(lost.len(), 2);
+    let tick = lost.iter().find(|n| n["id"] == TICK).unwrap();
+    assert_eq!(tick["last_line"], "tick 1");
+    let error = read(&s, TICK, None).await.unwrap_err();
+    assert!(error.contains("no background task"), "{error}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_monitor_with_no_path_named_is_found_by_claude_codes_formula() {
+    let tasks = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let script = json!({"prompts": [{"updates": scenes(&["t2_monitor"], tasks.path())}]});
+    let env = json!({"env": {"TMPDIR": tmp.path().to_str().unwrap()}});
+    let s = boot(script, env, fast_run()).await;
+    run_turn(&s, "t1").await;
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let folder = s.folder.path().to_str().unwrap();
+    let dir = tmp
+        .path()
+        .join(format!("claude-{uid}"))
+        .join(background::project_dir_name(folder))
+        .join("fake-1")
+        .join("tasks");
+    std::fs::create_dir_all(&dir).unwrap();
+    append(
+        &dir.join(format!("{MONITOR}.output")),
+        b"event 1\n[stderr] warn\n",
+    );
+    eventually("the events are read", || async {
+        item(&s, MONITOR)
+            .await
+            .is_some_and(|i| i["event_count"] == 2)
+    })
+    .await;
+    let out = read(&s, MONITOR, None).await.unwrap();
+    assert_eq!(
+        out["events"],
+        json!([
+            {"seq": 1, "at_ms": out["events"][0]["at_ms"], "line": "event 1"},
+            {"seq": 2, "at_ms": out["events"][1]["at_ms"], "line": "warn", "stderr": true},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn the_boot_sweep_ends_the_items_a_stopped_worker_left_running() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    let item = |id: &str, state: &str| json!({"id": id, "kind": "shell", "n": 1, "tool_call_id": "c", "state": state, "started_at_ms": 5, "bytes": 0});
+    let kept = json!({"session_id": "s1", "items": [item("b1", "running"), item("b2", "exited"), item("b3", "stopping")]});
+    s.host.set_state_value(SCOPE, "s1", kept);
+    s.manager.boot_sweep().await;
+    let kept = s.host.state_value(SCOPE, "s1").unwrap();
+    let states: Vec<&str> = kept["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["lost", "exited", "lost"]);
+    assert!(kept["items"][0]["ended_at_ms"].is_u64());
+    // `list` without `all` shows what ended in the last minute.
+    let items = list(&s, false).await;
+    let ids: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["b1", "b3"]);
+}
