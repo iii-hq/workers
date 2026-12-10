@@ -48,9 +48,11 @@ Sandbox contract 1.6: host folders in worker VMs. `adapter::info` advertises
   also hide Compose's state under any name, by device and inode: each host
   root's `.iii` (resolved), its `compose/` and each namespace folder, taken at
   boot from `__vm-boot --compose-state`, in lookups and both listings, and an
-  open by inode number is ENOENT. A writable folder gets the same backend,
-  writable, in place of msb_krun's own share: mknod, extended attributes,
-  fallocate and copy_file_range get ENOSYS there. A worker's folder follows
+  open by inode number is ENOENT. A plain listing looks up each folder it
+  shows, so a bind mount of `.iii` is matched too, though the listing gives
+  the inode of the folder under the mount. A writable folder gets the same
+  backend, writable, in place of msb_krun's own share: mknod, extended
+  attributes, fallocate and copy_file_range get ENOSYS there. A worker's folder follows
   its own `read_only`, also when it is the worker's source folder.
 
 ### Changed

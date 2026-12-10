@@ -138,7 +138,10 @@ source or mount whose folder holds such a state folder is S501 or S001. The
 source share and every read-only mount also hide, by device and inode, each host
 root's `.iii` (resolved), its `compose/` and each namespace folder in it, as the
 VM boots (`__vm-boot --compose-state`): in lookups and both listings, and an
-open of one by inode number is ENOENT. Their other folders are served as before.
+open of one by inode number is ENOENT. A plain listing looks up each folder it
+shows, so a mount point is matched too (a bind mount of `.iii` at
+`<project>/alias`), where the listed inode is that of the folder under it. Their
+other folders are served as before.
 
 `iii sandbox run` presents a token scoped to its VM instead of the project token
 (HMAC-SHA256 keyed by the project token over `iii-sandbox/worker-scope/v1\0`

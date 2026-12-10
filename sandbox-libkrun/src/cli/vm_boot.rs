@@ -423,11 +423,6 @@ impl Hidden {
     fn hides(&self, st: &stat64) -> bool {
         self.0.contains(&(st.st_dev as u64, st.st_ino as u64))
     }
-
-    /// Whether some hidden folder has the inode number `ino`, on any device.
-    fn may_hide(&self, ino: u64) -> bool {
-        self.0.iter().any(|&(_, hidden)| hidden == ino)
-    }
 }
 
 impl ReadOnlyShareFs {
@@ -436,13 +431,18 @@ impl ReadOnlyShareFs {
         dir == 1 && self.0.serves_init() && name == b"init.krun"
     }
 
-    /// Whether `name` in `dir`, listed with inode number `ino`, is a hidden
-    /// folder: a listing has no device, so a candidate is looked up.
-    fn hides_listed(&self, ctx: Context, dir: u64, ino: u64, name: &[u8]) -> bool {
-        if !self.1.may_hide(ino) {
+    /// Whether the entry `e` of `dir` is a hidden folder. A listing has no
+    /// device, and at a mount point its inode number is the covered folder's
+    /// (a bind mount of `.iii` at `<project>/alias`), so each folder it lists
+    /// is looked up, when something is hidden. Any other entry is not one.
+    fn hides_listed(&self, ctx: Context, dir: u64, e: &DirEntry<'_>) -> bool {
+        let folder = [libc::DT_DIR, libc::DT_UNKNOWN]
+            .map(u32::from)
+            .contains(&e.type_);
+        if self.1.0.is_empty() || !folder {
             return false;
         }
-        let Ok(name) = CString::new(name) else {
+        let Ok(name) = CString::new(e.name) else {
             return false;
         };
         match self.0.lookup(ctx, dir, &name) {
@@ -587,7 +587,7 @@ impl DynFileSystem for ReadOnlyShareFs {
             .readdir_for_each(ctx, ino, handle, size, offset, &mut |e: DirEntry<'_>| {
                 if self.is_listed_init(ino, e.name)
                     || is_compose_state(e.name)
-                    || self.hides_listed(ctx, ino, e.ino, e.name)
+                    || self.hides_listed(ctx, ino, &e)
                 {
                     Ok(1)
                 } else {
@@ -2040,6 +2040,87 @@ mod tests {
             let errno = fs.lookup(ctx, compose, &name("default")).err();
             assert_eq!(errno.and_then(|e| e.raw_os_error()), Some(libc::ENOENT));
         }
+    }
+
+    /// A listed folder is matched by its identity, whatever inode number the
+    /// listing gives it (at a mount point, the covered folder's); an entry the
+    /// listing calls a file is not looked up.
+    #[test]
+    fn a_listed_folder_is_matched_by_identity_not_its_listed_inode() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("real/compose/default")).unwrap();
+        std::os::unix::fs::symlink("real", root.join(".iii")).unwrap();
+        let hidden = Hidden::of(&[root.join(".iii").display().to_string()]);
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 1,
+        };
+        let fs = ReadOnlyShareFs(
+            passthrough_share(root.to_str().unwrap(), true).unwrap(),
+            hidden,
+        );
+        fs.init(FsOptions::empty()).unwrap();
+        for (type_, hides) in [
+            (libc::DT_DIR, true),
+            (libc::DT_UNKNOWN, true),
+            (libc::DT_REG, false),
+        ] {
+            let listed = DirEntry {
+                ino: u64::MAX,
+                offset: 0,
+                type_: type_.into(),
+                name: b"real",
+            };
+            assert_eq!(fs.hides_listed(ctx, 1, &listed), hides, "d_type {type_}");
+        }
+    }
+
+    /// `/proc` is a mount point: a listing of `/` gives the inode of the folder
+    /// it covers, not procfs's own, as a bind mount of `.iii` at
+    /// `<project>/alias` would. With procfs's identity hidden, neither listing
+    /// nor a lookup shows it, and the other folders stay.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_hidden_folder_at_a_mount_point_is_not_listed() {
+        use std::os::unix::fs::{DirEntryExt, MetadataExt};
+
+        let proc = std::fs::metadata("/proc").unwrap();
+        let listed = std::fs::read_dir("/")
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name() == "proc")
+            .map(|e| e.ino());
+        if listed.is_none_or(|ino| ino == proc.ino()) {
+            eprintln!("/proc lists its own inode here: not a mount point to check");
+            return;
+        }
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 1,
+        };
+        let hidden = Hidden(Arc::from([(proc.dev(), proc.ino())]));
+        let fs = ReadOnlyShareFs(passthrough_share("/", true).unwrap(), hidden);
+        fs.init(FsOptions::empty()).unwrap();
+        for plus in [false, true] {
+            let names = share_listing(&fs, 1, plus);
+            assert!(
+                !names.contains(&b"proc".to_vec()),
+                "readdirplus={plus}: {names:?}"
+            );
+            assert!(
+                names.contains(&b"etc".to_vec()),
+                "readdirplus={plus}: {names:?}"
+            );
+        }
+        let errno = fs
+            .lookup(ctx, 1, c"proc")
+            .err()
+            .and_then(|e| e.raw_os_error());
+        assert_eq!(errno, Some(libc::ENOENT));
+        fs.lookup(ctx, 1, c"etc").unwrap();
     }
 
     #[test]
