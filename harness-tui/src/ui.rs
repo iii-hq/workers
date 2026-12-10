@@ -2099,10 +2099,18 @@ fn draw_connect(frame: &mut Frame<'_>, screen: Rect, tick: usize, dialog: &Conne
             "Connect a provider",
             vec![connect_progress(tick, " Checking providers and sign-ins…")],
         ),
-        ConnectDialog::Working(id) => (
+        ConnectDialog::Working(id, stage) => (
             "Connect a provider",
             vec![
-                connect_progress(tick, &format!(" Connecting {id}…")),
+                connect_progress(
+                    tick,
+                    &match stage {
+                        crate::app::connect::Stage::Install => {
+                            format!(" Installing provider-{id}…")
+                        }
+                        crate::app::connect::Stage::Connect => format!(" Connecting {id}…"),
+                    },
+                ),
                 Line::styled("Esc returns to chat while setup continues", theme::muted()),
             ],
         ),
@@ -2112,13 +2120,23 @@ fn draw_connect(frame: &mut Frame<'_>, screen: Rect, tick: usize, dialog: &Conne
                 Line::from(format!(
                     "Add provider-{id} to the engine's Compose project?"
                 )),
-                Line::styled("Enter add and connect · Esc cancel", theme::muted()),
+                Line::styled("Enter install and start · Esc cancel", theme::muted()),
+            ],
+        ),
+        ConnectDialog::SignIn { command, .. } => (
+            "Connect your CLI account",
+            vec![
+                Line::from("Use your existing login or sign in on the engine host."),
+                Line::styled(*command, theme::accent()),
+                Line::styled(
+                    "Enter check login and load models · Esc return to chat",
+                    theme::muted(),
+                ),
             ],
         ),
         ConnectDialog::Key {
             provider,
             input,
-            install,
             configured,
         } => {
             let mut lines = vec![
@@ -2128,11 +2146,6 @@ fn draw_connect(frame: &mut Frame<'_>, screen: Rect, tick: usize, dialog: &Conne
                     theme::muted(),
                 ),
             ];
-            if *install {
-                lines.push(Line::from(format!(
-                    "Adds provider-{provider} to the engine's Compose project."
-                )));
-            }
             lines.push(Line::styled(
                 if input.is_empty() {
                     "Type or paste a key".into()

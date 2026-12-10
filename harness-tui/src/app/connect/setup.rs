@@ -160,7 +160,7 @@ fn set_reference(config: &mut Value, id: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-async fn save_key(engine: &Engine, provider: &str, name: &str, value: String) -> Result<()> {
+async fn save_key(engine: &Engine, provider: &str, name: &str, value: &str) -> Result<()> {
     let list = engine.call("configuration::list", json!({})).await?;
     let router = router_id(&list)?;
     let meta = engine
@@ -207,51 +207,68 @@ async fn save_key(engine: &Engine, provider: &str, name: &str, value: String) ->
     Ok(())
 }
 
+pub(super) async fn install(engine: &Engine, id: &str) -> Result<Catalog> {
+    ensure!(recipe(id).is_some(), "Unknown provider worker");
+    tokio::time::timeout(
+        Duration::from_secs(300),
+        add_workers(engine, &[format!("provider-{id}")]),
+    )
+    .await
+    .context("The workers are still starting. Check Compose and retry.")??;
+    tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            if let Ok(catalog) = catalog(engine).await
+                && catalog.provider(id).is_some_and(|p| p.available)
+            {
+                return catalog;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .with_context(|| {
+        format!("Compose added provider-{id}, but it has not registered with the router yet.")
+    })
+}
+
 pub(super) async fn connect(
     engine: &Engine,
     id: &str,
-    install: bool,
     key: Option<(String, String)>,
 ) -> Result<Catalog> {
-    let mut additions = Vec::new();
-    if key.is_some() {
-        // llm-router normally brings the vault. Older projects may lack it.
-        let registered = engine.call("engine::workers::list", json!({})).await?;
-        let workers = rows(&registered, "workers")?;
-        if !workers.iter().any(|w| w["name"] == "secrets")
-            && engine
-                .call_with_timeout("secrets::status", json!({}), 2_000)
-                .await
-                .is_err()
-        {
-            additions.push("secrets".into());
-        }
-    }
-    if install {
-        ensure!(recipe(id).is_some(), "Unknown provider worker");
-        additions.push(format!("provider-{id}"));
-    }
-    if !additions.is_empty() {
-        tokio::time::timeout(Duration::from_secs(300), add_workers(engine, &additions))
-            .await
-            .context("The workers are still starting. Check Compose and retry.")??;
-    }
-    if additions.iter().any(|worker| worker == "secrets") {
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while engine
-                .call_with_timeout("secrets::status", json!({}), 2_000)
-                .await
-                .is_err()
-            {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        })
-        .await
-        .context("The secrets worker has not opened its vault. Check Compose and retry.")?;
-    }
     let keyed = key.is_some();
     if let Some((name, value)) = key {
-        save_key(engine, id, &name, value).await?;
+        // A previously installed provider can belong to an older project without a vault.
+        if engine
+            .call_with_timeout("secrets::status", json!({}), 2_000)
+            .await
+            .is_err()
+        {
+            let registered = engine.call("engine::workers::list", json!({})).await?;
+            if !rows(&registered, "workers")?
+                .iter()
+                .any(|w| w["name"] == "secrets")
+            {
+                tokio::time::timeout(
+                    Duration::from_secs(300),
+                    add_workers(engine, &["secrets".into()]),
+                )
+                .await
+                .context("The secrets worker is still starting. Check Compose and retry.")??;
+            }
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while engine
+                    .call_with_timeout("secrets::status", json!({}), 2_000)
+                    .await
+                    .is_err()
+                {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            })
+            .await
+            .context("The secrets worker has not opened its vault. Check Compose and retry.")?;
+        }
+        save_key(engine, id, &name, &value).await?;
     }
     let guidance = match id {
         "claude-code" => "Sign in to Claude Code on the engine host, then retry.",

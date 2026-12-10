@@ -14,15 +14,31 @@ one shows up live in the other.
 
 ## Run
 
+From the `harness-tui` crate directory, build and install the release binary:
+
 ```bash
-cargo run --release -- --engine-url ws://127.0.0.1:49134
-# or install it
-cargo install --path harness-tui
-harness-tui
+cargo install --path . --locked --force
 ```
 
-The harness stack must be up (for example `iii compose --up` in
-`template/harness`).
+To run from source, use `cargo run --release --locked -- --engine-url ws://127.0.0.1:49134`.
+
+For a first install, create a project from the Harness template and start
+its default Compose stack:
+
+```bash
+iii project init my-harness --template harness
+cd my-harness
+iii compose --up
+```
+
+In a second terminal, run `harness-tui` from the same project directory.
+The template starts the router with no model provider.
+
+If the HTTP worker reports `Address in use` on port 3111, set
+`containers.http.config_override.port` to a free port such as 3121 in
+`worker-compose.yaml`. Keep its host set to `127.0.0.1`, then restart
+`iii compose --up`. The MCP endpoint follows the HTTP port. The TUI
+connects to the WebSocket address under `engine.url`.
 
 | Flag | Default | What it does |
 | --- | --- | --- |
@@ -49,10 +65,13 @@ the command palette. If the router cannot answer, `Enter` retries the check.
 
 Choose a ready provider to see its models. When ADE is available, the picker
 also identifies supported CLI accounts already signed in on the engine host.
-For an API-key provider, type or paste the key in the masked field. Confirming
-saves it in the engine's secrets vault and points the router at its reference.
-Setup can add the provider worker and the secrets worker to the engine's
-Compose project when needed.
+If the provider is missing, press `Enter` to add it to the project's
+`worker-compose.yaml` and start it. Once it registers, the TUI opens setup.
+For Codex or Claude Code, use your CLI login on the engine host and press
+`Enter` to check it. For an API-key provider, type or paste the key in the
+masked field. Confirming saves it in the engine's secrets vault and points
+the router at its reference. You can leave setup with `Esc` and return with
+`:connect`. The provider stays installed.
 
 The model picker highlights the provider's default. Choosing a model returns
 you to the composer with your draft intact. Press `Enter` to send it.

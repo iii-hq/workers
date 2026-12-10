@@ -56,17 +56,31 @@ pub(crate) struct Connection {
     pub(super) refresh_due: Option<Instant>,
     generation: u64,
     reading: bool,
-    setup: Option<(u64, String)>,
+    setup: Option<(u64, String, Stage)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Install,
+    Connect,
+}
+
+enum Request {
+    Install,
+    Connect(Option<(String, String)>),
 }
 
 pub(crate) enum Dialog {
     Reading,
-    Working(String),
+    Working(String, Stage),
     Install(String),
+    SignIn {
+        provider: String,
+        command: &'static str,
+    },
     Key {
         provider: String,
         input: String,
-        install: bool,
         configured: bool,
     },
     Error {
@@ -170,8 +184,8 @@ impl App {
         }
         self.suggest = None;
         self.connection.dismissed = true;
-        if let Some((_, id)) = &self.connection.setup {
-            self.popup = Some(Popup::Connect(Dialog::Working(id.clone())));
+        if let Some((_, id, stage)) = &self.connection.setup {
+            self.popup = Some(Popup::Connect(Dialog::Working(id.clone(), *stage)));
         } else {
             self.popup = Some(Popup::Connect(Dialog::Reading));
             self.load_model_catalog(true);
@@ -286,17 +300,25 @@ impl App {
                 message: format!("Start the {id} provider on the engine, then retry."),
                 retry_provider: None,
             }));
+        } else if install {
+            self.popup = Some(Popup::Connect(Dialog::Install(id.into())));
+        } else if let Some(command) = match id {
+            "openai-codex" => Some("codex login"),
+            "claude-code" => Some("claude auth login"),
+            _ => None,
+        } {
+            self.popup = Some(Popup::Connect(Dialog::SignIn {
+                provider: id.into(),
+                command,
+            }));
         } else if self.key_name(id).is_some() {
             self.popup = Some(Popup::Connect(Dialog::Key {
                 provider: id.into(),
                 input: String::new(),
                 configured: p.is_some_and(|p| p.configured),
-                install,
             }));
-        } else if install {
-            self.popup = Some(Popup::Connect(Dialog::Install(id.into())));
         } else {
-            self.connect_provider(id.into(), false, None);
+            self.start_setup(id.into(), Request::Connect(None));
         }
     }
 
@@ -314,18 +336,14 @@ impl App {
         match (&mut dialog, key.code) {
             (
                 Dialog::Key {
-                    provider,
-                    input,
-                    install,
-                    ..
+                    provider, input, ..
                 },
                 KeyCode::Enter,
             ) if !input.trim().is_empty() => {
                 if let Some(name) = self.key_name(provider).map(str::to_owned) {
-                    self.connect_provider(
+                    self.start_setup(
                         std::mem::take(provider),
-                        *install,
-                        Some((name, std::mem::take(input))),
+                        Request::Connect(Some((name, std::mem::take(input)))),
                     );
                 }
                 return;
@@ -333,13 +351,12 @@ impl App {
             (
                 Dialog::Key {
                     provider,
-                    install,
                     configured: true,
                     ..
                 },
                 KeyCode::Enter,
             ) => {
-                self.connect_provider(std::mem::take(provider), *install, None);
+                self.start_setup(std::mem::take(provider), Request::Connect(None));
                 return;
             }
             (Dialog::Key { input, .. }, KeyCode::Backspace) => {
@@ -359,7 +376,11 @@ impl App {
                 input.push(c)
             }
             (Dialog::Install(id), KeyCode::Enter) => {
-                self.connect_provider(std::mem::take(id), true, None);
+                self.start_setup(std::mem::take(id), Request::Install);
+                return;
+            }
+            (Dialog::SignIn { provider, .. }, KeyCode::Enter) => {
+                self.start_setup(std::mem::take(provider), Request::Connect(None));
                 return;
             }
             (Dialog::Error { retry_provider, .. }, KeyCode::Enter) => {
@@ -375,15 +396,22 @@ impl App {
         self.popup = Some(Popup::Connect(dialog));
     }
 
-    fn connect_provider(&mut self, id: String, install: bool, key: Option<(String, String)>) {
+    fn start_setup(&mut self, id: String, request: Request) {
+        let stage = match request {
+            Request::Install => Stage::Install,
+            Request::Connect(_) => Stage::Connect,
+        };
         self.connection.generation += 1;
         let ticket = self.connection.generation;
         self.connection.reading = false;
-        self.connection.setup = Some((ticket, id.clone()));
-        self.popup = Some(Popup::Connect(Dialog::Working(id.clone())));
+        self.connection.setup = Some((ticket, id.clone(), stage));
+        self.popup = Some(Popup::Connect(Dialog::Working(id.clone(), stage)));
         let engine = self.engine.clone();
         self.spawn(async move {
-            let result = setup::connect(&engine, &id, install, key).await;
+            let result = match request {
+                Request::Install => setup::install(&engine, &id).await,
+                Request::Connect(key) => setup::connect(&engine, &id, key).await,
+            };
             Reply::Connected {
                 ticket,
                 provider: id,
@@ -393,20 +421,25 @@ impl App {
     }
 
     pub(super) fn connected_reply(&mut self, ticket: u64, id: &str, result: Outcome<Catalog>) {
-        if !self
-            .connection
-            .setup
-            .as_ref()
-            .is_some_and(|s| s.0 == ticket)
-        {
+        let Some(&(pending, _, stage)) = self.connection.setup.as_ref() else {
+            return;
+        };
+        if pending != ticket {
             return;
         }
         self.connection.setup = None;
-        let visible = matches!(&self.popup, Some(Popup::Connect(Dialog::Working(p))) if p == id);
+        let visible = matches!(&self.popup, Some(Popup::Connect(Dialog::Working(p, _))) if p == id);
         match result {
             Ok(catalog) => {
                 self.apply_catalog(catalog);
-                if visible {
+                if stage == Stage::Install && visible {
+                    self.choose_provider(id);
+                } else if stage == Stage::Install {
+                    self.notify(
+                        format!("{id} installed. Use :connect to finish setup."),
+                        Tone::Info,
+                    );
+                } else if visible {
                     self.pick_connected_model(Some(id));
                 } else {
                     self.notify(
@@ -544,6 +577,69 @@ mod tests {
         assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.model.as_deref(), Some("local::large"));
         assert!(app.current.is_none());
+    }
+
+    #[tokio::test]
+    async fn first_provider_is_installed_before_requesting_an_api_key() {
+        let mut app = app();
+        app.apply_catalog(Catalog::default());
+        app.composer.set("Keep my draft");
+        app.choose_provider("openrouter");
+        assert!(
+            matches!(&app.popup, Some(Popup::Connect(Dialog::Install(id))) if id == "openrouter")
+        );
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.connection.setup.is_none());
+
+        app.choose_provider("openrouter");
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(
+            &app.popup,
+            Some(Popup::Connect(Dialog::Working(_, Stage::Install)))
+        ));
+        let installed = Catalog {
+            providers: serde_json::from_value(json!([{
+                "id":"openrouter","available":true,"credential_env_var":"OPENROUTER_API_KEY"
+            }]))
+            .unwrap(),
+            models: vec![],
+        };
+        app.connected_reply(app.connection.generation, "openrouter", Ok(installed));
+        assert!(
+            matches!(&app.popup, Some(Popup::Connect(Dialog::Key { provider, .. })) if provider == "openrouter")
+        );
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.choose_provider("openrouter");
+        assert!(matches!(
+            app.popup,
+            Some(Popup::Connect(Dialog::Key { .. }))
+        ));
+        assert_eq!(app.composer.text(), "Keep my draft");
+    }
+
+    #[tokio::test]
+    async fn installed_cli_provider_offers_its_login_before_checking_models() {
+        for (id, login) in [
+            ("openai-codex", "codex login"),
+            ("claude-code", "claude auth login"),
+        ] {
+            let mut app = app();
+            app.choose_provider(id);
+            app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            let installed = Catalog {
+                providers: serde_json::from_value(json!([{"id":id,"available":true}])).unwrap(),
+                models: vec![],
+            };
+            app.connected_reply(app.connection.generation, id, Ok(installed));
+            assert!(
+                matches!(&app.popup, Some(Popup::Connect(Dialog::SignIn { command, .. })) if *command == login)
+            );
+            app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert!(matches!(
+                &app.popup,
+                Some(Popup::Connect(Dialog::Working(_, Stage::Connect)))
+            ));
+        }
     }
 
     #[tokio::test]
