@@ -56,8 +56,9 @@ export function MonitorEventRow({ event }: { event: MonitorEvent }) {
 
 /**
  * A monitor in the transcript (§4), under the Monitor call that started it,
- * laid out like a live feed: "Monitoring · <description>" with the live dot,
- * Open and Stop, then the last events with their times, and "N new" while
+ * laid out like a live feed: "Monitoring · <description>" with the live dot
+ * over "20 events · 1:21 · <command>", Open and Stop, then the last events
+ * with their times (five in sight, the rest of the last 50 above), and "N new" while
  * the list is scrolled away from its end. A monitor that ended folds to one
  * line: "Ended · 34 events · 12 min" and its last event.
  */
@@ -144,11 +145,15 @@ export function MonitorCard({
           <p className="truncate text-body text-ink" title={title}>
             Monitoring · {title}
           </p>
-          <p className="truncate font-mono text-xs text-ink-faint tabular-nums">
+          {/* Counts first, as the apps have it: the command is what truncates. */}
+          <p
+            className="truncate font-mono text-xs text-ink-faint tabular-nums"
+            data-monitor-meta
+          >
             {[
-              source,
               plural(count, 'event'),
               formatClock(at - item.startedAtMs),
+              source,
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -234,7 +239,7 @@ function MonitorCardEvents({ events }: { events: readonly MonitorEvent[] }) {
     <div className="relative bg-bg">
       <ul
         ref={listRef}
-        className="monitor-card__events max-h-28 overflow-y-auto overscroll-contain px-3 py-1.5 text-ink"
+        className="monitor-card__events overflow-y-auto overscroll-contain px-3 py-1.5 font-mono text-xs leading-relaxed text-ink"
         data-clipped={clipped || undefined}
         aria-label="Latest events"
         onScroll={(event) => {

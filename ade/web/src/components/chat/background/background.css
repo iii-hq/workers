@@ -48,8 +48,14 @@
   color: var(--color-warn);
 }
 
-/* The monitor card's latest events: a row scrolled past the top fades out
-   rather than being cut under the card's header. */
+/* The monitor card's latest events: five in sight (§4.1; a row is one
+   line, `1lh`, as the list's own font sets it), the rest scrolled above
+   them. A row scrolled past the top fades in the padding rather than being
+   cut under the card's header. */
+.monitor-card__events {
+  max-height: calc(5lh + 0.75rem);
+}
+
 .monitor-card__events[data-clipped="true"] {
-  mask-image: linear-gradient(to bottom, transparent 0, black 14px);
+  mask-image: linear-gradient(to bottom, transparent 0, black 0.375rem);
 }

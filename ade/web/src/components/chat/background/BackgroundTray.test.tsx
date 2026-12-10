@@ -329,7 +329,10 @@ describe('BackgroundCallAttachment', () => {
     )
     const card = container.querySelector('[data-monitor-card="m1"]')
     expect(card?.textContent).toContain('Monitoring · Watch the deploy logs')
-    expect(card?.textContent).toContain('kubectl logs -f deploy/api · 7 events')
+    // Counts first, the command last (it is what truncates), as in the apps.
+    expect(card?.querySelector('[data-monitor-meta]')?.textContent).toMatch(
+      /^7 events · [\d:]+ · kubectl logs -f deploy\/api$/,
+    )
     expect(
       [...(card?.querySelectorAll('[data-event-seq]') ?? [])].map(
         (row) => row.lastElementChild?.textContent,
