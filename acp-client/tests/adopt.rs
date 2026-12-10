@@ -130,6 +130,57 @@ async fn a_chat_that_already_ran_is_refused() {
 }
 
 #[tokio::test]
+async fn a_stored_row_alone_marks_a_chat_that_ran() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let folder = folder(&s);
+    let base = json!({"session_id": "s1", "agent": "fake", "fingerprint": "f", "cwd": folder});
+    // With a session, with a turn, and released (neither).
+    for extra in [
+        json!({"acp_session_id": "x"}),
+        json!({"turn_id": "t1"}),
+        json!({}),
+    ] {
+        let mut row = base.clone();
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        s.host.set_state_value(SESSION_SCOPE, "s1", row.clone());
+        let answer = adopt(&s, "s1", "fake-7", &folder).await;
+        assert_eq!(refused(&answer), Some(AdoptRefusal::Started), "{row}");
+        assert_eq!(s.host.state_value(SESSION_SCOPE, "s1"), Some(row));
+    }
+}
+
+#[tokio::test]
+async fn a_chat_that_ran_and_was_released_is_refused() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    run_turn(&s, "t1", json!({})).await;
+    let released = s
+        .host
+        .invoke("acp-fake::harness::release", json!({"session_id": "s1"}))
+        .await;
+    assert_eq!(released, Ok(json!({"status": "released"})));
+    let answer = adopt(&s, "s1", "fake-7", &folder(&s)).await;
+    assert_eq!(refused(&answer), Some(AdoptRefusal::Started));
+    assert!(row(&s).get("acp_session_id").is_none(), "{}", row(&s));
+}
+
+#[tokio::test]
+async fn a_turn_accepted_during_the_scan_makes_adopt_refuse() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let folder = folder(&s);
+    s.host
+        .delay_state("state::list", SESSION_SCOPE, Duration::from_millis(300), 1);
+    let turn = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+    };
+    let (answer, ()) = tokio::join!(adopt(&s, "s1", "fake-7", &folder), turn);
+    assert_eq!(refused(&answer), Some(AdoptRefusal::Started));
+    s.completed("s1", "t1").await;
+}
+
+#[tokio::test]
 async fn a_session_another_chat_continues_is_refused() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     let folder = folder(&s);

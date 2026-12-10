@@ -604,15 +604,17 @@ impl Manager {
         let _adopting = self.runs.adopting.lock().await;
         let host = self.host().as_ref();
         let session_id = &req.session_id;
-        let ran = lock(&self.runs.conversations).contains_key(session_id)
-            || load_row(host, session_id)
-                .await?
-                .is_some_and(|row| row.acp_session_id.is_some() || row.turn_id.is_some());
-        if ran {
-            return refuse(
+        let started = || {
+            refuse(
                 AdoptRefusal::Started,
                 format!("This chat has already run, so it cannot continue a {name} session."),
-            );
+            )
+        };
+        // Any row counts: a release clears the session and the turn but keeps the row.
+        let ran = lock(&self.runs.conversations).contains_key(session_id)
+            || load_row(host, session_id).await?.is_some();
+        if ran {
+            return started();
         }
         for value in state_list(host, SESSION_SCOPE).await? {
             // As in the boot sweep: an unreadable row holds no session to protect.
@@ -649,6 +651,10 @@ impl Manager {
             ..SessionRow::default()
         };
         save_row(host, &row).await?;
+        // A turn accepted since the check above may have loaded the row before this save.
+        if lock(&self.runs.conversations).contains_key(session_id) {
+            return started();
+        }
         Ok(AdoptResponse::Adopted)
     }
 
