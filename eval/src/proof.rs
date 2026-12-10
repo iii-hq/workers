@@ -1513,7 +1513,13 @@ fn criteria_moves(ctrl: &[Case], cand: &[Case]) -> Option<String> {
                 .map_or(String::new(), |s| {
                     let t = s
                         .split("; ")
-                        .map(|p| crate::measure::truncate(p, 80))
+                        .map(|p| match p.split_once(": ") {
+                            // a probe whose value is JSON: its name says enough
+                            Some((name, v)) if v.trim_start().starts_with(['{', '[']) => {
+                                name.to_string()
+                            }
+                            _ => crate::measure::truncate(p, 80),
+                        })
                         .collect::<Vec<_>>()
                         .join("; ");
                     format!(" ({t})")
