@@ -450,7 +450,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
         app,
         id,
         FixStatus::Proving,
-        "Disparando o E2E de controle e de candidato no GitHub.",
+        "Dispatching the control and candidate E2E runs on GitHub.",
     )?;
 
     // Dispatch each side that has no run yet (a run may exist if we crashed mid-dispatch).
@@ -565,7 +565,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                         fix_id: id.to_string(),
                         side,
                     };
-                    let rf = ingest::read_run(app, &cfg, g, Some(tag)).await;
+                    let rf = ingest::read_run(app, &cfg, g, Some(tag), None).await?;
                     cases = rf.cases.len() as u64;
                     let failed = rf.run.ingest_error.is_some();
                     app.save_run(rf)?;
@@ -606,7 +606,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                             .is_some_and(|i| tries.get(&i).copied().unwrap_or(0) >= 3)))
         };
         let detail = format!(
-            "Esperando o E2E: controle {}, candidato {}.",
+            "Waiting for the E2E runs: control {}, candidate {}.",
             p.control.status, p.candidate.status
         );
         set_stage(app, id, FixStatus::Proving, &detail)?;
@@ -620,7 +620,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
         app,
         id,
         FixStatus::Comparing,
-        "Comparando controle e candidato.",
+        "Comparing control and candidate.",
     )?;
     let rec = app.fix_rec(id)?;
     let p = rec
@@ -781,8 +781,8 @@ mod tests {
         let o = compare(
             Some((
                 Kind::CallError,
-                "f · e",
-                "errors_by_signature[f · e]",
+                "e",
+                "errors_by_signature[* · e]",
                 "errors/case",
             )),
             &c,

@@ -27,6 +27,10 @@ pub struct IngestCfg {
     pub days: u64,
     pub max_runs: u64,
     pub suites: Vec<String>,
+    /// Stop a round when GitHub's remaining core quota drops below this.
+    pub api_reserve: u64,
+    /// At most this many artifact downloads per round.
+    pub max_downloads: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -75,6 +79,8 @@ impl Default for IngestCfg {
             days: 7,
             max_runs: 60,
             suites: vec![],
+            api_reserve: 2000,
+            max_downloads: 400,
         }
     }
 }
@@ -112,6 +118,7 @@ impl Config {
             ("ingest.every_minutes", self.ingest.every_minutes),
             ("ingest.days", self.ingest.days),
             ("ingest.max_runs", self.ingest.max_runs),
+            ("ingest.max_downloads", self.ingest.max_downloads),
             ("proof.repetitions", self.proof.repetitions),
             ("fix.max_minutes", self.fix.max_minutes),
             ("fix.max_concurrent", self.fix.max_concurrent),

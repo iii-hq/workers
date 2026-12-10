@@ -12,7 +12,15 @@ export interface Config {
   workers_repo: string
   e2e_repo: string
   e2e_workflow: string
-  ingest: { enabled: boolean; every_minutes: number; days: number; max_runs: number; suites: string[] }
+  ingest: {
+    enabled: boolean
+    every_minutes: number
+    days: number
+    max_runs: number
+    suites: string[]
+    api_reserve: number // stop a read while fewer GitHub API calls than this are left (the quota is the whole account's)
+    max_downloads: number // artifact downloads per read
+  }
   proof: { repetitions: number; model: string; stack: string }
   fix: { claude_bin: string; model: string | null; max_minutes: number; max_concurrent: number }
   pull_request: { enabled: boolean; draft: boolean }

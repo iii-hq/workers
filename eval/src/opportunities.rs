@@ -50,20 +50,21 @@ pub fn case_metric(opp: Option<(Kind, &str)>, case: &Case) -> Option<f64> {
     let Some((kind, key)) = opp else {
         return Some(m.tokens as f64);
     };
-    let scoped = |scenario: &str| (case.scenario_id == scenario).then_some(());
     Some(match kind {
-        Kind::CallError => *m.errors_by_signature.get(key).unwrap_or(&0) as f64,
+        Kind::CallError => m
+            .errors_by_signature
+            .iter()
+            .filter(|(k, _)| k.split_once(" · ").is_some_and(|(_, sig)| sig == key))
+            .map(|(_, n)| *n as f64)
+            .sum(),
         Kind::RepeatedCall => m.by_function.get(key).map_or(0, |f| f.repeats) as f64,
         Kind::Rediscovery => m.rediscoveries as f64,
         Kind::NoticeWeight => *m.notice_chars_by_kind.get(key).unwrap_or(&0) as f64,
         Kind::PrefixChange => m.prefix_changes as f64,
-        Kind::FirstStepMiss => {
-            scoped(key)?;
-            m.first_step_uncached as f64
-        }
+        Kind::FirstStepMiss => m.first_step_uncached as f64,
         Kind::CriterionFailure => {
             let (scenario, criterion) = key.split_once(" · ")?;
-            scoped(scenario)?;
+            (case.scenario_id == scenario).then_some(())?;
             f64::from(
                 case.criteria
                     .iter()
@@ -73,61 +74,100 @@ pub fn case_metric(opp: Option<(Kind, &str)>, case: &Case) -> Option<f64> {
     })
 }
 
-fn describe(
+fn scope(affected: u64, total: u64, scenarios: &[String]) -> String {
+    match scenarios {
+        [one] => format!("in {affected} of {total} {one} cases"),
+        many => format!("in {affected} of {total} cases of {} scenarios", many.len()),
+    }
+}
+
+struct Facts<'a> {
     kind: Kind,
-    key: &str,
+    key: &'a str,
+    funcs: Vec<String>,
     per_case: f64,
     affected: u64,
     total: u64,
-    occ: usize,
-) -> (String, String) {
-    let seen = format!("Visto {occ} vezes em {affected} de {total} casos.");
-    match kind {
+    occurrences: usize,
+    scenarios: &'a [String],
+}
+
+fn describe(f: &Facts) -> (String, String) {
+    let sc = scope(f.affected, f.total, f.scenarios);
+    let seen = format!(
+        "Seen {} times {sc} ({:.0}% of them).",
+        f.occurrences,
+        f.affected as f64 / f.total.max(1) as f64 * 100.0
+    );
+    let key = f.key;
+    match f.kind {
         Kind::CallError => {
-            let (f, sig) = key.split_once(" · ").unwrap_or((key, ""));
+            let names: Vec<String> = f.funcs.iter().map(|n| format!("`{n}`")).collect();
+            let who = match names.as_slice() {
+                [one] => format!("{one} fails"),
+                [a, b] => format!("{a} and {b} fail"),
+                [a, b, rest @ ..] => format!("{a}, {b} and {} more fail", rest.len()),
+                [] => "A call fails".to_string(),
+            };
             (
-                format!("`{f}` falha com «{sig}»"),
+                format!("{who} with «{key}» {sc}"),
                 format!(
-                    "{seen} Cada erro custa um passo do modelo e costuma levar a uma nova tentativa ({per_case:.2} erros por caso)."
+                    "{seen} Functions: {}. Each error costs a model step and usually a retry ({:.2} errors per case).",
+                    f.funcs.join(", "),
+                    f.per_case
                 ),
             )
         }
         Kind::RepeatedCall => (
-            format!("O Harness repete chamadas de `{key}` com o mesmo payload"),
             format!(
-                "{seen} A mesma função com os mesmos argumentos foi chamada de novo no mesmo caso ({per_case:.2} repetições por caso), e o resultado repetido volta ao contexto."
+                "`{key}` is called again with identical arguments and gets the same result {sc}"
+            ),
+            format!(
+                "{seen} The repeated result goes back into the context for nothing ({:.2} repeats per case).",
+                f.per_case
             ),
         ),
         Kind::Rediscovery => (
-            "O Harness redescobre contratos que já estão no contexto".to_string(),
             format!(
-                "{seen} `engine::functions::info` foi chamada só para receber a marca `unchanged_in_context` ({per_case:.2} por caso)."
+                "Contracts already in context are fetched again with engine::functions::info {sc}"
+            ),
+            format!(
+                "{seen} The call only returned `unchanged_in_context` markers ({:.2} per case).",
+                f.per_case
             ),
         ),
         Kind::NoticeWeight => (
-            format!("O aviso `{key}` pesa no contexto de cada passo"),
+            format!("The `{key}` notice is added to the context {sc}"),
             format!(
-                "{seen} Em média {per_case:.0} caracteres de aviso por caso, repetidos em todos os passos seguintes."
+                "{seen} About {:.0} characters of notice per case, carried by every following step.",
+                f.per_case
             ),
         ),
         Kind::PrefixChange => (
-            "O prefixo em cache (sistema ou ferramentas) muda no meio da sessão".to_string(),
+            format!("The cached prefix (system prompt or tools) changes mid-session {sc}"),
             format!(
-                "{seen} Cada troca invalida o cache e reenvia o histórico como entrada nova ({per_case:.2} trocas por caso)."
+                "{seen} Each change invalidates the cache and resends the history as new input ({:.2} changes per case).",
+                f.per_case
             ),
         ),
         Kind::FirstStepMiss => (
-            format!("O primeiro passo de `{key}` envia muita entrada fora do cache"),
-            format!("{seen} Média de {per_case:.0} tokens de entrada sem cache no primeiro passo."),
+            format!(
+                "The first step sends {:.0} uncached input tokens on average {sc}",
+                f.per_case
+            ),
+            format!(
+                "{seen} Scenarios: {}. The first step of these cases starts without a warm cache.",
+                f.scenarios.join(", ")
+            ),
         ),
         Kind::CriterionFailure => {
             let (scenario, criterion) = key.split_once(" · ").unwrap_or(("", key));
             (
                 format!(
-                    "O critério `{criterion}` falha em {:.0}% dos casos de `{scenario}`",
-                    per_case * 100.0
+                    "Criterion `{criterion}` fails {sc} ({:.0}%)",
+                    f.per_case * 100.0
                 ),
-                format!("{seen} O critério é avaliado pelo E2E e perde pontos do cenário."),
+                format!("{seen} The E2E scores it and the scenario `{scenario}` loses its points."),
             )
         }
     }
@@ -189,13 +229,13 @@ pub fn compute(
         .iter()
         .flat_map(|r| r.cases.iter().map(move |c| (*r, c)))
         .collect();
-    let mut per_scenario: BTreeMap<&str, u64> = BTreeMap::new();
-    let mut first_step_sum: BTreeMap<&str, f64> = BTreeMap::new();
+    // cases and summed first-step input per scenario: the denominators
+    let mut per_scenario: BTreeMap<&str, (u64, f64)> = BTreeMap::new();
     let mut groups: BTreeMap<(Kind, &str), Vec<HitRef>> = BTreeMap::new();
     for (rf, rec) in &all {
-        *per_scenario.entry(&rec.case.scenario_id).or_default() += 1;
-        *first_step_sum.entry(&rec.case.scenario_id).or_default() +=
-            rec.case.metrics.first_step_uncached as f64;
+        let e = per_scenario.entry(&rec.case.scenario_id).or_default();
+        e.0 += 1;
+        e.1 += rec.case.metrics.first_step_uncached as f64;
         for hit in &rec.hits {
             groups
                 .entry((hit.kind, &hit.key))
@@ -206,46 +246,52 @@ pub fn compute(
 
     let mut out = vec![];
     for ((kind, key), hits) in groups {
-        let affected = hits
+        let cases: BTreeSet<&String> = hits.iter().map(|h| &h.1.case.key).collect();
+        let campaigns: BTreeSet<u64> = hits.iter().map(|h| h.0.run.gh_run_id).collect();
+        let affected = cases.len() as u64;
+        let scenarios: Vec<String> = hits
             .iter()
-            .map(|h| &h.1.case.key)
+            .map(|h| h.1.case.scenario_id.clone())
             .collect::<BTreeSet<_>>()
-            .len() as u64;
-        let scenarios: BTreeSet<String> =
-            hits.iter().map(|h| h.1.case.scenario_id.clone()).collect();
-        let scoped = matches!(kind, Kind::FirstStepMiss | Kind::CriterionFailure);
-        let total = if scoped {
-            per_scenario
-                .get(hits[0].1.case.scenario_id.as_str())
-                .copied()
-                .unwrap_or(0)
-        } else {
-            all.len() as u64
-        };
-        let passes = if kind == Kind::CriterionFailure {
-            affected >= 3 && affected as f64 >= 0.2 * total as f64
-        } else {
-            hits.len() >= 2 && affected >= 2
-        };
-        if !passes || total == 0 {
+            .into_iter()
+            .collect();
+        // the denominator: cases of the scenarios where the pattern occurred
+        let (total, first_sum) = scenarios.iter().fold((0u64, 0.0), |(t, f), s| {
+            let (n, fs) = per_scenario.get(s.as_str()).copied().unwrap_or_default();
+            (t + n, f + fs)
+        });
+        if total == 0 || affected < 3 || campaigns.len() < 2 {
+            continue;
+        }
+        if kind == Kind::CriterionFailure && (affected as f64) < 0.3 * total as f64 {
             continue;
         }
         let n = total as f64;
         let per_case = match kind {
-            Kind::FirstStepMiss => {
-                first_step_sum
-                    .get(hits[0].1.case.scenario_id.as_str())
-                    .copied()
-                    .unwrap_or(0.0)
-                    / n
-            }
+            Kind::FirstStepMiss => first_sum / n,
             Kind::CriterionFailure => affected as f64 / n,
             _ => hits.iter().map(|h| h.2.count).sum::<f64>() / n,
         };
         let id = opportunity_id(kind, key);
-        let (title, detail) = describe(kind, key, per_case, affected, total, hits.len());
+        let funcs: Vec<String> = hits
+            .iter()
+            .map(|h| h.2.func.clone())
+            .filter(|f| !f.is_empty())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let (title, detail) = describe(&Facts {
+            kind,
+            key,
+            funcs,
+            per_case,
+            affected,
+            total,
+            occurrences: hits.len(),
+            scenarios: &scenarios,
+        });
         let (name, unit) = match kind {
-            Kind::CallError => (format!("errors_by_signature[{key}]"), "errors/case"),
+            Kind::CallError => (format!("errors_by_signature[* · {key}]"), "errors/case"),
             Kind::RepeatedCall => (format!("by_function[{key}].repeats"), "repeats/case"),
             Kind::Rediscovery => ("rediscoveries".to_string(), "rediscoveries/case"),
             Kind::NoticeWeight => (format!("notice_chars_by_kind[{key}]"), "chars/case"),
@@ -300,7 +346,7 @@ pub fn compute(
                 .into(),
                 note: "estimated".into(),
             },
-            scenarios: scenarios.into_iter().collect(),
+            scenarios,
             evidence: pick_evidence(&hits, &cfg.e2e_repo),
             first_seen: hits.iter().map(seen_at).min().unwrap_or_default(),
             last_seen: hits.iter().map(seen_at).max().unwrap_or_default(),
@@ -359,10 +405,11 @@ mod tests {
         CaseRec { case, hits }
     }
 
-    fn hit(kind: Kind, key: &str, weight: f64) -> Hit {
+    fn hit(kind: Kind, key: &str, func: &str, weight: f64) -> Hit {
         Hit {
             kind,
             key: key.into(),
+            func: func.into(),
             entry_id: Some("e1".into()),
             excerpt: "x".into(),
             count: 1.0,
@@ -406,168 +453,251 @@ mod tests {
         )
     }
 
+    /// Two campaigns, `per_run` cases each, the first `failing` of each run with `hits`.
+    fn two_runs(
+        scenario: &str,
+        per_run: u32,
+        failing: u32,
+        mk: impl Fn() -> Vec<Hit>,
+    ) -> Vec<RunFile> {
+        (1..=2)
+            .map(|r| {
+                let cases = (1..=per_run)
+                    .map(|n| case(r, n, scenario, if n <= failing { mk() } else { vec![] }, 10))
+                    .collect();
+                run_file(r, RunSource::Ci, cases)
+            })
+            .collect()
+    }
+
     #[test]
-    fn needs_two_occurrences_in_two_cases() {
-        let sig = "coder::edit · invalid_args";
-        let one_case_twice = run_file(
+    fn needs_three_cases_in_two_campaigns() {
+        let sig = "invalid_args";
+        let mk = || vec![hit(Kind::CallError, sig, "coder::edit", 100.0)];
+        // 3 affected cases but all in one campaign
+        let one_run = run_file(
             1,
             RunSource::Ci,
-            vec![
-                case(
-                    1,
-                    1,
-                    "s",
-                    vec![
-                        hit(Kind::CallError, sig, 100.0),
-                        hit(Kind::CallError, sig, 100.0),
-                    ],
-                    10,
-                ),
-                case(1, 2, "s", vec![], 10),
-            ],
+            (1..=5)
+                .map(|n| case(1, n, "s", if n <= 3 { mk() } else { vec![] }, 10))
+                .collect(),
         );
+        assert!(compute_for(vec![one_run]).opportunities.is_empty());
+        // 2 affected cases in 2 campaigns: below 3
         assert!(
-            compute_for(vec![one_case_twice]).opportunities.is_empty(),
-            "2 hits in 1 case is not a pattern"
+            compute_for(two_runs("s", 3, 1, mk))
+                .opportunities
+                .is_empty()
         );
-
-        let two_cases = run_file(
-            2,
-            RunSource::Ci,
-            vec![
-                case(2, 1, "s", vec![hit(Kind::CallError, sig, 100.0)], 10),
-                case(2, 2, "t", vec![hit(Kind::CallError, sig, 300.0)], 10),
-                case(2, 3, "t", vec![], 10),
-                case(2, 4, "t", vec![], 10),
-            ],
-        );
-        let c = compute_for(vec![two_cases]);
-        assert_eq!((c.window.runs, c.window.cases), (1, 4));
+        // 4 affected over 2 campaigns
+        let c = compute_for(two_runs("s", 3, 2, mk));
+        assert_eq!((c.window.runs, c.window.cases), (2, 6));
         let o = &c.opportunities[0];
         assert_eq!(
             (o.kind, o.group, o.status),
             (Kind::CallError, Group::Reliability, OppStatus::Open)
         );
-        assert_eq!((o.metric.cases_affected, o.metric.cases_total), (2, 4));
-        assert_eq!(o.metric.per_case, 0.5);
-        assert_eq!(o.impact.value, 100.0, "(100 + 300) / 4 cases");
-        assert_eq!(o.scenarios, vec!["s", "t"]);
-        assert_eq!(o.evidence[0].excerpt, "x");
-        assert!(o.evidence[0].run_url.ends_with("/actions/runs/2"));
+        assert_eq!((o.metric.cases_affected, o.metric.cases_total), (4, 6));
+        assert!((o.metric.per_case - 4.0 / 6.0).abs() < 1e-9);
+        assert!((o.impact.value - 400.0 / 6.0).abs() < 1e-9);
+        assert_eq!(
+            o.title,
+            "`coder::edit` fails with «invalid_args» in 4 of 6 s cases"
+        );
+        assert_eq!(o.key, sig);
         assert_eq!(o.id, opportunity_id(Kind::CallError, sig), "ids are stable");
+        assert!(o.evidence[0].run_url.contains("/actions/runs/"));
+    }
+
+    #[test]
+    fn denominators_are_the_cases_of_the_scenarios_where_it_happened() {
+        let mk = || vec![hit(Kind::CallError, "sig", "coder::edit", 10.0)];
+        let mut runs = two_runs("shell", 4, 2, mk);
+        // 20 unrelated cases of another scenario must not dilute the numbers
+        runs.push(run_file(
+            3,
+            RunSource::Ci,
+            (1..=20).map(|n| case(3, n, "other", vec![], 10)).collect(),
+        ));
+        let c = compute_for(runs);
+        assert_eq!(c.window.cases, 28);
+        let o = &c.opportunities[0];
+        assert_eq!((o.metric.cases_affected, o.metric.cases_total), (4, 8));
+        assert_eq!(
+            o.title,
+            "`coder::edit` fails with «sig» in 4 of 8 shell cases"
+        );
+        assert_eq!(o.scenarios, vec!["shell"]);
+    }
+
+    #[test]
+    fn one_refusal_across_functions_is_one_opportunity_listing_them() {
+        let runs: Vec<RunFile> = (1..=2)
+            .map(|r| {
+                run_file(
+                    r,
+                    RunSource::Ci,
+                    vec![
+                        case(
+                            r,
+                            1,
+                            "a",
+                            vec![hit(
+                                Kind::CallError,
+                                "did not run: args",
+                                "coder::create-file",
+                                5.0,
+                            )],
+                            10,
+                        ),
+                        case(
+                            r,
+                            2,
+                            "b",
+                            vec![hit(
+                                Kind::CallError,
+                                "did not run: args",
+                                "coder::update-file",
+                                5.0,
+                            )],
+                            10,
+                        ),
+                    ],
+                )
+            })
+            .collect();
+        let c = compute_for(runs);
+        assert_eq!(c.opportunities.len(), 1);
+        let o = &c.opportunities[0];
+        assert_eq!(
+            o.title,
+            "`coder::create-file` and `coder::update-file` fail with «did not run: args» in 4 of 4 cases of 2 scenarios"
+        );
+        assert!(o.detail.contains("coder::create-file, coder::update-file"));
     }
 
     #[test]
     fn proofs_and_old_runs_are_outside_the_window() {
-        let sig = "f · e";
-        let mk = |id, source| {
-            run_file(
-                id,
-                source,
-                vec![
-                    case(id, 1, "s", vec![hit(Kind::CallError, sig, 1.0)], 10),
-                    case(id, 2, "s", vec![hit(Kind::CallError, sig, 1.0)], 10),
-                ],
-            )
-        };
-        let mut old = mk(3, RunSource::Ci);
-        old.run.created_at = iso(NOW - 30 * 86_400);
+        let mk = || vec![hit(Kind::CallError, "e", "f", 1.0)];
+        let mut runs = two_runs("s", 3, 3, mk);
+        runs[0].run.source = RunSource::Proof;
         assert!(
-            compute_for(vec![mk(1, RunSource::Proof), old])
+            compute_for(runs).opportunities.is_empty(),
+            "a proof run is not baseline"
+        );
+        let mut runs = two_runs("s", 3, 3, mk);
+        runs[1].run.created_at = iso(NOW - 30 * 86_400);
+        assert!(
+            compute_for(runs).opportunities.is_empty(),
+            "an old run is out of the window"
+        );
+        assert_eq!(compute_for(two_runs("s", 3, 3, mk)).opportunities.len(), 1);
+    }
+
+    #[test]
+    fn criterion_failure_needs_thirty_percent_and_three_failures() {
+        let key = "s · crit";
+        let mk = || vec![hit(Kind::CriterionFailure, key, "", 5.0)];
+        // 2 failures of 6: below 3
+        assert!(
+            compute_for(two_runs("s", 3, 1, mk))
                 .opportunities
                 .is_empty()
         );
-        assert_eq!(
-            compute_for(vec![mk(2, RunSource::Ci)]).opportunities.len(),
-            1
+        // 4 of 20 = 20% < 30%
+        assert!(
+            compute_for(two_runs("s", 10, 2, mk))
+                .opportunities
+                .is_empty()
         );
+        // 4 of 12 = 33%
+        let c = compute_for(two_runs("s", 6, 2, mk));
+        let o = &c.opportunities[0];
+        assert_eq!(
+            (o.group, o.impact.unit.as_str()),
+            (Group::Quality, "points/case")
+        );
+        assert!((o.metric.per_case - 4.0 / 12.0).abs() < 1e-9);
+        assert_eq!(o.title, "Criterion `crit` fails in 4 of 12 s cases (33%)");
     }
 
     #[test]
-    fn criterion_failure_needs_three_cases_and_twenty_percent() {
-        let key = "s · crit";
-        let failing = |n| case(1, n, "s", vec![hit(Kind::CriterionFailure, key, 5.0)], 10);
-        let ok = |n| case(1, n, "s", vec![], 10);
-        let two = run_file(1, RunSource::Ci, vec![failing(1), failing(2), ok(3)]);
-        assert!(
-            compute_for(vec![two]).opportunities.is_empty(),
-            "only 2 cases"
-        );
-        let three_of_twenty = run_file(
-            1,
-            RunSource::Ci,
-            (1..=3).map(failing).chain((4..=20).map(ok)).collect(),
-        );
-        assert!(
-            compute_for(vec![three_of_twenty]).opportunities.is_empty(),
-            "15% < 20%"
-        );
-        let three_of_ten = run_file(
-            1,
-            RunSource::Ci,
-            (1..=3).map(failing).chain((4..=10).map(ok)).collect(),
-        );
-        let o = &compute_for(vec![three_of_ten]).opportunities[0];
-        assert_eq!(
-            (o.group, o.metric.per_case, o.impact.value),
-            (Group::Quality, 0.3, 1.5)
-        );
-    }
-
-    #[test]
-    fn first_step_metric_is_the_mean_over_the_scenario_and_ranking_follows_groups() {
-        let hits = |n| {
+    fn first_step_miss_is_one_global_opportunity_with_the_mean_over_its_scenarios() {
+        let mk = |n: u64| {
             vec![Hit {
                 count: n as f64,
-                weight: n as f64,
-                ..hit(Kind::FirstStepMiss, "s", 0.0)
+                ..hit(Kind::FirstStepMiss, "", "", n as f64)
             }]
         };
-        let runs = vec![run_file(
-            1,
-            RunSource::Ci,
-            vec![
-                case(1, 1, "s", hits(4000), 4000),
-                case(1, 2, "s", hits(3000), 3000),
-                case(1, 3, "s", vec![], 1000),
-                case(1, 4, "s", vec![hit(Kind::CallError, "f · e", 50.0)], 10),
-                case(1, 5, "s", vec![hit(Kind::CallError, "f · e", 50.0)], 10),
-            ],
-        )];
+        let runs: Vec<RunFile> = (1..=2)
+            .map(|r| {
+                run_file(
+                    r,
+                    RunSource::Ci,
+                    vec![
+                        case(r, 1, "a", mk(4000), 4000),
+                        case(r, 2, "b", mk(3000), 3000),
+                        case(r, 3, "a", mk(2000), 2000),
+                        case(r, 4, "b", vec![], 1000),
+                        case(r, 5, "c", vec![], 10),
+                    ],
+                )
+            })
+            .collect();
         let c = compute_for(runs);
+        assert_eq!(c.opportunities.len(), 1);
+        let o = &c.opportunities[0];
+        assert_eq!((o.kind, o.key.as_str()), (Kind::FirstStepMiss, ""));
+        assert_eq!(o.scenarios, vec!["a", "b"]);
+        assert_eq!((o.metric.cases_affected, o.metric.cases_total), (6, 8));
+        assert_eq!(
+            o.metric.per_case,
+            (4000.0 + 3000.0 + 2000.0 + 1000.0) * 2.0 / 8.0
+        );
+    }
+
+    #[test]
+    fn ranking_follows_groups_and_dismissed_state_comes_from_the_overlay() {
+        let mut runs = two_runs("s", 4, 3, || {
+            vec![
+                hit(Kind::RepeatedCall, "f", "f", 1.0),
+                hit(Kind::CallError, "e", "f", 1.0),
+            ]
+        });
+        // keep only the first hit kinds as built
+        let map: BTreeMap<u64, RunFile> = runs.drain(..).map(|r| (r.run.gh_run_id, r)).collect();
+        let id = opportunity_id(Kind::CallError, "e");
+        let dismissed = BTreeMap::from([(id.clone(), "noise".to_string())]);
+        let c = compute(&Config::default(), &map, &dismissed, &BTreeMap::new(), NOW);
         assert_eq!(
             c.opportunities[0].kind,
             Kind::CallError,
             "reliability first"
         );
-        let fs = &c.opportunities[1];
-        assert_eq!(fs.kind, Kind::FirstStepMiss);
-        assert_eq!(
-            fs.metric.per_case,
-            (4000.0 + 3000.0 + 1000.0 + 10.0 + 10.0) / 5.0
-        );
-        assert_eq!(fs.impact.value, 7000.0 / 5.0);
-    }
-
-    #[test]
-    fn dismissed_and_fixing_states_come_from_the_overlay_and_fixes() {
-        let sig = "f · e";
-        let runs = vec![run_file(
-            1,
-            RunSource::Ci,
-            vec![
-                case(1, 1, "s", vec![hit(Kind::CallError, sig, 1.0)], 10),
-                case(1, 2, "s", vec![hit(Kind::CallError, sig, 1.0)], 10),
-            ],
-        )];
-        let map: BTreeMap<u64, RunFile> = runs.into_iter().map(|r| (r.run.gh_run_id, r)).collect();
-        let id = opportunity_id(Kind::CallError, sig);
-        let dismissed = BTreeMap::from([(id.clone(), "noise".to_string())]);
-        let c = compute(&Config::default(), &map, &dismissed, &BTreeMap::new(), NOW);
         assert_eq!(c.opportunities[0].status, OppStatus::Dismissed);
         assert_eq!(
             c.opportunities[0].dismissed_reason.as_deref(),
             Some("noise")
         );
+        assert_eq!(c.opportunities[1].status, OppStatus::Open);
+    }
+
+    #[test]
+    fn case_metric_sums_a_signature_across_functions() {
+        let mut c = case(1, 1, "s", vec![], 10).case;
+        c.metrics
+            .errors_by_signature
+            .insert("a::x · refused".into(), 2);
+        c.metrics
+            .errors_by_signature
+            .insert("b::y · refused".into(), 1);
+        c.metrics
+            .errors_by_signature
+            .insert("b::y · other".into(), 5);
+        assert_eq!(
+            case_metric(Some((Kind::CallError, "refused")), &c),
+            Some(3.0)
+        );
+        assert_eq!(case_metric(None, &c), Some(11.0));
     }
 }

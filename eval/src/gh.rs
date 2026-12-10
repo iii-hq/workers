@@ -72,3 +72,34 @@ pub async fn raw_file(bin: &str, repo: &str, path: &str) -> R<String> {
     )
     .await
 }
+
+/// Run `bin args` with stdout going to `path` (binary-safe, for `gh api .../zip`).
+pub async fn gh_to_file(bin: &str, args: &[&str], path: &Path) -> R<()> {
+    let file = std::fs::File::create(path)?;
+    let out = tokio::time::timeout(
+        Duration::from_secs(600),
+        Command::new(bin)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(file))
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| ApiError::new("command_failed", format!("{bin}: {e}")))?
+            .wait_with_output(),
+    )
+    .await
+    .map_err(|_| ApiError::new("command_timeout", format!("{bin}: timed out")))?
+    .map_err(|e| ApiError::new("command_failed", format!("{bin}: {e}")))?;
+    if !out.status.success() {
+        return Err(ApiError::new(
+            "command_failed",
+            format!(
+                "{bin} {}: {}",
+                args.join(" "),
+                tail(&String::from_utf8_lossy(&out.stderr), 500)
+            ),
+        ));
+    }
+    Ok(())
+}

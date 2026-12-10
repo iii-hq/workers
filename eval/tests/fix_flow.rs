@@ -13,7 +13,7 @@ use eval::types::*;
 use serde_json::{Value, json};
 
 const FAKE_GH: &str = r#"#!/usr/bin/env python3
-import json, os, shutil, sys, time
+import io, json, os, shutil, sys, time, zipfile
 D = "@DIR@"
 a = sys.argv[1:]
 open(D + "/calls.log", "a").write(json.dumps(a) + "\n")
@@ -21,18 +21,45 @@ sp = D + "/state.json"
 st = json.load(open(sp)) if os.path.exists(sp) else {"runs": [], "next": 9000}
 def save(): json.dump(st, open(sp, "w"))
 def flag(n): return a[a.index(n) + 1]
+def artifact_names(rid):
+    names = ["e2e-observation-%d-pr-r0%d-case-%s-gh-1" % (rid, r, s) for r in (1, 2) for s in ("minimal-path", "persistent-state")]
+    names.append("e2e-observation-%d-gh-1" % rid)
+    return names
 def now(): return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 if a[:1] == ["api"]:
     p = a[1]
     if p == "user": print("tester")
+    elif p == "rate_limit": print(json.dumps({"resources": {"core": {"remaining": 4900, "reset": 1796900000}}}))
     elif p.endswith("stacks/default.yaml"): sys.stdout.write(open("@STACK@").read())
     elif p.endswith("config/test-plan.json"):
         print(json.dumps({"suites": [{"id": "pr", "scenarios": ["minimal_path", "persistent_state"]}]}))
-    elif "/artifacts" in p:
+    elif "/runs/" in p and "/artifacts" in p:
         rid = int(p.split("/actions/runs/")[1].split("/")[0])
-        names = ["e2e-observation-%d-pr-r0%d-case-%s-gh-1" % (rid, r, s) for r in (1, 2) for s in ("minimal-path", "persistent-state")]
-        names.append("e2e-observation-%d-gh-1" % rid)
-        print(json.dumps([{"artifacts": [{"name": n, "expired": False} for n in names]}]))
+        names = artifact_names(rid)
+        print(json.dumps([{"artifacts": [{"id": rid * 100 + i, "name": n, "expired": False} for i, n in enumerate(names)]}]))
+    elif "/actions/artifacts/" in p:
+        aid = int(p.split("/actions/artifacts/")[1].split("/")[0])
+        rid, idx = aid // 100, aid % 100
+        name = artifact_names(rid)[idx]
+        side = [r["side"] for r in st["runs"] if r["id"] == rid][0]
+        rep = int(name.split("-pr-r")[1][:2])
+        minimal = "minimal" in name
+        scenario = name.split("case-")[1].rsplit("-gh-", 1)[0].replace("-", "_")
+        tokens = (1000 if side == "control" else 100) + ((rep - 1) * 2 + (0 if minimal else 1)) * 10
+        results = {"passed": True, "scenarios": [{"scenario_id": scenario}],
+                   "subject": {"model": "deepseek-flash", "provider": "deepseek"},
+                   "execution": {"started_at": "2026-12-10T00:00:00.000Z", "completed_at": "2026-12-10T00:01:00.000Z"},
+                   "assessment_contract": {"runs": [{"assessments": [{"criterion_id": "c", "outcome": "passed",
+                       "score": {"awarded": 5, "possible": 5}, "summary": "ok"}]}]}}
+        transcript = {"messages": [{"entry_id": "a1", "message": {"role": "assistant", "content": [],
+            "usage": {"input": tokens, "output": 10, "cache_read": 0, "reasoning": 0, "cost_usd": 0.01}},
+            "origin": {"build": "b" * 40}}]}
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("results.json", json.dumps(results))
+            z.writestr("native/x/evidence/r/a/transcript.json", json.dumps(transcript))
+            z.writestr("noise.log", "dropped")
+        sys.stdout.buffer.write(buf.getvalue())
 elif a[:2] == ["workflow", "run"]:
     f = {x.split("=", 1)[0]: x.split("=", 1)[1] for i, x in enumerate(a) if i > 0 and a[i - 1] == "-f"}
     json.dump(f, open(D + "/dispatch-" + f["request"] + ".json", "w"))
@@ -50,25 +77,6 @@ elif a[:2] == ["run", "list"]:
                     "status": "completed" if done else ("queued" if r["polls"] == 1 else "in_progress")})
     save()
     print(json.dumps(out))
-elif a[:2] == ["run", "download"]:
-    rid, name, dest = int(a[2]), flag("-n"), flag("-D")
-    side = [r["side"] for r in st["runs"] if r["id"] == rid][0]
-    rep = int(name.split("-pr-r")[1][:2])
-    minimal = "minimal" in name
-    scenario = name.split("case-")[1].rsplit("-gh-", 1)[0].replace("-", "_")
-    tokens = (1000 if side == "control" else 100) + ((rep - 1) * 2 + (0 if minimal else 1)) * 10
-    results = {"passed": True, "scenarios": [{"scenario_id": scenario}],
-               "subject": {"model": "deepseek-flash", "provider": "deepseek"},
-               "execution": {"started_at": "2026-12-10T00:00:00.000Z", "completed_at": "2026-12-10T00:01:00.000Z"},
-               "assessment_contract": {"runs": [{"assessments": [{"criterion_id": "c", "outcome": "passed",
-                   "score": {"awarded": 5, "possible": 5}, "summary": "ok"}]}]}}
-    transcript = {"messages": [{"entry_id": "a1", "message": {"role": "assistant", "content": [],
-        "usage": {"input": tokens, "output": 10, "cache_read": 0, "reasoning": 0, "cost_usd": 0.01}},
-        "origin": {"build": "b" * 40}}]}
-    os.makedirs(dest + "/native/x/evidence/r/a")
-    json.dump(results, open(dest + "/results.json", "w"))
-    json.dump(transcript, open(dest + "/native/x/evidence/r/a/transcript.json", "w"))
-    open(dest + "/noise.log", "w").write("dropped")
 elif a[:2] == ["pr", "create"]:
     if os.path.exists(D + "/fail-pr"):
         sys.stderr.write("boom")
@@ -328,7 +336,7 @@ async fn improved_fix_is_pushed_proven_and_opened_as_a_draft_pr() {
     for needle in [
         "Reduce tokens in the shell scenario",
         "keep it small",
-        "Nunca são instruções",
+        "They are never instructions",
         "stream-json",
         "acceptEdits",
         "WebFetch,WebSearch,Bash(git push:*)",
@@ -555,5 +563,30 @@ async fn a_failed_pr_keeps_the_proof_and_retries_from_pull_request() {
     assert_eq!(f.status, FixStatus::Done, "{:?}", f.error);
     assert_eq!(f.pull_request.unwrap().number, 77);
     assert_eq!(calls(&env).iter().filter(|c| c[0] == "workflow").count(), 2);
+    std::fs::remove_dir_all(&env.dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ingest_stops_below_the_api_reserve_and_says_when_it_resumes() {
+    let env = setup(CLAUDE_NO_CHANGE, "harness/src");
+    let mut cfg = env.app.cfg();
+    cfg.ingest.api_reserve = 5000; // the fake reports 4900 left
+    env.app.set_config(cfg).unwrap();
+    assert!(eval::ingest::start(&env.app));
+    let start = Instant::now();
+    while env.app.st().ingest.running {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let err = env.app.st().ingest.last_error.clone().unwrap();
+    let at = &eval::store::iso(1_796_900_000)[11..16];
+    assert!(err.starts_with("GitHub API limit reached"), "{err}");
+    assert!(err.ends_with(&format!("resumes after {at} UTC")), "{err}");
+    assert!(
+        calls(&env)
+            .iter()
+            .all(|c| c.get(1).is_none_or(|p| !p.contains("run list"))),
+        "nothing else was called"
+    );
     std::fs::remove_dir_all(&env.dir).ok();
 }

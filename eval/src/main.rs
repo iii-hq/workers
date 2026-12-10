@@ -48,6 +48,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
     functions::register_all(&iii, &app);
     ui::register(&iii);
+    match ingest::remeasure(&app) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(cases = n, "re-measured stored cases"),
+        Err(e) => tracing::warn!(error = %e, "re-measure failed"),
+    }
     fix::recover(&app);
     ingest::spawn_loop(app.clone());
 

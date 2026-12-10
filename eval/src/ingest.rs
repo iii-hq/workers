@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -94,34 +95,69 @@ fn find_file(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
     None
 }
 
-/// Download one case artifact, keep results.json + transcript.json, drop the rest.
-async fn read_case(app: &App, repo: &str, run_id: u64, artifact: &str) -> R<Option<CaseRec>> {
-    let tmp = app.dir.join("tmp").join(format!("{run_id}-{artifact}"));
+/// What one round may still spend: artifact downloads.
+pub struct Budget {
+    pub max: u64,
+    pub used: AtomicU64,
+}
+
+/// Download one case artifact with ONE api call (the zip), keep results.json
+/// + transcript.json, drop the rest.
+async fn read_case(
+    app: &App,
+    repo: &str,
+    run_id: u64,
+    artifact_id: u64,
+    artifact: &str,
+) -> R<Option<CaseRec>> {
+    let tmp = app.dir.join("tmp").join(format!("{run_id}-{artifact_id}"));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
     let result = async {
-        let id = run_id.to_string();
-        let dest = tmp.to_string_lossy().into_owned();
-        gh::gh(
+        let zip = tmp.join("artifact.zip");
+        gh::gh_to_file(
             &app.gh_bin,
             &[
-                "run", "download", &id, "-R", repo, "-n", artifact, "-D", &dest,
+                "api",
+                &format!("repos/{repo}/actions/artifacts/{artifact_id}/zip"),
             ],
+            &zip,
         )
         .await?;
+        let out = tokio::process::Command::new("unzip")
+            .args(["-o", "-q"])
+            .arg(&zip)
+            .args(["results.json", "*/transcript.json", "-d"])
+            .arg(tmp.join("x"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .map_err(|e| ApiError::new("command_failed", format!("unzip: {e}")))?;
+        // 1 = warnings, 11 = a pattern matched nothing (a case may have no transcript)
+        if !matches!(out.status.code(), Some(0 | 1 | 11)) {
+            return Err(ApiError::new(
+                "command_failed",
+                format!("unzip: {}", String::from_utf8_lossy(&out.stderr).trim()),
+            ));
+        }
+        let dir = tmp.join("x");
         // A case that died before it ran leaves only failure.json: nothing to measure.
-        let Ok(results_raw) = std::fs::read(tmp.join("results.json")) else {
+        let Ok(results_raw) = std::fs::read(dir.join("results.json")) else {
             return Ok(None);
         };
         let results: Value = serde_json::from_slice(&results_raw)?;
-        let transcript_raw = find_file(&tmp.join("native"), "transcript.json", 5)
+        let transcript_raw = find_file(&dir, "transcript.json", 8)
             .map(std::fs::read)
             .transpose()?;
         let transcript: Value = match &transcript_raw {
             Some(raw) => serde_json::from_slice(raw)?,
             None => Value::Null, // a case that died before the Harness spoke measures as empty
         };
-        let keep = app.dir.join("cases").join(id).join(artifact);
+        let keep = app
+            .dir
+            .join("cases")
+            .join(run_id.to_string())
+            .join(artifact);
         write_atomic(&keep.join("results.json"), &results_raw)?;
         if let Some(raw) = &transcript_raw {
             write_atomic(&keep.join("transcript.json"), raw)?;
@@ -140,7 +176,12 @@ async fn read_case(app: &App, repo: &str, run_id: u64, artifact: &str) -> R<Opti
     result.map_err(|e: ApiError| ApiError::new(e.code, format!("{artifact}: {}", e.message)))
 }
 
-async fn read_cases(app: &Arc<App>, repo: &str, run_id: u64) -> R<Vec<CaseRec>> {
+async fn read_cases(
+    app: &Arc<App>,
+    repo: &str,
+    run_id: u64,
+    budget: Option<&Budget>,
+) -> R<Vec<CaseRec>> {
     let pages = gh::api_json(
         &app.gh_bin,
         &format!("repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"),
@@ -148,22 +189,36 @@ async fn read_cases(app: &Arc<App>, repo: &str, run_id: u64) -> R<Vec<CaseRec>> 
     )
     .await?;
     let prefix = format!("e2e-observation-{run_id}-");
-    let mut names: Vec<String> = pages
+    let mut found: Vec<(u64, String)> = pages
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|p| p["artifacts"].as_array().cloned().unwrap_or_default())
         .filter(|a| a["expired"] != true)
-        .filter_map(|a| a["name"].as_str().map(str::to_string))
-        .filter(|n| n.starts_with(&prefix) && n.contains("case-"))
+        .filter_map(|a| Some((a["id"].as_u64()?, a["name"].as_str()?.to_string())))
+        .filter(|(_, n)| n.starts_with(&prefix) && n.contains("case-"))
         .collect();
-    names.sort();
+    found.sort_by(|a, b| a.1.cmp(&b.1));
+    if let Some(b) = budget {
+        let used = b.used.load(Ordering::SeqCst);
+        // a campaign is read whole or not at all; the first one always fits
+        if used > 0 && used + found.len() as u64 > b.max {
+            return Err(ApiError::new(
+                "budget",
+                format!(
+                    "Download cap of {} reached for this round; the next round continues.",
+                    b.max
+                ),
+            ));
+        }
+        b.used.fetch_add(found.len() as u64, Ordering::SeqCst);
+    }
     let mut cases = vec![];
-    for chunk in names.chunks(4) {
+    for chunk in found.chunks(4) {
         let mut set = tokio::task::JoinSet::new();
-        for name in chunk {
-            let (app, repo, name) = (app.clone(), repo.to_string(), name.clone());
-            set.spawn(async move { read_case(&app, &repo, run_id, &name).await });
+        for (id, name) in chunk {
+            let (app, repo, id, name) = (app.clone(), repo.to_string(), *id, name.clone());
+            set.spawn(async move { read_case(&app, &repo, run_id, id, &name).await });
         }
         while let Some(joined) = set.join_next().await {
             cases.extend(joined.map_err(|e| ApiError::new("internal", e.to_string()))??);
@@ -173,12 +228,29 @@ async fn read_cases(app: &Arc<App>, repo: &str, run_id: u64) -> R<Vec<CaseRec>> 
     Ok(cases)
 }
 
+/// GitHub core quota left, and when it resets (epoch seconds). Free to ask.
+pub async fn quota(app: &App) -> R<(u64, i64)> {
+    let v = gh::api_json(&app.gh_bin, "rate_limit", &[]).await?;
+    let core = &v["resources"]["core"];
+    Ok((
+        core["remaining"].as_u64().unwrap_or(0),
+        core["reset"].as_i64().unwrap_or(0),
+    ))
+}
+
 /// Read one campaign. Never fails: an error becomes `ingest_error`, and the
 /// campaign is tried again on the next round.
-pub async fn read_run(app: &Arc<App>, cfg: &Config, g: &GhRun, tag: Option<ProofTag>) -> RunFile {
+pub async fn read_run(
+    app: &Arc<App>,
+    cfg: &Config,
+    g: &GhRun,
+    tag: Option<ProofTag>,
+    budget: Option<&Budget>,
+) -> R<RunFile> {
     let title = parse_title(&g.display_title);
-    let (cases, error) = match read_cases(app, &cfg.e2e_repo, g.database_id).await {
+    let (cases, error) = match read_cases(app, &cfg.e2e_repo, g.database_id, budget).await {
         Ok(c) => (c, None),
+        Err(e) if e.code == "budget" => return Err(e),
         Err(e) => (vec![], Some(e.message)),
     };
     let tokens: Vec<f64> = cases.iter().map(|c| c.case.metrics.tokens as f64).collect();
@@ -217,7 +289,7 @@ pub async fn read_run(app: &Arc<App>, cfg: &Config, g: &GhRun, tag: Option<Proof
         errors_per_case: mean(&errors),
         ingest_error: error,
     };
-    RunFile { run, cases }
+    Ok(RunFile { run, cases })
 }
 
 async fn round_inner(app: &Arc<App>) -> R<()> {
@@ -225,6 +297,9 @@ async fn round_inner(app: &Arc<App>) -> R<()> {
     let cutoff = iso(now_secs() - cfg.ingest.days as i64 * 86_400);
     let day = &cutoff[..10];
     let created = format!(">={day}");
+    if let Some(msg) = quota_stop(app, &cfg).await? {
+        return Err(ApiError::new("ingest", msg));
+    }
     let mut listed = list_runs(
         app,
         &cfg,
@@ -261,9 +336,24 @@ async fn round_inner(app: &Arc<App>) -> R<()> {
             .take(cfg.ingest.max_runs as usize)
             .collect()
     };
+    let budget = Budget {
+        max: cfg.ingest.max_downloads,
+        used: AtomicU64::new(0),
+    };
     let mut failed = vec![];
+    let mut stopped: Option<String> = None;
     for g in todo {
-        let rf = read_run(app, &cfg, &g, None).await;
+        if let Some(msg) = quota_stop(app, &cfg).await? {
+            stopped = Some(msg);
+            break;
+        }
+        let rf = match read_run(app, &cfg, &g, None, Some(&budget)).await {
+            Ok(rf) => rf,
+            Err(e) => {
+                stopped = Some(e.message);
+                break;
+            }
+        };
         let limited = rf
             .run
             .ingest_error
@@ -278,15 +368,28 @@ async fn round_inner(app: &Arc<App>) -> R<()> {
         }
         app.save_run(rf)?;
         if limited {
-            // Stop burning the quota; the unread runs are tried next round.
             break;
         }
     }
-    if failed.is_empty() {
+    let mut notes: Vec<String> = stopped.into_iter().collect();
+    notes.extend(failed);
+    if notes.is_empty() {
         Ok(())
     } else {
-        Err(ApiError::new("ingest", failed.join("; ")))
+        Err(ApiError::new("ingest", notes.join("; ")))
     }
+}
+
+/// `Some(message)` when the quota is below the configured reserve.
+async fn quota_stop(app: &App, cfg: &Config) -> R<Option<String>> {
+    let (remaining, reset) = quota(app).await?;
+    Ok((remaining < cfg.ingest.api_reserve).then(|| {
+        format!(
+            "GitHub API limit reached ({remaining} left, reserve {}); resumes after {} UTC",
+            cfg.ingest.api_reserve,
+            &iso(reset)[11..16]
+        )
+    }))
 }
 
 /// Start a round unless one is running. Returns whether it started.
@@ -327,6 +430,64 @@ pub fn spawn_loop(app: Arc<App>) {
             tokio::time::sleep(Duration::from_secs(20)).await;
         }
     });
+}
+
+const MEASURE_VERSION: &str = "2";
+
+/// When the measurement changed, redo it from the kept results.json and
+/// transcript.json: no GitHub calls. Runs once per version, marked in the data dir.
+pub fn remeasure(app: &App) -> R<u64> {
+    let marker = app.dir.join("measure.version");
+    if std::fs::read_to_string(&marker).is_ok_and(|v| v.trim() == MEASURE_VERSION) {
+        return Ok(0);
+    }
+    let runs: Vec<RunFile> = app.st().runs.values().cloned().collect();
+    let mut redone = 0;
+    for mut rf in runs {
+        let mut changed = false;
+        for rec in rf.cases.iter_mut() {
+            let dir = app
+                .dir
+                .join("cases")
+                .join(rf.run.gh_run_id.to_string())
+                .join(&rec.case.artifact);
+            let Ok(raw) = std::fs::read(dir.join("results.json")) else {
+                continue;
+            };
+            let results: Value = serde_json::from_slice(&raw)?;
+            let transcript: Value = std::fs::read(dir.join("transcript.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or(Value::Null);
+            let (case, hits) = measure(
+                &results,
+                &transcript,
+                rf.run.gh_run_id,
+                &rec.case.artifact,
+                rec.case.repetition,
+            );
+            *rec = CaseRec { case, hits };
+            changed = true;
+            redone += 1;
+        }
+        if changed {
+            let tokens: Vec<f64> = rf
+                .cases
+                .iter()
+                .map(|c| c.case.metrics.tokens as f64)
+                .collect();
+            let errors: Vec<f64> = rf
+                .cases
+                .iter()
+                .map(|c| c.case.metrics.call_errors as f64)
+                .collect();
+            rf.run.tokens_per_case = mean(&tokens);
+            rf.run.errors_per_case = mean(&errors);
+            app.save_run(rf)?;
+        }
+    }
+    write_atomic(&marker, MEASURE_VERSION.as_bytes())?;
+    Ok(redone)
 }
 
 #[cfg(test)]

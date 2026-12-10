@@ -1,6 +1,6 @@
 //! Deterministic per-case measurement from `results.json` + `transcript.json`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,6 +18,9 @@ pub const FIRST_STEP_THRESHOLD: u64 = 2000;
 pub struct Hit {
     pub kind: Kind,
     pub key: String,
+    /// The function involved (call errors, repeats); empty otherwise.
+    #[serde(default)]
+    pub func: String,
     pub entry_id: Option<String>,
     pub excerpt: String,
     pub count: f64,
@@ -85,7 +88,8 @@ fn normalize(s: &str) -> String {
     out
 }
 
-pub fn error_signature(text: &str) -> String {
+/// The failure without its function name, so one refusal groups across functions.
+pub fn error_signature(text: &str, func: &str) -> String {
     if let Ok(v) = serde_json::from_str::<Value>(text) {
         for code in [&v["code"], &v["error"]["code"], &v["error_code"]] {
             if let Some(c) = code.as_str().filter(|c| !c.is_empty()) {
@@ -93,7 +97,12 @@ pub fn error_signature(text: &str) -> String {
             }
         }
     }
-    normalize(text).chars().take(80).collect()
+    let bare = text.replace(func, "");
+    let norm = normalize(&bare);
+    norm.trim_start_matches(|c: char| c.is_whitespace() || ":-·".contains(c))
+        .chars()
+        .take(80)
+        .collect()
 }
 
 fn only_unchanged(text: &str) -> bool {
@@ -130,6 +139,8 @@ fn notice_key(data: &Value, text: &str) -> String {
 struct Call {
     func: String,
     step_tokens: u64,
+    entry: Option<String>,
+    canon: String,
 }
 
 pub fn measure(
@@ -149,8 +160,10 @@ pub fn measure(
     let mut m = Metrics::default();
     let mut hits: Vec<Hit> = vec![];
     let mut calls: HashMap<String, Call> = HashMap::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut repeated: HashMap<String, usize> = HashMap::new();
+    // A repeat is the same call (function + canonical payload) that also got the same result.
+    let mut last_call: HashMap<String, String> = HashMap::new();
+    let mut dup_of: HashMap<String, String> = HashMap::new();
+    let mut result_text: HashMap<String, String> = HashMap::new();
     let mut inputs: Vec<u64> = vec![];
     let mut prefix_hits: Vec<(usize, usize)> = vec![]; // (hit index, step index)
     let mut notice_hits: Vec<(usize, u64)> = vec![]; // (hit index, steps before)
@@ -178,6 +191,7 @@ pub fn measure(
             notice_hits.push((hits.len(), m.steps));
             hits.push(Hit {
                 kind: Kind::NoticeWeight,
+                func: String::new(),
                 key,
                 entry_id: id,
                 excerpt: truncate(&text, 400),
@@ -219,6 +233,7 @@ pub fn measure(
                             m.prefix_changes += 1;
                             hits.push(Hit {
                                 kind: Kind::PrefixChange,
+                                func: String::new(),
                                 key: String::new(),
                                 entry_id: id.clone(),
                                 excerpt: format!(
@@ -254,23 +269,22 @@ pub fn measure(
                     m.calls += 1;
                     m.by_function.entry(func.clone()).or_default().calls += 1;
                     let canon = payload.to_string(); // serde_json maps are sorted: canonical
-                    if !seen.insert(format!("{func}\0{canon}")) {
-                        m.repeated_calls += 1;
-                        m.by_function.entry(func.clone()).or_default().repeats += 1;
-                        if let Some(call_id) = block["id"].as_str() {
-                            repeated.insert(call_id.to_string(), hits.len());
-                        }
-                        hits.push(Hit {
-                            kind: Kind::RepeatedCall,
-                            key: func.clone(),
-                            entry_id: id.clone(),
-                            excerpt: truncate(&format!("{func} {canon}"), 400),
-                            count: 1.0,
-                            weight: 0.0,
-                        });
+                    if let Some(call_id) = block["id"].as_str()
+                        && let Some(prev) =
+                            last_call.insert(format!("{func}\0{canon}"), call_id.to_string())
+                    {
+                        dup_of.insert(call_id.to_string(), prev);
                     }
                     if let Some(call_id) = block["id"].as_str() {
-                        calls.insert(call_id.to_string(), Call { func, step_tokens });
+                        calls.insert(
+                            call_id.to_string(),
+                            Call {
+                                func,
+                                step_tokens,
+                                entry: id.clone(),
+                                canon,
+                            },
+                        );
                     }
                 }
             }
@@ -286,18 +300,35 @@ pub fn measure(
                 let chars = text.chars().count() as u64;
                 m.result_chars += chars;
                 m.by_function.entry(func.clone()).or_default().result_chars += chars;
-                if let Some(i) = repeated.get(call_id) {
-                    hits[*i].weight = chars as f64 * TOK_PER_CHAR;
+                if let Some(prev) = dup_of.get(call_id)
+                    && result_text.get(prev) == Some(&text)
+                    && let Some(call) = calls.get(call_id)
+                {
+                    m.repeated_calls += 1;
+                    m.by_function.entry(func.clone()).or_default().repeats += 1;
+                    hits.push(Hit {
+                        kind: Kind::RepeatedCall,
+                        func: func.clone(),
+                        key: func.clone(),
+                        entry_id: call.entry.clone(),
+                        excerpt: truncate(&format!("{func} {}", call.canon), 400),
+                        count: 1.0,
+                        weight: chars as f64 * TOK_PER_CHAR,
+                    });
                 }
+                result_text.insert(call_id.to_string(), text.clone());
                 if msg["is_error"] == true {
                     m.call_errors += 1;
                     m.by_function.entry(func.clone()).or_default().errors += 1;
-                    let key = format!("{func} · {}", error_signature(&text));
-                    *m.errors_by_signature.entry(key.clone()).or_default() += 1;
+                    let sig = error_signature(&text, &func);
+                    *m.errors_by_signature
+                        .entry(format!("{func} · {sig}"))
+                        .or_default() += 1;
                     let weight = calls.get(call_id).map_or(0, |c| c.step_tokens) as f64;
                     hits.push(Hit {
                         kind: Kind::CallError,
-                        key,
+                        func: func.clone(),
+                        key: sig,
                         entry_id: id,
                         excerpt: truncate(&format!("{func}: {text}"), 400),
                         count: 1.0,
@@ -307,6 +338,7 @@ pub fn measure(
                     m.rediscoveries += 1;
                     hits.push(Hit {
                         kind: Kind::Rediscovery,
+                        func: String::new(),
                         key: String::new(),
                         entry_id: id,
                         excerpt: truncate(&text, 400),
@@ -330,7 +362,8 @@ pub fn measure(
     if m.first_step_uncached > FIRST_STEP_THRESHOLD {
         hits.push(Hit {
             kind: Kind::FirstStepMiss,
-            key: scenario.clone(),
+            func: String::new(),
+            key: String::new(),
             entry_id: first_entry,
             excerpt: format!(
                 "first step sent {} uncached input tokens",
@@ -356,6 +389,7 @@ pub fn measure(
     for c in criteria.iter().filter(|c| c.outcome == "failed") {
         hits.push(Hit {
             kind: Kind::CriterionFailure,
+            func: String::new(),
             key: format!("{scenario} · {}", c.id),
             entry_id: None,
             excerpt: truncate(&c.summary, 400),
@@ -445,8 +479,8 @@ mod tests {
                 m.repeated_calls,
                 m.rediscoveries
             ),
-            (9, 14, 0, 1, 0)
-        ); // the one repeat: shell::exec re-running the unittest suite after the fix
+            (9, 14, 0, 0, 0)
+        ); // shell::exec reruns the tests after the fix but gets another result: not a repeat
         assert_eq!(
             (m.input_uncached, m.output, m.cache_read, m.reasoning),
             (9204, 7976, 306_432, 2892)
@@ -475,13 +509,12 @@ mod tests {
             kinds,
             vec![
                 Kind::NoticeWeight,
-                Kind::RepeatedCall,
                 Kind::FirstStepMiss,
                 Kind::CriterionFailure
             ]
         );
-        assert_eq!(m.by_function["shell::exec"].repeats, 1);
-        assert_eq!(hits[3].key, "shell_coder_sandbox · scope_and_lifecycle");
+        assert_eq!(m.by_function["shell::exec"].repeats, 0);
+        assert_eq!(hits[2].key, "shell_coder_sandbox · scope_and_lifecycle");
         assert_eq!(
             hits[0].weight,
             690.0 * TOK_PER_CHAR * 9.0,
@@ -499,7 +532,7 @@ mod tests {
             result("r1","c1","coder::edit",true,"invalid_args: field 42 missing in call_8f3a9b1c77"),
             result("r2","c2","engine::functions::info",false,"{\"functions\":[{\"function_id\":\"x\",\"contract_status\":\"unchanged_in_context\"}]}"),
             step("a2","s2",300,vec![call("c3","coder::edit",json!({"q":2,"p":1}))]),
-            result("r3","c3","coder::edit",true,"invalid_args: field 43 missing in call_11112222"),
+            result("r3","c3","coder::edit",true,"invalid_args: field 42 missing in call_8f3a9b1c77"),
         ]});
         let r = json!({"scenarios":[{"scenario_id":"sc"}],"passed":false});
         let (c, hits) = measure(&r, &t, 1, "a", None);
@@ -535,7 +568,7 @@ mod tests {
         let rep = hits.iter().find(|h| h.kind == Kind::RepeatedCall).unwrap();
         assert!(
             (rep.weight
-                - "invalid_args: field 43 missing in call_11112222".len() as f64 * TOK_PER_CHAR)
+                - "invalid_args: field 42 missing in call_8f3a9b1c77".len() as f64 * TOK_PER_CHAR)
                 .abs()
                 < 1e-9
         );
@@ -551,8 +584,16 @@ mod tests {
         let (c, _) = measure(&json!({}), &t, 1, "a", None);
         assert_eq!(c.metrics.cost_usd, None);
         assert_eq!(
-            error_signature(r#"{"error":{"code":"E_BAD","message":"x 12"}}"#),
+            error_signature(r#"{"error":{"code":"E_BAD","message":"x 12"}}"#, "f"),
             "E_BAD"
+        );
+        assert_eq!(
+            error_signature("coder::edit did not run: args 12", "coder::edit"),
+            error_signature(
+                "coder::create-file: did not run: args 7",
+                "coder::create-file"
+            ),
+            "the same refusal groups across functions"
         );
         assert_eq!(truncate(&"x".repeat(500), 400).chars().count(), 400);
     }

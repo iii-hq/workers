@@ -297,7 +297,7 @@ impl App {
             .get_mut(id)
             .ok_or_else(|| ApiError::not_found(format!("fix {id}")))?;
         rec.fix.status = FixStatus::Preparing;
-        rec.fix.stage_detail = "Preparando a worktree.".into();
+        rec.fix.stage_detail = "Preparing the worktree.".into();
         rec.fix.updated_at = now_iso();
         write_json(&self.dir.join("fixes").join(format!("{id}.json")), &*rec)?;
         Ok(true)

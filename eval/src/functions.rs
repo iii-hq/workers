@@ -29,15 +29,32 @@ fn health(r: R<String>) -> Value {
     }
 }
 
+/// `gh api user` spends the account's shared API quota and the page polls
+/// `eval::config`, so the answer is kept for ten minutes (a failure for one).
+async fn gh_health(app: &App) -> Value {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
+    if let Some((at, v)) = CACHE.lock().unwrap().as_ref() {
+        let ttl = if v["ok"] == true { 600 } else { 60 };
+        if at.elapsed() < Duration::from_secs(ttl) {
+            return v.clone();
+        }
+    }
+    let v = health(
+        gh::gh(&app.gh_bin, &["api", "user", "--jq", ".login"])
+            .await
+            .map(|l| format!("logged in as {}", l.trim())),
+    );
+    *CACHE.lock().unwrap() = Some((Instant::now(), v.clone()));
+    v
+}
+
 async fn config(app: Arc<App>, _: Value) -> R<Value> {
     let cfg = app.cfg();
     let repo = std::path::PathBuf::from(&cfg.repo_path);
     let (g, c, r) = tokio::join!(
-        async {
-            gh::gh(&app.gh_bin, &["api", "user", "--jq", ".login"])
-                .await
-                .map(|l| format!("logged in as {}", l.trim()))
-        },
+        gh_health(&app),
         async { gh::exec(&cfg.fix.claude_bin, None, &["--version"]).await },
         async {
             let branch = gh::git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
@@ -60,7 +77,7 @@ async fn config(app: Arc<App>, _: Value) -> R<Value> {
     Ok(json!({
         "config": cfg,
         "data_dir": app.dir.to_string_lossy(),
-        "health": {"gh": health(g), "claude": health(c), "repo": health(r)},
+        "health": {"gh": g, "claude": health(c), "repo": health(r)},
         "ingest": ingest,
     }))
 }
@@ -79,7 +96,7 @@ fn merge(base: &mut Value, patch: &Value) {
 async fn configure(app: Arc<App>, v: Value) -> R<Value> {
     if !v.is_null() && !v.is_object() {
         return Err(ApiError::invalid(
-            "a configuração parcial deve ser um objeto",
+            "the partial configuration must be an object",
         ));
     }
     // The engine adds `_`-prefixed routing fields (e.g. `_caller_worker_id`) to payloads.
