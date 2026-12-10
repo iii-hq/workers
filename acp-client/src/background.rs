@@ -899,13 +899,15 @@ impl Item {
     fn event(&mut self, line: &[u8]) {
         let head = &line[..line.len().min(EVENT_CHARS * 4)];
         let (_, _, text) = whole_chars(head);
-        if text.trim().is_empty() {
-            return;
-        }
+        let text = strip_escapes(&text);
         let (text, stderr) = match text.strip_prefix(STDERR_PREFIX) {
             Some(text) => (text, true),
             None => (text.as_str(), false),
         };
+        let text = after_returns(text);
+        if text.trim().is_empty() {
+            return;
+        }
         let text: String = text.chars().take(EVENT_CHARS).collect();
         self.set_last_line(&text);
         self.next_seq += 1;
@@ -927,12 +929,11 @@ impl Item {
     }
 
     /// The last segment of a progress line that redraws itself with `\r`.
+    /// With no escape sequences, and only what a progress line that
+    /// redraws itself with `\r` shows last.
     fn set_last_line(&mut self, text: &str) {
-        let text = text
-            .rsplit('\r')
-            .find(|s| !s.trim().is_empty())
-            .unwrap_or(text);
-        self.last_line = Some(single_line(text, LINE_CHARS));
+        let text = strip_escapes(text);
+        self.last_line = Some(single_line(after_returns(&text), LINE_CHARS));
     }
 
     fn end(&mut self, state: State, exit_code: Option<i64>) {
@@ -988,6 +989,77 @@ impl Item {
         self.dirty = false;
         self.last_notice = Some(Instant::now());
         v
+    }
+}
+
+/// The last segment of `text` with something in it, after its `\r`s.
+fn after_returns(text: &str) -> &str {
+    text.rsplit('\r')
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or(text)
+}
+
+/// `text` without ANSI/VT escape sequences (ECMA-48): CSI, SGR's colors
+/// among them; OSC, such as titles and links, and the other strings (DCS,
+/// SOS, PM, APC) up to their BEL or ST; two- and three-character escapes;
+/// and an ESC that begins none. A sequence the line cuts off goes too.
+pub(crate) fn strip_escapes(text: &str) -> String {
+    if !text.contains([
+        '\x1b', '\u{90}', '\u{98}', '\u{9b}', '\u{9d}', '\u{9e}', '\u{9f}',
+    ]) {
+        return text.to_string();
+    }
+    let in_range = |c: char, from: char, to: char| (from..=to).contains(&c);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    skip_csi(&mut chars);
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    chars.next();
+                    skip_string(&mut chars);
+                }
+                // nF: intermediates, then a final.
+                Some(c) if in_range(c, '\x20', '\x2f') => {
+                    while chars.next_if(|&c| in_range(c, '\x20', '\x2f')).is_some() {}
+                    chars.next_if(|&c| in_range(c, '\x30', '\x7e'));
+                }
+                // Fp, Fe and Fs: one character.
+                Some(c) if in_range(c, '\x30', '\x7e') => {
+                    chars.next();
+                }
+                // A lone ESC.
+                _ => {}
+            },
+            '\u{9b}' => skip_csi(&mut chars),
+            '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => skip_string(&mut chars),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A CSI's parameters and intermediates, then its final character.
+fn skip_csi(chars: &mut std::iter::Peekable<std::str::Chars>) {
+    while chars.next_if(|&c| ('\x20'..='\x3f').contains(&c)).is_some() {}
+    chars.next_if(|&c| ('\x40'..='\x7e').contains(&c));
+}
+
+/// A string sequence's body, up to its BEL, ESC \\ or ST.
+fn skip_string(chars: &mut std::iter::Peekable<std::str::Chars>) {
+    while let Some(c) = chars.next() {
+        match c {
+            '\x07' | '\u{9c}' => return,
+            '\x1b' => {
+                chars.next_if_eq(&'\\');
+                return;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -2987,6 +3059,58 @@ mod tests {
         // `now_ms` ties where `rev` does not.
         assert!(told.windows(2).any(|w| w[0]["now_ms"] == w[1]["now_ms"]));
         assert_eq!(shell.json()["rev"], *revs.last().unwrap());
+    }
+
+    #[test]
+    fn escape_sequences_never_reach_last_line_or_events() {
+        let cases = [
+            ("\x1b[31merror\x1b[0m: x", "error: x"),
+            (
+                "\x1b[1;38;5;196mred\x1b[m and \x1b[38:2::255:0:0mrgb",
+                "red and rgb",
+            ),
+            ("\x1b]0;a title\x07text", "text"),
+            (
+                "\x1b]8;;https://iii.dev\x1b\\link\x1b]8;;\x1b\\ after",
+                "link after",
+            ),
+            ("\x1b(Bplain\x1b7 saved\x1b8", "plain saved"),
+            ("\x1bPq#0;2;0;0;0\x1b\\sixel gone", "sixel gone"),
+            ("\u{9b}32mC1 csi", "C1 csi"),
+            ("café \x1b[1m☕\x1b[0m", "café ☕"),
+            ("done\x1b", "done"),
+            ("cut \x1b[38;5", "cut "),
+            ("cut \x1b]0;never ends", "cut "),
+            ("no escapes at all", "no escapes at all"),
+        ];
+        for (raw, clean) in cases {
+            assert_eq!(strip_escapes(raw), clean, "{raw:?}");
+        }
+        // A shell's last line: escapes gone, then what the last `\r` left.
+        let mut shell = item(Kind::Shell);
+        shell.take(b"\x1b[32m10%\r\x1b[32m100%\x1b[0m\r\x1b[2K\n", false);
+        assert_eq!(shell.last_line.as_deref(), Some("100%"));
+        shell.take(b"\x1b[1mbuilding\x1b[0m", false);
+        assert_eq!(shell.last_line.as_deref(), Some("building"));
+        // The output `read` serves keeps the bytes as they are.
+        assert!(shell.tail.starts_with(b"\x1b[32m10%"));
+        // A monitor's events: escapes gone, a `[stderr] ` line still
+        // flagged, and a line of escapes only is no event.
+        let mut monitor = item(Kind::Monitor);
+        monitor.take(
+            b"\x1b[33mwarn\x1b[0m: disk\n[stderr] \x1b[31mboom\x1b[0m\n\x1b[2K\x1b[0m\nstep 1\rstep 2\n",
+            false,
+        );
+        let events: Vec<(&str, bool)> = monitor
+            .events
+            .iter()
+            .map(|e| (e.line.as_str(), e.stderr))
+            .collect();
+        assert_eq!(
+            events,
+            [("warn: disk", false), ("boom", true), ("step 2", false)]
+        );
+        assert_eq!(monitor.last_line.as_deref(), Some("step 2"));
     }
 
     #[test]
