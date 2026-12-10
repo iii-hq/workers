@@ -182,7 +182,7 @@ describe('config patch', () => {
     e2e_repo: 'iii-hq/harness-e2e',
     e2e_workflow: 'exact-stack-e2e.yml',
     ingest: { enabled: true, every_minutes: 30, days: 7, max_runs: 60, suites: [], api_reserve: 2000, max_downloads: 400 },
-    proof: { repetitions: 5, model: 'deepseek/deepseek-flash', stack: 'default' },
+    proof: { repetitions: 5, model: 'deepseek/deepseek-flash', stack: 'default', max_scenarios: 2 },
     fix: { claude_bin: 'claude', model: null, max_minutes: 60, max_concurrent: 1 },
     pull_request: { enabled: true, draft: true },
   }

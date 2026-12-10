@@ -16,6 +16,46 @@ pub struct Computed {
     pub opportunities: Vec<Opportunity>,
 }
 
+/// E2E fixtures name their functions with long hashes
+/// (`kanban_eval_3215…::exec`); keep 8 characters of any run of 16+
+/// alphanumerics that contains a digit.
+pub fn short_id(name: &str) -> String {
+    let mut out = String::new();
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        if run.len() >= 16 && run.chars().any(|c| c.is_ascii_digit()) {
+            out.push_str(&run[..8]);
+            out.push('…');
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    };
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+#[test]
+fn short_id_cuts_fixture_hashes_only() {
+    assert_eq!(
+        short_id("kanban_eval_321539da590794a6ab80::exec"),
+        "kanban_eval_321539da…::exec"
+    );
+    assert_eq!(short_id("coder::create-file"), "coder::create-file");
+    assert_eq!(
+        short_id("e2etest::number_archive_447f06df"),
+        "e2etest::number_archive_447f06df"
+    );
+}
+
 pub fn kind_str(kind: Kind) -> String {
     serde_json::to_value(kind)
         .ok()
@@ -102,7 +142,11 @@ fn describe(f: &Facts) -> (String, String) {
     let key = f.key;
     match f.kind {
         Kind::CallError => {
-            let names: Vec<String> = f.funcs.iter().map(|n| format!("`{n}`")).collect();
+            let names: Vec<String> = f
+                .funcs
+                .iter()
+                .map(|n| format!("`{}`", short_id(n)))
+                .collect();
             let who = match names.as_slice() {
                 [one] => format!("{one} fails"),
                 [a, b] => format!("{a} and {b} fail"),
@@ -113,7 +157,11 @@ fn describe(f: &Facts) -> (String, String) {
                 format!("{who} with «{key}» {sc}"),
                 format!(
                     "{seen} Functions: {}. Each error costs a model step and usually a retry ({:.2} errors per case).",
-                    f.funcs.join(", "),
+                    f.funcs
+                        .iter()
+                        .map(|n| short_id(n))
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     f.per_case
                 ),
             )

@@ -336,6 +336,7 @@ export const FIELDS: FieldDef[] = [
   { id: 'ingest.max_downloads', path: ['ingest', 'max_downloads'], kind: 'int', section: 'Reading', label: 'Downloads per read', description: 'Case artifacts downloaded in one read; the next read continues.' },
   { id: 'ingest.api_reserve', path: ['ingest', 'api_reserve'], kind: 'int', section: 'Reading', label: 'GitHub API reserve', description: 'A read stops while fewer GitHub API calls than this are left this hour. The quota belongs to the whole account, so leave room for other tools.' },
   { id: 'proof.repetitions', path: ['proof', 'repetitions'], kind: 'int', section: 'Proof', label: 'Repetitions per scenario', description: 'More repetitions make the comparison stronger and cost more tokens.' },
+  { id: 'proof.max_scenarios', path: ['proof', 'max_scenarios'], kind: 'int', section: 'Proof', label: 'Scenarios per proof', description: 'A proof runs at most this many of the scenarios where the pattern was seen: the most affected first, cheaper ones among equals.' },
   { id: 'proof.model', path: ['proof', 'model'], kind: 'text', section: 'Proof', label: 'Model', description: 'provider/model both sides run with.' },
   { id: 'proof.stack', path: ['proof', 'stack'], kind: 'text', section: 'Proof', label: 'Stack', description: 'Name of the stacks/<name>.yaml file in the E2E repository.' },
   { id: 'fix.claude_bin', path: ['fix', 'claude_bin'], kind: 'text', section: 'Claude Code', label: 'Claude Code command', description: 'The executable that runs the official Claude Code CLI.' },

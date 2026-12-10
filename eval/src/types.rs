@@ -39,6 +39,8 @@ pub struct ProofCfg {
     pub repetitions: u64,
     pub model: String,
     pub stack: String,
+    /// At most this many scenarios per proof: the most affected, then the cheapest.
+    pub max_scenarios: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -90,6 +92,7 @@ impl Default for ProofCfg {
             repetitions: 5,
             model: "deepseek/deepseek-flash".into(),
             stack: "default".into(),
+            max_scenarios: 2,
         }
     }
 }
@@ -120,6 +123,7 @@ impl Config {
             ("ingest.max_runs", self.ingest.max_runs),
             ("ingest.max_downloads", self.ingest.max_downloads),
             ("proof.repetitions", self.proof.repetitions),
+            ("proof.max_scenarios", self.proof.max_scenarios),
             ("fix.max_minutes", self.fix.max_minutes),
             ("fix.max_concurrent", self.fix.max_concurrent),
         ];

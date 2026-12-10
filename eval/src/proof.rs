@@ -360,7 +360,7 @@ async fn scenarios_for(app: &App, cfg: &Config, rec: &FixRec) -> R<Vec<String>> 
     if let Some(o) = &rec.opp
         && !o.scenarios.is_empty()
     {
-        return Ok(o.scenarios.clone());
+        return Ok(pick_scenarios(app, o, cfg.proof.max_scenarios as usize));
     }
     let plan: Value = serde_json::from_str(
         &gh::raw_file(&app.gh_bin, &cfg.e2e_repo, "config/test-plan.json").await?,
@@ -383,6 +383,50 @@ async fn scenarios_for(app: &App, cfg: &Config, rec: &FixRec) -> R<Vec<String>> 
     } else {
         Ok(found)
     }
+}
+
+/// The opportunity's scenarios where the pattern is most frequent, cheaper
+/// ones first among equals, so a proof measures the pattern without running
+/// every heavy case it was seen in.
+fn pick_scenarios(app: &App, o: &Opportunity, max: usize) -> Vec<String> {
+    let st = app.st();
+    let mut ranked: Vec<(String, f64, f64)> = o
+        .scenarios
+        .iter()
+        .map(|sc| {
+            let (mut total, mut hit, mut cost, mut priced) = (0u32, 0u32, 0.0, 0u32);
+            for c in st
+                .runs
+                .values()
+                .filter(|r| r.run.source == RunSource::Ci)
+                .flat_map(|r| &r.cases)
+                .filter(|c| &c.case.scenario_id == sc)
+            {
+                total += 1;
+                if c.hits.iter().any(|h| h.kind == o.kind && h.key == o.key) {
+                    hit += 1;
+                }
+                if let Some(usd) = c.case.metrics.cost_usd {
+                    cost += usd;
+                    priced += 1;
+                }
+            }
+            let rate = hit as f64 / total.max(1) as f64;
+            let mean_cost = if priced > 0 {
+                cost / priced as f64
+            } else {
+                f64::MAX
+            };
+            (sc.clone(), rate, mean_cost)
+        })
+        .collect();
+    // ponytail: rate bucketed to 10% so cost breaks near-ties; a real cost model if proofs get expensive
+    ranked.sort_by(|a, b| {
+        ((b.1 * 10.0).round())
+            .total_cmp(&(a.1 * 10.0).round())
+            .then(a.2.total_cmp(&b.2))
+    });
+    ranked.into_iter().take(max.max(1)).map(|r| r.0).collect()
 }
 
 fn new_side(request: String, commit: String) -> ProofSide {
