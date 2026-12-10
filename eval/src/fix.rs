@@ -146,16 +146,36 @@ pub fn start(app: &Arc<App>, req: StartReq) -> R<Fix> {
 }
 
 pub fn list(app: &App) -> Vec<Fix> {
-    let mut v: Vec<Fix> = app
+    let recs: Vec<(Fix, Option<Opportunity>, Vec<Attempt>)> = app
         .st()
         .fixes
         .values()
-        .map(|r| Fix {
-            claude: ClaudeInfo {
-                log: vec![],
-                ..r.fix.claude.clone()
-            },
-            ..r.fix.clone()
+        .map(|r| {
+            let fix = Fix {
+                claude: ClaudeInfo {
+                    log: vec![],
+                    ..r.fix.claude.clone()
+                },
+                ..r.fix.clone()
+            };
+            // only an older no_change can be judged differently today
+            let old = fix.verdict == Some(Verdict::NoChange) && fix.proof.is_some();
+            let (opp, attempts) = if old {
+                (r.opp.clone(), r.attempts.clone())
+            } else {
+                (None, vec![])
+            };
+            (fix, opp, attempts)
+        })
+        .collect();
+    let mut v: Vec<Fix> = recs
+        .into_iter()
+        .map(|(mut fix, opp, attempts)| {
+            if fix.verdict == Some(Verdict::NoChange) && fix.proof.is_some() {
+                // the same verdict the page shows for this fix
+                crate::proof::refresh(app, &mut fix, opp.as_ref(), &attempts);
+            }
+            fix
         })
         .collect();
     v.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
@@ -1194,7 +1214,7 @@ fn reproduce(rec: &FixRec, p: &Proof, cfg: &Config) -> String {
     );
     let stack = crate::proof::stack_name(p, cfg);
     format!(
-        "\n### Reproduce\nEach side is one dispatch of `{wf}` on `{repo}`. The stack is `stacks/{stack}.yaml` from harness-e2e main with each of {dirs} set to `{{worker: package://<dir>, repository: {workers}, commit: <sha>, path: <dir>}}` (and its `version` removed). The `<sha>` is `{base}` for the control and `{head}` for the candidate. The candidate commit lives on branch `{branch}`, not on main, so harness-e2e marks that run as pinned outside the default branch. Each run's \"Resolve the dispatch\" step prints the exact stack it ran.\n\n```sh\ngh workflow run {wf} -R {repo} \\\n  -f model={model} -f request=repro-control \\\n  -f stack=\"$(cat control-stack.yaml)\" \\\n  -f suite='{suite}'\n```\nThen the same with `candidate-stack.yaml` and `request=repro-candidate`.\n",
+        "\n### Reproduce\nEach side is one dispatch of `{wf}` on `{repo}`. The stack is `stacks/{stack}.yaml` from harness-e2e main, with the container of each worker built from source ({dirs}) set to `{{worker: package://<dir>, repository: {workers}, commit: <sha>, path: <dir>}}` and its `version` removed. The `<sha>` is `{base}` for the control and `{head}` for the candidate. The candidate commit lives on branch `{branch}`, not on main, so harness-e2e marks that run as pinned outside the default branch. Each run's \"Resolve the dispatch\" step prints the exact stack it ran.\n\n```sh\ngh workflow run {wf} -R {repo} \\\n  -f model={model} -f request=repro-control \\\n  -f stack=\"$(cat control-stack.yaml)\" \\\n  -f suite='{suite}'\n```\nThen the same with `candidate-stack.yaml` and `request=repro-candidate`.\n",
         wf = cfg.e2e_workflow,
         repo = cfg.e2e_repo,
         dirs = pinned

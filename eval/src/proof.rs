@@ -557,6 +557,30 @@ pub fn flat_reason(main: &MetricComparison) -> String {
     )
 }
 
+/// Within every scenario, every case had one same value on both sides: the
+/// pooled spread only comes from scenarios differing, not from the change.
+pub fn flat_rows(rows: &[ScenarioProof]) -> bool {
+    !rows.is_empty()
+        && rows.iter().all(|r| {
+            let mut v = r.control.values.iter().chain(&r.candidate.values);
+            !r.control.values.is_empty()
+                && !r.candidate.values.is_empty()
+                && v.next()
+                    .is_some_and(|first| v.all(|x| (x - first).abs() < 1e-9))
+        })
+}
+
+fn flat_rows_reason(name: &str, rows: &[ScenarioProof]) -> String {
+    let each: Vec<String> = rows
+        .iter()
+        .map(|r| format!("{} {:.2}", r.scenario, r.control.values[0]))
+        .collect();
+    format!(
+        "{name} had one value per scenario in every case on both sides ({}), so these cases don't exercise the change and the proof can't say whether it works. Prove it on scenarios where the pattern occurs, or judge the change by review.",
+        each.join(", ")
+    )
+}
+
 /// Fill what an older stored proof lacks, for serving only: the rule, the
 /// sd/values, the by-scenario rows and the reason's tail (criteria that moved,
 /// earlier proofs of the same commit). A no_change whose cases never varied is
@@ -617,6 +641,9 @@ pub fn refresh(app: &App, fix: &mut Fix, opp: Option<&Opportunity>, attempts: &[
         if flat(c) {
             fix.verdict = Some(Verdict::Inconclusive);
             *r = flat_reason(c);
+        } else if flat_rows(&p.by_scenario) {
+            fix.verdict = Some(Verdict::Inconclusive);
+            *r = flat_rows_reason(&c.name, &p.by_scenario);
         } else if !r.contains("would reliably show") && !r.contains("don't exercise the change") {
             // proofs from before a no_change said what it could have detected
             r.push_str(&detectable(c));
@@ -1241,6 +1268,10 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
     let (cr, kr): (Vec<&Case>, Vec<&Case>) = (ctrl.iter().collect(), cand.iter().collect());
     let mut out = compare(metric, &cr, &kr, expected, complete);
     let rows = scenario_rows(app, &p.scenarios, rec.opp.as_ref(), &ctrl, &cand);
+    if out.verdict == Verdict::NoChange && flat_rows(&rows) {
+        out.verdict = Verdict::Inconclusive;
+        out.reason = flat_rows_reason(&out.comparison.name, &rows);
+    }
     let failures: Vec<String> = [("control", &p.control), ("candidate", &p.candidate)]
         .iter()
         .filter_map(|(n, s)| {
@@ -1425,6 +1456,39 @@ mod tests {
             t.contains("(-20.20 per case)") && t.contains("about 3740 cases per side"),
             "{t}"
         );
+    }
+
+    #[test]
+    fn a_proof_flat_within_each_scenario_is_inconclusive() {
+        let row = |s: &str, c: Vec<f64>, k: Vec<f64>| ScenarioProof {
+            scenario: s.into(),
+            baseline_rate: None,
+            baseline_cases: 0,
+            control: SideCount {
+                n: c.len() as u64,
+                passed: 0,
+                mean: None,
+                values: c,
+            },
+            candidate: SideCount {
+                n: k.len() as u64,
+                passed: 0,
+                mean: None,
+                values: k,
+            },
+        };
+        let flat = [
+            row("memory_session_repeat", vec![0.0; 5], vec![0.0; 5]),
+            row("context_compaction", vec![2.0; 5], vec![2.0; 5]),
+        ];
+        assert!(flat_rows(&flat));
+        assert!(
+            flat_rows_reason("prefix_changes", &flat)
+                .contains("(memory_session_repeat 0.00, context_compaction 2.00)")
+        );
+        let moved = [row("a", vec![2.0; 5], vec![2.0, 2.0, 1.0, 2.0, 2.0])];
+        assert!(!flat_rows(&moved));
+        assert!(!flat_rows(&[row("a", vec![], vec![])]));
     }
 
     #[test]
