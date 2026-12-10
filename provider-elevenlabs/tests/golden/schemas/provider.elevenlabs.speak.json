@@ -1,63 +1,71 @@
 {
-  "description": "Text to speech on the ElevenLabs voices behind router::speak: text and a voice id or name in, base64 audio out (mp3, wav, pcm16, opus).",
   "function_id": "provider::elevenlabs::speak",
+  "description": "Text to speech on the ElevenLabs voices behind router::speak: text and a voice id or name in, base64 audio out (mp3, wav, pcm16, opus).",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "SpeakRequest",
+    "type": "object",
+    "required": [
+      "text"
+    ],
     "properties": {
       "format": {
-        "default": null,
         "description": "`mp3` (default), `wav`, `pcm16`, `opus`.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "language": {
-        "default": null,
         "description": "ISO 639-1 language to enforce; ignored by models that pick it from the text.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "model": {
-        "default": null,
         "description": "Text-to-speech model id; `eleven_multilingual_v2` when omitted.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "speed": {
-        "default": null,
         "description": "Speaking-rate multiplier, 0.7 to 1.2; 1.0 is the voice's own pace.",
-        "format": "double",
+        "default": null,
         "type": [
           "number",
           "null"
-        ]
+        ],
+        "format": "double"
       },
       "text": {
         "description": "Text to speak.",
         "type": "string"
       },
       "voice": {
-        "default": null,
         "description": "Voice id, or the name of a voice on the account; George when omitted.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       }
-    },
-    "required": [
-      "text"
-    ],
-    "title": "SpeakRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "SpeakResponse",
+    "type": "object",
+    "required": [
+      "audio_base64",
+      "mime",
+      "model",
+      "voice"
+    ],
     "properties": {
       "audio_base64": {
         "type": "string"
@@ -72,14 +80,6 @@
         "description": "The voice id used.",
         "type": "string"
       }
-    },
-    "required": [
-      "audio_base64",
-      "mime",
-      "model",
-      "voice"
-    ],
-    "title": "SpeakResponse",
-    "type": "object"
+    }
   }
 }

@@ -2,200 +2,66 @@
   "function_id": "harness::ask",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "AskAbout": {
-        "properties": {
-          "blocks": {
-            "description": "Cards whose work waits on this answer.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "class": {
-            "allOf": [
-              {
-                "$ref": "#/definitions/AskClass"
-              }
-            ],
-            "default": "scope",
-            "description": "Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions."
-          },
-          "ticket": {
-            "description": "The card this question concerns.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "why": {
-            "description": "One paragraph explaining why the answer is needed.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "AskClass": {
-        "enum": [
-          "security",
-          "publish",
-          "external_cost",
-          "data",
-          "scope",
-          "run_health",
-          "routine"
-        ],
-        "type": "string"
-      },
-      "AskExpiry": {
-        "anyOf": [
-          {
-            "properties": {
-              "answer": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "answer"
-            ],
-            "type": "object"
-          },
-          {
-            "$ref": "#/definitions/AskExpiryBlock"
-          }
-        ]
-      },
-      "AskExpiryBlock": {
-        "enum": [
-          "block"
-        ],
-        "type": "string"
-      },
-      "AskOption": {
-        "properties": {
-          "description": {
-            "description": "Optional one-line explanation shown under the label.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "label": {
-            "description": "The choice as the user sees and sends it, 1-80 characters, unique within its question.",
-            "maxLength": 80,
-            "minLength": 1,
-            "type": "string"
-          },
-          "recommended": {
-            "description": "Marks the agent's preferred choice. At most one option per question.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "label"
-        ],
-        "type": "object"
-      },
-      "AskQuestion": {
-        "properties": {
-          "header": {
-            "description": "Short label such as `Approach`, shown above the question; prefixes the answer line (`Approach: <label>`). No length limit: the card shows a long one with an ellipsis and the whole text on hover.",
-            "minLength": 1,
-            "type": "string"
-          },
-          "multi_select": {
-            "default": false,
-            "description": "Let the user pick several options (checkboxes) instead of one.",
-            "type": "boolean"
-          },
-          "options": {
-            "description": "2-4 discrete choices; do not add an \"Other\" or \"Something else\" option, the UI adds a free-text one.",
-            "items": {
-              "$ref": "#/definitions/AskOption"
-            },
-            "maxItems": 4,
-            "minItems": 2,
-            "type": "array"
-          },
-          "question": {
-            "description": "The question, shown as a heading above the options. Lead with one complete question the user can answer without reading anything else: name what is decided (`Build the release notes now?`, `Which runner should builds use?`), never a bare fragment (`Build this?`, `OK?`). Any context after it is shown smaller and folds when long.",
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "required": [
-          "header",
-          "options",
-          "question"
-        ],
-        "type": "object"
-      }
-    },
+    "title": "AskRequest",
+    "type": "object",
+    "required": [
+      "questions"
+    ],
     "properties": {
       "about": {
+        "description": "What this decision concerns and what it blocks.",
         "allOf": [
           {
             "$ref": "#/definitions/AskAbout"
           }
-        ],
-        "description": "What this decision concerns and what it blocks."
+        ]
       },
       "expires_in_min": {
         "description": "Minutes until the expiry action runs. Omitted asks wait forever.",
-        "format": "uint64",
-        "minimum": 0.0,
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint64",
+        "minimum": 0.0
       },
       "on_expiry": {
+        "description": "What to do at expiry. Defaults to leaving the question open and telling the agent that it must not decide for the user.",
         "allOf": [
           {
             "$ref": "#/definitions/AskExpiry"
           }
-        ],
-        "description": "What to do at expiry. Defaults to leaving the question open and telling the agent that it must not decide for the user."
+        ]
       },
       "questions": {
         "description": "1-4 questions shown together on one card; the answer arrives as the user's next message, one line per question.",
+        "type": "array",
         "items": {
           "$ref": "#/definitions/AskQuestion"
         },
         "maxItems": 4,
-        "minItems": 1,
-        "type": "array"
+        "minItems": 1
       }
     },
-    "required": [
-      "questions"
-    ],
-    "title": "AskRequest",
-    "type": "object"
-  },
-  "response_schema": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
       "AskAbout": {
+        "type": "object",
         "properties": {
           "blocks": {
             "description": "Cards whose work waits on this answer.",
+            "type": "array",
             "items": {
               "type": "string"
-            },
-            "type": "array"
+            }
           },
           "class": {
+            "description": "Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions.",
+            "default": "scope",
             "allOf": [
               {
                 "$ref": "#/definitions/AskClass"
               }
-            ],
-            "default": "scope",
-            "description": "Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions."
+            ]
           },
           "ticket": {
             "description": "The card this question concerns.",
@@ -211,10 +77,10 @@
               "null"
             ]
           }
-        },
-        "type": "object"
+        }
       },
       "AskClass": {
+        "type": "string",
         "enum": [
           "security",
           "publish",
@@ -223,21 +89,20 @@
           "scope",
           "run_health",
           "routine"
-        ],
-        "type": "string"
+        ]
       },
       "AskExpiry": {
         "anyOf": [
           {
+            "type": "object",
+            "required": [
+              "answer"
+            ],
             "properties": {
               "answer": {
                 "type": "string"
               }
-            },
-            "required": [
-              "answer"
-            ],
-            "type": "object"
+            }
           },
           {
             "$ref": "#/definitions/AskExpiryBlock"
@@ -245,12 +110,16 @@
         ]
       },
       "AskExpiryBlock": {
+        "type": "string",
         "enum": [
           "block"
-        ],
-        "type": "string"
+        ]
       },
       "AskOption": {
+        "type": "object",
+        "required": [
+          "label"
+        ],
         "properties": {
           "description": {
             "description": "Optional one-line explanation shown under the label.",
@@ -261,78 +130,75 @@
           },
           "label": {
             "description": "The choice as the user sees and sends it, 1-80 characters, unique within its question.",
+            "type": "string",
             "maxLength": 80,
-            "minLength": 1,
-            "type": "string"
+            "minLength": 1
           },
           "recommended": {
             "description": "Marks the agent's preferred choice. At most one option per question.",
             "type": "boolean"
           }
-        },
-        "required": [
-          "label"
-        ],
-        "type": "object"
+        }
       },
       "AskQuestion": {
-        "properties": {
-          "header": {
-            "description": "Short label such as `Approach`, shown above the question; prefixes the answer line (`Approach: <label>`). No length limit: the card shows a long one with an ellipsis and the whole text on hover.",
-            "minLength": 1,
-            "type": "string"
-          },
-          "multi_select": {
-            "default": false,
-            "description": "Let the user pick several options (checkboxes) instead of one.",
-            "type": "boolean"
-          },
-          "options": {
-            "description": "2-4 discrete choices; do not add an \"Other\" or \"Something else\" option, the UI adds a free-text one.",
-            "items": {
-              "$ref": "#/definitions/AskOption"
-            },
-            "maxItems": 4,
-            "minItems": 2,
-            "type": "array"
-          },
-          "question": {
-            "description": "The question, shown as a heading above the options. Lead with one complete question the user can answer without reading anything else: name what is decided (`Build the release notes now?`, `Which runner should builds use?`), never a bare fragment (`Build this?`, `OK?`). Any context after it is shown smaller and folds when long.",
-            "minLength": 1,
-            "type": "string"
-          }
-        },
+        "type": "object",
         "required": [
           "header",
           "options",
           "question"
         ],
-        "type": "object"
-      },
-      "AskStatus": {
-        "oneOf": [
-          {
-            "description": "The card is shown; the answer arrives as the user's next message.",
-            "enum": [
-              "awaiting_answer"
-            ],
-            "type": "string"
+        "properties": {
+          "header": {
+            "description": "Short label such as `Approach`, shown above the question; prefixes the answer line (`Approach: <label>`). No length limit: the card shows a long one with an ellipsis and the whole text on hover.",
+            "type": "string",
+            "minLength": 1
+          },
+          "multi_select": {
+            "description": "Let the user pick several options (checkboxes) instead of one.",
+            "default": false,
+            "type": "boolean"
+          },
+          "options": {
+            "description": "2-4 discrete choices; do not add an \"Other\" or \"Something else\" option, the UI adds a free-text one.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/AskOption"
+            },
+            "maxItems": 4,
+            "minItems": 2
+          },
+          "question": {
+            "description": "The question, shown as a heading above the options. Lead with one complete question the user can answer without reading anything else: name what is decided (`Build the release notes now?`, `Which runner should builds use?`), never a bare fragment (`Build this?`, `OK?`). Any context after it is shown smaller and folds when long.",
+            "type": "string",
+            "minLength": 1
           }
-        ]
+        }
       }
-    },
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AskResponse",
     "description": "What an accepted ask records as its result `details`: the card the UI draws and the ids it uses to tell an open question from an answered one.",
+    "type": "object",
+    "required": [
+      "question_id",
+      "questions",
+      "session_id",
+      "status",
+      "turn_id"
+    ],
     "properties": {
       "about": {
         "$ref": "#/definitions/AskAbout"
       },
       "expires_in_min": {
-        "format": "uint64",
-        "minimum": 0.0,
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint64",
+        "minimum": 0.0
       },
       "on_expiry": {
         "$ref": "#/definitions/AskExpiry"
@@ -343,10 +209,10 @@
       },
       "questions": {
         "description": "The questions as shown, in request order.",
+        "type": "array",
         "items": {
           "$ref": "#/definitions/AskQuestion"
-        },
-        "type": "array"
+        }
       },
       "session_id": {
         "type": "string"
@@ -359,14 +225,148 @@
         "type": "string"
       }
     },
-    "required": [
-      "question_id",
-      "questions",
-      "session_id",
-      "status",
-      "turn_id"
-    ],
-    "title": "AskResponse",
-    "type": "object"
+    "definitions": {
+      "AskAbout": {
+        "type": "object",
+        "properties": {
+          "blocks": {
+            "description": "Cards whose work waits on this answer.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "class": {
+            "description": "Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions.",
+            "default": "scope",
+            "allOf": [
+              {
+                "$ref": "#/definitions/AskClass"
+              }
+            ]
+          },
+          "ticket": {
+            "description": "The card this question concerns.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "description": "One paragraph explaining why the answer is needed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AskClass": {
+        "type": "string",
+        "enum": [
+          "security",
+          "publish",
+          "external_cost",
+          "data",
+          "scope",
+          "run_health",
+          "routine"
+        ]
+      },
+      "AskExpiry": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": [
+              "answer"
+            ],
+            "properties": {
+              "answer": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "$ref": "#/definitions/AskExpiryBlock"
+          }
+        ]
+      },
+      "AskExpiryBlock": {
+        "type": "string",
+        "enum": [
+          "block"
+        ]
+      },
+      "AskOption": {
+        "type": "object",
+        "required": [
+          "label"
+        ],
+        "properties": {
+          "description": {
+            "description": "Optional one-line explanation shown under the label.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "description": "The choice as the user sees and sends it, 1-80 characters, unique within its question.",
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1
+          },
+          "recommended": {
+            "description": "Marks the agent's preferred choice. At most one option per question.",
+            "type": "boolean"
+          }
+        }
+      },
+      "AskQuestion": {
+        "type": "object",
+        "required": [
+          "header",
+          "options",
+          "question"
+        ],
+        "properties": {
+          "header": {
+            "description": "Short label such as `Approach`, shown above the question; prefixes the answer line (`Approach: <label>`). No length limit: the card shows a long one with an ellipsis and the whole text on hover.",
+            "type": "string",
+            "minLength": 1
+          },
+          "multi_select": {
+            "description": "Let the user pick several options (checkboxes) instead of one.",
+            "default": false,
+            "type": "boolean"
+          },
+          "options": {
+            "description": "2-4 discrete choices; do not add an \"Other\" or \"Something else\" option, the UI adds a free-text one.",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/AskOption"
+            },
+            "maxItems": 4,
+            "minItems": 2
+          },
+          "question": {
+            "description": "The question, shown as a heading above the options. Lead with one complete question the user can answer without reading anything else: name what is decided (`Build the release notes now?`, `Which runner should builds use?`), never a bare fragment (`Build this?`, `OK?`). Any context after it is shown smaller and folds when long.",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "AskStatus": {
+        "oneOf": [
+          {
+            "description": "The card is shown; the answer arrives as the user's next message.",
+            "type": "string",
+            "enum": [
+              "awaiting_answer"
+            ]
+          }
+        ]
+      }
+    }
   }
 }

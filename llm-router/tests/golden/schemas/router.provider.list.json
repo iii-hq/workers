@@ -1,38 +1,52 @@
 {
-  "description": "List registered providers with their configured/available status, where each credential comes from (credential_source, credential_ref, credential_error; never a value), and the provider's starting point (default_model: the newest model of the best-ranked variant its preferences name, else its first declared preference present in the catalog, else the closest same-family model; default_thinking_level).",
   "function_id": "router::provider::list",
+  "description": "List registered providers with their configured/available status, where each credential comes from (credential_source, credential_ref, credential_error; never a value), and the provider's starting point (default_model: the newest model of the best-ranked variant its preferences name, else its first declared preference present in the catalog, else the closest same-family model; default_thinking_level).",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "description": "Input of `router::provider::list` — takes no arguments. A struct (rather than `Value`) keeps the request schema concrete; unknown fields (e.g. the engine-injected `_caller_worker_id`) are ignored.",
     "title": "ProviderListRequest",
+    "description": "Input of `router::provider::list` — takes no arguments. A struct (rather than `Value`) keeps the request schema concrete; unknown fields (e.g. the engine-injected `_caller_worker_id`) are ignored.",
     "type": "object"
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ProviderListResponse",
+    "type": "object",
+    "required": [
+      "providers"
+    ],
+    "properties": {
+      "providers": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ProviderInfo"
+        }
+      }
+    },
     "definitions": {
       "CredentialOrigin": {
         "description": "`credential_source`: where the precedence found the provider's credential. `secret` is a `secret://NAME` or `env://NAME` reference in the slice, resolved through the `secrets` worker; `configured` says whether it actually yielded one.",
+        "type": "string",
         "enum": [
           "config",
           "env",
           "secret",
           "none"
-        ],
-        "type": "string"
+        ]
       },
       "DiscoveryCode": {
         "description": "Explicit allowlist: arbitrary error strings cannot cross the router boundary.",
+        "type": "string",
         "enum": [
           "permission-denied",
           "invalid-api-key",
           "insufficient-credits",
           "spending-limit-exceeded",
           "rate-limit-exceeded"
-        ],
-        "type": "string"
+        ]
       },
       "DiscoveryOutcome": {
         "description": "Safe discovery categories. No upstream message, team id or URL is retained.",
+        "type": "string",
         "enum": [
           "success",
           "empty",
@@ -43,15 +57,19 @@
           "rate_limit",
           "unavailable",
           "invalid_response"
-        ],
-        "type": "string"
+        ]
       },
       "DiscoveryStatus": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "checked_at_ms",
+          "outcome",
+          "stale"
+        ],
         "properties": {
           "checked_at_ms": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "code": {
             "anyOf": [
@@ -64,12 +82,12 @@
             ]
           },
           "http_status": {
-            "format": "uint16",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint16",
+            "minimum": 0.0
           },
           "outcome": {
             "$ref": "#/definitions/DiscoveryOutcome"
@@ -79,15 +97,18 @@
             "type": "boolean"
           }
         },
-        "required": [
-          "checked_at_ms",
-          "outcome",
-          "stale"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "ProviderInfo": {
         "description": "One `router::provider::list` entry.",
+        "type": "object",
+        "required": [
+          "available",
+          "configured",
+          "display_name",
+          "id",
+          "supports_model_listing"
+        ],
         "properties": {
           "available": {
             "type": "boolean"
@@ -124,6 +145,7 @@
             ]
           },
           "credential_source": {
+            "description": "Where the credential comes from: `config`, `env`, `secret` or `none`.",
             "anyOf": [
               {
                 "$ref": "#/definitions/CredentialOrigin"
@@ -131,8 +153,7 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "Where the credential comes from: `config`, `env`, `secret` or `none`."
+            ]
           },
           "default_model": {
             "description": "The model a consumer should start with when nothing else names one: the newest model of the best-ranked variant its declared `default_models` name (Terra, Sol, Astra, Luna for GPT providers; Sonnet, Opus, Fable, Haiku for Claude providers), else the first declared id in its catalog slice, else the closest same-family model, else absent (see `registry::availability::resolve_default_model`).",
@@ -142,6 +163,7 @@
             ]
           },
           "default_thinking_level": {
+            "description": "The thinking level a consumer should start with when nothing else names one; copied from the declaration. Absent means omit the level and let the provider apply its own default.",
             "anyOf": [
               {
                 "$ref": "#/definitions/ThinkingLevel"
@@ -149,10 +171,10 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "The thinking level a consumer should start with when nothing else names one; copied from the declaration. Absent means omit the level and let the provider apply its own default."
+            ]
           },
           "discovery": {
+            "description": "Last completed discovery, independent of configuration and availability.",
             "anyOf": [
               {
                 "$ref": "#/definitions/DiscoveryStatus"
@@ -160,8 +182,7 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "Last completed discovery, independent of configuration and availability."
+            ]
           },
           "display_name": {
             "type": "string"
@@ -179,18 +200,11 @@
           "supports_model_listing": {
             "type": "boolean"
           }
-        },
-        "required": [
-          "available",
-          "configured",
-          "display_name",
-          "id",
-          "supports_model_listing"
-        ],
-        "type": "object"
+        }
       },
       "ThinkingLevel": {
         "description": "\"off\" asks the provider not to reason at all and is honoured only where the model advertises `Model::supports_thinking_off` (elsewhere the provider falls back to its own lowest setting, or omits the parameter, and warns). \"minimal\" requests the lowest reasoning effort and needs only `thinking` support; levels map to provider-native knobs via `Model::thinking_budgets`.",
+        "type": "string",
         "enum": [
           "off",
           "minimal",
@@ -198,22 +212,8 @@
           "medium",
           "high",
           "xhigh"
-        ],
-        "type": "string"
+        ]
       }
-    },
-    "properties": {
-      "providers": {
-        "items": {
-          "$ref": "#/definitions/ProviderInfo"
-        },
-        "type": "array"
-      }
-    },
-    "required": [
-      "providers"
-    ],
-    "title": "ProviderListResponse",
-    "type": "object"
+    }
   }
 }

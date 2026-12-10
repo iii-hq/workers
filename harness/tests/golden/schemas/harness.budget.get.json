@@ -2,20 +2,21 @@
   "function_id": "harness::budget::get",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "BudgetLedgerRequest",
+    "type": "object",
+    "required": [
+      "id"
+    ],
     "properties": {
       "id": {
         "description": "The ledger id `options.budget_ledger.id` named.",
         "type": "string"
       }
-    },
-    "required": [
-      "id"
-    ],
-    "title": "BudgetLedgerRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Nullable_BudgetReport",
     "anyOf": [
       {
         "$ref": "#/definitions/BudgetReport"
@@ -26,6 +27,12 @@
     ],
     "definitions": {
       "BudgetReport": {
+        "type": "object",
+        "required": [
+          "cost_usd",
+          "id",
+          "tokens"
+        ],
         "properties": {
           "cost_usd": {
             "$ref": "#/definitions/CostAmounts"
@@ -36,83 +43,76 @@
           "tokens": {
             "$ref": "#/definitions/TokenAmounts"
           }
-        },
-        "required": [
-          "cost_usd",
-          "id",
-          "tokens"
-        ],
-        "type": "object"
+        }
       },
       "CostAmounts": {
         "description": "USD amounts, as [`TokenAmounts`]; null without a cost cap.",
-        "properties": {
-          "remaining": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "reserved": {
-            "format": "double",
-            "type": "number"
-          },
-          "total": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "used": {
-            "format": "double",
-            "type": "number"
-          }
-        },
+        "type": "object",
         "required": [
           "reserved",
           "used"
         ],
-        "type": "object"
+        "properties": {
+          "remaining": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "reserved": {
+            "type": "number",
+            "format": "double"
+          },
+          "total": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "used": {
+            "type": "number",
+            "format": "double"
+          }
+        }
       },
       "TokenAmounts": {
         "description": "`remaining = max(0, total - used - reserved)`; `total` and `remaining` are null without a token cap.",
-        "properties": {
-          "remaining": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "reserved": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "total": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "used": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          }
-        },
+        "type": "object",
         "required": [
           "reserved",
           "used"
         ],
-        "type": "object"
+        "properties": {
+          "remaining": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "reserved": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "used": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
       }
-    },
-    "title": "Nullable_BudgetReport"
+    }
   }
 }

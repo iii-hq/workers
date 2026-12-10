@@ -2,14 +2,21 @@
   "function_id": "harness::turn",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "TurnStepPayload",
     "description": "The enqueued `harness::turn` step payload.",
+    "type": "object",
+    "required": [
+      "session_id",
+      "step",
+      "turn_id"
+    ],
     "properties": {
       "depth": {
-        "default": 0,
         "description": "Sub-agent depth carried from the turn record (0 = top-level).",
+        "default": 0,
+        "type": "integer",
         "format": "uint32",
-        "minimum": 0.0,
-        "type": "integer"
+        "minimum": 0.0
       },
       "message_preview": {
         "description": "Preview carried from the turn record so the step can stamp the `iii.tag.message` baggage before any state read.",
@@ -22,63 +29,56 @@
         "type": "string"
       },
       "step": {
+        "type": "integer",
         "format": "uint64",
-        "minimum": 0.0,
-        "type": "integer"
+        "minimum": 0.0
       },
       "turn_id": {
         "type": "string"
       }
-    },
-    "required": [
-      "session_id",
-      "step",
-      "turn_id"
-    ],
-    "title": "TurnStepPayload",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "TurnStatus": {
-        "description": "The coarse, harness-internal turn lifecycle (harness.md § API Reference). Finer-grained than the session's `status`, which the loop derives from it.",
-        "enum": [
-          "running",
-          "awaiting_functions",
-          "completed",
-          "cancelled",
-          "failed"
-        ],
-        "type": "string"
-      }
-    },
+    "title": "TurnStepResult",
+    "type": "object",
+    "required": [
+      "session_id",
+      "status"
+    ],
     "properties": {
       "next_step": {
-        "format": "uint64",
-        "minimum": 0.0,
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint64",
+        "minimum": 0.0
       },
       "session_id": {
         "type": "string"
       },
       "skipped": {
-        "default": false,
         "description": "True when a redelivered/stale step was acked and dropped.",
+        "default": false,
         "type": "boolean"
       },
       "status": {
         "$ref": "#/definitions/TurnStatus"
       }
     },
-    "required": [
-      "session_id",
-      "status"
-    ],
-    "title": "TurnStepResult",
-    "type": "object"
+    "definitions": {
+      "TurnStatus": {
+        "description": "The coarse, harness-internal turn lifecycle (harness.md § API Reference). Finer-grained than the session's `status`, which the loop derives from it.",
+        "type": "string",
+        "enum": [
+          "running",
+          "awaiting_functions",
+          "completed",
+          "cancelled",
+          "failed"
+        ]
+      }
+    }
   }
 }

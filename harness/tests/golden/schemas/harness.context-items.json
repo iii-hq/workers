@@ -2,21 +2,103 @@
   "function_id": "harness::context-items",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ContextItemsRequest",
+    "type": "object",
+    "required": [
+      "session_id"
+    ],
     "properties": {
       "session_id": {
         "type": "string"
       }
-    },
-    "required": [
-      "session_id"
-    ],
-    "title": "ContextItemsRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ContextItemsResponse",
+    "type": "object",
+    "required": [
+      "attachments",
+      "files",
+      "generated_at_ms",
+      "images",
+      "links",
+      "message_count",
+      "pull_requests",
+      "session_id",
+      "side_chats",
+      "subagents",
+      "truncated"
+    ],
+    "properties": {
+      "attachments": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/AttachmentItem"
+        }
+      },
+      "files": {
+        "description": "What the conversation and its subagents read, created, edited, deleted or moved, newest first (chat-ux W2.1).",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/FileItem"
+        }
+      },
+      "generated_at_ms": {
+        "type": "integer",
+        "format": "int64"
+      },
+      "images": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ImageItem"
+        }
+      },
+      "links": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/LinkItem"
+        }
+      },
+      "message_count": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "pull_requests": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/PullRequestItem"
+        }
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "side_chats": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/SideChatItem"
+        }
+      },
+      "subagents": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/SubagentItem"
+        }
+      },
+      "truncated": {
+        "$ref": "#/definitions/Truncated"
+      }
+    },
     "definitions": {
       "AttachmentItem": {
+        "type": "object",
+        "required": [
+          "direction",
+          "entry_id",
+          "mime",
+          "name"
+        ],
         "properties": {
           "attachment_id": {
             "type": [
@@ -45,24 +127,21 @@
             ]
           },
           "size": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           }
-        },
-        "required": [
-          "direction",
-          "entry_id",
-          "mime",
-          "name"
-        ],
-        "type": "object"
+        }
       },
       "ChangedBy": {
         "description": "The conversation that changed a file the agent had read.",
+        "type": "object",
+        "required": [
+          "session_id"
+        ],
         "properties": {
           "session_id": {
             "type": "string"
@@ -73,14 +152,14 @@
               "null"
             ]
           }
-        },
-        "required": [
-          "session_id"
-        ],
-        "type": "object"
+        }
       },
       "FileBy": {
         "description": "A subagent that touched a file.",
+        "type": "object",
+        "required": [
+          "session_id"
+        ],
         "properties": {
           "name": {
             "type": [
@@ -91,38 +170,45 @@
           "session_id": {
             "type": "string"
           }
-        },
-        "required": [
-          "session_id"
-        ],
-        "type": "object"
+        }
       },
       "FileItem": {
+        "type": "object",
+        "required": [
+          "actions",
+          "by",
+          "count",
+          "entry_id",
+          "last_at_ms",
+          "own",
+          "path"
+        ],
         "properties": {
           "actions": {
             "description": "`read`, `created`, `edited`, `deleted` or `moved`: distinct, in the order first seen.",
+            "type": "array",
             "items": {
               "type": "string"
-            },
-            "type": "array"
+            }
           },
           "added": {
             "description": "Lines added and removed by the edits and creations, when every one of their changes is still in the ide's journal.",
-            "format": "uint32",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint32",
+            "minimum": 0.0
           },
           "by": {
             "description": "The subagents that touched it (empty when only this conversation did).",
+            "type": "array",
             "items": {
               "$ref": "#/definitions/FileBy"
-            },
-            "type": "array"
+            }
           },
           "changed_by": {
+            "description": "Who changed it, when another conversation of this harness did.",
             "anyOf": [
               {
                 "$ref": "#/definitions/ChangedBy"
@@ -130,14 +216,13 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "Who changed it, when another conversation of this harness did."
+            ]
           },
           "count": {
             "description": "Calls that touched it.",
+            "type": "integer",
             "format": "uint32",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "entry_id": {
             "description": "The newest entry of this conversation that touched it (for a file only a subagent touched: the subagent's result in this conversation).",
@@ -151,8 +236,8 @@
             ]
           },
           "last_at_ms": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "own": {
             "description": "This conversation itself touched it.",
@@ -164,11 +249,11 @@
           },
           "read_at_ms": {
             "description": "When it was last read.",
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           },
           "rel_path": {
             "description": "`path` relative to the conversation's folder, when inside it.",
@@ -178,12 +263,12 @@
             ]
           },
           "removed": {
-            "format": "uint32",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint32",
+            "minimum": 0.0
           },
           "stale": {
             "description": "It changed since the agent last read it ([`crate::file_ledger`]).",
@@ -192,19 +277,16 @@
               "null"
             ]
           }
-        },
-        "required": [
-          "actions",
-          "by",
-          "count",
-          "entry_id",
-          "last_at_ms",
-          "own",
-          "path"
-        ],
-        "type": "object"
+        }
       },
       "ImageItem": {
+        "type": "object",
+        "required": [
+          "block_index",
+          "direction",
+          "entry_id",
+          "mime"
+        ],
         "properties": {
           "attachment_id": {
             "type": [
@@ -214,9 +296,9 @@
           },
           "block_index": {
             "description": "The `image` block's index in the entry's message content.",
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "direction": {
             "description": "`sent` or `received`, by the attachments' rule.",
@@ -228,22 +310,22 @@
           "mime": {
             "type": "string"
           }
-        },
-        "required": [
-          "block_index",
-          "direction",
-          "entry_id",
-          "mime"
-        ],
-        "type": "object"
+        }
       },
       "LinkItem": {
+        "type": "object",
+        "required": [
+          "count",
+          "entry_id",
+          "host",
+          "url"
+        ],
         "properties": {
           "count": {
             "description": "Mentions in the conversation.",
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "entry_id": {
             "description": "The newest entry naming it: for a fetched page, the call's result.",
@@ -260,8 +342,8 @@
             ]
           },
           "source": {
-            "default": "text",
             "description": "`text` (named in what was said) or `fetched` (a successful `web::fetch` of this conversation or one of its subagents; a URL both named and fetched is `fetched`). chat-ux W3.4.",
+            "default": "text",
             "type": "string"
           },
           "title": {
@@ -274,16 +356,17 @@
           "url": {
             "type": "string"
           }
-        },
-        "required": [
-          "count",
-          "entry_id",
-          "host",
-          "url"
-        ],
-        "type": "object"
+        }
       },
       "PullRequestItem": {
+        "type": "object",
+        "required": [
+          "entry_id",
+          "number",
+          "repo",
+          "source",
+          "url"
+        ],
         "properties": {
           "checks": {
             "description": "`passing`, `failing` or `pending`; absent without checks.",
@@ -297,9 +380,9 @@
             "type": "string"
           },
           "number": {
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "repo": {
             "description": "`owner/name`, lower case.",
@@ -325,22 +408,24 @@
           "url": {
             "type": "string"
           }
-        },
-        "required": [
-          "entry_id",
-          "number",
-          "repo",
-          "source",
-          "url"
-        ],
-        "type": "object"
+        }
       },
       "SideChatItem": {
         "description": "One side chat of the conversation (chat-projects phase 2): the pane row \"<title> · 6 messages · 10m\", with a dot while a turn runs.",
+        "type": "object",
+        "required": [
+          "created_at_ms",
+          "message_count",
+          "running",
+          "session_id",
+          "status",
+          "title",
+          "updated_at_ms"
+        ],
         "properties": {
           "created_at_ms": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "from_entry_id": {
             "description": "The conversation's entry it was forked at (`side_chat_fork_point`), for the mark under that message; absent for a side chat forked before phase 2.",
@@ -351,9 +436,9 @@
           },
           "message_count": {
             "description": "Messages added in the side chat since the fork (user, assistant and function results; 0 while nothing was sent). A side chat forked before phase 2 records no fork point: all its messages count.",
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "running": {
             "description": "A turn is running in it (`status == \"running\"`).",
@@ -371,28 +456,26 @@
             "type": "string"
           },
           "updated_at_ms": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           }
-        },
-        "required": [
-          "created_at_ms",
-          "message_count",
-          "running",
-          "session_id",
-          "status",
-          "title",
-          "updated_at_ms"
-        ],
-        "type": "object"
+        }
       },
       "SubagentItem": {
+        "type": "object",
+        "required": [
+          "descendants",
+          "session_id",
+          "started_at_ms",
+          "status",
+          "title"
+        ],
         "properties": {
           "descendants": {
             "description": "Sessions below this one (its own subagents and theirs).",
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "display": {
             "description": "The `subagent_display` label (for example \"Explore\").",
@@ -402,18 +485,18 @@
             ]
           },
           "ended_at_ms": {
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           },
           "session_id": {
             "type": "string"
           },
           "started_at_ms": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "status": {
             "description": "`running`, `done` or `failed`.",
@@ -422,17 +505,10 @@
           "title": {
             "type": "string"
           }
-        },
-        "required": [
-          "descendants",
-          "session_id",
-          "started_at_ms",
-          "status",
-          "title"
-        ],
-        "type": "object"
+        }
       },
       "Truncated": {
+        "type": "object",
         "properties": {
           "attachments": {
             "type": [
@@ -442,12 +518,12 @@
           },
           "files": {
             "description": "The files left out past the first 200: how many.",
-            "format": "uint32",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint32",
+            "minimum": 0.0
           },
           "images": {
             "type": [
@@ -461,84 +537,8 @@
               "null"
             ]
           }
-        },
-        "type": "object"
+        }
       }
-    },
-    "properties": {
-      "attachments": {
-        "items": {
-          "$ref": "#/definitions/AttachmentItem"
-        },
-        "type": "array"
-      },
-      "files": {
-        "description": "What the conversation and its subagents read, created, edited, deleted or moved, newest first (chat-ux W2.1).",
-        "items": {
-          "$ref": "#/definitions/FileItem"
-        },
-        "type": "array"
-      },
-      "generated_at_ms": {
-        "format": "int64",
-        "type": "integer"
-      },
-      "images": {
-        "items": {
-          "$ref": "#/definitions/ImageItem"
-        },
-        "type": "array"
-      },
-      "links": {
-        "items": {
-          "$ref": "#/definitions/LinkItem"
-        },
-        "type": "array"
-      },
-      "message_count": {
-        "format": "uint64",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "pull_requests": {
-        "items": {
-          "$ref": "#/definitions/PullRequestItem"
-        },
-        "type": "array"
-      },
-      "session_id": {
-        "type": "string"
-      },
-      "side_chats": {
-        "items": {
-          "$ref": "#/definitions/SideChatItem"
-        },
-        "type": "array"
-      },
-      "subagents": {
-        "items": {
-          "$ref": "#/definitions/SubagentItem"
-        },
-        "type": "array"
-      },
-      "truncated": {
-        "$ref": "#/definitions/Truncated"
-      }
-    },
-    "required": [
-      "attachments",
-      "files",
-      "generated_at_ms",
-      "images",
-      "links",
-      "message_count",
-      "pull_requests",
-      "session_id",
-      "side_chats",
-      "subagents",
-      "truncated"
-    ],
-    "title": "ContextItemsResponse",
-    "type": "object"
+    }
   }
 }

@@ -1,59 +1,41 @@
 {
-  "description": "Search file contents (literal or regex) and/or paths (files and dirs); first match per line only; path may be a folder or a single file. default_exclude_globs noise is skipped unless use_default_excludes: false. truncated: true means refine the query, not paginate. Paths: relative to the primary root or absolute inside an allowed root (see coder::info).",
   "function_id": "coder::search",
+  "description": "Search file contents (literal or regex) and/or paths (files and dirs); first match per line only; path may be a folder or a single file. default_exclude_globs noise is skipped unless use_default_excludes: false. truncated: true means refine the query, not paginate. Paths: relative to the primary root or absolute inside an allowed root (see coder::info).",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "SearchInput",
     "examples": [
       {
-        "context_lines_after": 2,
-        "context_lines_before": 2,
+        "query": "fn handle",
+        "path": "src",
         "include_globs": [
           "**/*.rs"
         ],
-        "path": "src",
-        "query": "fn handle",
+        "context_lines_before": 2,
+        "context_lines_after": 2,
         "search_content": true,
         "search_paths": false
       },
       {
-        "path": "src",
         "query": "observe|registerFunction",
         "regex": true,
+        "path": "src",
         "search_paths": false
       }
     ],
+    "type": "object",
     "properties": {
-      "context_lines_after": {
-        "default": null,
-        "description": "Lines of context after each content match; same rules as `context_lines_before`.",
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": [
-          "integer",
-          "null"
-        ]
+      "query": {
+        "description": "Text to find: a literal substring, or a regex with `regex: true`. Always send it; `\"\"` is allowed only when `search_content` is false, and lists every path (with `fuzzy_paths`, shallow and short paths first).",
+        "type": "string"
       },
-      "context_lines_before": {
-        "default": null,
-        "description": "Lines of context before each content match (max 10; more is clamped to 10); truncated to max_line_bytes and counted in the budget. Default 0.",
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": [
-          "integer",
-          "null"
-        ]
+      "path": {
+        "description": "Folder or file to search (default `.`); a file searches just that file. It only narrows the walk: globs are NOT relative to it, they match paths relative to the session root (or to the configured root that contains them; see coder::info). Result paths are absolute.",
+        "default": ".",
+        "type": "string"
       },
-      "exclude_globs": {
-        "default": [],
-        "description": "Glob patterns (relative to the session root, like include_globs) that exclude paths.",
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
-      },
-      "fuzzy_paths": {
+      "regex": {
         "default": false,
-        "description": "Rank path matches by fuzzy subsequence score (quick-open style) instead of substring/regex matching; `path_matches` then comes back best first. Content matching is unaffected.",
         "type": "boolean"
       },
       "ignore_case": {
@@ -61,162 +43,118 @@
         "type": "boolean"
       },
       "include_globs": {
-        "default": [],
         "description": "Glob patterns paths must match, relative to the SESSION ROOT, never to `path`: with path `ade`, write `ade/README.md` or `**/README.md`, not `README.md`. Empty = everything.",
+        "default": [],
+        "type": "array",
         "items": {
           "type": "string"
-        },
-        "type": "array"
+        }
       },
-      "include_hidden": {
-        "default": true,
-        "description": "Walk dot-files and dot-folders (`.github`, `.env`, …); default true. `false` leaves them out, the way an editor's quick open does. A `path` that names a dot-file or dot-folder is still searched: naming it is explicit intent.",
-        "type": "boolean"
-      },
-      "max_line_bytes": {
-        "default": null,
-        "description": "Bytes per line to consider when scanning content; longer lines are truncated for the match snippet.",
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": [
-          "integer",
-          "null"
-        ]
+      "exclude_globs": {
+        "description": "Glob patterns (relative to the session root, like include_globs) that exclude paths.",
+        "default": [],
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
       },
       "max_matches": {
-        "default": null,
         "description": "Optional explicit cap. Falls back to config when unset.",
-        "format": "uint32",
-        "minimum": 0.0,
+        "default": null,
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint32",
+        "minimum": 0.0
       },
-      "path": {
-        "default": ".",
-        "description": "Folder or file to search (default `.`); a file searches just that file. It only narrows the walk: globs are NOT relative to it, they match paths relative to the session root (or to the configured root that contains them; see coder::info). Result paths are absolute.",
-        "type": "string"
+      "max_line_bytes": {
+        "description": "Bytes per line to consider when scanning content; longer lines are truncated for the match snippet.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint32",
+        "minimum": 0.0
       },
-      "query": {
-        "description": "Text to find: a literal substring, or a regex with `regex: true`. Always send it; `\"\"` is allowed only when `search_content` is false, and lists every path (with `fuzzy_paths`, shallow and short paths first).",
-        "type": "string"
+      "context_lines_before": {
+        "description": "Lines of context before each content match (max 10; more is clamped to 10); truncated to max_line_bytes and counted in the budget. Default 0.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint32",
+        "minimum": 0.0
       },
-      "regex": {
-        "default": false,
-        "type": "boolean"
+      "context_lines_after": {
+        "description": "Lines of context after each content match; same rules as `context_lines_before`.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint32",
+        "minimum": 0.0
       },
-      "respect_gitignore": {
-        "default": false,
-        "description": "Honour `.gitignore`/`.ignore` rules (inside a Git repository) while walking, the way an editor's search does; default false keeps every non-excluded file searchable.",
+      "use_default_excludes": {
+        "description": "Skip paths matching default_exclude_globs (.git, node_modules, …; see coder::info) in content and path results; false searches inside them.",
+        "default": true,
         "type": "boolean"
       },
       "search_content": {
-        "default": true,
         "description": "Search file contents (default true).",
+        "default": true,
         "type": "boolean"
       },
       "search_paths": {
-        "default": true,
         "description": "Search file paths (default true).",
+        "default": true,
         "type": "boolean"
       },
-      "use_default_excludes": {
+      "respect_gitignore": {
+        "description": "Honour `.gitignore`/`.ignore` rules (inside a Git repository) while walking, the way an editor's search does; default false keeps every non-excluded file searchable.",
+        "default": false,
+        "type": "boolean"
+      },
+      "fuzzy_paths": {
+        "description": "Rank path matches by fuzzy subsequence score (quick-open style) instead of substring/regex matching; `path_matches` then comes back best first. Content matching is unaffected.",
+        "default": false,
+        "type": "boolean"
+      },
+      "include_hidden": {
+        "description": "Walk dot-files and dot-folders (`.github`, `.env`, …); default true. `false` leaves them out, the way an editor's quick open does. A `path` that names a dot-file or dot-folder is still searched: naming it is explicit intent.",
         "default": true,
-        "description": "Skip paths matching default_exclude_globs (.git, node_modules, …; see coder::info) in content and path results; false searches inside them.",
         "type": "boolean"
       }
-    },
-    "title": "SearchInput",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "ContentMatch": {
-        "properties": {
-          "after": {
-            "description": "Context lines immediately after the matched line — same file only, in file order, each truncated to `max_line_bytes`. Omitted when empty (no `context_lines_after` requested, or the match is at the end of the file).",
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "before": {
-            "description": "Context lines immediately before the matched line — same file only, in file order, each truncated to `max_line_bytes`. Omitted when empty (no `context_lines_before` requested, or the match is at the start of the file).",
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "column": {
-            "format": "uint32",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "line": {
-            "format": "uint32",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "path": {
-            "description": "Absolute path under the canonical parent; symlinks at the entry itself are not resolved. Operations on it re-validate through the jail.",
-            "type": "string"
-          },
-          "text": {
-            "description": "Matched line; truncated to `max_line_bytes` and never spans newlines.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "column",
-          "line",
-          "path",
-          "text"
-        ],
-        "type": "object"
-      },
-      "PathMatch": {
-        "properties": {
-          "kind": {
-            "allOf": [
-              {
-                "$ref": "#/definitions/PathMatchKind"
-              }
-            ],
-            "description": "What matched: `file` or `dir`. Directories match by NAME only — content search never reads them."
-          },
-          "path": {
-            "description": "Absolute path under the canonical parent; symlinks at the entry itself are not resolved. Operations on it re-validate through the jail.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "path"
-        ],
-        "type": "object"
-      },
-      "PathMatchKind": {
-        "enum": [
-          "file",
-          "dir"
-        ],
-        "type": "string"
-      }
-    },
+    "title": "SearchOutput",
+    "type": "object",
+    "required": [
+      "content_matches",
+      "path_matches",
+      "truncated"
+    ],
     "properties": {
       "content_matches": {
+        "type": "array",
         "items": {
           "$ref": "#/definitions/ContentMatch"
-        },
-        "type": "array"
+        }
+      },
+      "path_matches": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/PathMatch"
+        }
+      },
+      "truncated": {
+        "description": "True if results were cut off — either match list hit the `max_matches` cap, or the response hit the `search_response_budget_bytes` byte budget. When true, refine the query or add include_globs rather than paginate.",
+        "type": "boolean"
       },
       "notice": {
         "description": "Set when the request was adjusted to run (a field read under its canonical name, or a value clamped); send the canonical form.",
@@ -224,24 +162,86 @@
           "string",
           "null"
         ]
-      },
-      "path_matches": {
-        "items": {
-          "$ref": "#/definitions/PathMatch"
-        },
-        "type": "array"
-      },
-      "truncated": {
-        "description": "True if results were cut off — either match list hit the `max_matches` cap, or the response hit the `search_response_budget_bytes` byte budget. When true, refine the query or add include_globs rather than paginate.",
-        "type": "boolean"
       }
     },
-    "required": [
-      "content_matches",
-      "path_matches",
-      "truncated"
-    ],
-    "title": "SearchOutput",
-    "type": "object"
+    "definitions": {
+      "ContentMatch": {
+        "type": "object",
+        "required": [
+          "column",
+          "line",
+          "path",
+          "text"
+        ],
+        "properties": {
+          "path": {
+            "description": "Absolute path under the canonical parent; symlinks at the entry itself are not resolved. Operations on it re-validate through the jail.",
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "column": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "text": {
+            "description": "Matched line; truncated to `max_line_bytes` and never spans newlines.",
+            "type": "string"
+          },
+          "before": {
+            "description": "Context lines immediately before the matched line — same file only, in file order, each truncated to `max_line_bytes`. Omitted when empty (no `context_lines_before` requested, or the match is at the start of the file).",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "after": {
+            "description": "Context lines immediately after the matched line — same file only, in file order, each truncated to `max_line_bytes`. Omitted when empty (no `context_lines_after` requested, or the match is at the end of the file).",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "PathMatch": {
+        "type": "object",
+        "required": [
+          "kind",
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "description": "Absolute path under the canonical parent; symlinks at the entry itself are not resolved. Operations on it re-validate through the jail.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "What matched: `file` or `dir`. Directories match by NAME only — content search never reads them.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/PathMatchKind"
+              }
+            ]
+          }
+        }
+      },
+      "PathMatchKind": {
+        "type": "string",
+        "enum": [
+          "file",
+          "dir"
+        ]
+      }
+    }
   }
 }

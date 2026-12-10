@@ -2,357 +2,11 @@
   "function_id": "harness::send",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "BudgetLedger": {
-        "additionalProperties": false,
-        "description": "A budget ledger several root sessions share, keyed by an opaque id (the workflow worker sends `wf:<run id>`). Created by the first send that names it; its limits are frozen then.",
-        "properties": {
-          "id": {
-            "description": "1 to 128 characters.",
-            "type": "string"
-          },
-          "max_cost_usd": {
-            "description": "USD cap shared by every session on the ledger; every model used must advertise catalog pricing.",
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "max_total_tokens": {
-            "description": "Input-plus-output token cap shared by every session on the ledger.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "type": "object"
-      },
-      "ExposeMode": {
-        "description": "How allowed functions reach the model (harness.md § Exposure modes).",
-        "enum": [
-          "agent_call",
-          "native"
-        ],
-        "type": "string"
-      },
-      "FunctionPolicy": {
-        "description": "The fail-closed dispatch policy (harness.md § Functions). Absent on the send => every call denied (a plain chat loop).",
-        "properties": {
-          "allow": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "deny": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "expose": {
-            "allOf": [
-              {
-                "$ref": "#/definitions/ExposeMode"
-              }
-            ],
-            "default": "agent_call"
-          }
-        },
-        "type": "object"
-      },
-      "OutputContract": {
-        "description": "Free text by default; `json` constrains the final answer to a JSON value, validated against `schema` when supplied.",
-        "oneOf": [
-          {
-            "properties": {
-              "type": {
-                "enum": [
-                  "text"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "schema": true,
-              "type": {
-                "enum": [
-                  "json"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
-          }
-        ]
-      },
-      "ReasoningPreset": {
-        "description": "An effort the harness resolves from the model's catalog row.",
-        "enum": [
-          "lowest"
-        ],
-        "type": "string"
-      },
-      "SendOptions": {
-        "description": "Per-send options frozen onto the turn record (harness.md § `harness::send`).",
-        "properties": {
-          "agent": {
-            "description": "Directory agent profile id (`directory::agents::*`) replacing the built-in identity; new sessions only, refused with a prompt field.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "budget_ledger": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/BudgetLedger"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Reserved for the workflow worker: join this session tree to a run's shared budget ledger, created by its first join with these limits. Any other caller is refused. Fixed by the first send that names one (a session whose turn finished without one may join); a later send omits it and inherits it."
-          },
-          "continuation_entry_id": {
-            "description": "Explicit continuation of a user entry on this session's active path. Resolved and bounded by Harness; never inferred from message text.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "force": {
-            "description": "Only with a `/compact` message: compact even when the conversation still fits, keeping only the last exchange verbatim. Ignored on a prompt.",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "functions": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/FunctionPolicy"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Fail-closed dispatch policy; omitted means deny all on a new session and inherit on an existing one (`{ allow: [] }` strips explicitly)."
-          },
-          "max_cost_usd": {
-            "description": "Hard USD budget for the complete root-and-subagent session tree. Every model used by the tree must advertise catalog pricing.",
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "max_output_tokens": {
-            "description": "Per-generation output-token ceiling forwarded to the router.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "max_total_tokens": {
-            "description": "Hard input-plus-output token budget for the complete root-and-subagent session tree.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "max_turns": {
-            "format": "uint32",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "max_validation_retries": {
-            "description": "Per-turn override of the validation-retry budget.",
-            "format": "uint32",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "metadata": {
-            "description": "Tracing passthrough."
-          },
-          "output": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/OutputContract"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The turn's deliverable; default `{ type: \"text\" }`."
-          },
-          "parallel": {
-            "description": "Run this request in parallel (chat-ux W3.5): the turn's first step asks the agent to split it into the parts it names, one sub-agent each (a `parallel-request` notice). Ignored on a session that may not start sub-agents, and on `/compact`.",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "provider_options": {
-            "additionalProperties": true,
-            "description": "Provider-native per-call options, namespaced by provider id.",
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "reasoning": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/ReasoningPreset"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Ask the harness to pick the effort from the model's catalog row instead of naming one: `lowest` is the model's lowest reasoning effort (never `off`), or the provider default when the model offers no effort choices. Exclusive with `thinking_level` and `provider_options`; the choice is returned as `reasoning` on the send response."
-          },
-          "require_existing_session": {
-            "description": "Refuse a missing session and never ensure/create it. Durable ask delivery uses this so an answer cannot resurrect a deleted session.",
-            "type": "boolean"
-          },
-          "skills": {
-            "description": "Exact skill ids advertised to the model; omitted or empty means all on a new session (existing: omitted inherits, empty resets).",
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "system_prompt": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "system_prompt_strategy": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/SystemPromptStrategy"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "How `system_prompt` combines with the built-in prompt; omitting both prompt fields on an existing session inherits the prior prompt."
-          },
-          "thinking_level": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/ThinkingLevel"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Omitting both reasoning fields on an existing session inherits the prior turn's; naming either resolves fresh (`provider_options: {}` resets to the provider default)."
-          }
-        },
-        "type": "object"
-      },
-      "SessionInit": {
-        "description": "Session create/ensure options applied when this send creates the session.",
-        "properties": {
-          "kind": {
-            "description": "Session kind stored on creation: `user` (default), `automation` or `e2e`. Opaque to the harness; validated by session-manager.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "metadata": true,
-          "title": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "SystemPromptStrategy": {
-        "description": "How a caller-supplied system prompt combines with the built-in identity prompt.",
-        "oneOf": [
-          {
-            "description": "Caller prompt replaces the built-in prompt verbatim.",
-            "enum": [
-              "override"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "Caller prompt is appended to the built-in identity prompt.",
-            "enum": [
-              "enrich"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "No system prompt is sent to the model.",
-            "enum": [
-              "disabled"
-            ],
-            "type": "string"
-          }
-        ]
-      },
-      "ThinkingLevel": {
-        "oneOf": [
-          {
-            "enum": [
-              "minimal",
-              "low",
-              "medium",
-              "high",
-              "xhigh"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "No reasoning at all; honoured only where the model advertises `supports_thinking_off` (elsewhere the provider falls back to its own lowest setting, or omits the parameter, and warns).",
-            "enum": [
-              "off"
-            ],
-            "type": "string"
-          }
-        ]
-      }
-    },
+    "title": "SendRequest",
+    "type": "object",
+    "required": [
+      "message"
+    ],
     "properties": {
       "harness": {
         "description": "The harness that runs the conversation (`harness::harnesses::list`). Omit it to run in the session's own harness, else in `iii`, this worker's own loop; a conversation keeps the harness it started in. Another described harness runs in its worker, which writes the replies. Refused with `unsupported_harness` when nobody describes the id, `harness_unavailable` when its worker is not running, `harness_mismatch` when the session runs in another harness, and `unsupported_by_harness` for `/compact` outside `iii`.",
@@ -397,6 +51,7 @@
         ]
       },
       "session": {
+        "description": "Applied when this send creates/ensures the session.",
         "anyOf": [
           {
             "$ref": "#/definitions/SessionInit"
@@ -404,8 +59,7 @@
           {
             "type": "null"
           }
-        ],
-        "description": "Applied when this send creates/ensures the session."
+        ]
       },
       "session_id": {
         "description": "Omit to create a new session.",
@@ -415,42 +69,278 @@
         ]
       }
     },
-    "required": [
-      "message"
-    ],
-    "title": "SendRequest",
-    "type": "object"
-  },
-  "response_schema": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
-      "CompactionStarted": {
-        "description": "What a `/compact` send started.",
+      "BudgetLedger": {
+        "description": "A budget ledger several root sessions share, keyed by an opaque id (the workflow worker sends `wf:<run id>`). Created by the first send that names it; its limits are frozen then.",
+        "type": "object",
+        "required": [
+          "id"
+        ],
         "properties": {
-          "compaction_id": {
+          "id": {
+            "description": "1 to 128 characters.",
             "type": "string"
           },
-          "entry_id": {
-            "description": "The transcript row its start notice takes (the `idempotency_key`'s `e_idem_` id when the send carried one).",
-            "type": "string"
+          "max_cost_usd": {
+            "description": "USD cap shared by every session on the ledger; every model used must advertise catalog pricing.",
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "max_total_tokens": {
+            "description": "Input-plus-output token cap shared by every session on the ledger.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           }
         },
-        "required": [
-          "compaction_id",
-          "entry_id"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
-      "ResolvedReasoning": {
-        "description": "What a `reasoning` preset resolved to for this send. `reasoning_effort` is the provider-native effort (the catalog's own string); both fields are absent when the model offers no effort choices and the provider decides.",
+      "ExposeMode": {
+        "description": "How allowed functions reach the model (harness.md § Exposure modes).",
+        "type": "string",
+        "enum": [
+          "agent_call",
+          "native"
+        ]
+      },
+      "FunctionPolicy": {
+        "description": "The fail-closed dispatch policy (harness.md § Functions). Absent on the send => every call denied (a plain chat loop).",
+        "type": "object",
         "properties": {
-          "reasoning_effort": {
+          "allow": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "deny": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expose": {
+            "default": "agent_call",
+            "allOf": [
+              {
+                "$ref": "#/definitions/ExposeMode"
+              }
+            ]
+          }
+        }
+      },
+      "OutputContract": {
+        "description": "Free text by default; `json` constrains the final answer to a JSON value, validated against `schema` when supplied.",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "schema": true,
+              "type": {
+                "type": "string",
+                "enum": [
+                  "json"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ReasoningPreset": {
+        "description": "An effort the harness resolves from the model's catalog row.",
+        "type": "string",
+        "enum": [
+          "lowest"
+        ]
+      },
+      "SendOptions": {
+        "description": "Per-send options frozen onto the turn record (harness.md § `harness::send`).",
+        "type": "object",
+        "properties": {
+          "agent": {
+            "description": "Directory agent profile id (`directory::agents::*`) replacing the built-in identity; new sessions only, refused with a prompt field.",
             "type": [
               "string",
               "null"
             ]
           },
+          "budget_ledger": {
+            "description": "Reserved for the workflow worker: join this session tree to a run's shared budget ledger, created by its first join with these limits. Any other caller is refused. Fixed by the first send that names one (a session whose turn finished without one may join); a later send omits it and inherits it.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/BudgetLedger"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "continuation_entry_id": {
+            "description": "Explicit continuation of a user entry on this session's active path. Resolved and bounded by Harness; never inferred from message text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "force": {
+            "description": "Only with a `/compact` message: compact even when the conversation still fits, keeping only the last exchange verbatim. Ignored on a prompt.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "functions": {
+            "description": "Fail-closed dispatch policy; omitted means deny all on a new session and inherit on an existing one (`{ allow: [] }` strips explicitly).",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FunctionPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_cost_usd": {
+            "description": "Hard USD budget for the complete root-and-subagent session tree. Every model used by the tree must advertise catalog pricing.",
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "max_output_tokens": {
+            "description": "Per-generation output-token ceiling forwarded to the router.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "max_total_tokens": {
+            "description": "Hard input-plus-output token budget for the complete root-and-subagent session tree.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "max_turns": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "max_validation_retries": {
+            "description": "Per-turn override of the validation-retry budget.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "metadata": {
+            "description": "Tracing passthrough."
+          },
+          "output": {
+            "description": "The turn's deliverable; default `{ type: \"text\" }`.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/OutputContract"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parallel": {
+            "description": "Run this request in parallel (chat-ux W3.5): the turn's first step asks the agent to split it into the parts it names, one sub-agent each (a `parallel-request` notice). Ignored on a session that may not start sub-agents, and on `/compact`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "provider_options": {
+            "description": "Provider-native per-call options, namespaced by provider id.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "reasoning": {
+            "description": "Ask the harness to pick the effort from the model's catalog row instead of naming one: `lowest` is the model's lowest reasoning effort (never `off`), or the provider default when the model offers no effort choices. Exclusive with `thinking_level` and `provider_options`; the choice is returned as `reasoning` on the send response.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ReasoningPreset"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "require_existing_session": {
+            "description": "Refuse a missing session and never ensure/create it. Durable ask delivery uses this so an answer cannot resurrect a deleted session.",
+            "type": "boolean"
+          },
+          "skills": {
+            "description": "Exact skill ids advertised to the model; omitted or empty means all on a new session (existing: omitted inherits, empty resets).",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "system_prompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "system_prompt_strategy": {
+            "description": "How `system_prompt` combines with the built-in prompt; omitting both prompt fields on an existing session inherits the prior prompt.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SystemPromptStrategy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "thinking_level": {
+            "description": "Omitting both reasoning fields on an existing session inherits the prior turn's; naming either resolves fresh (`provider_options: {}` resets to the provider default).",
             "anyOf": [
               {
                 "$ref": "#/definitions/ThinkingLevel"
@@ -460,36 +350,92 @@
               }
             ]
           }
-        },
-        "type": "object"
+        }
+      },
+      "SessionInit": {
+        "description": "Session create/ensure options applied when this send creates the session.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "description": "Session kind stored on creation: `user` (default), `automation` or `e2e`. Opaque to the harness; validated by session-manager.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metadata": true,
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SystemPromptStrategy": {
+        "description": "How a caller-supplied system prompt combines with the built-in identity prompt.",
+        "oneOf": [
+          {
+            "description": "Caller prompt replaces the built-in prompt verbatim.",
+            "type": "string",
+            "enum": [
+              "override"
+            ]
+          },
+          {
+            "description": "Caller prompt is appended to the built-in identity prompt.",
+            "type": "string",
+            "enum": [
+              "enrich"
+            ]
+          },
+          {
+            "description": "No system prompt is sent to the model.",
+            "type": "string",
+            "enum": [
+              "disabled"
+            ]
+          }
+        ]
       },
       "ThinkingLevel": {
         "oneOf": [
           {
+            "type": "string",
             "enum": [
               "minimal",
               "low",
               "medium",
               "high",
               "xhigh"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "No reasoning at all; honoured only where the model advertises `supports_thinking_off` (elsewhere the provider falls back to its own lowest setting, or omits the parameter, and warns).",
+            "type": "string",
             "enum": [
               "off"
-            ],
-            "type": "string"
+            ]
           }
         ]
       }
-    },
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "SendResponse",
+    "type": "object",
+    "required": [
+      "accepted",
+      "session_id",
+      "turn_id"
+    ],
     "properties": {
       "accepted": {
         "type": "boolean"
       },
       "compaction": {
+        "description": "Set when the message was the `/compact` command: nothing was appended and no turn ran. The compaction runs in the background; its start and outcome reach every client through the transcript and `harness::on-compaction`.",
         "anyOf": [
           {
             "$ref": "#/definitions/CompactionStarted"
@@ -497,8 +443,7 @@
           {
             "type": "null"
           }
-        ],
-        "description": "Set when the message was the `/compact` command: nothing was appended and no turn ran. The compaction runs in the background; its start and outcome reach every client through the transcript and `harness::on-compaction`."
+        ]
       },
       "deduplicated": {
         "description": "True when `idempotency_key` matched an earlier send.",
@@ -522,6 +467,7 @@
         ]
       },
       "reasoning": {
+        "description": "What `options.reasoning` resolved to; absent when the send named none.",
         "anyOf": [
           {
             "$ref": "#/definitions/ResolvedReasoning"
@@ -529,8 +475,7 @@
           {
             "type": "null"
           }
-        ],
-        "description": "What `options.reasoning` resolved to; absent when the send named none."
+        ]
       },
       "session_id": {
         "type": "string"
@@ -539,12 +484,67 @@
         "type": "string"
       }
     },
-    "required": [
-      "accepted",
-      "session_id",
-      "turn_id"
-    ],
-    "title": "SendResponse",
-    "type": "object"
+    "definitions": {
+      "CompactionStarted": {
+        "description": "What a `/compact` send started.",
+        "type": "object",
+        "required": [
+          "compaction_id",
+          "entry_id"
+        ],
+        "properties": {
+          "compaction_id": {
+            "type": "string"
+          },
+          "entry_id": {
+            "description": "The transcript row its start notice takes (the `idempotency_key`'s `e_idem_` id when the send carried one).",
+            "type": "string"
+          }
+        }
+      },
+      "ResolvedReasoning": {
+        "description": "What a `reasoning` preset resolved to for this send. `reasoning_effort` is the provider-native effort (the catalog's own string); both fields are absent when the model offers no effort choices and the provider decides.",
+        "type": "object",
+        "properties": {
+          "reasoning_effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thinking_level": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ThinkingLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ThinkingLevel": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ]
+          },
+          {
+            "description": "No reasoning at all; honoured only where the model advertises `supports_thinking_off` (elsewhere the provider falls back to its own lowest setting, or omits the parameter, and warns).",
+            "type": "string",
+            "enum": [
+              "off"
+            ]
+          }
+        ]
+      }
+    }
   }
 }

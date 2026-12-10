@@ -2,29 +2,30 @@
   "function_id": "harness::projects::delete",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ProjectDeleteRequest",
+    "type": "object",
     "properties": {
       "id": {
-        "default": null,
         "description": "The project to delete.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "path": {
-        "default": null,
         "description": "Deprecated: without `id`, forget this saved folder (harness::folders::delete).",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       }
-    },
-    "title": "ProjectDeleteRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ProjectDeleteResponse",
     "anyOf": [
       {
         "$ref": "#/definitions/ProjectDeleted"
@@ -35,31 +36,30 @@
     ],
     "definitions": {
       "FolderDeleted": {
+        "type": "object",
+        "required": [
+          "deleted"
+        ],
         "properties": {
           "deleted": {
             "type": "boolean"
           }
-        },
-        "required": [
-          "deleted"
-        ],
-        "type": "object"
+        }
       },
       "ProjectDeleted": {
-        "properties": {
-          "released": {
-            "description": "Conversations that left the project (now under No project).",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          }
-        },
+        "type": "object",
         "required": [
           "released"
         ],
-        "type": "object"
+        "properties": {
+          "released": {
+            "description": "Conversations that left the project (now under No project).",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
       }
-    },
-    "title": "ProjectDeleteResponse"
+    }
   }
 }

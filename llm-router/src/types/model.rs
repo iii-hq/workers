@@ -272,4 +272,23 @@ mod tests {
             serde_json::from_value(json!({ "input": 3.0, "output": 15.0 })).unwrap();
         assert_eq!(stored.tiers, None);
     }
+
+    /// Tool schemas reach the provider (and the model) in the order the
+    /// worker declared them: `path` must stay ahead of a long `content`, or
+    /// models drop it (`invalid files[0]: missing field path`).
+    #[test]
+    fn agent_function_parameters_keep_declared_key_order() {
+        let wire = r#"{"name":"coder::create-file","description":"d","parameters":
+            {"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}}}}"#;
+        let f: AgentFunction = serde_json::from_str(wire).unwrap();
+        let keys: Vec<&str> = f.parameters["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["path", "content"]);
+        let out = serde_json::to_string(&f.parameters).unwrap();
+        assert!(out.find("\"path\"") < out.find("\"content\""), "{out}");
+    }
 }

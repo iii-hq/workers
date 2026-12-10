@@ -1,103 +1,114 @@
 {
-  "description": "Create one or more files atomically; per-file overwrite and parents flags. For a conflict-safe overwrite pass the revision from coder::read-file as expected_revision (stale revision: C221, nothing written). Paths: relative to the primary root or absolute inside an allowed root (see coder::info).",
   "function_id": "coder::create-file",
+  "description": "Create one or more files atomically; per-file overwrite and parents flags. For a conflict-safe overwrite pass the revision from coder::read-file as expected_revision (stale revision: C221, nothing written). Paths: relative to the primary root or absolute inside an allowed root (see coder::info).",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "CreateFileSpec": {
-        "properties": {
-          "content": {
-            "type": "string"
-          },
-          "expected_revision": {
-            "default": null,
-            "description": "Optimistic-concurrency guard for an overwrite: the `revision` from coder::read-file; if the content changed the entry fails C221 unwritten.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "mode": {
-            "default": "0644",
-            "description": "Octal permission bits as a string, e.g. \"0644\". Defaults to \"0644\".",
-            "type": "string"
-          },
-          "overwrite": {
-            "default": false,
-            "description": "When false (the default), refuse to write if `path` already exists.",
-            "type": "boolean"
-          },
-          "parents": {
-            "default": true,
-            "description": "Create missing parent directories. Defaults to true so a single `coder::create-file` call can scaffold a fresh subtree.",
-            "type": "boolean"
-          },
-          "path": {
-            "description": "File to create.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "content",
-          "path"
-        ],
-        "type": "object"
-      }
-    },
+    "title": "CreateFileInput",
     "examples": [
       {
         "files": [
           {
+            "path": "src/lib.rs",
             "content": "pub mod utils;\n",
-            "overwrite": false,
-            "path": "src/lib.rs"
+            "overwrite": false
           },
           {
+            "path": "/tmp/scratch/notes.md",
             "content": "# scratch notes\n",
-            "overwrite": true,
-            "path": "/tmp/scratch/notes.md"
+            "overwrite": true
           }
         ]
       }
     ],
-    "properties": {
-      "files": {
-        "items": {
-          "$ref": "#/definitions/CreateFileSpec"
-        },
-        "type": "array"
-      }
-    },
+    "type": "object",
     "required": [
       "files"
     ],
-    "title": "CreateFileInput",
-    "type": "object"
+    "properties": {
+      "files": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/CreateFileSpec"
+        }
+      }
+    },
+    "definitions": {
+      "CreateFileSpec": {
+        "type": "object",
+        "required": [
+          "content",
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "description": "File to create.",
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "mode": {
+            "description": "Octal permission bits as a string, e.g. \"0644\". Defaults to \"0644\".",
+            "default": "0644",
+            "type": "string"
+          },
+          "parents": {
+            "description": "Create missing parent directories. Defaults to true so a single `coder::create-file` call can scaffold a fresh subtree.",
+            "default": true,
+            "type": "boolean"
+          },
+          "overwrite": {
+            "description": "When false (the default), refuse to write if `path` already exists.",
+            "default": false,
+            "type": "boolean"
+          },
+          "expected_revision": {
+            "description": "Optimistic-concurrency guard for an overwrite: the `revision` from coder::read-file; if the content changed the entry fails C221 unwritten.",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "CreateFileOutput",
+    "type": "object",
+    "required": [
+      "results"
+    ],
+    "properties": {
+      "results": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/CreateFileResult"
+        }
+      }
+    },
     "definitions": {
       "CreateFileResult": {
+        "type": "object",
+        "required": [
+          "bytes_written",
+          "path",
+          "success"
+        ],
         "properties": {
-          "bytes_written": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/WireError"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Structured error for this entry. `code` is stable for programmatic branching (e.g. `\"C213\"` means already-exists; pass `overwrite=true` to replace). `message` carries the corrective action an LLM agent needs to make a successful second call."
-          },
           "path": {
             "description": "Canonical absolute path (resolved through the jail); the caller's input verbatim when resolution failed.",
             "type": "string"
+          },
+          "success": {
+            "type": "boolean"
+          },
+          "bytes_written": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
           },
           "revision": {
             "description": "Opaque revision for the exact bytes written. Supply this as `expected_revision` on a later overwrite to avoid lost updates.",
@@ -106,19 +117,26 @@
               "null"
             ]
           },
-          "success": {
-            "type": "boolean"
+          "error": {
+            "description": "Structured error for this entry. `code` is stable for programmatic branching (e.g. `\"C213\"` means already-exists; pass `overwrite=true` to replace). `message` carries the corrective action an LLM agent needs to make a successful second call.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WireError"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
-        },
-        "required": [
-          "bytes_written",
-          "path",
-          "success"
-        ],
-        "type": "object"
+        }
       },
       "WireError": {
         "description": "Structured per-entry error as it appears on the wire.\n\nUse `code` for stable programmatic branching (e.g. `\"C211\"` for not-found-or-denied). `message` carries the human/LLM-readable problem description plus the corrective next call.",
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
         "properties": {
           "code": {
             "description": "Stable error code, e.g. \"C211\". See the README error table.",
@@ -128,26 +146,8 @@
             "description": "Human/LLM-readable message: problem + actual values + corrective next call.",
             "type": "string"
           }
-        },
-        "required": [
-          "code",
-          "message"
-        ],
-        "type": "object"
+        }
       }
-    },
-    "properties": {
-      "results": {
-        "items": {
-          "$ref": "#/definitions/CreateFileResult"
-        },
-        "type": "array"
-      }
-    },
-    "required": [
-      "results"
-    ],
-    "title": "CreateFileOutput",
-    "type": "object"
+    }
   }
 }

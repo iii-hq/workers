@@ -2,25 +2,55 @@
   "function_id": "harness::harnesses::models",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "HarnessModelsRequest",
+    "type": "object",
     "properties": {
       "harness": {
-        "default": null,
         "description": "The harness whose models to list, an id of `harness::harnesses::list`. Omit for `iii`.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       }
-    },
-    "title": "HarnessModelsRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "HarnessModelsResponse",
+    "type": "object",
+    "required": [
+      "harness",
+      "models",
+      "providers"
+    ],
+    "properties": {
+      "harness": {
+        "description": "The harness the list is for.",
+        "type": "string"
+      },
+      "models": {
+        "description": "The models, in the harness's order (for `iii`, llm-router's, best first). Empty for a harness without the model control.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ModelRow"
+        }
+      },
+      "providers": {
+        "description": "The groups, in the harness's order (for `iii`, llm-router's).",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ModelGroup"
+        }
+      }
+    },
     "definitions": {
       "ModelGroup": {
-        "additionalProperties": true,
         "description": "A group of models in the picker: for `iii`, a `router::provider::list` row as llm-router answers it. The fields the Chat reads are named; every other field passes through.",
+        "type": "object",
+        "required": [
+          "id"
+        ],
         "properties": {
           "available": {
             "description": "`false`: the group cannot run now (its worker is away); the picker shows its models disabled.",
@@ -69,23 +99,24 @@
             "type": "string"
           }
         },
-        "required": [
-          "id"
-        ],
-        "type": "object"
+        "additionalProperties": true
       },
       "ModelRow": {
-        "additionalProperties": true,
         "description": "A model in the picker: for `iii`, a `router::models::list` row as llm-router answers it. The fields the Chat reads are named; every other field passes through.",
+        "type": "object",
+        "required": [
+          "id",
+          "provider"
+        ],
         "properties": {
           "context_window": {
             "description": "Tokens the model reads: the context meter's limit.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "display_name": {
             "description": "The name on screen; the id when absent.",
@@ -104,11 +135,11 @@
           },
           "reasoning_efforts": {
             "description": "The efforts to pick from, `[{ effort, description? }]`.",
-            "items": true,
             "type": [
               "array",
               "null"
-            ]
+            ],
+            "items": true
           },
           "supports_thinking": {
             "description": "Whether the effort control applies.",
@@ -132,39 +163,8 @@
             ]
           }
         },
-        "required": [
-          "id",
-          "provider"
-        ],
-        "type": "object"
+        "additionalProperties": true
       }
-    },
-    "properties": {
-      "harness": {
-        "description": "The harness the list is for.",
-        "type": "string"
-      },
-      "models": {
-        "description": "The models, in the harness's order (for `iii`, llm-router's, best first). Empty for a harness without the model control.",
-        "items": {
-          "$ref": "#/definitions/ModelRow"
-        },
-        "type": "array"
-      },
-      "providers": {
-        "description": "The groups, in the harness's order (for `iii`, llm-router's).",
-        "items": {
-          "$ref": "#/definitions/ModelGroup"
-        },
-        "type": "array"
-      }
-    },
-    "required": [
-      "harness",
-      "models",
-      "providers"
-    ],
-    "title": "HarnessModelsResponse",
-    "type": "object"
+    }
   }
 }

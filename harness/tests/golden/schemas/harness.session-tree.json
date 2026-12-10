@@ -2,28 +2,53 @@
   "function_id": "harness::session-tree",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "SessionTreeRequestV1",
+    "type": "object",
+    "required": [
+      "root_session_id"
+    ],
     "properties": {
       "root_session_id": {
         "type": "string"
       }
-    },
-    "required": [
-      "root_session_id"
-    ],
-    "title": "SessionTreeRequestV1",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "SessionTreeResponseV1",
+    "type": "object",
+    "required": [
+      "complete",
+      "root_session_id",
+      "sessions"
+    ],
+    "properties": {
+      "complete": {
+        "type": "boolean"
+      },
+      "root_session_id": {
+        "type": "string"
+      },
+      "sessions": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/SessionTreeNodeV1"
+        }
+      }
+    },
     "additionalProperties": false,
     "definitions": {
       "SessionTreeNodeV1": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "depth",
+          "session_id"
+        ],
         "properties": {
           "depth": {
+            "type": "integer",
             "format": "uint32",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "parent_session_id": {
             "type": [
@@ -41,33 +66,8 @@
             "type": "string"
           }
         },
-        "required": [
-          "depth",
-          "session_id"
-        ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "properties": {
-      "complete": {
-        "type": "boolean"
-      },
-      "root_session_id": {
-        "type": "string"
-      },
-      "sessions": {
-        "items": {
-          "$ref": "#/definitions/SessionTreeNodeV1"
-        },
-        "type": "array"
-      }
-    },
-    "required": [
-      "complete",
-      "root_session_id",
-      "sessions"
-    ],
-    "title": "SessionTreeResponseV1",
-    "type": "object"
+    }
   }
 }

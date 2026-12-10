@@ -1584,7 +1584,7 @@ mod tests {
             err.contains(
                 "insert(at_line, content) | remove(from_line, to_line) | \
                  update_lines(content, from_line, to_line) | \
-                 replace(pattern, replacement[, dot_matches_newline, expect_matches, ignore_case])"
+                 replace(pattern, replacement[, ignore_case, dot_matches_newline, expect_matches])"
             ),
             "{err}"
         );

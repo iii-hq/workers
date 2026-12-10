@@ -7,9 +7,21 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Array_of_AccountSplit",
+    "type": "array",
+    "items": {
+      "$ref": "#/definitions/AccountSplit"
+    },
     "definitions": {
       "AccountSplit": {
         "description": "One account's week.",
+        "type": "object",
+        "required": [
+          "account",
+          "outside_measured",
+          "segments",
+          "week_percent"
+        ],
         "properties": {
           "account": {
             "description": "The tmux account id.",
@@ -21,59 +33,32 @@
           },
           "resets_at_ms": {
             "description": "When the week starts again, in unix milliseconds.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "segments": {
             "description": "They add up to `week_percent`; none when nothing was spent.",
+            "type": "array",
             "items": {
               "$ref": "#/definitions/SplitSegment"
-            },
-            "type": "array"
+            }
           },
           "week_percent": {
             "description": "How much of the week is used, 0 to 100 (tmux's reading).",
-            "format": "double",
-            "type": "number"
+            "type": "number",
+            "format": "double"
           }
-        },
-        "required": [
-          "account",
-          "outside_measured",
-          "segments",
-          "week_percent"
-        ],
-        "type": "object"
+        }
       },
       "SplitSegment": {
         "description": "A share of the week.",
         "oneOf": [
           {
-            "properties": {
-              "color": {
-                "type": "string"
-              },
-              "kind": {
-                "enum": [
-                  "project"
-                ],
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              },
-              "percent": {
-                "format": "double",
-                "type": "number"
-              },
-              "project_id": {
-                "type": "string"
-              }
-            },
+            "type": "object",
             "required": [
               "color",
               "kind",
@@ -81,53 +66,68 @@
               "percent",
               "project_id"
             ],
-            "type": "object"
+            "properties": {
+              "color": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "project"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "percent": {
+                "type": "number",
+                "format": "double"
+              },
+              "project_id": {
+                "type": "string"
+              }
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "kind",
+              "percent"
+            ],
             "properties": {
               "kind": {
+                "type": "string",
                 "enum": [
                   "no_project"
-                ],
-                "type": "string"
+                ]
               },
               "percent": {
-                "format": "double",
-                "type": "number"
+                "type": "number",
+                "format": "double"
               }
-            },
-            "required": [
-              "kind",
-              "percent"
-            ],
-            "type": "object"
+            }
           },
           {
-            "properties": {
-              "kind": {
-                "enum": [
-                  "outside"
-                ],
-                "type": "string"
-              },
-              "percent": {
-                "format": "double",
-                "type": "number"
-              }
-            },
+            "type": "object",
             "required": [
               "kind",
               "percent"
             ],
-            "type": "object"
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "outside"
+                ]
+              },
+              "percent": {
+                "type": "number",
+                "format": "double"
+              }
+            }
           }
         ]
       }
-    },
-    "items": {
-      "$ref": "#/definitions/AccountSplit"
-    },
-    "title": "Array_of_AccountSplit",
-    "type": "array"
+    }
   }
 }

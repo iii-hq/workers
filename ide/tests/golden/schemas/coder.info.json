@@ -1,150 +1,19 @@
 {
-  "description": "Report the coder access contract: mode (jailed | unjailed), allowed roots (primary first), the session_root relative paths anchor against, size caps, response budgets, listing/search limits, non-accessible globs and default_exclude_globs. Call it first when a path is rejected.",
   "function_id": "coder::info",
+  "description": "Report the coder access contract: mode (jailed | unjailed), allowed roots (primary first), the session_root relative paths anchor against, size caps, response budgets, listing/search limits, non-accessible globs and default_exclude_globs. Call it first when a path is rejected.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "InfoInput",
     "description": "No arguments — `coder::info` is a pure discovery call.",
     "examples": [
       {}
     ],
-    "title": "InfoInput",
     "type": "object"
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "AccessMode": {
-        "description": "Effective access mode of the coder surface — the same deny-only policy switch `shell::fs::*` runs under.",
-        "oneOf": [
-          {
-            "description": "Paths are confined to `base_paths`; anything outside is rejected.",
-            "enum": [
-              "jailed"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "Operator opt-in (`fs.allow_unjailed: true`, empty `fs.host_roots`): absolute paths anywhere on the host are accepted, confined only by `fs.denylist_paths` and `non_accessible_globs`. `base_paths` only anchor relative wire paths.",
-            "enum": [
-              "unjailed"
-            ],
-            "type": "string"
-          }
-        ]
-      }
-    },
-    "properties": {
-      "base_paths": {
-        "description": "Canonical absolute paths of the allowed roots, in configuration order. The primary root (index 0) is where relative wire paths resolve; an absolute path is accepted when it canonicalises inside ANY of these (in `unjailed` mode: anywhere on the host). In `jailed` mode paths outside every root are rejected — use `shell::fs::*` instead.",
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
-      },
-      "batch_read_budget_bytes": {
-        "description": "Aggregate budget across a single `paths[]` batch call to `coder::read-file`, measured in bytes of returned content (after UTF-8 sanitization — invalid bytes expand to U+FFFD before being counted, so the cap bounds what the caller actually receives). Entries are collected in request order; each entry may consume up to `min(remaining_budget, max_read_bytes)`. An entry reached with zero remaining budget receives a per-entry C218 naming this key, its value, and the bytes already consumed, with recovery guidance. Budget topology: batch reads are governed by this key; single-path full reads by `max_output_bytes`; windowed reads by `max_read_bytes` applied per returned window — `max_read_bytes` is also the per-file IO ceiling for all of them.",
-        "format": "uint64",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "default_exclude_globs": {
-        "description": "Noise-exclusion globs (root-relative, same matching as `non_accessible_globs`): matching paths (node_modules, .git, …) are omitted from `coder::search` results and pruned from `coder::tree` descent — the directory surfaces as a childless `truncated` stub. Hide-only — no access protection. Pass `use_default_excludes: false` on those calls to look inside.",
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
-      },
-      "list_default_page_size": {
-        "description": "Default `page_size` used by `coder::list-folder` when the caller omits it.",
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "list_max_page_size": {
-        "description": "Hard cap on `page_size` accepted by `coder::list-folder`.",
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "max_output_bytes": {
-        "description": "Context budget for single-path FULL reads in `coder::read-file`, in bytes of returned content. Full reads larger than this return C218 with the file's size/line count and window/stat recovery guidance; a per-call `max_output_bytes` override is available on `coder::read-file` (clamped to `max_read_bytes`).",
-        "format": "uint64",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "max_read_bytes": {
-        "description": "Per-file IO ceiling for `coder::read-file`. Full reads of files larger than this are rejected with C218; windowed reads cap the returned window bytes instead, so larger files stay readable window by window. Also the ceiling for `coder::search` content scanning — larger files are silently skipped during search.",
-        "format": "uint64",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "max_write_bytes": {
-        "description": "Maximum bytes that `coder::create-file` or `coder::update-file` will accept for a single file write. Larger writes are rejected with C218.",
-        "format": "uint64",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "mode": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/AccessMode"
-          }
-        ],
-        "description": "`jailed`: paths must stay inside `base_paths`. `unjailed`: absolute paths anywhere on the host are accepted (deny-only, like `shell::fs::*`) and `base_paths` only anchor relative paths."
-      },
-      "non_accessible_globs": {
-        "description": "Glob patterns matched per root (root-relative). Files whose root-relative path matches are listable but not readable/writable/deletable/creatable; they return C211.",
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
-      },
-      "primary_root": {
-        "description": "Convenience duplicate of `base_paths[0]` — the primary allowed root. Relative paths resolve against this directory UNLESS `session_root` is set, which takes precedence.",
-        "type": "string"
-      },
-      "search_default_max_line_bytes": {
-        "description": "Per-line byte cap in `coder::search`: matching considers at most this many bytes of each line, and matched/context lines are truncated to it.",
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "search_default_max_matches": {
-        "description": "Default `max_matches` used by `coder::search` when the caller omits it.",
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "search_response_budget_bytes": {
-        "description": "Aggregate byte budget for one `coder::search` response, measured in payload bytes (paths + matched text + context lines). When the budget is hit the response sets `truncated: true` — refine the query or add `include_globs`.",
-        "format": "uint64",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "session_root": {
-        "description": "The session's working directory when the caller runs under a harness-stamped filesystem scope; `null` otherwise. When set, THIS is what relative wire paths (and `coder::search` glob matching) anchor against — not `primary_root`. In `unjailed` mode it may sit outside every `base_paths` entry, so a relative path that looks wrong against the allowed roots can still be correct here. Check it first when a relative path was rejected.",
-        "type": [
-          "string",
-          "null"
-        ]
-      },
-      "tree_default_depth": {
-        "description": "Default `max_depth` used by `coder::tree` when the caller omits it.",
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "tree_per_folder_limit": {
-        "description": "Maximum entries returned per folder node by `coder::tree`; folders that exceed this are flagged `truncated`.",
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "version": {
-        "description": "Coder worker version (`CARGO_PKG_VERSION`).",
-        "type": "string"
-      }
-    },
+    "title": "InfoOutput",
+    "type": "object",
     "required": [
       "base_paths",
       "batch_read_budget_bytes",
@@ -164,7 +33,138 @@
       "tree_per_folder_limit",
       "version"
     ],
-    "title": "InfoOutput",
-    "type": "object"
+    "properties": {
+      "mode": {
+        "description": "`jailed`: paths must stay inside `base_paths`. `unjailed`: absolute paths anywhere on the host are accepted (deny-only, like `shell::fs::*`) and `base_paths` only anchor relative paths.",
+        "allOf": [
+          {
+            "$ref": "#/definitions/AccessMode"
+          }
+        ]
+      },
+      "base_paths": {
+        "description": "Canonical absolute paths of the allowed roots, in configuration order. The primary root (index 0) is where relative wire paths resolve; an absolute path is accepted when it canonicalises inside ANY of these (in `unjailed` mode: anywhere on the host). In `jailed` mode paths outside every root are rejected — use `shell::fs::*` instead.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "primary_root": {
+        "description": "Convenience duplicate of `base_paths[0]` — the primary allowed root. Relative paths resolve against this directory UNLESS `session_root` is set, which takes precedence.",
+        "type": "string"
+      },
+      "session_root": {
+        "description": "The session's working directory when the caller runs under a harness-stamped filesystem scope; `null` otherwise. When set, THIS is what relative wire paths (and `coder::search` glob matching) anchor against — not `primary_root`. In `unjailed` mode it may sit outside every `base_paths` entry, so a relative path that looks wrong against the allowed roots can still be correct here. Check it first when a relative path was rejected.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "non_accessible_globs": {
+        "description": "Glob patterns matched per root (root-relative). Files whose root-relative path matches are listable but not readable/writable/deletable/creatable; they return C211.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "default_exclude_globs": {
+        "description": "Noise-exclusion globs (root-relative, same matching as `non_accessible_globs`): matching paths (node_modules, .git, …) are omitted from `coder::search` results and pruned from `coder::tree` descent — the directory surfaces as a childless `truncated` stub. Hide-only — no access protection. Pass `use_default_excludes: false` on those calls to look inside.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "max_read_bytes": {
+        "description": "Per-file IO ceiling for `coder::read-file`. Full reads of files larger than this are rejected with C218; windowed reads cap the returned window bytes instead, so larger files stay readable window by window. Also the ceiling for `coder::search` content scanning — larger files are silently skipped during search.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "max_write_bytes": {
+        "description": "Maximum bytes that `coder::create-file` or `coder::update-file` will accept for a single file write. Larger writes are rejected with C218.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "tree_default_depth": {
+        "description": "Default `max_depth` used by `coder::tree` when the caller omits it.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "tree_per_folder_limit": {
+        "description": "Maximum entries returned per folder node by `coder::tree`; folders that exceed this are flagged `truncated`.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "list_default_page_size": {
+        "description": "Default `page_size` used by `coder::list-folder` when the caller omits it.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "list_max_page_size": {
+        "description": "Hard cap on `page_size` accepted by `coder::list-folder`.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "search_default_max_matches": {
+        "description": "Default `max_matches` used by `coder::search` when the caller omits it.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "search_default_max_line_bytes": {
+        "description": "Per-line byte cap in `coder::search`: matching considers at most this many bytes of each line, and matched/context lines are truncated to it.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "search_response_budget_bytes": {
+        "description": "Aggregate byte budget for one `coder::search` response, measured in payload bytes (paths + matched text + context lines). When the budget is hit the response sets `truncated: true` — refine the query or add `include_globs`.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "batch_read_budget_bytes": {
+        "description": "Aggregate budget across a single `paths[]` batch call to `coder::read-file`, measured in bytes of returned content (after UTF-8 sanitization — invalid bytes expand to U+FFFD before being counted, so the cap bounds what the caller actually receives). Entries are collected in request order; each entry may consume up to `min(remaining_budget, max_read_bytes)`. An entry reached with zero remaining budget receives a per-entry C218 naming this key, its value, and the bytes already consumed, with recovery guidance. Budget topology: batch reads are governed by this key; single-path full reads by `max_output_bytes`; windowed reads by `max_read_bytes` applied per returned window — `max_read_bytes` is also the per-file IO ceiling for all of them.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "max_output_bytes": {
+        "description": "Context budget for single-path FULL reads in `coder::read-file`, in bytes of returned content. Full reads larger than this return C218 with the file's size/line count and window/stat recovery guidance; a per-call `max_output_bytes` override is available on `coder::read-file` (clamped to `max_read_bytes`).",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "version": {
+        "description": "Coder worker version (`CARGO_PKG_VERSION`).",
+        "type": "string"
+      }
+    },
+    "definitions": {
+      "AccessMode": {
+        "description": "Effective access mode of the coder surface — the same deny-only policy switch `shell::fs::*` runs under.",
+        "oneOf": [
+          {
+            "description": "Paths are confined to `base_paths`; anything outside is rejected.",
+            "type": "string",
+            "enum": [
+              "jailed"
+            ]
+          },
+          {
+            "description": "Operator opt-in (`fs.allow_unjailed: true`, empty `fs.host_roots`): absolute paths anywhere on the host are accepted, confined only by `fs.denylist_paths` and `non_accessible_globs`. `base_paths` only anchor relative wire paths.",
+            "type": "string",
+            "enum": [
+              "unjailed"
+            ]
+          }
+        ]
+      }
+    }
   }
 }

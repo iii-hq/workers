@@ -328,7 +328,7 @@ pub(crate) fn message_digest(value: &Value) -> Option<String> {
     }
     Some(format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(value).ok()?)
+        Sha256::digest(serde_json::to_vec(&crate::canonical_json::Sorted(value)).ok()?)
     ))
 }
 

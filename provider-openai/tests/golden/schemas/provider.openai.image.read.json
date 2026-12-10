@@ -1,34 +1,56 @@
 {
-  "description": "Read back an image saved by image::generate (its details.path or bare file name under data/provider-openai/images/) as viewable content blocks: a JPEG preview (default, fits the harness result cap) or the full bytes. Refuses any path outside that folder.",
   "function_id": "provider::openai::image::read",
+  "description": "Read back an image saved by image::generate (its details.path or bare file name under data/provider-openai/images/) as viewable content blocks: a JPEG preview (default, fits the harness result cap) or the full bytes. Refuses any path outside that folder.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ImageReadRequest",
     "description": "Read a generated image back. Callers pass the `details.path` a generate call returned (or just its file name); anything outside `IMAGE_DATA_DIR` is refused, symlinks included, so this never becomes a general file reader. The console renderer uses it for the chat preview; an agent uses it when it needs to look at a picture it generated without `inline`.",
+    "type": "object",
+    "required": [
+      "path"
+    ],
     "properties": {
       "path": {
         "description": "Absolute path returned by `image::generate`, or the bare file name inside `data/provider-openai/images/`.",
         "type": "string"
       },
       "variant": {
-        "default": null,
         "description": "`preview` (default; a JPEG at most 512px / ~80 KB that fits the harness result cap) or `full` (the saved bytes as they are).",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       }
-    },
-    "required": [
-      "path"
-    ],
-    "title": "ImageReadRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ImageReadResponse",
+    "type": "object",
+    "required": [
+      "content",
+      "details"
+    ],
+    "properties": {
+      "content": {
+        "description": "`[image block, text line]` — the same viewable envelope as generate.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ContentBlock"
+        }
+      },
+      "details": {
+        "$ref": "#/definitions/ImageReadDetails"
+      }
+    },
     "definitions": {
       "ContentBlock": {
         "description": "One block of a viewable response: an image block plus a text line — the shape the harness renders inline (same as `browser::screenshot`).",
+        "type": "object",
+        "required": [
+          "type"
+        ],
         "properties": {
           "data": {
             "type": [
@@ -51,27 +73,30 @@
           "type": {
             "type": "string"
           }
-        },
-        "required": [
-          "type"
-        ],
-        "type": "object"
+        }
       },
       "ImageReadDetails": {
+        "type": "object",
+        "required": [
+          "bytes",
+          "mime",
+          "path",
+          "variant"
+        ],
         "properties": {
           "bytes": {
             "description": "Saved file size in bytes.",
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "height": {
-            "format": "uint32",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint32",
+            "minimum": 0.0
           },
           "mime": {
             "description": "Mime of the saved file.",
@@ -96,70 +121,45 @@
             "type": "string"
           },
           "width": {
-            "format": "uint32",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint32",
+            "minimum": 0.0
           }
-        },
-        "required": [
-          "bytes",
-          "mime",
-          "path",
-          "variant"
-        ],
-        "type": "object"
+        }
       },
       "PreviewDetails": {
         "description": "What the inline image block actually holds when it is a preview.",
-        "properties": {
-          "bytes": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "height": {
-            "format": "uint32",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "mime": {
-            "type": "string"
-          },
-          "width": {
-            "format": "uint32",
-            "minimum": 0.0,
-            "type": "integer"
-          }
-        },
+        "type": "object",
         "required": [
           "bytes",
           "height",
           "mime",
           "width"
         ],
-        "type": "object"
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "height": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "mime": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        }
       }
-    },
-    "properties": {
-      "content": {
-        "description": "`[image block, text line]` — the same viewable envelope as generate.",
-        "items": {
-          "$ref": "#/definitions/ContentBlock"
-        },
-        "type": "array"
-      },
-      "details": {
-        "$ref": "#/definitions/ImageReadDetails"
-      }
-    },
-    "required": [
-      "content",
-      "details"
-    ],
-    "title": "ImageReadResponse",
-    "type": "object"
+    }
   }
 }

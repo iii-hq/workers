@@ -1,41 +1,41 @@
 {
-  "description": "Check whether a model supports a capability flag (fails open for unknown models).",
   "function_id": "router::models::supports",
+  "description": "Check whether a model supports a capability flag (fails open for unknown models).",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ModelsSupportsRequest",
     "description": "Input of `router::models::supports`.",
+    "type": "object",
     "properties": {
       "capability": {
-        "default": "",
         "description": "Capability flag to check (e.g. `structured_output`, `vision`).",
+        "default": "",
         "type": "string"
       },
       "id": {
-        "default": "",
         "description": "Model id to check.",
+        "default": "",
         "type": "string"
       },
       "provider": {
-        "default": "",
         "description": "Provider id that owns the model.",
+        "default": "",
         "type": "string"
       }
-    },
-    "title": "ModelsSupportsRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ModelsSupportsResponse",
     "description": "Output of `router::models::supports`.",
+    "type": "object",
+    "required": [
+      "supported"
+    ],
     "properties": {
       "supported": {
         "type": "boolean"
       }
-    },
-    "required": [
-      "supported"
-    ],
-    "title": "ModelsSupportsResponse",
-    "type": "object"
+    }
   }
 }

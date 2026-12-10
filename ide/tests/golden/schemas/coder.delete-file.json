@@ -1,8 +1,9 @@
 {
-  "description": "Remove one or more paths. Directories need recursive: true; missing paths succeed; recursion refuses to descend through non-accessible entries. Paths: relative to the primary root or absolute inside an allowed root (see coder::info).",
   "function_id": "coder::delete-file",
+  "description": "Remove one or more paths. Directories need recursive: true; missing paths succeed; recursion refuses to descend through non-accessible entries. Paths: relative to the primary root or absolute inside an allowed root (see coder::info).",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "DeleteFileInput",
     "examples": [
       {
         "paths": [
@@ -12,32 +13,61 @@
         "recursive": true
       }
     ],
-    "properties": {
-      "paths": {
-        "description": "Paths to remove.",
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
-      },
-      "recursive": {
-        "default": false,
-        "description": "Required for non-empty directories. Files and empty dirs ignore it.",
-        "type": "boolean"
-      }
-    },
+    "type": "object",
     "required": [
       "paths"
     ],
-    "title": "DeleteFileInput",
-    "type": "object"
+    "properties": {
+      "paths": {
+        "description": "Paths to remove.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "recursive": {
+        "description": "Required for non-empty directories. Files and empty dirs ignore it.",
+        "default": false,
+        "type": "boolean"
+      }
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "DeleteFileOutput",
+    "type": "object",
+    "required": [
+      "results"
+    ],
+    "properties": {
+      "results": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/DeleteFileResult"
+        }
+      }
+    },
     "definitions": {
       "DeleteFileResult": {
+        "type": "object",
+        "required": [
+          "path",
+          "removed",
+          "success"
+        ],
         "properties": {
+          "path": {
+            "description": "Canonical absolute path (resolved through the jail); the caller's input verbatim when resolution failed.",
+            "type": "string"
+          },
+          "success": {
+            "type": "boolean"
+          },
+          "removed": {
+            "type": "boolean"
+          },
           "error": {
+            "description": "Structured error for this entry. `code` is stable for programmatic branching (e.g. `\"C211\"` for not-found-or-denied; `\"C210\"` for refusing to delete an allowed root). `message` carries the corrective action an LLM agent needs to make a successful second call.",
             "anyOf": [
               {
                 "$ref": "#/definitions/WireError"
@@ -45,29 +75,17 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "Structured error for this entry. `code` is stable for programmatic branching (e.g. `\"C211\"` for not-found-or-denied; `\"C210\"` for refusing to delete an allowed root). `message` carries the corrective action an LLM agent needs to make a successful second call."
-          },
-          "path": {
-            "description": "Canonical absolute path (resolved through the jail); the caller's input verbatim when resolution failed.",
-            "type": "string"
-          },
-          "removed": {
-            "type": "boolean"
-          },
-          "success": {
-            "type": "boolean"
+            ]
           }
-        },
-        "required": [
-          "path",
-          "removed",
-          "success"
-        ],
-        "type": "object"
+        }
       },
       "WireError": {
         "description": "Structured per-entry error as it appears on the wire.\n\nUse `code` for stable programmatic branching (e.g. `\"C211\"` for not-found-or-denied). `message` carries the human/LLM-readable problem description plus the corrective next call.",
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
         "properties": {
           "code": {
             "description": "Stable error code, e.g. \"C211\". See the README error table.",
@@ -77,26 +95,8 @@
             "description": "Human/LLM-readable message: problem + actual values + corrective next call.",
             "type": "string"
           }
-        },
-        "required": [
-          "code",
-          "message"
-        ],
-        "type": "object"
+        }
       }
-    },
-    "properties": {
-      "results": {
-        "items": {
-          "$ref": "#/definitions/DeleteFileResult"
-        },
-        "type": "array"
-      }
-    },
-    "required": [
-      "results"
-    ],
-    "title": "DeleteFileOutput",
-    "type": "object"
+    }
   }
 }

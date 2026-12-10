@@ -1,108 +1,79 @@
 {
-  "description": "Show a directory tree, bounded by max_depth, per_folder_limit and a node budget. Nodes carry only name (child path = parent path + '/' + name); over-limit folders are truncated stubs to paginate with coder::list-folder. Paths: relative to the primary root or absolute inside an allowed root (see coder::info).",
   "function_id": "coder::tree",
+  "description": "Show a directory tree, bounded by max_depth, per_folder_limit and a node budget. Nodes carry only name (child path = parent path + '/' + name); over-limit folders are truncated stubs to paginate with coder::list-folder. Paths: relative to the primary root or absolute inside an allowed root (see coder::info).",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "TreeInput",
     "examples": [
       {
-        "max_depth": 3,
-        "path": "."
+        "path": ".",
+        "max_depth": 3
       }
     ],
+    "type": "object",
     "properties": {
-      "include_hidden": {
-        "default": true,
-        "description": "List dot-prefixed entries; false omits them at every level (they then don't count toward per_folder_limit). The requested root is exempt.",
-        "type": "boolean"
-      },
-      "max_depth": {
-        "default": null,
-        "description": "Maximum depth to descend; the root node is depth 0.",
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": [
-          "integer",
-          "null"
-        ]
-      },
       "path": {
-        "default": ".",
         "description": "Base folder for the snapshot (default `.`).",
+        "default": ".",
         "type": "string"
       },
-      "per_folder_limit": {
+      "max_depth": {
+        "description": "Maximum depth to descend; the root node is depth 0.",
         "default": null,
-        "description": "Maximum children listed per folder. When more exist, the folder is flagged `truncated` and callers should switch to `coder::list-folder`.",
-        "format": "uint32",
-        "minimum": 0.0,
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "per_folder_limit": {
+        "description": "Maximum children listed per folder. When more exist, the folder is flagged `truncated` and callers should switch to `coder::list-folder`.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint32",
+        "minimum": 0.0
       },
       "use_default_excludes": {
-        "default": true,
         "description": "Prune directories matching default_exclude_globs (see coder::info) into childless `truncated` stubs; false lists everything.",
+        "default": true,
+        "type": "boolean"
+      },
+      "include_hidden": {
+        "description": "List dot-prefixed entries; false omits them at every level (they then don't count toward per_folder_limit). The requested root is exempt.",
+        "default": true,
         "type": "boolean"
       }
-    },
-    "title": "TreeInput",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "NodeKind": {
-        "enum": [
-          "file",
-          "dir",
-          "symlink",
-          "other"
-        ],
+    "title": "TreeOutput",
+    "type": "object",
+    "required": [
+      "path",
+      "root"
+    ],
+    "properties": {
+      "path": {
+        "description": "Canonical absolute path of the requested folder (resolved through the jail). Nodes carry only `name`, and the root node's path IS this `path` — do not join the root's `name` onto it; derive children by joining from here: child path = parent path + \"/\" + name. Operations on derived paths re-validate through the jail.",
         "type": "string"
       },
-      "TreeNode": {
-        "properties": {
-          "children": {
-            "items": {
-              "$ref": "#/definitions/TreeNode"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "kind": {
-            "$ref": "#/definitions/NodeKind"
-          },
-          "mtime": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "name": {
-            "description": "Entry basename. The ROOT node's path is the response's top-level `path` itself; every other node's path derives by joining from there: child path = parent path + \"/\" + name.",
-            "type": "string"
-          },
-          "non_accessible": {
-            "type": "boolean"
-          },
-          "size": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "truncated": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/TruncationInfo"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Set on directories whose `children` was capped at `per_folder_limit`, whose subtree was cut off by `max_depth`, which matched `default_exclude_globs` or omitted matching non-directory children (reason \"default_exclude\"), or where the snapshot's node budget ran out (reason \"max_nodes\")."
+      "root": {
+        "description": "Root node of the snapshot; its `name` is the folder's basename.",
+        "allOf": [
+          {
+            "$ref": "#/definitions/TreeNode"
           }
-        },
+        ]
+      }
+    },
+    "definitions": {
+      "TreeNode": {
+        "type": "object",
         "required": [
           "kind",
           "mtime",
@@ -110,60 +81,89 @@
           "non_accessible",
           "size"
         ],
-        "type": "object"
-      },
-      "TruncationInfo": {
         "properties": {
-          "hint": {
+          "name": {
+            "description": "Entry basename. The ROOT node's path is the response's top-level `path` itself; every other node's path derives by joining from there: child path = parent path + \"/\" + name.",
             "type": "string"
           },
+          "kind": {
+            "$ref": "#/definitions/NodeKind"
+          },
+          "size": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "mtime": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "non_accessible": {
+            "type": "boolean"
+          },
+          "children": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/definitions/TreeNode"
+            }
+          },
+          "truncated": {
+            "description": "Set on directories whose `children` was capped at `per_folder_limit`, whose subtree was cut off by `max_depth`, which matched `default_exclude_globs` or omitted matching non-directory children (reason \"default_exclude\"), or where the snapshot's node budget ran out (reason \"max_nodes\").",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TruncationInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "NodeKind": {
+        "type": "string",
+        "enum": [
+          "file",
+          "dir",
+          "symlink",
+          "other"
+        ]
+      },
+      "TruncationInfo": {
+        "type": "object",
+        "required": [
+          "hint",
+          "reason",
+          "shown"
+        ],
+        "properties": {
           "reason": {
             "description": "Reason this folder was truncated: hit `per_folder_limit`, cut off by `max_depth`, matched `default_exclude_globs` (`default_exclude`), omitted matching non-directory children, or the snapshot's total node budget ran out (`max_nodes`).",
             "type": "string"
           },
           "shown": {
             "description": "Number of children actually returned.",
+            "type": "integer",
             "format": "uint32",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "total": {
             "description": "Total number of children eligible for listing in the folder, counted after hidden and default-exclude filtering (only populated when `reason == \"per_folder_limit\"`; for depth truncation we don't peek into the folder).",
-            "format": "uint32",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "hint": {
+            "type": "string"
           }
-        },
-        "required": [
-          "hint",
-          "reason",
-          "shown"
-        ],
-        "type": "object"
+        }
       }
-    },
-    "properties": {
-      "path": {
-        "description": "Canonical absolute path of the requested folder (resolved through the jail). Nodes carry only `name`, and the root node's path IS this `path` — do not join the root's `name` onto it; derive children by joining from here: child path = parent path + \"/\" + name. Operations on derived paths re-validate through the jail.",
-        "type": "string"
-      },
-      "root": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/TreeNode"
-          }
-        ],
-        "description": "Root node of the snapshot; its `name` is the folder's basename."
-      }
-    },
-    "required": [
-      "path",
-      "root"
-    ],
-    "title": "TreeOutput",
-    "type": "object"
+    }
   }
 }

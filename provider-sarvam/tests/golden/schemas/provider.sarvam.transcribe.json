@@ -1,88 +1,67 @@
 {
-  "description": "Speech to text on Sarvam Saaras behind router::transcribe: base64 audio in, text with timed segments and the detected language out; 22 Indian languages and English.",
   "function_id": "provider::sarvam::transcribe",
+  "description": "Speech to text on Sarvam Saaras behind router::transcribe: base64 audio in, text with timed segments and the detected language out; 22 Indian languages and English.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "TranscribeRequest",
+    "type": "object",
+    "required": [
+      "audio_base64"
+    ],
     "properties": {
       "audio_base64": {
         "description": "The audio, base64. WAV, MP3, AAC, OGG, OPUS, FLAC, M4A, WebM.",
         "type": "string"
       },
       "language": {
-        "default": null,
         "description": "Language hint (`hi`, `hi-IN`, ...); detected when omitted.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "mime": {
-        "default": null,
         "description": "MIME type of the audio; `audio/wav` when omitted.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "model": {
-        "default": null,
         "description": "Speech-to-text model id; `saaras:v3` when omitted.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "prompt": {
-        "default": null,
         "description": "Accepted for the shared contract; Saaras takes no prompt.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       }
-    },
-    "required": [
-      "audio_base64"
-    ],
-    "title": "TranscribeRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "TranscriptSegment": {
-        "properties": {
-          "end_secs": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "start_secs": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "text": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "text"
-        ],
-        "type": "object"
-      }
-    },
+    "title": "TranscribeResponse",
+    "type": "object",
+    "required": [
+      "model",
+      "text"
+    ],
     "properties": {
       "duration_secs": {
-        "format": "double",
         "type": [
           "number",
           "null"
-        ]
+        ],
+        "format": "double"
       },
       "language": {
         "description": "Language Saaras detected or was told, as `hi-IN`.",
@@ -96,20 +75,41 @@
       },
       "segments": {
         "description": "Sentences, cut at punctuation or a pause, with word timings.",
+        "type": "array",
         "items": {
           "$ref": "#/definitions/TranscriptSegment"
-        },
-        "type": "array"
+        }
       },
       "text": {
         "type": "string"
       }
     },
-    "required": [
-      "model",
-      "text"
-    ],
-    "title": "TranscribeResponse",
-    "type": "object"
+    "definitions": {
+      "TranscriptSegment": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "end_secs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "start_secs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    }
   }
 }

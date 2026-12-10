@@ -2,61 +2,15 @@
   "function_id": "harness::system-prompt::get",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "SelectedSystemPrompt": {
-        "properties": {
-          "body": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "strategy": {
-            "allOf": [
-              {
-                "$ref": "#/definitions/SystemPromptStrategy"
-              }
-            ],
-            "default": "enrich"
-          }
-        },
-        "required": [
-          "body",
-          "name"
-        ],
-        "type": "object"
-      },
-      "SystemPromptStrategy": {
-        "description": "How a caller-supplied system prompt combines with the built-in identity prompt.",
-        "oneOf": [
-          {
-            "description": "Caller prompt replaces the built-in prompt verbatim.",
-            "enum": [
-              "override"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "Caller prompt is appended to the built-in identity prompt.",
-            "enum": [
-              "enrich"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "No system prompt is sent to the model.",
-            "enum": [
-              "disabled"
-            ],
-            "type": "string"
-          }
-        ]
-      }
-    },
+    "title": "SystemPromptRequest",
+    "type": "object",
+    "required": [
+      "session_id"
+    ],
     "properties": {
       "default_only": {
-        "default": false,
         "description": "Return only the built-in default layer, without session, runtime, registry, or hook layers.",
+        "default": false,
         "type": "boolean"
       },
       "filesystem_root": {
@@ -79,16 +33,80 @@
         "type": "string"
       }
     },
-    "required": [
-      "session_id"
-    ],
-    "title": "SystemPromptRequest",
-    "type": "object"
+    "definitions": {
+      "SelectedSystemPrompt": {
+        "type": "object",
+        "required": [
+          "body",
+          "name"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "strategy": {
+            "default": "enrich",
+            "allOf": [
+              {
+                "$ref": "#/definitions/SystemPromptStrategy"
+              }
+            ]
+          }
+        }
+      },
+      "SystemPromptStrategy": {
+        "description": "How a caller-supplied system prompt combines with the built-in identity prompt.",
+        "oneOf": [
+          {
+            "description": "Caller prompt replaces the built-in prompt verbatim.",
+            "type": "string",
+            "enum": [
+              "override"
+            ]
+          },
+          {
+            "description": "Caller prompt is appended to the built-in identity prompt.",
+            "type": "string",
+            "enum": [
+              "enrich"
+            ]
+          },
+          {
+            "description": "No system prompt is sent to the model.",
+            "type": "string",
+            "enum": [
+              "disabled"
+            ]
+          }
+        ]
+      }
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "SystemPromptPreview",
+    "type": "object",
+    "required": [
+      "parts"
+    ],
+    "properties": {
+      "parts": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/SystemPromptPart"
+        }
+      }
+    },
     "definitions": {
       "SystemPromptPart": {
+        "type": "object",
+        "required": [
+          "body",
+          "kind"
+        ],
         "properties": {
           "body": {
             "type": "string"
@@ -102,36 +120,18 @@
               "null"
             ]
           }
-        },
-        "required": [
-          "body",
-          "kind"
-        ],
-        "type": "object"
+        }
       },
       "SystemPromptPartKind": {
+        "type": "string",
         "enum": [
           "built_in",
           "selected",
           "skills",
           "runtime",
           "injected"
-        ],
-        "type": "string"
+        ]
       }
-    },
-    "properties": {
-      "parts": {
-        "items": {
-          "$ref": "#/definitions/SystemPromptPart"
-        },
-        "type": "array"
-      }
-    },
-    "required": [
-      "parts"
-    ],
-    "title": "SystemPromptPreview",
-    "type": "object"
+    }
   }
 }

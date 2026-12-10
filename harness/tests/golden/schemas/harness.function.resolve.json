@@ -2,202 +2,13 @@
   "function_id": "harness::function::resolve",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "ContentBlock": {
-        "oneOf": [
-          {
-            "properties": {
-              "text": {
-                "type": "string"
-              },
-              "type": {
-                "enum": [
-                  "text"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "text",
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "attachment_id": {
-                "description": "Optional link to the stored original of this inline image (`session::put-attachment`, resolvable with `session::get-attachment`). Lets readers ask `session::messages { include_image_data: false }` and fetch the bytes lazily instead of receiving them inline. Persisted verbatim on the transcript; model-bound consumers never see it (see [`ContentBlock::strip_files`]). Omitted on the wire when absent so legacy transcripts stay byte-identical.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "data": {
-                "type": "string"
-              },
-              "mime": {
-                "type": "string"
-              },
-              "type": {
-                "enum": [
-                  "image"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "data",
-              "mime",
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "description": "Reference to an original upload in the session-manager attachment store (resolvable with `session::get-attachment`). A REFERENCE ONLY: the bytes are never inline. Persisted verbatim on user messages; every model-bound copy replaces it with an `<attachment>` text block naming the call that reads it (see [`ContentBlock::strip_files`]).",
-            "properties": {
-              "attachment_id": {
-                "type": "string"
-              },
-              "mime": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              },
-              "size": {
-                "format": "uint64",
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              "type": {
-                "enum": [
-                  "file"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "attachment_id",
-              "mime",
-              "name",
-              "size",
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "signature": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "text": {
-                "type": "string"
-              },
-              "type": {
-                "enum": [
-                  "thinking"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "text",
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "description": "Opaque redacted thinking payload — replayed verbatim on the wire.",
-            "properties": {
-              "data": {
-                "type": "string"
-              },
-              "type": {
-                "enum": [
-                  "redacted_thinking"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "data",
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "arguments": true,
-              "function_id": {
-                "type": "string"
-              },
-              "id": {
-                "type": "string"
-              },
-              "type": {
-                "enum": [
-                  "function_call"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "arguments",
-              "function_id",
-              "id",
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "content": {
-                "items": {
-                  "$ref": "#/definitions/ContentBlock"
-                },
-                "type": "array"
-              },
-              "function_call_id": {
-                "type": "string"
-              },
-              "is_error": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "type": {
-                "enum": [
-                  "function_result"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "content",
-              "function_call_id",
-              "type"
-            ],
-            "type": "object"
-          }
-        ]
-      },
-      "ResolveFsScope": {
-        "properties": {
-          "grants": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "type": "object"
-      }
-    },
+    "title": "FunctionResolveRequest",
+    "type": "object",
+    "required": [
+      "function_call_id",
+      "session_id",
+      "turn_id"
+    ],
     "properties": {
       "action": {
         "description": "`deliver` (default) supplies the result; `execute` releases a hook-held call through the remaining call pipeline.",
@@ -207,16 +18,17 @@
         ]
       },
       "content": {
-        "items": {
-          "$ref": "#/definitions/ContentBlock"
-        },
         "type": [
           "array",
           "null"
-        ]
+        ],
+        "items": {
+          "$ref": "#/definitions/ContentBlock"
+        }
       },
       "details": true,
       "fs_scope": {
+        "description": "execute only: one-shot additional roots trusted by the caller and unioned with the session's durable filesystem grants.",
         "anyOf": [
           {
             "$ref": "#/definitions/ResolveFsScope"
@@ -224,8 +36,7 @@
           {
             "type": "null"
           }
-        ],
-        "description": "execute only: one-shot additional roots trusted by the caller and unioned with the session's durable filesystem grants."
+        ]
       },
       "function_call_id": {
         "type": "string"
@@ -243,16 +54,211 @@
         "type": "string"
       }
     },
-    "required": [
-      "function_call_id",
-      "session_id",
-      "turn_id"
-    ],
-    "title": "FunctionResolveRequest",
-    "type": "object"
+    "definitions": {
+      "ContentBlock": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
+            "properties": {
+              "attachment_id": {
+                "description": "Optional link to the stored original of this inline image (`session::put-attachment`, resolvable with `session::get-attachment`). Lets readers ask `session::messages { include_image_data: false }` and fetch the bytes lazily instead of receiving them inline. Persisted verbatim on the transcript; model-bound consumers never see it (see [`ContentBlock::strip_files`]). Omitted on the wire when absent so legacy transcripts stay byte-identical.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "data": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "image"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Reference to an original upload in the session-manager attachment store (resolvable with `session::get-attachment`). A REFERENCE ONLY: the bytes are never inline. Persisted verbatim on user messages; every model-bound copy replaces it with an `<attachment>` text block naming the call that reads it (see [`ContentBlock::strip_files`]).",
+            "type": "object",
+            "required": [
+              "attachment_id",
+              "mime",
+              "name",
+              "size",
+              "type"
+            ],
+            "properties": {
+              "attachment_id": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "size": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0.0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "file"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "signature": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "thinking"
+                ]
+              }
+            }
+          },
+          {
+            "description": "Opaque redacted thinking payload — replayed verbatim on the wire.",
+            "type": "object",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "redacted_thinking"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "arguments",
+              "function_id",
+              "id",
+              "type"
+            ],
+            "properties": {
+              "arguments": true,
+              "function_id": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "function_call"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "content",
+              "function_call_id",
+              "type"
+            ],
+            "properties": {
+              "content": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/ContentBlock"
+                }
+              },
+              "function_call_id": {
+                "type": "string"
+              },
+              "is_error": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "function_result"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ResolveFsScope": {
+        "type": "object",
+        "properties": {
+          "grants": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "FunctionResolveResponse",
+    "type": "object",
+    "required": [
+      "resolved",
+      "turn_resumed"
+    ],
     "properties": {
       "resolved": {
         "description": "False when the call is unknown, already done, or (execute) not held.",
@@ -262,12 +268,6 @@
         "description": "True when this resolve re-enqueued the turn.",
         "type": "boolean"
       }
-    },
-    "required": [
-      "resolved",
-      "turn_resumed"
-    ],
-    "title": "FunctionResolveResponse",
-    "type": "object"
+    }
   }
 }

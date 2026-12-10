@@ -2,24 +2,25 @@
   "function_id": "harness::status",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "StatusRequest",
+    "type": "object",
+    "required": [
+      "session_id"
+    ],
     "properties": {
       "session_id": {
         "type": "string"
       },
       "verbose": {
-        "default": false,
         "description": "Include the full runtime report and unmodified result.",
+        "default": false,
         "type": "boolean"
       }
-    },
-    "required": [
-      "session_id"
-    ],
-    "title": "StatusRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Nullable_StatusReport",
     "anyOf": [
       {
         "$ref": "#/definitions/StatusReport"
@@ -31,6 +32,11 @@
     "definitions": {
       "AccountRef": {
         "description": "`account {id, source}`: what the verbose `harness::status` and the turn events show.",
+        "type": "object",
+        "required": [
+          "id",
+          "source"
+        ],
         "properties": {
           "id": {
             "description": "The tmux account id.",
@@ -39,40 +45,36 @@
           "source": {
             "$ref": "#/definitions/AccountSource"
           }
-        },
-        "required": [
-          "id",
-          "source"
-        ],
-        "type": "object"
+        }
       },
       "AccountSource": {
         "description": "Why a turn runs on its account (contract D).",
         "oneOf": [
           {
             "description": "The conversation names it (`metadata.claude_account`).",
+            "type": "string",
             "enum": [
               "session"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "The conversation's project is pinned to it.",
+            "type": "string",
             "enum": [
               "project"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "It is the global account (nothing pins the conversation, or it names `\"global\"`).",
+            "type": "string",
             "enum": [
               "global"
-            ],
-            "type": "string"
+            ]
           }
         ]
       },
       "AgentMessage": {
+        "description": "The canonical transcript message union. Untagged: the single-variant role tags disambiguate deserialization (assistant/function_result/custom are tried before user so their required fields gate the match).",
         "anyOf": [
           {
             "$ref": "#/definitions/AssistantMessage"
@@ -86,23 +88,27 @@
           {
             "$ref": "#/definitions/UserMessage"
           }
-        ],
-        "description": "The canonical transcript message union. Untagged: the single-variant role tags disambiguate deserialization (assistant/function_result/custom are tried before user so their required fields gate the match)."
+        ]
       },
       "ArmedWake": {
         "description": "One armed wake as `harness::status` reports it — enough for a console or a poller to say \"parked on state operation_meta/status since T, deadline T2\" instead of showing a session that just looks quietly done.",
+        "type": "object",
+        "required": [
+          "created_at",
+          "observer_id"
+        ],
         "properties": {
           "args": true,
           "created_at": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "expires_at": {
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           },
           "filters": true,
           "function_id": {
@@ -115,22 +121,27 @@
           "observer_id": {
             "type": "string"
           }
-        },
-        "required": [
-          "created_at",
-          "observer_id"
-        ],
-        "type": "object"
+        }
       },
       "AssistantMessage": {
+        "type": "object",
+        "required": [
+          "content",
+          "model",
+          "provider",
+          "role",
+          "stop_reason",
+          "timestamp"
+        ],
         "properties": {
           "content": {
+            "type": "array",
             "items": {
               "$ref": "#/definitions/ContentBlock"
-            },
-            "type": "array"
+            }
           },
           "error_details": {
+            "description": "What a `rate_limited` error says beyond its kind (D147): a Claude Code account's usage limit, its window and its reset. Absent on any other message; a reader that predates it ignores the field.",
             "anyOf": [
               {
                 "$ref": "#/definitions/ErrorDetails"
@@ -138,8 +149,7 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "What a `rate_limited` error says beyond its kind (D147): a Claude Code account's usage limit, its window and its reset. Absent on any other message; a reader that predates it ignores the field."
+            ]
           },
           "error_kind": {
             "anyOf": [
@@ -180,8 +190,8 @@
             "type": "boolean"
           },
           "timestamp": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "usage": {
             "anyOf": [
@@ -194,32 +204,29 @@
             ]
           },
           "warnings": {
-            "items": {
-              "type": "string"
-            },
             "type": [
               "array",
               "null"
-            ]
+            ],
+            "items": {
+              "type": "string"
+            }
           }
-        },
-        "required": [
-          "content",
-          "model",
-          "provider",
-          "role",
-          "stop_reason",
-          "timestamp"
-        ],
-        "type": "object"
+        }
       },
       "AssistantRoleTag": {
+        "type": "string",
         "enum": [
           "assistant"
-        ],
-        "type": "string"
+        ]
       },
       "ChildRef": {
+        "type": "object",
+        "required": [
+          "function_call_id",
+          "session_id",
+          "turn_id"
+        ],
         "properties": {
           "function_call_id": {
             "type": "string"
@@ -230,35 +237,35 @@
           "turn_id": {
             "type": "string"
           }
-        },
-        "required": [
-          "function_call_id",
-          "session_id",
-          "turn_id"
-        ],
-        "type": "object"
+        }
       },
       "ContentBlock": {
         "oneOf": [
           {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
             "properties": {
               "text": {
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "text"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "text",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
             "properties": {
               "attachment_id": {
                 "description": "Optional link to the stored original of this inline image (`session::put-attachment`, resolvable with `session::get-attachment`). Lets readers ask `session::messages { include_image_data: false }` and fetch the bytes lazily instead of receiving them inline. Persisted verbatim on the transcript; model-bound consumers never see it (see [`ContentBlock::strip_files`]). Omitted on the wire when absent so legacy transcripts stay byte-identical.",
@@ -274,21 +281,23 @@
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "image"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "data",
-              "mime",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
             "description": "Reference to an original upload in the session-manager attachment store (resolvable with `session::get-attachment`). A REFERENCE ONLY: the bytes are never inline. Persisted verbatim on user messages; every model-bound copy replaces it with an `<attachment>` text block naming the call that reads it (see [`ContentBlock::strip_files`]).",
+            "type": "object",
+            "required": [
+              "attachment_id",
+              "mime",
+              "name",
+              "size",
+              "type"
+            ],
             "properties": {
               "attachment_id": {
                 "type": "string"
@@ -300,27 +309,24 @@
                 "type": "string"
               },
               "size": {
+                "type": "integer",
                 "format": "uint64",
-                "minimum": 0.0,
-                "type": "integer"
+                "minimum": 0.0
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "file"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "attachment_id",
-              "mime",
-              "name",
-              "size",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
             "properties": {
               "signature": {
                 "type": [
@@ -332,38 +338,40 @@
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "thinking"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "text",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
             "description": "Opaque redacted thinking payload — replayed verbatim on the wire.",
+            "type": "object",
+            "required": [
+              "data",
+              "type"
+            ],
             "properties": {
               "data": {
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "redacted_thinking"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "data",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "arguments",
+              "function_id",
+              "id",
+              "type"
+            ],
             "properties": {
               "arguments": true,
               "function_id": {
@@ -373,27 +381,26 @@
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "function_call"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "arguments",
-              "function_id",
-              "id",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "content",
+              "function_call_id",
+              "type"
+            ],
             "properties": {
               "content": {
+                "type": "array",
                 "items": {
                   "$ref": "#/definitions/ContentBlock"
-                },
-                "type": "array"
+                }
               },
               "function_call_id": {
                 "type": "string"
@@ -405,25 +412,34 @@
                 ]
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "function_result"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "content",
-              "function_call_id",
-              "type"
-            ],
-            "type": "object"
+            }
           }
         ]
       },
       "ContextSnapshotV1": {
         "description": "One generation's context accounting. `free = usable - total`, floored at zero: once provider usage lands, `total` is what was billed, which can exceed the `usable` budget the window was fit into — that budget was derived before the generation from an estimate.",
+        "type": "object",
+        "required": [
+          "categories",
+          "compacted",
+          "effective_max_output_tokens",
+          "free",
+          "model",
+          "session_id",
+          "step",
+          "timestamp",
+          "total",
+          "turn_id",
+          "usable"
+        ],
         "properties": {
           "autocompact": {
+            "description": "The autocompact threshold the meters mark (chat-projects phase 3): the setting this step followed, where the end of a turn compacts and the inline budget context-manager applied. Absent from a harness that predates it.",
             "anyOf": [
               {
                 "$ref": "#/definitions/SnapshotAutocompactV1"
@@ -431,8 +447,7 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "The autocompact threshold the meters mark (chat-projects phase 3): the setting this step followed, where the end of a turn compacts and the inline budget context-manager applied. Absent from a harness that predates it."
+            ]
           },
           "categories": {
             "$ref": "#/definitions/SnapshotCategoriesV1"
@@ -443,9 +458,9 @@
           },
           "effective_max_output_tokens": {
             "description": "Output allocation `usable` was derived against.",
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "estimator": {
             "description": "Which estimator produced the numbers (`heuristic` until the context-manager resolves a real tokenizer). Absent when the context-manager predates the breakdown response.",
@@ -455,11 +470,12 @@
             ]
           },
           "free": {
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "inherited": {
+            "description": "A side chat's context came from its conversation: the conversation's snapshot at the fork, carried into each next snapshot of the side chat until a compaction replaces the copied history (chat-ux W1.5).",
             "anyOf": [
               {
                 "$ref": "#/definitions/InheritedV1"
@@ -467,18 +483,17 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "A side chat's context came from its conversation: the conversation's snapshot at the fork, carried into each next snapshot of the side chat until a compaction replaces the copied history (chat-ux W1.5)."
+            ]
           },
           "model": {
             "type": "string"
           },
           "prefix_divergences": {
             "description": "Already-sent rows this session's requests rewrote, newest last (at most [`MAX_PREFIX_DIVERGENCES`]), carried from step to step.",
+            "type": "array",
             "items": {
               "$ref": "#/definitions/PrefixDivergenceV1"
-            },
-            "type": "array"
+            }
           },
           "prompt_sections_fallback": {
             "description": "Why no shared prefix went out: `disabled` (config), `no_stable_prefix` (empty identity prompt) or `prefix_rewritten` (a pre_generate hook replaced the prompt head; its prompt still wins, it just shares nothing).",
@@ -502,49 +517,50 @@
           },
           "session_cost_usd": {
             "description": "Running cost of the whole session in USD, accumulated across every generation step. `usage.cost_usd` is one step's bill — on providers with steep cache discounts the per-step number swings two orders of magnitude, so a chip showing it alone reads as a bouncing total.",
-            "format": "double",
             "type": [
               "number",
               "null"
-            ]
+            ],
+            "format": "double"
           },
           "session_id": {
             "type": "string"
           },
           "step": {
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "summarized_head_tokens": {
             "description": "Size of the history that summary replaced.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "timestamp": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "total": {
             "description": "Final request estimate: categories plus post-assembly growth.",
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "turn_id": {
             "type": "string"
           },
           "usable": {
             "description": "The input budget the window was fit into.",
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "usage": {
+            "description": "Actual provider usage for this generation, stamped after the terminal frame; absent when the provider returned none (or the generation never completed).",
             "anyOf": [
               {
                 "$ref": "#/definitions/Usage"
@@ -552,32 +568,24 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "Actual provider usage for this generation, stamped after the terminal frame; absent when the provider returned none (or the generation never completed)."
+            ]
           }
-        },
-        "required": [
-          "categories",
-          "compacted",
-          "effective_max_output_tokens",
-          "free",
-          "model",
-          "session_id",
-          "step",
-          "timestamp",
-          "total",
-          "turn_id",
-          "usable"
-        ],
-        "type": "object"
+        }
       },
       "CustomMessage": {
+        "type": "object",
+        "required": [
+          "content",
+          "custom_type",
+          "role",
+          "timestamp"
+        ],
         "properties": {
           "content": {
+            "type": "array",
             "items": {
               "$ref": "#/definitions/ContentBlock"
-            },
-            "type": "array"
+            }
           },
           "custom_type": {
             "type": "string"
@@ -593,48 +601,42 @@
             "$ref": "#/definitions/CustomRoleTag"
           },
           "timestamp": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           }
-        },
-        "required": [
-          "content",
-          "custom_type",
-          "role",
-          "timestamp"
-        ],
-        "type": "object"
+        }
       },
       "CustomRoleTag": {
+        "type": "string",
         "enum": [
           "custom"
-        ],
-        "type": "string"
+        ]
       },
       "DeliveryChannel": {
         "description": "How a message reached a session: `direct` from a person (or a client acting as one), `notification` from an observer or the system, `invoked-agent` as a sub-agent's opening task.",
+        "type": "string",
         "enum": [
           "direct",
           "invoked-agent",
           "notification"
-        ],
-        "type": "string"
+        ]
       },
       "ErrorDetails": {
         "description": "The details of a provider error that its kind does not carry (chat-projects contract C). The kind stays `rate_limited`: a usage limit is that kind with `usage_limit: true`, and neither the router nor the harness's transient resume retries it.",
+        "type": "object",
         "properties": {
           "resets_at_ms": {
             "description": "When the window resets, in unix milliseconds.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "usage_limit": {
-            "default": false,
             "description": "The account reached its plan's usage limit: retrying before the reset cannot succeed.",
+            "default": false,
             "type": "boolean"
           },
           "window": {
@@ -644,26 +646,35 @@
               "null"
             ]
           }
-        },
-        "type": "object"
+        }
       },
       "ErrorKind": {
+        "type": "string",
         "enum": [
           "auth_expired",
           "rate_limited",
           "context_overflow",
           "transient",
           "permanent"
-        ],
-        "type": "string"
+        ]
       },
       "FunctionResultMessage": {
+        "type": "object",
+        "required": [
+          "content",
+          "details",
+          "function_call_id",
+          "function_id",
+          "is_error",
+          "role",
+          "timestamp"
+        ],
         "properties": {
           "content": {
+            "type": "array",
             "items": {
               "$ref": "#/definitions/ContentBlock"
-            },
-            "type": "array"
+            }
           },
           "details": true,
           "function_call_id": {
@@ -679,29 +690,25 @@
             "$ref": "#/definitions/FunctionResultRoleTag"
           },
           "timestamp": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           }
-        },
-        "required": [
-          "content",
-          "details",
-          "function_call_id",
-          "function_id",
-          "is_error",
-          "role",
-          "timestamp"
-        ],
-        "type": "object"
+        }
       },
       "FunctionResultRoleTag": {
+        "type": "string",
         "enum": [
           "function_result"
-        ],
-        "type": "string"
+        ]
       },
       "InheritedV1": {
         "description": "Where a side chat's context came from (chat-ux W1.5).",
+        "type": "object",
+        "required": [
+          "entry_id",
+          "session_id",
+          "tokens"
+        ],
         "properties": {
           "entry_id": {
             "description": "The conversation's entry the side chat was forked at.",
@@ -713,29 +720,28 @@
           },
           "tokens": {
             "description": "The conversation's context total when the side chat opened.",
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           }
-        },
-        "required": [
-          "entry_id",
-          "session_id",
-          "tokens"
-        ],
-        "type": "object"
+        }
       },
       "PrefixDivergenceV1": {
         "description": "One generation that rewrote a row an earlier request of the session had already sent: a prefix-matching provider cache (DeepSeek) stops reusing at that row.",
+        "type": "object",
+        "required": [
+          "step",
+          "turn_id"
+        ],
         "properties": {
           "cache_read": {
             "description": "`usage.cache_read` of the rewriting request: what the provider still reused.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "call_id": {
             "type": [
@@ -752,21 +758,21 @@
           },
           "index": {
             "description": "First row (0 = system prompt, then one per message) that differs from the session's previous request. Absent when only the provider's wire mapping changed.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "prev_len": {
             "description": "Rows the previous request carried.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "provider_note": {
             "description": "The provider's own wire-level finding, cause included, when it reported one (a final-message warning starting with [`PROVIDER_PREFIX_NOTE`]).",
@@ -782,24 +788,28 @@
             ]
           },
           "step": {
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "turn_id": {
             "type": "string"
           }
-        },
-        "required": [
-          "step",
-          "turn_id"
-        ],
-        "type": "object"
+        }
       },
       "QueuedMessage": {
         "description": "One message parked while a step was streaming, waiting for the loop's drain to append it to the transcript (harness.md § Concurrency & steering).",
+        "type": "object",
+        "required": [
+          "entry_id",
+          "id",
+          "message",
+          "queued_at",
+          "session_id"
+        ],
         "properties": {
           "channel": {
+            "description": "How the message reached the session: `direct` is a person (or a client acting as one), `notification` an observer or system notice, `invoked-agent` a sub-agent's opening task. Absent on rows parked by a harness that predates the field. The console hides every row that is not `direct` from the person's queued-messages strip.",
             "anyOf": [
               {
                 "$ref": "#/definitions/DeliveryChannel"
@@ -807,8 +817,7 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "How the message reached the session: `direct` is a person (or a client acting as one), `notification` an observer or system notice, `invoked-agent` a sub-agent's opening task. Absent on rows parked by a harness that predates the field. The console hides every row that is not `direct` from the person's queued-messages strip."
+            ]
           },
           "entry_id": {
             "description": "Deterministic transcript entry id the drain appends under, so a redelivered drain is a no-op.",
@@ -822,13 +831,14 @@
           },
           "origin": true,
           "queued_at": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "session_id": {
             "type": "string"
           },
           "turn_opts": {
+            "description": "What the send named for the turn this message starts, on a session another harness runs; absent on iii's rows, which run on the session's turn options.",
             "anyOf": [
               {
                 "$ref": "#/definitions/TurnOpts"
@@ -836,21 +846,16 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "What the send named for the turn this message starts, on a session another harness runs; absent on iii's rows, which run on the session's turn options."
+            ]
           }
-        },
-        "required": [
-          "entry_id",
-          "id",
-          "message",
-          "queued_at",
-          "session_id"
-        ],
-        "type": "object"
+        }
       },
       "Rule": {
         "description": "The rule that decided a conversation's setting.",
+        "type": "object",
+        "required": [
+          "scope"
+        ],
         "properties": {
           "project_id": {
             "type": [
@@ -868,53 +873,51 @@
           "scope": {
             "$ref": "#/definitions/RuleScope"
           }
-        },
-        "required": [
-          "scope"
-        ],
-        "type": "object"
+        }
       },
       "RuleScope": {
         "description": "Which level's setting applies.",
         "oneOf": [
           {
+            "type": "string",
             "enum": [
               "global",
               "project"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "The conversation's own (a side chat's: its conversation's).",
+            "type": "string",
             "enum": [
               "session"
-            ],
-            "type": "string"
+            ]
           }
         ]
       },
       "SnapshotAutocompactV1": {
         "description": "`ContextSnapshotV1.autocompact`: the threshold the meters mark.",
+        "type": "object",
         "properties": {
           "cap_tokens": {
             "description": "The budget inside a turn, `setting + max(10 %, 20k)`; `null` without a setting. context-manager compacts inline at `min(usable, cap)`.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "effective_tokens": {
             "description": "Where the conversation compacts at the end of a turn: the setting when it is below `usable`; `null` when the model's own limit applies.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "rule": {
+            "description": "The level that decided; `null` when none was resolved.",
             "anyOf": [
               {
                 "$ref": "#/definitions/Rule"
@@ -922,111 +925,119 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "The level that decided; `null` when none was resolved."
+            ]
           },
           "setting_tokens": {
             "description": "The resolved setting; `null` for off.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           }
-        },
-        "type": "object"
+        }
       },
       "SnapshotCategoriesV1": {
         "description": "Where the request's tokens sit. Categories are assembly-time estimates; `hook_guidance` is the measured growth after assembly (pre-generate hook appends and orphan-repair patches), 0 when the request left assembly unchanged.",
-        "properties": {
-          "hook_guidance": {
-            "default": 0,
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "messages": {
-            "$ref": "#/definitions/SnapshotMessagesV1"
-          },
-          "overhead": {
-            "description": "Provider framing plus response_format / provider_options fields.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "skills": {
-            "default": 0,
-            "description": "Selected skill bodies contained in the system prompt.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "summary": {
-            "description": "The compaction summary section of the system prompt, apart from `system_prompt` (0 without a summary). Absent when the context-manager predates `breakdown.summary_tokens` (1.4.0): the summary then counts in `system_prompt`, as before.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "system_prompt": {
-            "description": "Final assembled system prompt excluding tokens attributed to `skills` and `summary`: identity, per-step aids, and the compaction summary section only when the context-manager does not report it apart.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "tools": {
-            "description": "Function schemas exposed to the model.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          }
-        },
+        "type": "object",
         "required": [
           "messages",
           "overhead",
           "system_prompt",
           "tools"
         ],
-        "type": "object"
+        "properties": {
+          "hook_guidance": {
+            "default": 0,
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "messages": {
+            "$ref": "#/definitions/SnapshotMessagesV1"
+          },
+          "overhead": {
+            "description": "Provider framing plus response_format / provider_options fields.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "skills": {
+            "description": "Selected skill bodies contained in the system prompt.",
+            "default": 0,
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "summary": {
+            "description": "The compaction summary section of the system prompt, apart from `system_prompt` (0 without a summary). Absent when the context-manager predates `breakdown.summary_tokens` (1.4.0): the summary then counts in `system_prompt`, as before.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "system_prompt": {
+            "description": "Final assembled system prompt excluding tokens attributed to `skills` and `summary`: identity, per-step aids, and the compaction summary section only when the context-manager does not report it apart.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "tools": {
+            "description": "Function schemas exposed to the model.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
       },
       "SnapshotMessagesV1": {
         "description": "Estimated tokens of the assembled window's messages, by role.",
-        "properties": {
-          "assistant": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "custom": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "function_result": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "user": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          }
-        },
+        "type": "object",
         "required": [
           "assistant",
           "custom",
           "function_result",
           "user"
         ],
-        "type": "object"
+        "properties": {
+          "assistant": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "custom": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "function_result": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "user": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
       },
       "StatusReport": {
+        "type": "object",
+        "required": [
+          "children",
+          "session_id",
+          "status",
+          "step",
+          "turn_count"
+        ],
         "properties": {
           "account": {
+            "description": "The Claude Code account the turn runs on and why (`claude-code` turns, chat-projects phase 4). Verbose only.",
+            "default": null,
             "anyOf": [
               {
                 "$ref": "#/definitions/AccountRef"
@@ -1034,27 +1045,27 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null,
-            "description": "The Claude Code account the turn runs on and why (`claude-code` turns, chat-projects phase 4). Verbose only."
+            ]
           },
           "armed_wakes": {
             "description": "WHAT the session is parked on, when `expects_wake`: each armed wake's watch and deadline, so \"parked 12m on state operation_meta/status — never written\" is readable from the outside instead of the session just looking quietly done.",
-            "items": {
-              "$ref": "#/definitions/ArmedWake"
-            },
             "type": [
               "array",
               "null"
-            ]
+            ],
+            "items": {
+              "$ref": "#/definitions/ArmedWake"
+            }
           },
           "children": {
+            "type": "array",
             "items": {
               "$ref": "#/definitions/ChildRef"
-            },
-            "type": "array"
+            }
           },
           "context": {
+            "description": "The last generate step's context accounting (budget, categories, provider-exact usage once it lands) — what a UI meter should show instead of re-estimating the transcript. Verbose only; absent before the first generate.",
+            "default": null,
             "anyOf": [
               {
                 "$ref": "#/definitions/ContextSnapshotV1"
@@ -1062,24 +1073,24 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null,
-            "description": "The last generate step's context accounting (budget, categories, provider-exact usage once it lands) — what a UI meter should show instead of re-estimating the transcript. Verbose only; absent before the first generate."
+            ]
           },
           "depth": {
-            "format": "uint32",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint32",
+            "minimum": 0.0
           },
           "expects_wake": {
-            "default": false,
             "description": "The session owns an armed wake (a one-shot notify subscription, claimed or not, until its delivery has seeded the woken turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`expects_wake == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && expects_wake` as still running.",
+            "default": false,
             "type": "boolean"
           },
           "failure": {
+            "description": "Why a `failed` turn failed: `code`, and `retryable` when the failure is temporary, so a later send into this session may succeed. Present in the lean report too, only on a failed turn; its `details` (a usage limit's window, reset and account) are verbose only.",
+            "default": null,
             "anyOf": [
               {
                 "$ref": "#/definitions/TurnFailure"
@@ -1087,40 +1098,38 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null,
-            "description": "Why a `failed` turn failed: `code`, and `retryable` when the failure is temporary, so a later send into this session may succeed. Present in the lean report too, only on a failed turn; its `details` (a usage limit's window, reset and account) are verbose only."
+            ]
           },
           "max_transient_resumes": {
             "description": "The resumes allowed per run of consecutive retryable failures: a successful generation starts a fresh run. Verbose only.",
-            "format": "uint32",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint32",
+            "minimum": 0.0
           },
           "max_turns": {
-            "format": "uint32",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint32",
+            "minimum": 0.0
           },
           "max_validation_retries": {
-            "format": "uint32",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint32",
+            "minimum": 0.0
           },
           "open_asks": {
             "default": 0,
+            "type": "integer",
             "format": "uint",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "partial_result_available": {
             "type": [
@@ -1129,23 +1138,23 @@
             ]
           },
           "pending_function_calls": {
-            "items": {
-              "type": "string"
-            },
             "type": [
               "array",
               "null"
-            ]
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "queued": {
             "description": "Messages queued while a step streams, in arrival order; they land in the transcript when the stream ends.",
-            "items": {
-              "$ref": "#/definitions/QueuedMessage"
-            },
             "type": [
               "array",
               "null"
-            ]
+            ],
+            "items": {
+              "$ref": "#/definitions/QueuedMessage"
+            }
           },
           "result": true,
           "result_error": {
@@ -1161,13 +1170,13 @@
             "$ref": "#/definitions/TurnStatus"
           },
           "step": {
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "stop_reason": {
-            "default": null,
             "description": "Why a `completed` turn stopped when the model did not end it itself (`max_turns`). Present in the lean report too: a poller that reads `completed` with no error must still be able to tell an exhausted budget from a finished task.",
+            "default": null,
             "type": [
               "string",
               "null"
@@ -1175,17 +1184,17 @@
           },
           "transient_resumes": {
             "description": "Transient resumes the turn spent in all. Verbose only.",
-            "format": "uint32",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint32",
+            "minimum": 0.0
           },
           "turn_count": {
+            "type": "integer",
             "format": "uint32",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "turn_id": {
             "type": [
@@ -1194,62 +1203,60 @@
             ]
           },
           "validation_retries": {
-            "format": "uint32",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint32",
+            "minimum": 0.0
           }
-        },
-        "required": [
-          "children",
-          "session_id",
-          "status",
-          "step",
-          "turn_count"
-        ],
-        "type": "object"
+        }
       },
       "StopReason": {
+        "type": "string",
         "enum": [
           "end",
           "length",
           "function_call",
           "aborted",
           "error"
-        ],
-        "type": "string"
+        ]
       },
       "ThinkingLevel": {
         "oneOf": [
           {
+            "type": "string",
             "enum": [
               "minimal",
               "low",
               "medium",
               "high",
               "xhigh"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "No reasoning at all; honoured only where the model advertises `supports_thinking_off` (elsewhere the provider falls back to its own lowest setting, or omits the parameter, and warns).",
+            "type": "string",
             "enum": [
               "off"
-            ],
-            "type": "string"
+            ]
           }
         ]
       },
       "TurnFailure": {
         "description": "The failure a `failed` turn ended on.",
+        "type": "object",
+        "required": [
+          "code",
+          "retryable"
+        ],
         "properties": {
           "code": {
             "description": "The failure code, e.g. `router/provider_transient` or `harness.turn_internal`.",
             "type": "string"
           },
           "details": {
+            "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone.",
             "anyOf": [
               {
                 "$ref": "#/definitions/TurnFailureDetails"
@@ -1257,22 +1264,17 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone."
+            ]
           },
           "retryable": {
             "description": "The failure is temporary, so a later send into the session may succeed: a provider outage, rate limit or cut stream that outlasted the turn's `max_transient_resumes` consecutive recovery generations, or a turn the harness could not schedule.",
             "type": "boolean"
           }
-        },
-        "required": [
-          "code",
-          "retryable"
-        ],
-        "type": "object"
+        }
       },
       "TurnFailureDetails": {
         "description": "[`TurnFailure::details`] (chat-projects contract D).",
+        "type": "object",
         "properties": {
           "account": {
             "description": "The tmux account id the turn ran on, or was pinned to.",
@@ -1283,12 +1285,12 @@
           },
           "resets_at_ms": {
             "description": "When the limit's window resets, in unix milliseconds.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "usage_limit": {
             "description": "The Claude Code account reached its plan's usage limit.",
@@ -1301,11 +1303,11 @@
               "null"
             ]
           }
-        },
-        "type": "object"
+        }
       },
       "TurnOpts": {
         "description": "What a send named for its turn, passed to the owning worker as is. A queued message keeps its own, so it runs with what its send named.",
+        "type": "object",
         "properties": {
           "cwd": {
             "description": "The session's working folder (`options.metadata.fs_scope.root`).",
@@ -1336,102 +1338,100 @@
               }
             ]
           }
-        },
-        "type": "object"
+        }
       },
       "TurnStatus": {
         "description": "The coarse, harness-internal turn lifecycle (harness.md § API Reference). Finer-grained than the session's `status`, which the loop derives from it.",
+        "type": "string",
         "enum": [
           "running",
           "awaiting_functions",
           "completed",
           "cancelled",
           "failed"
-        ],
-        "type": "string"
+        ]
       },
       "Usage": {
+        "type": "object",
         "properties": {
           "cache_read": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "cache_write": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "cost_usd": {
-            "format": "double",
             "type": [
               "number",
               "null"
-            ]
+            ],
+            "format": "double"
           },
           "input": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "output": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "reasoning": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           }
-        },
-        "type": "object"
+        }
       },
       "UserMessage": {
-        "properties": {
-          "content": {
-            "items": {
-              "$ref": "#/definitions/ContentBlock"
-            },
-            "type": "array"
-          },
-          "role": {
-            "$ref": "#/definitions/UserRoleTag"
-          },
-          "timestamp": {
-            "format": "int64",
-            "type": "integer"
-          }
-        },
+        "type": "object",
         "required": [
           "content",
           "role",
           "timestamp"
         ],
-        "type": "object"
+        "properties": {
+          "content": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/ContentBlock"
+            }
+          },
+          "role": {
+            "$ref": "#/definitions/UserRoleTag"
+          },
+          "timestamp": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "UserRoleTag": {
+        "type": "string",
         "enum": [
           "user"
-        ],
-        "type": "string"
+        ]
       }
-    },
-    "title": "Nullable_StatusReport"
+    }
   }
 }

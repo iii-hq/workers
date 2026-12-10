@@ -393,7 +393,7 @@ pub(crate) fn digest_of(contract: &PreloadedContract) -> String {
         contract
             .request_schema
             .as_ref()
-            .map(Value::to_string)
+            .map(crate::canonical_json::to_string)
             .unwrap_or_default()
     ))
 }
@@ -1296,7 +1296,7 @@ mod tests {
         let bare = block.find("### `bare`").expect("second contract");
         assert!(tree < bare, "declaration order is kept");
         assert!(block.contains(
-            "### `coder::tree`\nShow a directory tree.\nrequest_schema: {\"properties\":{\"path\":{\"type\":\"string\"}},\"type\":\"object\"}"
+            "### `coder::tree`\nShow a directory tree.\nrequest_schema: {\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}"
         ));
         assert!(block.contains("### `bare`\nrequest_schema: (none published"));
         assert!(block.contains("NOT available in this session — do not call: `gone::away`."));

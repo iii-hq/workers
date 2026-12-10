@@ -1,9 +1,15 @@
 {
-  "description": "The provider registry changed: a declaration (op register), a discovery result (discovery) or an availability flip (available, unavailable). Event: { provider, op }. Takes no args; filter on input.provider and input.op.",
   "function_id": "router::provider::on-changed",
+  "description": "The provider registry changed: a declaration (op register), a discovery result (discovery) or an availability flip (available, unavailable). Event: { provider, op }. Takes no args; filter on input.provider and input.op.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ProviderChangedEvent",
     "description": "What `router::provider::on-changed` returns: the provider registry changed.",
+    "type": "object",
+    "required": [
+      "op",
+      "provider"
+    ],
     "properties": {
       "op": {
         "description": "`register`, `discovery`, `available` or `unavailable`.",
@@ -13,17 +19,17 @@
         "description": "The provider the change is about.",
         "type": "string"
       }
-    },
-    "required": [
-      "op",
-      "provider"
-    ],
-    "title": "ProviderChangedEvent",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ProviderChangedEvent",
     "description": "What `router::provider::on-changed` returns: the provider registry changed.",
+    "type": "object",
+    "required": [
+      "op",
+      "provider"
+    ],
     "properties": {
       "op": {
         "description": "`register`, `discovery`, `available` or `unavailable`.",
@@ -33,12 +39,6 @@
         "description": "The provider the change is about.",
         "type": "string"
       }
-    },
-    "required": [
-      "op",
-      "provider"
-    ],
-    "title": "ProviderChangedEvent",
-    "type": "object"
+    }
   }
 }

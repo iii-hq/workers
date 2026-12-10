@@ -2,28 +2,33 @@
   "function_id": "harness::projects::update",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ProjectUpdateRequest",
+    "type": "object",
+    "required": [
+      "id"
+    ],
     "properties": {
       "account": {
-        "additionalProperties": true,
-        "default": null,
         "description": "The project's Claude Code account: `{mode: \"global\"}` or `{mode: \"pinned\", account_id}`. Anything else is `invalid_account`.",
+        "default": null,
         "type": [
           "object",
           "null"
-        ]
+        ],
+        "additionalProperties": true
       },
       "autocompact": {
-        "additionalProperties": true,
-        "default": null,
         "description": "The project's autocompact setting (chat-projects phase 3), checked as on create: `{mode: \"inherit\" | \"off\"}` or `{mode: \"tokens\", tokens}`.",
+        "default": null,
         "type": [
           "object",
           "null"
-        ]
+        ],
+        "additionalProperties": true
       },
       "bring_existing": {
-        "default": null,
         "description": "Bring the conversations in the folders this call adds.",
+        "default": null,
         "type": [
           "boolean",
           "null"
@@ -37,15 +42,15 @@
         ]
       },
       "folders": {
-        "default": null,
         "description": "The whole new folder list.",
-        "items": {
-          "type": "string"
-        },
+        "default": null,
         "type": [
           "array",
           "null"
-        ]
+        ],
+        "items": {
+          "type": "string"
+        }
       },
       "id": {
         "type": "string"
@@ -57,49 +62,70 @@
           "null"
         ]
       }
-    },
-    "required": [
-      "id"
-    ],
-    "title": "ProjectUpdateRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ProjectWriteResponse",
+    "type": "object",
+    "required": [
+      "moved",
+      "project"
+    ],
+    "properties": {
+      "moved": {
+        "description": "Conversations `bring_existing` stamped.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "project": {
+        "$ref": "#/definitions/Project"
+      }
+    },
     "definitions": {
       "Project": {
         "description": "One project.",
+        "type": "object",
+        "required": [
+          "color",
+          "created_at_ms",
+          "folders",
+          "id",
+          "name",
+          "updated_at_ms"
+        ],
         "properties": {
           "account": {
-            "additionalProperties": true,
+            "description": "The project's Claude Code account (phase 4); `{mode: \"global\"}` until then. Kept whole, whatever fields it carries.",
             "default": {
               "mode": "global"
             },
-            "description": "The project's Claude Code account (phase 4); `{mode: \"global\"}` until then. Kept whole, whatever fields it carries.",
-            "type": "object"
+            "type": "object",
+            "additionalProperties": true
           },
           "autocompact": {
-            "additionalProperties": true,
+            "description": "The project's autocompact setting (phase 3); `{mode: \"inherit\"}` until then. Kept whole, whatever fields it carries.",
             "default": {
               "mode": "inherit"
             },
-            "description": "The project's autocompact setting (phase 3); `{mode: \"inherit\"}` until then. Kept whole, whatever fields it carries.",
-            "type": "object"
+            "type": "object",
+            "additionalProperties": true
           },
           "color": {
             "description": "One of `blue`, `purple`, `teal`, `green`, `amber`, `rose`.",
             "type": "string"
           },
           "created_at_ms": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "folders": {
             "description": "1-20 absolute, normalised folders on the engine's computer.",
+            "type": "array",
             "items": {
               "type": "string"
-            },
-            "type": "array"
+            }
           },
           "id": {
             "description": "`prj_` + a ULID, made by the server.",
@@ -110,37 +136,11 @@
             "type": "string"
           },
           "updated_at_ms": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           }
-        },
-        "required": [
-          "color",
-          "created_at_ms",
-          "folders",
-          "id",
-          "name",
-          "updated_at_ms"
-        ],
-        "type": "object"
+        }
       }
-    },
-    "properties": {
-      "moved": {
-        "description": "Conversations `bring_existing` stamped.",
-        "format": "uint64",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "project": {
-        "$ref": "#/definitions/Project"
-      }
-    },
-    "required": [
-      "moved",
-      "project"
-    ],
-    "title": "ProjectWriteResponse",
-    "type": "object"
+    }
   }
 }

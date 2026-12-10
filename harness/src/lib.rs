@@ -17,6 +17,7 @@ pub mod autocompact;
 pub mod bindings;
 pub mod budget;
 pub mod call;
+pub mod canonical_json;
 pub mod child_report;
 pub mod clients;
 pub mod compaction;

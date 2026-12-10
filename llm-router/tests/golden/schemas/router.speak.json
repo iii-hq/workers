@@ -1,82 +1,90 @@
 {
-  "description": "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?} to {provider, model, audio_base64, mime}. Resolves the provider from the catalog's tts models when none is named.",
   "function_id": "router::speak",
+  "description": "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?} to {provider, model, audio_base64, mime}. Resolves the provider from the catalog's tts models when none is named.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RouterSpeakRequest",
+    "type": "object",
+    "required": [
+      "text"
+    ],
     "properties": {
       "format": {
-        "default": null,
         "description": "Audio container wanted: `mp3` (default), `wav`, `pcm16`, `opus`. Providers answer with what they can and say so in `mime`.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "language": {
-        "default": null,
         "description": "BCP-47 language hint for multilingual voices.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "model": {
-        "default": null,
         "description": "Text-to-speech model id (a `tts` model from `router::models::list`); the provider's default when omitted.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "provider": {
-        "default": null,
         "description": "Provider id; resolved from the model's catalog owner when omitted.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "speed": {
-        "default": null,
         "description": "Speaking-rate multiplier; 1.0 is the voice's own pace.",
-        "format": "double",
+        "default": null,
         "type": [
           "number",
           "null"
-        ]
+        ],
+        "format": "double"
       },
       "text": {
         "description": "Text to speak.",
         "type": "string"
       },
       "voice": {
-        "default": null,
         "description": "Voice id or name as the provider knows it; the provider's default when omitted.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       }
-    },
-    "required": [
-      "text"
-    ],
-    "title": "RouterSpeakRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RouterSpeakResponse",
+    "type": "object",
+    "required": [
+      "audio_base64",
+      "mime",
+      "model",
+      "provider"
+    ],
     "properties": {
       "audio_base64": {
         "description": "The audio, base64.",
         "type": "string"
       },
       "duration_secs": {
-        "format": "double",
         "type": [
           "number",
           "null"
-        ]
+        ],
+        "format": "double"
       },
       "mime": {
         "description": "MIME type of the audio, e.g. `audio/mpeg`.",
@@ -95,14 +103,6 @@
           "null"
         ]
       }
-    },
-    "required": [
-      "audio_base64",
-      "mime",
-      "model",
-      "provider"
-    ],
-    "title": "RouterSpeakResponse",
-    "type": "object"
+    }
   }
 }

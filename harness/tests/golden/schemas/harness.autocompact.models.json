@@ -7,22 +7,35 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Array_of_AutocompactModel",
+    "type": "array",
+    "items": {
+      "$ref": "#/definitions/AutocompactModel"
+    },
     "definitions": {
       "AutocompactModel": {
         "description": "One model `harness::autocompact::models` lists.",
+        "type": "object",
+        "required": [
+          "last_used_ms",
+          "model",
+          "name",
+          "provider",
+          "usable"
+        ],
         "properties": {
           "context_window": {
             "description": "The catalog's window; `null` when the router does not list it.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "last_used_ms": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "model": {
             "type": "string"
@@ -36,25 +49,12 @@
           },
           "usable": {
             "description": "The input budget context-manager measured on its last turn: where it compacts at its own limit.",
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           }
-        },
-        "required": [
-          "last_used_ms",
-          "model",
-          "name",
-          "provider",
-          "usable"
-        ],
-        "type": "object"
+        }
       }
-    },
-    "items": {
-      "$ref": "#/definitions/AutocompactModel"
-    },
-    "title": "Array_of_AutocompactModel",
-    "type": "array"
+    }
   }
 }

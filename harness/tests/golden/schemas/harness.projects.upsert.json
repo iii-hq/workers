@@ -2,10 +2,15 @@
   "function_id": "harness::projects::upsert",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "FolderUpsertRequest",
+    "type": "object",
+    "required": [
+      "path"
+    ],
     "properties": {
       "name": {
-        "default": null,
         "description": "A custom display name. Omit to keep the current name (or use the folder name for a new folder); pass blank to reset to the folder name.",
+        "default": null,
         "type": [
           "string",
           "null"
@@ -14,39 +19,17 @@
       "path": {
         "type": "string"
       }
-    },
-    "required": [
-      "path"
-    ],
-    "title": "FolderUpsertRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "SavedFolder": {
-        "description": "One saved folder.",
-        "properties": {
-          "last_used_at": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "name": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "last_used_at",
-          "name",
-          "path"
-        ],
-        "type": "object"
-      }
-    },
+    "title": "FolderUpsertResponse",
     "description": "`project` is the key the catalogue answered with before the rename; the shape stays the same (D25). `folder` carries the same record under its new name.",
+    "type": "object",
+    "required": [
+      "folder",
+      "project"
+    ],
     "properties": {
       "folder": {
         "$ref": "#/definitions/SavedFolder"
@@ -55,11 +38,28 @@
         "$ref": "#/definitions/SavedFolder"
       }
     },
-    "required": [
-      "folder",
-      "project"
-    ],
-    "title": "FolderUpsertResponse",
-    "type": "object"
+    "definitions": {
+      "SavedFolder": {
+        "description": "One saved folder.",
+        "type": "object",
+        "required": [
+          "last_used_at",
+          "name",
+          "path"
+        ],
+        "properties": {
+          "last_used_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      }
+    }
   }
 }

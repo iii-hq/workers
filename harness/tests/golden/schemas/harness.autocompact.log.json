@@ -2,46 +2,58 @@
   "function_id": "harness::autocompact::log",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "LogRequest",
+    "type": "object",
     "properties": {
       "limit": {
-        "default": null,
         "description": "How many, newest first (default 20, at most 50).",
-        "format": "uint",
-        "minimum": 0.0,
+        "default": null,
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint",
+        "minimum": 0.0
       }
-    },
-    "title": "LogRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Array_of_LogEntry",
+    "type": "array",
+    "items": {
+      "$ref": "#/definitions/LogEntry"
+    },
     "definitions": {
       "LogEntry": {
         "description": "One automatic compaction, as `harness::autocompact::log` lists it.",
+        "type": "object",
+        "required": [
+          "at_ms",
+          "session_id",
+          "title",
+          "trigger"
+        ],
         "properties": {
           "at_ms": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "context_after": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "context_before": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "rule": {
             "anyOf": [
@@ -57,36 +69,33 @@
             "type": "string"
           },
           "threshold_tokens": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "title": {
             "description": "The conversation's title when it compacted.",
             "type": "string"
           },
           "trigger": {
+            "description": "`auto` or `inline`.",
             "allOf": [
               {
                 "$ref": "#/definitions/Trigger"
               }
-            ],
-            "description": "`auto` or `inline`."
+            ]
           }
-        },
-        "required": [
-          "at_ms",
-          "session_id",
-          "title",
-          "trigger"
-        ],
-        "type": "object"
+        }
       },
       "Rule": {
         "description": "The rule that decided a conversation's setting.",
+        "type": "object",
+        "required": [
+          "scope"
+        ],
         "properties": {
           "project_id": {
             "type": [
@@ -104,28 +113,24 @@
           "scope": {
             "$ref": "#/definitions/RuleScope"
           }
-        },
-        "required": [
-          "scope"
-        ],
-        "type": "object"
+        }
       },
       "RuleScope": {
         "description": "Which level's setting applies.",
         "oneOf": [
           {
+            "type": "string",
             "enum": [
               "global",
               "project"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "The conversation's own (a side chat's: its conversation's).",
+            "type": "string",
             "enum": [
               "session"
-            ],
-            "type": "string"
+            ]
           }
         ]
       },
@@ -134,39 +139,34 @@
         "oneOf": [
           {
             "description": "`/compact` or `harness::compact`.",
+            "type": "string",
             "enum": [
               "command"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "The end of a turn past the autocompact threshold.",
+            "type": "string",
             "enum": [
               "auto"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "A turn's assembly, at the autocompact budget.",
+            "type": "string",
             "enum": [
               "inline"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "A turn's assembly, at the model's own limit (as before autocompact).",
+            "type": "string",
             "enum": [
               "limit"
-            ],
-            "type": "string"
+            ]
           }
         ]
       }
-    },
-    "items": {
-      "$ref": "#/definitions/LogEntry"
-    },
-    "title": "Array_of_LogEntry",
-    "type": "array"
+    }
   }
 }

@@ -1,69 +1,19 @@
 {
-  "description": "Stream a chat completion: route {model, provider?} to a provider, relay assistant frames to writer_ref, and return the terminal response.",
   "function_id": "router::chat",
+  "description": "Stream a chat completion: route {model, provider?} to a provider, relay assistant frames to writer_ref, and return the terminal response.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "ChannelDirection": {
-        "description": "Which end of a pipe a [`StreamChannelRef`] opens: `read` is received as an [`InputStream`](crate::InputStream), `write` as an [`OutputStream`](crate::OutputStream).",
-        "enum": [
-          "read",
-          "write"
-        ],
-        "type": "string"
-      },
-      "PromptCacheIntent": {
-        "description": "Why a request's stable prefix is shareable across sessions: `surface_digest` is the caller's content identity for the text before the boundary (`sha256:<hex>`). A routing/accounting hint only — never a provider cache handle, and never evidence of a cache hit.",
-        "properties": {
-          "surface_digest": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "surface_digest"
-        ],
-        "type": "object"
-      },
-      "PromptSection": {
-        "description": "One ordered system-prompt section. `cache_boundary` marks the end of a cumulative prefix worth its own provider cache entry (the frozen agent-profile surface). Adapters without a boundary concept read the sections joined with \"\\n\\n\", which must equal `system_prompt` when both forms are sent.",
-        "properties": {
-          "cache_boundary": {
-            "default": false,
-            "type": "boolean"
-          },
-          "text": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "text"
-        ],
-        "type": "object"
-      },
-      "StreamChannelRef": {
-        "description": "One end of an engine pipe as a payload carries it: `{ channel_id, access_key, direction }`. The JSON is the same in every SDK and release, so new and old SDKs read each other's refs.",
-        "properties": {
-          "access_key": {
-            "type": "string"
-          },
-          "channel_id": {
-            "type": "string"
-          },
-          "direction": {
-            "$ref": "#/definitions/ChannelDirection"
-          }
-        },
-        "required": [
-          "access_key",
-          "channel_id",
-          "direction"
-        ],
-        "type": "object"
-      }
-    },
+    "title": "ChatFnInput",
     "description": "Input of the `router::chat` iii function: a [`ChatCall`] plus the caller's write channel. The handler relays assistant frames to `writer_ref` and also returns the terminal [`ChatResponse`].",
+    "type": "object",
+    "required": [
+      "messages",
+      "model",
+      "writer_ref"
+    ],
     "properties": {
       "cache_intent": {
+        "default": null,
         "anyOf": [
           {
             "$ref": "#/definitions/PromptCacheIntent"
@@ -71,17 +21,16 @@
           {
             "type": "null"
           }
-        ],
-        "default": null
+        ]
       },
       "max_output_tokens": {
         "default": null,
-        "format": "uint64",
-        "minimum": 0.0,
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint64",
+        "minimum": 0.0
       },
       "messages": true,
       "metadata": {
@@ -111,18 +60,18 @@
         "default": null
       },
       "retry_max": {
-        "default": null,
         "description": "Maximum retries after the first provider attempt. Omitted uses the router's configured limit; zero disables retries. Can only reduce that limit.",
-        "format": "uint32",
-        "minimum": 0.0,
+        "default": null,
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint32",
+        "minimum": 0.0
       },
       "session_id": {
-        "default": null,
         "description": "Stable conversation identity, forwarded separately from the per-turn request id.",
+        "default": null,
         "type": [
           "string",
           "null"
@@ -137,13 +86,13 @@
       },
       "system_sections": {
         "default": null,
-        "items": {
-          "$ref": "#/definitions/PromptSection"
-        },
         "type": [
           "array",
           "null"
-        ]
+        ],
+        "items": {
+          "$ref": "#/definitions/PromptSection"
+        }
       },
       "thinking_level": {
         "default": null
@@ -152,197 +101,82 @@
         "default": null
       },
       "writer_ref": {
+        "description": "The caller's write channel (direction \"write\"); frames are relayed here.",
         "allOf": [
           {
             "$ref": "#/definitions/StreamChannelRef"
           }
-        ],
-        "description": "The caller's write channel (direction \"write\"); frames are relayed here."
-      }
-    },
-    "required": [
-      "messages",
-      "model",
-      "writer_ref"
-    ],
-    "title": "ChatFnInput",
-    "type": "object"
-  },
-  "response_schema": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "ErrorDetails": {
-        "description": "What an error's kind alone does not say. Optional on the assistant message and on the router's `ErrorShape`, and serialized only when present, so every reader that does not know it ignores it: `ErrorKind` itself keeps its five values, because its copies elsewhere deserialize it strictly.",
-        "properties": {
-          "resets_at_ms": {
-            "description": "When that limit resets, in milliseconds since the epoch.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "usage_limit": {
-            "default": false,
-            "description": "The account's usage limit is reached: a `rate_limited` that waiting a moment does not fix, so the router never retries it.",
-            "type": "boolean"
-          },
-          "window": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/UsageWindow"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Which limit was reached, when the provider said so. An unknown value reads as absent."
-          }
-        },
-        "type": "object"
-      },
-      "ErrorKind": {
-        "enum": [
-          "auth_expired",
-          "rate_limited",
-          "context_overflow",
-          "transient",
-          "permanent"
-        ],
-        "type": "string"
-      },
-      "ErrorShape": {
-        "properties": {
-          "code": {
-            "type": "string"
-          },
-          "detail": {
-            "description": "Provider/transport diagnostics for logs and expandable UI details. `message` remains the stable, user-facing explanation.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "error_details": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/ErrorDetails"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The provider's structured facts about the error, passed through from the terminal frame's `error_details`, such as an account's usage limit."
-          },
-          "kind": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/ErrorKind"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "message": {
-            "type": "string"
-          },
-          "retryable": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "code",
-          "message"
-        ],
-        "type": "object"
-      },
-      "StopReason": {
-        "enum": [
-          "end",
-          "length",
-          "function_call",
-          "aborted",
-          "error"
-        ],
-        "type": "string"
-      },
-      "Usage": {
-        "properties": {
-          "cache_read": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "cache_write": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "cost_usd": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "input": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "output": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "reasoning": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "UsageWindow": {
-        "description": "The usage window an account's limit belongs to.",
-        "oneOf": [
-          {
-            "description": "The rolling five-hour window.",
-            "enum": [
-              "five_hour"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "The weekly window (any of the plan's seven-day limits).",
-            "enum": [
-              "week"
-            ],
-            "type": "string"
-          }
         ]
       }
     },
+    "definitions": {
+      "ChannelDirection": {
+        "description": "Which end of a pipe a [`StreamChannelRef`] opens: `read` is received as an [`InputStream`](crate::InputStream), `write` as an [`OutputStream`](crate::OutputStream).",
+        "type": "string",
+        "enum": [
+          "read",
+          "write"
+        ]
+      },
+      "PromptCacheIntent": {
+        "description": "Why a request's stable prefix is shareable across sessions: `surface_digest` is the caller's content identity for the text before the boundary (`sha256:<hex>`). A routing/accounting hint only — never a provider cache handle, and never evidence of a cache hit.",
+        "type": "object",
+        "required": [
+          "surface_digest"
+        ],
+        "properties": {
+          "surface_digest": {
+            "type": "string"
+          }
+        }
+      },
+      "PromptSection": {
+        "description": "One ordered system-prompt section. `cache_boundary` marks the end of a cumulative prefix worth its own provider cache entry (the frozen agent-profile surface). Adapters without a boundary concept read the sections joined with \"\\n\\n\", which must equal `system_prompt` when both forms are sent.",
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "cache_boundary": {
+            "default": false,
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "StreamChannelRef": {
+        "description": "One end of an engine pipe as a payload carries it: `{ channel_id, access_key, direction }`. The JSON is the same in every SDK and release, so new and old SDKs read each other's refs.",
+        "type": "object",
+        "required": [
+          "access_key",
+          "channel_id",
+          "direction"
+        ],
+        "properties": {
+          "access_key": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "direction": {
+            "$ref": "#/definitions/ChannelDirection"
+          }
+        }
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ChatResponse",
+    "type": "object",
+    "required": [
+      "model",
+      "ok",
+      "provider"
+    ],
     "properties": {
       "error": {
         "anyOf": [
@@ -364,6 +198,7 @@
         "type": "string"
       },
       "retried_usage": {
+        "description": "What the attempts the router retried reported, summed: spent, but not part of `usage`, which is the final attempt's alone.",
         "anyOf": [
           {
             "$ref": "#/definitions/Usage"
@@ -371,8 +206,7 @@
           {
             "type": "null"
           }
-        ],
-        "description": "What the attempts the router retried reported, summed: spent, but not part of `usage`, which is the final attempt's alone."
+        ]
       },
       "stop_reason": {
         "anyOf": [
@@ -395,12 +229,178 @@
         ]
       }
     },
-    "required": [
-      "model",
-      "ok",
-      "provider"
-    ],
-    "title": "ChatResponse",
-    "type": "object"
+    "definitions": {
+      "ErrorDetails": {
+        "description": "What an error's kind alone does not say. Optional on the assistant message and on the router's `ErrorShape`, and serialized only when present, so every reader that does not know it ignores it: `ErrorKind` itself keeps its five values, because its copies elsewhere deserialize it strictly.",
+        "type": "object",
+        "properties": {
+          "resets_at_ms": {
+            "description": "When that limit resets, in milliseconds since the epoch.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "usage_limit": {
+            "description": "The account's usage limit is reached: a `rate_limited` that waiting a moment does not fix, so the router never retries it.",
+            "default": false,
+            "type": "boolean"
+          },
+          "window": {
+            "description": "Which limit was reached, when the provider said so. An unknown value reads as absent.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/UsageWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ErrorKind": {
+        "type": "string",
+        "enum": [
+          "auth_expired",
+          "rate_limited",
+          "context_overflow",
+          "transient",
+          "permanent"
+        ]
+      },
+      "ErrorShape": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "detail": {
+            "description": "Provider/transport diagnostics for logs and expandable UI details. `message` remains the stable, user-facing explanation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_details": {
+            "description": "The provider's structured facts about the error, passed through from the terminal frame's `error_details`, such as an account's usage limit.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ErrorDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ErrorKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "StopReason": {
+        "type": "string",
+        "enum": [
+          "end",
+          "length",
+          "function_call",
+          "aborted",
+          "error"
+        ]
+      },
+      "Usage": {
+        "type": "object",
+        "properties": {
+          "cache_read": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "cache_write": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "input": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "output": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "reasoning": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
+      },
+      "UsageWindow": {
+        "description": "The usage window an account's limit belongs to.",
+        "oneOf": [
+          {
+            "description": "The rolling five-hour window.",
+            "type": "string",
+            "enum": [
+              "five_hour"
+            ]
+          },
+          {
+            "description": "The weekly window (any of the plan's seven-day limits).",
+            "type": "string",
+            "enum": [
+              "week"
+            ]
+          }
+        ]
+      }
+    }
   }
 }

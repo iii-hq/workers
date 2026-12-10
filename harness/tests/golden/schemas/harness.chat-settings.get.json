@@ -7,10 +7,52 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ChatSettings",
+    "type": "object",
+    "required": [
+      "default_model",
+      "descriptions"
+    ],
+    "properties": {
+      "autocompact": {
+        "description": "The global autocompact setting (chat-projects phase 3): `off` (the default) or `tokens`; `tokens` and `instructions` stay while off.",
+        "default": {
+          "mode": "off"
+        },
+        "allOf": [
+          {
+            "$ref": "#/definitions/AutocompactConfig"
+          }
+        ]
+      },
+      "default_model": {
+        "description": "The model new conversations start with on this engine (chat-ux W1.7). Always present: `null` when unset.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/DefaultModel"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "descriptions": {
+        "$ref": "#/definitions/DescriptionsSettings"
+      },
+      "titles": {
+        "description": "Who names a new conversation after its first turn (chat-ux W3.3): always `\"harness\"` on this harness, not settable. The apps' probe. Always in the answer; an older harness's answer without it reads as the default.",
+        "default": "harness",
+        "allOf": [
+          {
+            "$ref": "#/definitions/Titles"
+          }
+        ]
+      }
+    },
     "definitions": {
       "AutocompactConfig": {
-        "additionalProperties": false,
         "description": "[`WorkerConfig::autocompact`]. `tokens` and `instructions` are kept while the mode is `off`, so turning it back on restores them.",
+        "type": "object",
         "properties": {
           "instructions": {
             "description": "What the summary keeps, up to 1,000 characters: sent with every automatic compaction, as the text after `/compact` is.",
@@ -20,132 +62,90 @@
             ]
           },
           "mode": {
+            "default": "off",
             "allOf": [
               {
                 "$ref": "#/definitions/AutocompactMode"
               }
-            ],
-            "default": "off"
+            ]
           },
           "tokens": {
             "description": "The threshold in tokens, 20,000 to 2,000,000.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           }
         },
-        "type": "object"
+        "additionalProperties": false
       },
       "AutocompactMode": {
         "description": "[`WorkerConfig::autocompact`]'s mode.",
         "oneOf": [
           {
             "description": "Compact only at the model's own limit, as before autocompact.",
+            "type": "string",
             "enum": [
               "off"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "Compact at `tokens` (or the model's limit, when smaller).",
+            "type": "string",
             "enum": [
               "tokens"
-            ],
-            "type": "string"
+            ]
           }
         ]
       },
       "DefaultModel": {
-        "additionalProperties": false,
         "description": "The model new conversations start with, and its thinking level ([`ChatEntry::default_model`]).",
+        "type": "object",
+        "required": [
+          "model"
+        ],
         "properties": {
           "model": {
             "description": "The catalogue key `\"<provider>::<id>\"`, e.g. `anthropic::claude-haiku-5-5`. Not checked against the catalogue: a model can be offline.",
             "type": "string"
           },
           "thinking_level": {
-            "default": null,
             "description": "The thinking level (effort) it starts with; `null` for the model's default.",
+            "default": null,
             "type": [
               "string",
               "null"
             ]
           }
         },
-        "required": [
-          "model"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "DescriptionsSettings": {
+        "type": "object",
+        "required": [
+          "agent_writes"
+        ],
         "properties": {
           "agent_writes": {
             "description": "Agents keep conversation descriptions up to date (`harness::set-description` is offered to the model).",
             "type": "boolean"
           }
-        },
-        "required": [
-          "agent_writes"
-        ],
-        "type": "object"
+        }
       },
       "Titles": {
         "description": "[`ChatSettings::titles`].",
         "oneOf": [
           {
             "description": "The harness writes the title after the first turn (`title_by: \"harness\"`).",
+            "type": "string",
             "enum": [
               "harness"
-            ],
-            "type": "string"
+            ]
           }
         ]
       }
-    },
-    "properties": {
-      "autocompact": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/AutocompactConfig"
-          }
-        ],
-        "default": {
-          "mode": "off"
-        },
-        "description": "The global autocompact setting (chat-projects phase 3): `off` (the default) or `tokens`; `tokens` and `instructions` stay while off."
-      },
-      "default_model": {
-        "anyOf": [
-          {
-            "$ref": "#/definitions/DefaultModel"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "The model new conversations start with on this engine (chat-ux W1.7). Always present: `null` when unset."
-      },
-      "descriptions": {
-        "$ref": "#/definitions/DescriptionsSettings"
-      },
-      "titles": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/Titles"
-          }
-        ],
-        "default": "harness",
-        "description": "Who names a new conversation after its first turn (chat-ux W3.3): always `\"harness\"` on this harness, not settable. The apps' probe. Always in the answer; an older harness's answer without it reads as the default."
-      }
-    },
-    "required": [
-      "default_model",
-      "descriptions"
-    ],
-    "title": "ChatSettings",
-    "type": "object"
+    }
   }
 }

@@ -377,7 +377,27 @@ pub(crate) async fn handle_from_invoke(
     .await
 }
 
+/// Every send entry point lands here. The send future is large (more so since
+/// serde_json's `preserve_order` maps grew every `Value`), so it lives on the
+/// heap rather than in each caller's future or stack frame.
 async fn handle_with_delivery_lock(
+    deps: &Deps,
+    req: SendRequest,
+    caller_holds_target_session_lock: bool,
+    channel: DeliveryChannel,
+    allow_reserved_idempotency_key: bool,
+) -> Result<SendResponse, HarnessError> {
+    Box::pin(handle_with_delivery_lock_inner(
+        deps,
+        req,
+        caller_holds_target_session_lock,
+        channel,
+        allow_reserved_idempotency_key,
+    ))
+    .await
+}
+
+async fn handle_with_delivery_lock_inner(
     deps: &Deps,
     req: SendRequest,
     caller_holds_target_session_lock: bool,

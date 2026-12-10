@@ -2,23 +2,24 @@
   "function_id": "harness::projects::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ProjectsListRequest",
+    "type": "object",
     "properties": {
       "version": {
-        "default": null,
         "description": "`2` lists the chat projects. Without it, the saved-folder catalogue in its pre-projects shape (deprecated).",
-        "format": "uint32",
-        "minimum": 0.0,
+        "default": null,
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint32",
+        "minimum": 0.0
       }
-    },
-    "title": "ProjectsListRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ProjectsListResponse",
     "anyOf": [
       {
         "$ref": "#/definitions/ProjectsListV2"
@@ -30,52 +31,61 @@
     "definitions": {
       "LegacyFolderList": {
         "description": "The saved folders, as `harness::projects::list` answered before projects.",
-        "properties": {
-          "projects": {
-            "items": {
-              "$ref": "#/definitions/SavedFolder"
-            },
-            "type": "array"
-          }
-        },
+        "type": "object",
         "required": [
           "projects"
         ],
-        "type": "object"
+        "properties": {
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/SavedFolder"
+            }
+          }
+        }
       },
       "Project": {
         "description": "One project.",
+        "type": "object",
+        "required": [
+          "color",
+          "created_at_ms",
+          "folders",
+          "id",
+          "name",
+          "updated_at_ms"
+        ],
         "properties": {
           "account": {
-            "additionalProperties": true,
+            "description": "The project's Claude Code account (phase 4); `{mode: \"global\"}` until then. Kept whole, whatever fields it carries.",
             "default": {
               "mode": "global"
             },
-            "description": "The project's Claude Code account (phase 4); `{mode: \"global\"}` until then. Kept whole, whatever fields it carries.",
-            "type": "object"
+            "type": "object",
+            "additionalProperties": true
           },
           "autocompact": {
-            "additionalProperties": true,
+            "description": "The project's autocompact setting (phase 3); `{mode: \"inherit\"}` until then. Kept whole, whatever fields it carries.",
             "default": {
               "mode": "inherit"
             },
-            "description": "The project's autocompact setting (phase 3); `{mode: \"inherit\"}` until then. Kept whole, whatever fields it carries.",
-            "type": "object"
+            "type": "object",
+            "additionalProperties": true
           },
           "color": {
             "description": "One of `blue`, `purple`, `teal`, `green`, `amber`, `rose`.",
             "type": "string"
           },
           "created_at_ms": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "folders": {
             "description": "1-20 absolute, normalised folders on the engine's computer.",
+            "type": "array",
             "items": {
               "type": "string"
-            },
-            "type": "array"
+            }
           },
           "id": {
             "description": "`prj_` + a ULID, made by the server.",
@@ -86,54 +96,51 @@
             "type": "string"
           },
           "updated_at_ms": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           }
-        },
-        "required": [
-          "color",
-          "created_at_ms",
-          "folders",
-          "id",
-          "name",
-          "updated_at_ms"
-        ],
-        "type": "object"
+        }
       },
       "ProjectsListV2": {
-        "properties": {
-          "projects": {
-            "items": {
-              "$ref": "#/definitions/Project"
-            },
-            "type": "array"
-          },
-          "revision": {
-            "description": "Goes up on every change of the store.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "version": {
-            "description": "Always 2.",
-            "format": "uint32",
-            "minimum": 0.0,
-            "type": "integer"
-          }
-        },
+        "type": "object",
         "required": [
           "projects",
           "revision",
           "version"
         ],
-        "type": "object"
+        "properties": {
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/Project"
+            }
+          },
+          "revision": {
+            "description": "Goes up on every change of the store.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "version": {
+            "description": "Always 2.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        }
       },
       "SavedFolder": {
         "description": "One saved folder.",
+        "type": "object",
+        "required": [
+          "last_used_at",
+          "name",
+          "path"
+        ],
         "properties": {
           "last_used_at": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "name": {
             "type": "string"
@@ -141,15 +148,8 @@
           "path": {
             "type": "string"
           }
-        },
-        "required": [
-          "last_used_at",
-          "name",
-          "path"
-        ],
-        "type": "object"
+        }
       }
-    },
-    "title": "ProjectsListResponse"
+    }
   }
 }

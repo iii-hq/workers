@@ -1,68 +1,55 @@
 {
-  "description": "List the worker templates coder::scaffold-worker creates from: id, name, description, language (node | python) and requires (the compose containers the worker needs, e.g. http). source names where they come from: a local dir, or a cached git clone with ref and revision; warning means the clone could not refresh and is stale. refresh: true re-fetches it now.",
   "function_id": "coder::list-templates",
+  "description": "List the worker templates coder::scaffold-worker creates from: id, name, description, language (node | python) and requires (the compose containers the worker needs, e.g. http). source names where they come from: a local dir, or a cached git clone with ref and revision; warning means the clone could not refresh and is stale. refresh: true re-fetches it now.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ListTemplatesInput",
     "examples": [
       {
         "refresh": true
       }
     ],
+    "type": "object",
     "properties": {
       "refresh": {
-        "default": false,
         "description": "Re-fetch the cached git clone now instead of after `code.templates.refresh_secs`. No effect on a local dir.",
+        "default": false,
         "type": "boolean"
       }
-    },
-    "title": "ListTemplatesInput",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "Language": {
-        "description": "Runtime of a worker template, from the template's own `requires`.",
-        "enum": [
-          "node",
-          "python"
-        ],
-        "type": "string"
-      },
-      "TemplateInfo": {
-        "properties": {
-          "description": {
-            "type": "string"
-          },
-          "id": {
-            "description": "Pass as `template` to coder::scaffold-worker.",
-            "type": "string"
-          },
-          "language": {
-            "$ref": "#/definitions/Language"
-          },
-          "name": {
-            "type": "string"
-          },
-          "requires": {
-            "description": "Compose containers the worker needs, e.g. `http`.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
+    "title": "ListTemplatesOutput",
+    "type": "object",
+    "required": [
+      "source",
+      "templates"
+    ],
+    "properties": {
+      "source": {
+        "description": "Where the templates were read from.",
+        "allOf": [
+          {
+            "$ref": "#/definitions/TemplateSourceInfo"
           }
-        },
-        "required": [
-          "description",
-          "id",
-          "language",
-          "name",
-          "requires"
-        ],
-        "type": "object"
+        ]
       },
+      "templates": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/TemplateInfo"
+        }
+      }
+    },
+    "definitions": {
       "TemplateSourceInfo": {
         "description": "Where the templates were read from.",
+        "type": "object",
+        "required": [
+          "kind",
+          "location"
+        ],
         "properties": {
           "kind": {
             "description": "`dir` (a local checkout) or `git` (a cached clone).",
@@ -93,35 +80,48 @@
               "null"
             ]
           }
-        },
-        "required": [
-          "kind",
-          "location"
-        ],
-        "type": "object"
-      }
-    },
-    "properties": {
-      "source": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/TemplateSourceInfo"
-          }
-        ],
-        "description": "Where the templates were read from."
+        }
       },
-      "templates": {
-        "items": {
-          "$ref": "#/definitions/TemplateInfo"
-        },
-        "type": "array"
+      "TemplateInfo": {
+        "type": "object",
+        "required": [
+          "description",
+          "id",
+          "language",
+          "name",
+          "requires"
+        ],
+        "properties": {
+          "id": {
+            "description": "Pass as `template` to coder::scaffold-worker.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "language": {
+            "$ref": "#/definitions/Language"
+          },
+          "requires": {
+            "description": "Compose containers the worker needs, e.g. `http`.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Language": {
+        "description": "Runtime of a worker template, from the template's own `requires`.",
+        "type": "string",
+        "enum": [
+          "node",
+          "python"
+        ]
       }
-    },
-    "required": [
-      "source",
-      "templates"
-    ],
-    "title": "ListTemplatesOutput",
-    "type": "object"
+    }
   }
 }

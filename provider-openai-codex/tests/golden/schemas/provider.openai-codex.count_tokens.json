@@ -1,11 +1,55 @@
 {
-  "description": "Count prompt tokens for {model, system_prompt?, tools?, messages} locally with the tiktoken tokenizers; never runs the model and costs nothing.",
   "function_id": "provider::openai-codex::count_tokens",
+  "description": "Count prompt tokens for {model, system_prompt?, tools?, messages} locally with the tiktoken tokenizers; never runs the model and costs nothing.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "CountTokensRequest",
+    "type": "object",
+    "required": [
+      "messages",
+      "model"
+    ],
+    "properties": {
+      "messages": {
+        "description": "Wire agent messages, the same shape `provider::openai-codex::stream` accepts. Must be non-empty.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/AgentMessage"
+        }
+      },
+      "model": {
+        "description": "Model id the prompt targets; selects the tokenizer (o200k_base for gpt-4o/gpt-5/o-series and anything unknown-modern, cl100k_base for gpt-3.5 and non-o gpt-4 families).",
+        "type": "string"
+      },
+      "system_prompt": {
+        "description": "System prompt counted as its own wire message when present.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "tools": {
+        "description": "Function invocation schemas; each serialized schema counts toward the total.",
+        "default": null,
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "$ref": "#/definitions/AgentFunction"
+        }
+      }
+    },
     "definitions": {
       "AgentFunction": {
         "description": "Function invocation schema — what a provider sees as a `tools` array entry (README § Function invocation schema; adapter boundary). These describe iii functions exposed to the model, not provider-native tools.",
+        "type": "object",
+        "required": [
+          "description",
+          "name",
+          "parameters"
+        ],
         "properties": {
           "description": {
             "type": "string"
@@ -26,15 +70,10 @@
             "type": "string"
           },
           "parameters": true
-        },
-        "required": [
-          "description",
-          "name",
-          "parameters"
-        ],
-        "type": "object"
+        }
       },
       "AgentMessage": {
+        "description": "The canonical transcript message union. Untagged: the single-variant role tags disambiguate deserialization.",
         "anyOf": [
           {
             "$ref": "#/definitions/AssistantMessage"
@@ -48,18 +87,27 @@
           {
             "$ref": "#/definitions/UserMessage"
           }
-        ],
-        "description": "The canonical transcript message union. Untagged: the single-variant role tags disambiguate deserialization."
+        ]
       },
       "AssistantMessage": {
+        "type": "object",
+        "required": [
+          "content",
+          "model",
+          "provider",
+          "role",
+          "stop_reason",
+          "timestamp"
+        ],
         "properties": {
           "content": {
+            "type": "array",
             "items": {
               "$ref": "#/definitions/ContentBlock"
-            },
-            "type": "array"
+            }
           },
           "error_details": {
+            "description": "What `error_kind` alone does not say, such as an account's usage limit. Omitted when absent; readers that don't know it ignore it.",
             "anyOf": [
               {
                 "$ref": "#/definitions/ErrorDetails"
@@ -67,8 +115,7 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "What `error_kind` alone does not say, such as an account's usage limit. Omitted when absent; readers that don't know it ignore it."
+            ]
           },
           "error_kind": {
             "anyOf": [
@@ -105,8 +152,8 @@
             "$ref": "#/definitions/StopReason"
           },
           "timestamp": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "usage": {
             "anyOf": [
@@ -119,53 +166,50 @@
             ]
           },
           "warnings": {
-            "items": {
-              "type": "string"
-            },
             "type": [
               "array",
               "null"
-            ]
+            ],
+            "items": {
+              "type": "string"
+            }
           }
-        },
-        "required": [
-          "content",
-          "model",
-          "provider",
-          "role",
-          "stop_reason",
-          "timestamp"
-        ],
-        "type": "object"
+        }
       },
       "AssistantRoleTag": {
+        "type": "string",
         "enum": [
           "assistant"
-        ],
-        "type": "string"
+        ]
       },
       "ContentBlock": {
         "description": "Content blocks — the atomic units of message content (README § Content blocks).",
         "oneOf": [
           {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
             "properties": {
               "text": {
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "text"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "text",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
             "properties": {
               "attachment_id": {
                 "description": "Optional link to the stored original in the session-manager attachment store. Transcript bookkeeping for lazy readers only: the harness clears it before `router::chat`, and no provider mapping reads it. Tolerated here so a block that still carries it deserializes instead of failing the request; omitted on the wire when absent.",
@@ -181,21 +225,23 @@
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "image"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "data",
-              "mime",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
             "description": "Reference to an original upload in the session-manager attachment store. A REFERENCE ONLY (never inline bytes); the harness strips it before `router::chat`. Tolerated here so a stray block deserializes instead of failing the request; every counter/mapping emits nothing for it.",
+            "type": "object",
+            "required": [
+              "attachment_id",
+              "mime",
+              "name",
+              "size",
+              "type"
+            ],
             "properties": {
               "attachment_id": {
                 "type": "string"
@@ -207,27 +253,24 @@
                 "type": "string"
               },
               "size": {
+                "type": "integer",
                 "format": "uint64",
-                "minimum": 0.0,
-                "type": "integer"
+                "minimum": 0.0
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "file"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "attachment_id",
-              "mime",
-              "name",
-              "size",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
             "properties": {
               "signature": {
                 "type": [
@@ -239,38 +282,40 @@
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "thinking"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "text",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
             "description": "Opaque redacted thinking payload — replayed verbatim on the Anthropic wire.",
+            "type": "object",
+            "required": [
+              "data",
+              "type"
+            ],
             "properties": {
               "data": {
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "redacted_thinking"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "data",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "arguments",
+              "function_id",
+              "id",
+              "type"
+            ],
             "properties": {
               "arguments": true,
               "function_id": {
@@ -280,27 +325,26 @@
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "function_call"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "arguments",
-              "function_id",
-              "id",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "content",
+              "function_call_id",
+              "type"
+            ],
             "properties": {
               "content": {
+                "type": "array",
                 "items": {
                   "$ref": "#/definitions/ContentBlock"
-                },
-                "type": "array"
+                }
               },
               "function_call_id": {
                 "type": "string"
@@ -312,28 +356,29 @@
                 ]
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "function_result"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "content",
-              "function_call_id",
-              "type"
-            ],
-            "type": "object"
+            }
           }
         ]
       },
       "CustomMessage": {
+        "type": "object",
+        "required": [
+          "content",
+          "custom_type",
+          "role",
+          "timestamp"
+        ],
         "properties": {
           "content": {
+            "type": "array",
             "items": {
               "$ref": "#/definitions/ContentBlock"
-            },
-            "type": "array"
+            }
           },
           "custom_type": {
             "type": "string"
@@ -349,42 +394,37 @@
             "$ref": "#/definitions/CustomRoleTag"
           },
           "timestamp": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           }
-        },
-        "required": [
-          "content",
-          "custom_type",
-          "role",
-          "timestamp"
-        ],
-        "type": "object"
+        }
       },
       "CustomRoleTag": {
+        "type": "string",
         "enum": [
           "custom"
-        ],
-        "type": "string"
+        ]
       },
       "ErrorDetails": {
         "description": "What an error's kind alone does not say. Optional on the assistant message and on the router's `ErrorShape`, and serialized only when present, so every reader that does not know it ignores it: `ErrorKind` itself keeps its five values, because its copies elsewhere deserialize it strictly.",
+        "type": "object",
         "properties": {
           "resets_at_ms": {
             "description": "When that limit resets, in milliseconds since the epoch.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "usage_limit": {
-            "default": false,
             "description": "The account's usage limit is reached: a `rate_limited` that waiting a moment does not fix, so the router never retries it.",
+            "default": false,
             "type": "boolean"
           },
           "window": {
+            "description": "Which limit was reached, when the provider said so. An unknown value reads as absent.",
             "anyOf": [
               {
                 "$ref": "#/definitions/UsageWindow"
@@ -392,29 +432,37 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "Which limit was reached, when the provider said so. An unknown value reads as absent."
+            ]
           }
-        },
-        "type": "object"
+        }
       },
       "ErrorKind": {
+        "type": "string",
         "enum": [
           "auth_expired",
           "rate_limited",
           "context_overflow",
           "transient",
           "permanent"
-        ],
-        "type": "string"
+        ]
       },
       "FunctionResultMessage": {
+        "type": "object",
+        "required": [
+          "content",
+          "details",
+          "function_call_id",
+          "function_id",
+          "is_error",
+          "role",
+          "timestamp"
+        ],
         "properties": {
           "content": {
+            "type": "array",
             "items": {
               "$ref": "#/definitions/ContentBlock"
-            },
-            "type": "array"
+            }
           },
           "details": true,
           "function_call_id": {
@@ -430,180 +478,139 @@
             "$ref": "#/definitions/FunctionResultRoleTag"
           },
           "timestamp": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           }
-        },
-        "required": [
-          "content",
-          "details",
-          "function_call_id",
-          "function_id",
-          "is_error",
-          "role",
-          "timestamp"
-        ],
-        "type": "object"
+        }
       },
       "FunctionResultRoleTag": {
+        "type": "string",
         "enum": [
           "function_result"
-        ],
-        "type": "string"
+        ]
       },
       "StopReason": {
+        "type": "string",
         "enum": [
           "end",
           "length",
           "function_call",
           "aborted",
           "error"
-        ],
-        "type": "string"
+        ]
       },
       "Usage": {
+        "type": "object",
         "properties": {
           "cache_read": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "cache_write": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "cost_usd": {
-            "format": "double",
             "type": [
               "number",
               "null"
-            ]
+            ],
+            "format": "double"
           },
           "input": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "output": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "reasoning": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           }
-        },
-        "type": "object"
+        }
       },
       "UsageWindow": {
         "description": "The usage window an account's limit belongs to.",
         "oneOf": [
           {
             "description": "The rolling five-hour window.",
+            "type": "string",
             "enum": [
               "five_hour"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "The weekly window (any of the plan's seven-day limits).",
+            "type": "string",
             "enum": [
               "week"
-            ],
-            "type": "string"
+            ]
           }
         ]
       },
       "UserMessage": {
-        "properties": {
-          "content": {
-            "items": {
-              "$ref": "#/definitions/ContentBlock"
-            },
-            "type": "array"
-          },
-          "role": {
-            "$ref": "#/definitions/UserRoleTag"
-          },
-          "timestamp": {
-            "format": "int64",
-            "type": "integer"
-          }
-        },
+        "type": "object",
         "required": [
           "content",
           "role",
           "timestamp"
         ],
-        "type": "object"
+        "properties": {
+          "content": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/ContentBlock"
+            }
+          },
+          "role": {
+            "$ref": "#/definitions/UserRoleTag"
+          },
+          "timestamp": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "UserRoleTag": {
         "description": "Single-variant role tags: exact-match on deserialize, correct wire string on serialize, and they let `AgentMessage` be an untagged union.",
+        "type": "string",
         "enum": [
           "user"
-        ],
-        "type": "string"
-      }
-    },
-    "properties": {
-      "messages": {
-        "description": "Wire agent messages, the same shape `provider::openai-codex::stream` accepts. Must be non-empty.",
-        "items": {
-          "$ref": "#/definitions/AgentMessage"
-        },
-        "type": "array"
-      },
-      "model": {
-        "description": "Model id the prompt targets; selects the tokenizer (o200k_base for gpt-4o/gpt-5/o-series and anything unknown-modern, cl100k_base for gpt-3.5 and non-o gpt-4 families).",
-        "type": "string"
-      },
-      "system_prompt": {
-        "default": null,
-        "description": "System prompt counted as its own wire message when present.",
-        "type": [
-          "string",
-          "null"
-        ]
-      },
-      "tools": {
-        "default": null,
-        "description": "Function invocation schemas; each serialized schema counts toward the total.",
-        "items": {
-          "$ref": "#/definitions/AgentFunction"
-        },
-        "type": [
-          "array",
-          "null"
         ]
       }
-    },
-    "required": [
-      "messages",
-      "model"
-    ],
-    "title": "CountTokensRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "CountTokensResponse",
+    "type": "object",
+    "required": [
+      "estimator",
+      "model",
+      "tokens"
+    ],
     "properties": {
       "estimator": {
         "description": "Always `tiktoken`: a local tokenizer produced the estimate.",
@@ -614,17 +621,10 @@
       },
       "tokens": {
         "description": "Estimated prompt tokens for the assembled request.",
+        "type": "integer",
         "format": "uint64",
-        "minimum": 0.0,
-        "type": "integer"
+        "minimum": 0.0
       }
-    },
-    "required": [
-      "estimator",
-      "model",
-      "tokens"
-    ],
-    "title": "CountTokensResponse",
-    "type": "object"
+    }
   }
 }

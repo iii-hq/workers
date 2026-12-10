@@ -1,56 +1,56 @@
 {
-  "description": "Batch text embeddings via the configured llama-server's /v1/embeddings (requires --embeddings and an embedding-capable model). One vector per input, order preserved. Fully local; credential only when the server runs with --api-key.",
   "function_id": "provider::llamacpp::embed",
+  "description": "Batch text embeddings via the configured llama-server's /v1/embeddings (requires --embeddings and an embedding-capable model). One vector per input, order preserved. Fully local; credential only when the server runs with --api-key.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "EmbedRequest",
+    "type": "object",
+    "required": [
+      "input"
+    ],
     "properties": {
       "input": {
         "description": "Texts to embed, one vector returned per input, order preserved.",
+        "type": "array",
         "items": {
           "type": "string"
         },
         "maxItems": 512,
-        "minItems": 1,
-        "type": "array"
+        "minItems": 1
       },
       "model": {
-        "default": null,
         "description": "Forwarded only when set (a llama-server in router mode selects by it). Unset, the server answers with its loaded model and names it, so the reply reports the real model and a model swap on the server is visible to callers that key vectors by model.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       }
-    },
-    "required": [
-      "input"
-    ],
-    "title": "EmbedRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "properties": {
-      "embeddings": {
-        "description": "One embedding per input, in input order.",
-        "items": {
-          "items": {
-            "format": "float",
-            "type": "number"
-          },
-          "type": "array"
-        },
-        "type": "array"
-      },
-      "model": {
-        "type": "string"
-      }
-    },
+    "title": "EmbedResponse",
+    "type": "object",
     "required": [
       "embeddings",
       "model"
     ],
-    "title": "EmbedResponse",
-    "type": "object"
+    "properties": {
+      "embeddings": {
+        "description": "One embedding per input, in input order.",
+        "type": "array",
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          }
+        }
+      },
+      "model": {
+        "type": "string"
+      }
+    }
   }
 }

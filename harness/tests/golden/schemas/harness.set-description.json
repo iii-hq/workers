@@ -2,21 +2,26 @@
   "function_id": "harness::set-description",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "SetDescriptionRequest",
+    "type": "object",
+    "required": [
+      "description"
+    ],
     "properties": {
       "description": {
         "description": "1-140 characters, one line.",
+        "type": "string",
         "maxLength": 140,
-        "minLength": 1,
-        "type": "string"
+        "minLength": 1
       },
       "title": {
         "description": "1-60 characters; honoured once, for a conversation nobody named yet.",
-        "maxLength": 60,
-        "minLength": 1,
         "type": [
           "string",
           "null"
-        ]
+        ],
+        "maxLength": 60,
+        "minLength": 1
       },
       "work_remains": {
         "description": "false when the text beside this call is the final reply and no calls follow: the turn ends on that text.",
@@ -25,15 +30,15 @@
           "null"
         ]
       }
-    },
-    "required": [
-      "description"
-    ],
-    "title": "SetDescriptionRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "SetDescriptionResponse",
+    "type": "object",
+    "required": [
+      "ok"
+    ],
     "properties": {
       "ok": {
         "type": "boolean"
@@ -51,11 +56,6 @@
           "null"
         ]
       }
-    },
-    "required": [
-      "ok"
-    ],
-    "title": "SetDescriptionResponse",
-    "type": "object"
+    }
   }
 }

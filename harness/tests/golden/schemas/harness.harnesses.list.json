@@ -7,45 +7,73 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "HarnessesListResponse",
+    "type": "object",
+    "required": [
+      "default",
+      "harnesses"
+    ],
+    "properties": {
+      "default": {
+        "description": "The harness a new conversation runs in unless the person picks another: `iii`.",
+        "type": "string"
+      },
+      "harnesses": {
+        "description": "`iii` first, then the described harnesses: `ready` ones, then `sign_in`, `install` and `soon`, each by name.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/HarnessEntry"
+        }
+      }
+    },
     "definitions": {
       "HarnessCapabilities": {
         "description": "The composer controls a harness supports. A control it does not name is one it does not support, so a new control never shows on an older harness.",
+        "type": "object",
         "properties": {
           "attachments": {
-            "default": false,
             "description": "Images and files attached to a message.",
+            "default": false,
             "type": "boolean"
           },
           "compact": {
-            "default": false,
             "description": "The `/compact` command.",
+            "default": false,
             "type": "boolean"
           },
           "effort": {
-            "default": false,
             "description": "The effort (thinking) control.",
+            "default": false,
             "type": "boolean"
           },
           "model": {
-            "default": false,
             "description": "The model picker: the harness lists its models in `harness::harnesses::models`. Without it the harness picks its model and the composer shows no model control.",
+            "default": false,
             "type": "boolean"
           },
           "profiles": {
-            "default": false,
             "description": "Agent profiles and kits (iii-directory).",
+            "default": false,
             "type": "boolean"
           },
           "stop": {
-            "default": false,
             "description": "Stopping a running turn.",
+            "default": false,
             "type": "boolean"
           }
-        },
-        "type": "object"
+        }
       },
       "HarnessEntry": {
         "description": "One harness in the catalogue.",
+        "type": "object",
+        "required": [
+          "capabilities",
+          "description",
+          "id",
+          "name",
+          "state",
+          "worker"
+        ],
         "properties": {
           "capabilities": {
             "$ref": "#/definitions/HarnessCapabilities"
@@ -76,69 +104,41 @@
             "description": "The worker that runs it.",
             "type": "string"
           }
-        },
-        "required": [
-          "capabilities",
-          "description",
-          "id",
-          "name",
-          "state",
-          "worker"
-        ],
-        "type": "object"
+        }
       },
       "HarnessState": {
         "description": "Whether a harness can start a conversation now.",
         "oneOf": [
           {
             "description": "Installed and signed in: it can run a conversation.",
+            "type": "string",
             "enum": [
               "ready"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "Installed; the person must sign in first (`detail` says how).",
+            "type": "string",
             "enum": [
               "sign_in"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "The worker is present but the agent it drives is not installed.",
+            "type": "string",
             "enum": [
               "install"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "Described but not available yet. A state this harness does not know reads as `soon`.",
+            "type": "string",
             "enum": [
               "soon"
-            ],
-            "type": "string"
+            ]
           }
         ]
       }
-    },
-    "properties": {
-      "default": {
-        "description": "The harness a new conversation runs in unless the person picks another: `iii`.",
-        "type": "string"
-      },
-      "harnesses": {
-        "description": "`iii` first, then the described harnesses: `ready` ones, then `sign_in`, `install` and `soon`, each by name.",
-        "items": {
-          "$ref": "#/definitions/HarnessEntry"
-        },
-        "type": "array"
-      }
-    },
-    "required": [
-      "default",
-      "harnesses"
-    ],
-    "title": "HarnessesListResponse",
-    "type": "object"
+    }
   }
 }

@@ -2,29 +2,27 @@
   "function_id": "harness::on-session-tree-deletion",
   "request_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "additionalProperties": false,
-    "definitions": {
-      "DeletionStatus": {
-        "enum": [
-          "deleting",
-          "completed",
-          "failed"
-        ],
-        "type": "string"
-      }
-    },
+    "title": "Snapshot",
+    "type": "object",
+    "required": [
+      "attempt",
+      "deleted_session_ids",
+      "operation_id",
+      "session_id",
+      "status"
+    ],
     "properties": {
       "attempt": {
         "description": "Initial attempt is 1; only an explicit failed-operation retry increments it.",
+        "type": "integer",
         "format": "uint32",
-        "minimum": 1.0,
-        "type": "integer"
+        "minimum": 1.0
       },
       "deleted_session_ids": {
+        "type": "array",
         "items": {
           "type": "string"
-        },
-        "type": "array"
+        }
       },
       "error": {
         "type": [
@@ -42,41 +40,41 @@
         "$ref": "#/definitions/DeletionStatus"
       }
     },
-    "required": [
-      "attempt",
-      "deleted_session_ids",
-      "operation_id",
-      "session_id",
-      "status"
-    ],
-    "title": "Snapshot",
-    "type": "object"
+    "additionalProperties": false,
+    "definitions": {
+      "DeletionStatus": {
+        "type": "string",
+        "enum": [
+          "deleting",
+          "completed",
+          "failed"
+        ]
+      }
+    }
   },
   "response_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "additionalProperties": false,
-    "definitions": {
-      "DeletionStatus": {
-        "enum": [
-          "deleting",
-          "completed",
-          "failed"
-        ],
-        "type": "string"
-      }
-    },
+    "title": "Snapshot",
+    "type": "object",
+    "required": [
+      "attempt",
+      "deleted_session_ids",
+      "operation_id",
+      "session_id",
+      "status"
+    ],
     "properties": {
       "attempt": {
         "description": "Initial attempt is 1; only an explicit failed-operation retry increments it.",
+        "type": "integer",
         "format": "uint32",
-        "minimum": 1.0,
-        "type": "integer"
+        "minimum": 1.0
       },
       "deleted_session_ids": {
+        "type": "array",
         "items": {
           "type": "string"
-        },
-        "type": "array"
+        }
       },
       "error": {
         "type": [
@@ -94,14 +92,16 @@
         "$ref": "#/definitions/DeletionStatus"
       }
     },
-    "required": [
-      "attempt",
-      "deleted_session_ids",
-      "operation_id",
-      "session_id",
-      "status"
-    ],
-    "title": "Snapshot",
-    "type": "object"
+    "additionalProperties": false,
+    "definitions": {
+      "DeletionStatus": {
+        "type": "string",
+        "enum": [
+          "deleting",
+          "completed",
+          "failed"
+        ]
+      }
+    }
   }
 }

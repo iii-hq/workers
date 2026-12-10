@@ -1,29 +1,117 @@
 {
-  "description": "Read a file. stat: true probes size/mtime/total_lines without content; line_from/line_to (1-based, inclusive) read a window of a file of any size; numbered: true prefixes absolute line numbers; paths[] (XOR path) batch-reads. Paths: relative to the primary root or absolute inside an allowed root (see coder::info).",
   "function_id": "coder::read-file",
+  "description": "Read a file. stat: true probes size/mtime/total_lines without content; line_from/line_to (1-based, inclusive) read a window of a file of any size; numbered: true prefixes absolute line numbers; paths[] (XOR path) batch-reads. Paths: relative to the primary root or absolute inside an allowed root (see coder::info).",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ReadFileInput",
+    "examples": [
+      {
+        "path": "src/main.rs",
+        "line_from": 10,
+        "line_to": 50
+      },
+      {
+        "paths": [
+          "src/lib.rs",
+          {
+            "path": "src/config.rs",
+            "line_from": 1,
+            "line_to": 30
+          }
+        ]
+      }
+    ],
+    "type": "object",
+    "properties": {
+      "path": {
+        "description": "Single file to read; XOR with `paths` (C210 if both or neither is set).",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "line_from": {
+        "description": "First line (1-based, >= 1) of a windowed read; windows keep files over max_read_bytes readable slice by slice. `path` mode only.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 1.0
+      },
+      "line_to": {
+        "description": "Last line of the window, 1-based inclusive, >= `line_from`; omit to read from `line_from` to EOF. `path` mode only.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 1.0
+      },
+      "stat": {
+        "description": "Metadata probe: size/mode/mtime plus total_lines/is_utf8, no content; C210 with line_from/line_to/numbered/max_output_bytes.",
+        "default": false,
+        "type": "boolean"
+      },
+      "numbered": {
+        "description": "Prefix each line with its absolute 1-based file line number (`N→`), matching coder::update-file line ops; C210 with `stat`. `path` mode only.",
+        "default": false,
+        "type": "boolean"
+      },
+      "max_output_bytes": {
+        "description": "Full-read byte budget (returned bytes, clamped to max_read_bytes); over budget fails C218 naming size/total_lines. C210 with a window.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "encoding": {
+        "description": "Content encoding for full reads; `base64` returns the exact file bytes (encoded length is budgeted). C210 with stat/window/numbered.",
+        "allOf": [
+          {
+            "$ref": "#/definitions/ReadEncoding"
+          }
+        ]
+      },
+      "paths": {
+        "description": "Batch of files to read in one call (bare path strings or window objects), processed in order against batch_read_budget_bytes; XOR with `path`.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "$ref": "#/definitions/ReadTarget"
+        }
+      }
+    },
     "definitions": {
       "ReadEncoding": {
         "description": "Wire encoding for returned `content`.",
         "oneOf": [
           {
             "description": "UTF-8 text; invalid bytes replaced by U+FFFD.",
+            "type": "string",
             "enum": [
               "text"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "Exact file bytes, base64-encoded (standard alphabet, padded).",
+            "type": "string",
             "enum": [
               "base64"
-            ],
-            "type": "string"
+            ]
           }
         ]
       },
       "ReadTarget": {
+        "description": "One batch entry: a bare path string (whole-file read) or an object with a per-entry window, stat or numbered flag.",
         "anyOf": [
           {
             "description": "Bare path string: read the whole file.",
@@ -31,256 +119,63 @@
           },
           {
             "description": "Object form: path plus optional window and flags.",
+            "type": "object",
+            "required": [
+              "path"
+            ],
             "properties": {
-              "line_from": {
-                "default": null,
-                "description": "First line of the window, 1-based inclusive (>= 1); defaults to 1 when only `line_to` is set.",
-                "format": "uint64",
-                "minimum": 1.0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "line_to": {
-                "default": null,
-                "description": "Last line of the window, 1-based inclusive, >= `line_from`; omit to read to EOF.",
-                "format": "uint64",
-                "minimum": 1.0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "numbered": {
-                "default": false,
-                "description": "Prefix this entry's lines with their absolute 1-based line numbers (`N→`); prefix bytes count toward the batch budget.",
-                "type": "boolean"
-              },
               "path": {
                 "description": "File to read.",
                 "type": "string"
               },
+              "line_from": {
+                "description": "First line of the window, 1-based inclusive (>= 1); defaults to 1 when only `line_to` is set.",
+                "default": null,
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 1.0
+              },
+              "line_to": {
+                "description": "Last line of the window, 1-based inclusive, >= `line_from`; omit to read to EOF.",
+                "default": null,
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 1.0
+              },
               "stat": {
-                "default": false,
                 "description": "Metadata probe for this entry: size/mode/mtime plus total_lines, content null, no budget consumed; C210 with a window or `numbered`.",
+                "default": false,
+                "type": "boolean"
+              },
+              "numbered": {
+                "description": "Prefix this entry's lines with their absolute 1-based line numbers (`N→`); prefix bytes count toward the batch budget.",
+                "default": false,
                 "type": "boolean"
               }
-            },
-            "required": [
-              "path"
-            ],
-            "type": "object"
-          }
-        ],
-        "description": "One batch entry: a bare path string (whole-file read) or an object with a per-entry window, stat or numbered flag."
-      }
-    },
-    "examples": [
-      {
-        "line_from": 10,
-        "line_to": 50,
-        "path": "src/main.rs"
-      },
-      {
-        "paths": [
-          "src/lib.rs",
-          {
-            "line_from": 1,
-            "line_to": 30,
-            "path": "src/config.rs"
+            }
           }
         ]
       }
-    ],
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ReadFileOutput",
+    "type": "object",
     "properties": {
-      "encoding": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/ReadEncoding"
-          }
-        ],
-        "description": "Content encoding for full reads; `base64` returns the exact file bytes (encoded length is budgeted). C210 with stat/window/numbered."
-      },
-      "line_from": {
-        "default": null,
-        "description": "First line (1-based, >= 1) of a windowed read; windows keep files over max_read_bytes readable slice by slice. `path` mode only.",
-        "format": "uint64",
-        "minimum": 1.0,
-        "type": [
-          "integer",
-          "null"
-        ]
-      },
-      "line_to": {
-        "default": null,
-        "description": "Last line of the window, 1-based inclusive, >= `line_from`; omit to read from `line_from` to EOF. `path` mode only.",
-        "format": "uint64",
-        "minimum": 1.0,
-        "type": [
-          "integer",
-          "null"
-        ]
-      },
-      "max_output_bytes": {
-        "default": null,
-        "description": "Full-read byte budget (returned bytes, clamped to max_read_bytes); over budget fails C218 naming size/total_lines. C210 with a window.",
-        "format": "uint64",
-        "minimum": 0.0,
-        "type": [
-          "integer",
-          "null"
-        ]
-      },
-      "numbered": {
-        "default": false,
-        "description": "Prefix each line with its absolute 1-based file line number (`N→`), matching coder::update-file line ops; C210 with `stat`. `path` mode only.",
-        "type": "boolean"
-      },
       "path": {
-        "default": null,
-        "description": "Single file to read; XOR with `paths` (C210 if both or neither is set).",
+        "description": "Canonical absolute path of the file read (resolved through the jail). **Single-path mode only; null when the request used `paths[]`.**",
         "type": [
           "string",
           "null"
         ]
       },
-      "paths": {
-        "description": "Batch of files to read in one call (bare path strings or window objects), processed in order against batch_read_budget_bytes; XOR with `path`.",
-        "items": {
-          "$ref": "#/definitions/ReadTarget"
-        },
-        "type": [
-          "array",
-          "null"
-        ]
-      },
-      "stat": {
-        "default": false,
-        "description": "Metadata probe: size/mode/mtime plus total_lines/is_utf8, no content; C210 with line_from/line_to/numbered/max_output_bytes.",
-        "type": "boolean"
-      }
-    },
-    "title": "ReadFileInput",
-    "type": "object"
-  },
-  "response_schema": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "ReadEntryResult": {
-        "description": "Per-entry result in a batch `paths[]` response.",
-        "properties": {
-          "content": {
-            "description": "File content as a UTF-8 string — the whole file or the requested window. Binary bytes are replaced by U+FFFD (`is_utf8: false`). `null` on failure.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "error": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/WireError"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Structured error — present only when `success: false`."
-          },
-          "is_utf8": {
-            "description": "Whether `content` survived UTF-8 conversion without losing bytes. `null` on failure.",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "lines_returned": {
-            "description": "Number of lines returned in `content`. `null` on failure.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "mode": {
-            "description": "Unix permission bits (lower 9 bits of `st_mode`), e.g. 0o644. `null` on failure.",
-            "format": "uint32",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "more_lines": {
-            "description": "`true` when the file has content beyond what `content` includes (window ended before EOF, or byte budget cut the window short). `null` on failure.",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "mtime": {
-            "description": "Last-modified time as a Unix epoch in seconds. `null` on failure.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "path": {
-            "description": "Canonical absolute path of the file (resolved through the jail). If resolution failed, this echoes the caller's input verbatim.",
-            "type": "string"
-          },
-          "size": {
-            "description": "Size of the FILE in bytes (from metadata). `null` on failure or when the entry budget was exhausted before the file was opened.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "success": {
-            "description": "`true` when the read succeeded (content/metadata fields are populated); `false` when an error occurred (only `error` is set).",
-            "type": "boolean"
-          },
-          "total_lines": {
-            "description": "Total lines in the file; present when the stream reached EOF during this entry's read. `null` when not traversed or on failure.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "path",
-          "success"
-        ],
-        "type": "object"
-      },
-      "WireError": {
-        "description": "Structured per-entry error as it appears on the wire.\n\nUse `code` for stable programmatic branching (e.g. `\"C211\"` for not-found-or-denied). `message` carries the human/LLM-readable problem description plus the corrective next call.",
-        "properties": {
-          "code": {
-            "description": "Stable error code, e.g. \"C211\". See the README error table.",
-            "type": "string"
-          },
-          "message": {
-            "description": "Human/LLM-readable message: problem + actual values + corrective next call.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "code",
-          "message"
-        ],
-        "type": "object"
-      }
-    },
-    "properties": {
       "content": {
         "description": "File content as a UTF-8 string — the whole file, or just the requested window when `line_from`/`line_to` was given (window lines keep their newline terminators). Binary content is returned with invalid bytes replaced by U+FFFD; request `encoding: \"base64\"` when exact bytes matter (content is then the file's bytes base64-encoded). **Single-path mode only; null when the request used `paths[]`.**",
         "type": [
@@ -297,21 +192,21 @@
       },
       "lines_returned": {
         "description": "Number of lines in `content`. For full reads this equals the file's total line count. **Single-path mode only; null when the request used `paths[]`.**",
+        "type": [
+          "integer",
+          "null"
+        ],
         "format": "uint64",
-        "minimum": 0.0,
-        "type": [
-          "integer",
-          "null"
-        ]
+        "minimum": 0.0
       },
-      "mode": {
-        "description": "Unix permission bits (lower 9 bits of `st_mode`), e.g. 0o644. **Single-path mode only; null when the request used `paths[]`.**",
-        "format": "uint32",
-        "minimum": 0.0,
+      "total_lines": {
+        "description": "Total number of lines in the file. Present only when the read traversed the whole file: always for full reads; for windowed reads only when the stream naturally reached EOF within the byte cap. Never computed by forcing an extra full scan — absent means the file was not fully traversed. **Single-path mode only; null when the request used `paths[]`.**",
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint64",
+        "minimum": 0.0
       },
       "more_lines": {
         "description": "True when the file has content beyond what `content` includes: the window ended before EOF, or the byte budget cut the window short. Always false for full reads. **Single-path mode only; null when the request used `paths[]`.**",
@@ -320,30 +215,31 @@
           "null"
         ]
       },
-      "mtime": {
-        "description": "Last-modified time as a Unix epoch in seconds. **Single-path mode only; null when the request used `paths[]`.**",
-        "format": "int64",
+      "size": {
+        "description": "Size of the FILE in bytes (from metadata) — not the size of `content`; in windowed mode the two differ. **Single-path mode only; null when the request used `paths[]`.**",
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint64",
+        "minimum": 0.0
       },
-      "path": {
-        "description": "Canonical absolute path of the file read (resolved through the jail). **Single-path mode only; null when the request used `paths[]`.**",
+      "mode": {
+        "description": "Unix permission bits (lower 9 bits of `st_mode`), e.g. 0o644. **Single-path mode only; null when the request used `paths[]`.**",
         "type": [
-          "string",
+          "integer",
           "null"
-        ]
+        ],
+        "format": "uint32",
+        "minimum": 0.0
       },
-      "results": {
-        "description": "Per-entry results for a batch `paths[]` request. **Present only when the request used `paths[]`; null in single-path mode.**",
-        "items": {
-          "$ref": "#/definitions/ReadEntryResult"
-        },
+      "mtime": {
+        "description": "Last-modified time as a Unix epoch in seconds. **Single-path mode only; null when the request used `paths[]`.**",
         "type": [
-          "array",
+          "integer",
           "null"
-        ]
+        ],
+        "format": "int64"
       },
       "revision": {
         "description": "Opaque identity of the file's exact bytes. Present for complete single-path reads only; pass it as `expected_revision` to `coder::create-file` for a conflict-safe whole-file overwrite.",
@@ -352,26 +248,130 @@
           "null"
         ]
       },
-      "size": {
-        "description": "Size of the FILE in bytes (from metadata) — not the size of `content`; in windowed mode the two differ. **Single-path mode only; null when the request used `paths[]`.**",
-        "format": "uint64",
-        "minimum": 0.0,
+      "results": {
+        "description": "Per-entry results for a batch `paths[]` request. **Present only when the request used `paths[]`; null in single-path mode.**",
         "type": [
-          "integer",
+          "array",
           "null"
-        ]
-      },
-      "total_lines": {
-        "description": "Total number of lines in the file. Present only when the read traversed the whole file: always for full reads; for windowed reads only when the stream naturally reached EOF within the byte cap. Never computed by forcing an extra full scan — absent means the file was not fully traversed. **Single-path mode only; null when the request used `paths[]`.**",
-        "format": "uint64",
-        "minimum": 0.0,
-        "type": [
-          "integer",
-          "null"
-        ]
+        ],
+        "items": {
+          "$ref": "#/definitions/ReadEntryResult"
+        }
       }
     },
-    "title": "ReadFileOutput",
-    "type": "object"
+    "definitions": {
+      "ReadEntryResult": {
+        "description": "Per-entry result in a batch `paths[]` response.",
+        "type": "object",
+        "required": [
+          "path",
+          "success"
+        ],
+        "properties": {
+          "path": {
+            "description": "Canonical absolute path of the file (resolved through the jail). If resolution failed, this echoes the caller's input verbatim.",
+            "type": "string"
+          },
+          "success": {
+            "description": "`true` when the read succeeded (content/metadata fields are populated); `false` when an error occurred (only `error` is set).",
+            "type": "boolean"
+          },
+          "content": {
+            "description": "File content as a UTF-8 string — the whole file or the requested window. Binary bytes are replaced by U+FFFD (`is_utf8: false`). `null` on failure.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_utf8": {
+            "description": "Whether `content` survived UTF-8 conversion without losing bytes. `null` on failure.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "lines_returned": {
+            "description": "Number of lines returned in `content`. `null` on failure.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "total_lines": {
+            "description": "Total lines in the file; present when the stream reached EOF during this entry's read. `null` when not traversed or on failure.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "more_lines": {
+            "description": "`true` when the file has content beyond what `content` includes (window ended before EOF, or byte budget cut the window short). `null` on failure.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "Size of the FILE in bytes (from metadata). `null` on failure or when the entry budget was exhausted before the file was opened.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "mode": {
+            "description": "Unix permission bits (lower 9 bits of `st_mode`), e.g. 0o644. `null` on failure.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "mtime": {
+            "description": "Last-modified time as a Unix epoch in seconds. `null` on failure.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "error": {
+            "description": "Structured error — present only when `success: false`.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WireError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "WireError": {
+        "description": "Structured per-entry error as it appears on the wire.\n\nUse `code` for stable programmatic branching (e.g. `\"C211\"` for not-found-or-denied). `message` carries the human/LLM-readable problem description plus the corrective next call.",
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "description": "Stable error code, e.g. \"C211\". See the README error table.",
+            "type": "string"
+          },
+          "message": {
+            "description": "Human/LLM-readable message: problem + actual values + corrective next call.",
+            "type": "string"
+          }
+        }
+      }
+    }
   }
 }

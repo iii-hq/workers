@@ -1,30 +1,30 @@
 {
-  "description": "Cancel a pending device login. Does not disconnect the current account.",
   "function_id": "provider::openai-codex::login::cancel",
+  "description": "Cancel a pending device login. Does not disconnect the current account.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "LoginIdRequest",
+    "type": "object",
+    "required": [
+      "login_id"
+    ],
     "properties": {
       "login_id": {
         "type": "string"
       }
-    },
-    "required": [
-      "login_id"
-    ],
-    "title": "LoginIdRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Ack",
+    "type": "object",
+    "required": [
+      "ok"
+    ],
     "properties": {
       "ok": {
         "type": "boolean"
       }
-    },
-    "required": [
-      "ok"
-    ],
-    "title": "Ack",
-    "type": "object"
+    }
   }
 }

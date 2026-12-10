@@ -1,6 +1,6 @@
 {
-  "description": "Start a ChatGPT device-code login. Returns the verification URL and one-time user code; the provider completes and saves the session in the background.",
   "function_id": "provider::openai-codex::login::start",
+  "description": "Start a ChatGPT device-code login. Returns the verification URL and one-time user code; the provider completes and saves the session in the background.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "EmptyRequest",
@@ -8,17 +8,26 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "LoginStartResponse",
+    "type": "object",
+    "required": [
+      "expires_at",
+      "interval",
+      "login_id",
+      "user_code",
+      "verification_uri"
+    ],
     "properties": {
       "expires_at": {
         "description": "Unix timestamp in seconds.",
-        "format": "int64",
-        "type": "integer"
+        "type": "integer",
+        "format": "int64"
       },
       "interval": {
         "description": "Seconds between status requests from the UI.",
+        "type": "integer",
         "format": "uint64",
-        "minimum": 0.0,
-        "type": "integer"
+        "minimum": 0.0
       },
       "login_id": {
         "type": "string"
@@ -29,15 +38,6 @@
       "verification_uri": {
         "type": "string"
       }
-    },
-    "required": [
-      "expires_at",
-      "interval",
-      "login_id",
-      "user_code",
-      "verification_uri"
-    ],
-    "title": "LoginStartResponse",
-    "type": "object"
+    }
   }
 }

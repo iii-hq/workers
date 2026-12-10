@@ -2,28 +2,51 @@
   "function_id": "harness::harnesses::commands",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "HarnessCommandsRequest",
+    "type": "object",
     "properties": {
       "harness": {
-        "default": null,
         "description": "The harness whose slash commands to list, an id of `harness::harnesses::list`. Omit for `iii`.",
+        "default": null,
         "type": [
           "string",
           "null"
         ]
       }
-    },
-    "title": "HarnessCommandsRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "HarnessCommandsResponse",
+    "type": "object",
+    "required": [
+      "commands",
+      "harness"
+    ],
+    "properties": {
+      "commands": {
+        "description": "The commands, in the harness's order. Empty for `iii` and for a harness that lists none.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/SlashCommand"
+        }
+      },
+      "harness": {
+        "description": "The harness the list is for.",
+        "type": "string"
+      }
+    },
     "definitions": {
       "SlashCommand": {
         "description": "A slash command of a harness's own agent.",
+        "type": "object",
+        "required": [
+          "name"
+        ],
         "properties": {
           "description": {
-            "default": "",
             "description": "What it does, on one line.",
+            "default": "",
             "type": "string"
           },
           "input_hint": {
@@ -37,31 +60,8 @@
             "description": "What follows the `/`.",
             "type": "string"
           }
-        },
-        "required": [
-          "name"
-        ],
-        "type": "object"
+        }
       }
-    },
-    "properties": {
-      "commands": {
-        "description": "The commands, in the harness's order. Empty for `iii` and for a harness that lists none.",
-        "items": {
-          "$ref": "#/definitions/SlashCommand"
-        },
-        "type": "array"
-      },
-      "harness": {
-        "description": "The harness the list is for.",
-        "type": "string"
-      }
-    },
-    "required": [
-      "commands",
-      "harness"
-    ],
-    "title": "HarnessCommandsResponse",
-    "type": "object"
+    }
   }
 }

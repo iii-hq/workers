@@ -2,6 +2,11 @@
   "function_id": "harness::stop",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "StopRequest",
+    "type": "object",
+    "required": [
+      "session_id"
+    ],
     "properties": {
       "quiet_deadlines": {
         "description": "For a stop that means no more turns: a session parked on a wake has no turn to cancel, so also record the stop on it. That wake's deadline then retires it without starting a turn, and the last one ends the session as cancelled; a delivery still wakes it. Omit to leave a parked session to end on its next wake, its deadline included.",
@@ -17,24 +22,19 @@
           "null"
         ]
       }
-    },
-    "required": [
-      "session_id"
-    ],
-    "title": "StopRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "StopResponse",
+    "type": "object",
+    "required": [
+      "stopping"
+    ],
     "properties": {
       "stopping": {
         "type": "boolean"
       }
-    },
-    "required": [
-      "stopping"
-    ],
-    "title": "StopResponse",
-    "type": "object"
+    }
   }
 }

@@ -2,27 +2,36 @@
   "function_id": "harness::agent::extend",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ExtendRequest",
+    "type": "object",
+    "required": [
+      "profile"
+    ],
     "properties": {
       "profile": {
         "description": "The directory agent profile id whose prompt joins this session's.",
         "type": "string"
       }
-    },
-    "required": [
-      "profile"
-    ],
-    "title": "ExtendRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ExtendResponse",
+    "type": "object",
+    "required": [
+      "extended",
+      "functions",
+      "note",
+      "profile",
+      "unavailable"
+    ],
     "properties": {
       "contracts_unread": {
         "description": "The profile's function ids whose contracts could not be read (the lookup failed, which says nothing about the functions): fetch one with `engine::functions::info` before its first call.",
+        "type": "array",
         "items": {
           "type": "string"
-        },
-        "type": "array"
+        }
       },
       "extended": {
         "description": "false only when the session had already added this profile: nothing changed.",
@@ -30,9 +39,9 @@
       },
       "functions": {
         "description": "How many function contracts the added text rendered.",
+        "type": "integer",
         "format": "uint",
-        "minimum": 0.0,
-        "type": "integer"
+        "minimum": 0.0
       },
       "note": {
         "type": "string"
@@ -42,20 +51,11 @@
       },
       "unavailable": {
         "description": "The profile's function ids named in the text as not available in this session (unknown to the engine, or denied by the session's policy).",
+        "type": "array",
         "items": {
           "type": "string"
-        },
-        "type": "array"
+        }
       }
-    },
-    "required": [
-      "extended",
-      "functions",
-      "note",
-      "profile",
-      "unavailable"
-    ],
-    "title": "ExtendResponse",
-    "type": "object"
+    }
   }
 }

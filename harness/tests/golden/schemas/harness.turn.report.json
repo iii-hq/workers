@@ -2,67 +2,17 @@
   "function_id": "harness::turn::report",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "ErrorKind": {
-        "description": "Why a turn failed, as the worker classified it.",
-        "oneOf": [
-          {
-            "enum": [
-              "auth_required",
-              "agent_exited",
-              "agent_stalled",
-              "worker_restarted"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "A newer worker's kind still settles the turn.",
-            "enum": [
-              "other"
-            ],
-            "type": "string"
-          }
-        ]
-      },
-      "ReportKind": {
-        "enum": [
-          "progress",
-          "completed"
-        ],
-        "type": "string"
-      },
-      "ReportStatus": {
-        "description": "How a `completed` report ends its turn.",
-        "enum": [
-          "completed",
-          "cancelled",
-          "failed"
-        ],
-        "type": "string"
-      },
-      "ReportedContext": {
-        "description": "The context window as the owning worker last reported it, in tokens.",
-        "properties": {
-          "size": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "used": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "size",
-          "used"
-        ],
-        "type": "object"
-      }
-    },
+    "title": "TurnReportRequest",
+    "type": "object",
+    "required": [
+      "kind",
+      "session_id",
+      "turn_id"
+    ],
     "properties": {
       "context": {
+        "description": "Tokens in the window, and the window.",
+        "default": null,
         "anyOf": [
           {
             "$ref": "#/definitions/ReportedContext"
@@ -70,9 +20,7 @@
           {
             "type": "null"
           }
-        ],
-        "default": null,
-        "description": "Tokens in the window, and the window."
+        ]
       },
       "error_kind": {
         "anyOf": [
@@ -105,6 +53,7 @@
         "type": "string"
       },
       "status": {
+        "description": "For `completed`; absent means `completed`.",
         "anyOf": [
           {
             "$ref": "#/definitions/ReportStatus"
@@ -112,23 +61,79 @@
           {
             "type": "null"
           }
-        ],
-        "description": "For `completed`; absent means `completed`."
+        ]
       },
       "turn_id": {
         "type": "string"
       }
     },
-    "required": [
-      "kind",
-      "session_id",
-      "turn_id"
-    ],
-    "title": "TurnReportRequest",
-    "type": "object"
+    "definitions": {
+      "ErrorKind": {
+        "description": "Why a turn failed, as the worker classified it.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "auth_required",
+              "agent_exited",
+              "agent_stalled",
+              "worker_restarted"
+            ]
+          },
+          {
+            "description": "A newer worker's kind still settles the turn.",
+            "type": "string",
+            "enum": [
+              "other"
+            ]
+          }
+        ]
+      },
+      "ReportKind": {
+        "type": "string",
+        "enum": [
+          "progress",
+          "completed"
+        ]
+      },
+      "ReportStatus": {
+        "description": "How a `completed` report ends its turn.",
+        "type": "string",
+        "enum": [
+          "completed",
+          "cancelled",
+          "failed"
+        ]
+      },
+      "ReportedContext": {
+        "description": "The context window as the owning worker last reported it, in tokens.",
+        "type": "object",
+        "required": [
+          "size",
+          "used"
+        ],
+        "properties": {
+          "size": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "used": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
+      }
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "TurnReportResponse",
+    "type": "object",
+    "required": [
+      "ok"
+    ],
     "properties": {
       "live_turn_id": {
         "description": "The session's running turn, when a report names another one.",
@@ -143,11 +148,6 @@
       "stale": {
         "type": "boolean"
       }
-    },
-    "required": [
-      "ok"
-    ],
-    "title": "TurnReportResponse",
-    "type": "object"
+    }
   }
 }

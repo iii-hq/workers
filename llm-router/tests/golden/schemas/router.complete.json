@@ -1,41 +1,18 @@
 {
-  "description": "Non-streaming convenience over router::chat: run the turn on an internal channel and return the final assistant message + usage.",
   "function_id": "router::complete",
+  "description": "Non-streaming convenience over router::chat: run the turn on an internal channel and return the final assistant message + usage.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "PromptCacheIntent": {
-        "description": "Why a request's stable prefix is shareable across sessions: `surface_digest` is the caller's content identity for the text before the boundary (`sha256:<hex>`). A routing/accounting hint only — never a provider cache handle, and never evidence of a cache hit.",
-        "properties": {
-          "surface_digest": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "surface_digest"
-        ],
-        "type": "object"
-      },
-      "PromptSection": {
-        "description": "One ordered system-prompt section. `cache_boundary` marks the end of a cumulative prefix worth its own provider cache entry (the frozen agent-profile surface). Adapters without a boundary concept read the sections joined with \"\\n\\n\", which must equal `system_prompt` when both forms are sent.",
-        "properties": {
-          "cache_boundary": {
-            "default": false,
-            "type": "boolean"
-          },
-          "text": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "text"
-        ],
-        "type": "object"
-      }
-    },
+    "title": "ChatCall",
     "description": "ChatRequest minus writer_ref (the sink arrives separately — the function handler wraps the looked-up writer, complete wraps its own).\n\n`messages` / `tools` / `response_format` / `thinking_level` / `provider_options` stay `Value`: they are forwarded to the provider verbatim, so the router does not re-validate their full types (`messages` only gets the shape check in `message_shape_problem`). The struct still derives `JsonSchema` so the SDK emits a real request schema (the freeform sub-fields surface as permissive sub-schemas).",
+    "type": "object",
+    "required": [
+      "messages",
+      "model"
+    ],
     "properties": {
       "cache_intent": {
+        "default": null,
         "anyOf": [
           {
             "$ref": "#/definitions/PromptCacheIntent"
@@ -43,17 +20,16 @@
           {
             "type": "null"
           }
-        ],
-        "default": null
+        ]
       },
       "max_output_tokens": {
         "default": null,
-        "format": "uint64",
-        "minimum": 0.0,
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint64",
+        "minimum": 0.0
       },
       "messages": true,
       "metadata": {
@@ -83,18 +59,18 @@
         "default": null
       },
       "retry_max": {
-        "default": null,
         "description": "Maximum retries after the first provider attempt. Omitted uses the router's configured limit; zero disables retries. Can only reduce that limit.",
-        "format": "uint32",
-        "minimum": 0.0,
+        "default": null,
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint32",
+        "minimum": 0.0
       },
       "session_id": {
-        "default": null,
         "description": "Stable conversation identity, forwarded separately from the per-turn request id.",
+        "default": null,
         "type": [
           "string",
           "null"
@@ -109,13 +85,13 @@
       },
       "system_sections": {
         "default": null,
-        "items": {
-          "$ref": "#/definitions/PromptSection"
-        },
         "type": [
           "array",
           "null"
-        ]
+        ],
+        "items": {
+          "$ref": "#/definitions/PromptSection"
+        }
       },
       "thinking_level": {
         "default": null
@@ -124,25 +100,99 @@
         "default": null
       }
     },
-    "required": [
-      "messages",
-      "model"
-    ],
-    "title": "ChatCall",
-    "type": "object"
+    "definitions": {
+      "PromptCacheIntent": {
+        "description": "Why a request's stable prefix is shareable across sessions: `surface_digest` is the caller's content identity for the text before the boundary (`sha256:<hex>`). A routing/accounting hint only — never a provider cache handle, and never evidence of a cache hit.",
+        "type": "object",
+        "required": [
+          "surface_digest"
+        ],
+        "properties": {
+          "surface_digest": {
+            "type": "string"
+          }
+        }
+      },
+      "PromptSection": {
+        "description": "One ordered system-prompt section. `cache_boundary` marks the end of a cumulative prefix worth its own provider cache entry (the frozen agent-profile surface). Adapters without a boundary concept read the sections joined with \"\\n\\n\", which must equal `system_prompt` when both forms are sent.",
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "cache_boundary": {
+            "default": false,
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "CompleteResponse",
+    "description": "Output of the `router::complete` iii function (non-streaming convenience).",
+    "type": "object",
+    "required": [
+      "message",
+      "model",
+      "provider"
+    ],
+    "properties": {
+      "message": {
+        "$ref": "#/definitions/AssistantMessage"
+      },
+      "model": {
+        "type": "string"
+      },
+      "provider": {
+        "type": "string"
+      },
+      "retried_usage": {
+        "description": "As on `ChatResponse`: what the retried attempts reported, summed.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Usage"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "usage": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Usage"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
     "definitions": {
       "AssistantMessage": {
+        "type": "object",
+        "required": [
+          "content",
+          "model",
+          "provider",
+          "role",
+          "stop_reason",
+          "timestamp"
+        ],
         "properties": {
           "content": {
+            "type": "array",
             "items": {
               "$ref": "#/definitions/ContentBlock"
-            },
-            "type": "array"
+            }
           },
           "error_details": {
+            "description": "What `error_kind` alone does not say, such as an account's usage limit. Omitted when absent; readers that don't know it ignore it.",
             "anyOf": [
               {
                 "$ref": "#/definitions/ErrorDetails"
@@ -150,8 +200,7 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "What `error_kind` alone does not say, such as an account's usage limit. Omitted when absent; readers that don't know it ignore it."
+            ]
           },
           "error_kind": {
             "anyOf": [
@@ -188,8 +237,8 @@
             "$ref": "#/definitions/StopReason"
           },
           "timestamp": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "usage": {
             "anyOf": [
@@ -202,53 +251,50 @@
             ]
           },
           "warnings": {
-            "items": {
-              "type": "string"
-            },
             "type": [
               "array",
               "null"
-            ]
+            ],
+            "items": {
+              "type": "string"
+            }
           }
-        },
-        "required": [
-          "content",
-          "model",
-          "provider",
-          "role",
-          "stop_reason",
-          "timestamp"
-        ],
-        "type": "object"
+        }
       },
       "AssistantRoleTag": {
+        "type": "string",
         "enum": [
           "assistant"
-        ],
-        "type": "string"
+        ]
       },
       "ContentBlock": {
         "description": "Content blocks — the atomic units of message content (README § Content blocks).",
         "oneOf": [
           {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
             "properties": {
               "text": {
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "text"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "text",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
             "properties": {
               "attachment_id": {
                 "description": "Optional link to the stored original in the session-manager attachment store. Transcript bookkeeping for lazy readers only: the harness clears it before `router::chat`, and no provider mapping reads it. Tolerated here so a block that still carries it deserializes instead of failing the request; omitted on the wire when absent.",
@@ -264,21 +310,23 @@
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "image"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "data",
-              "mime",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
             "description": "Reference to an original upload in the session-manager attachment store. A REFERENCE ONLY (never inline bytes); the harness strips it before `router::chat`. Tolerated here so a stray block deserializes instead of failing the request; every counter/mapping emits nothing for it.",
+            "type": "object",
+            "required": [
+              "attachment_id",
+              "mime",
+              "name",
+              "size",
+              "type"
+            ],
             "properties": {
               "attachment_id": {
                 "type": "string"
@@ -290,27 +338,24 @@
                 "type": "string"
               },
               "size": {
+                "type": "integer",
                 "format": "uint64",
-                "minimum": 0.0,
-                "type": "integer"
+                "minimum": 0.0
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "file"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "attachment_id",
-              "mime",
-              "name",
-              "size",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
             "properties": {
               "signature": {
                 "type": [
@@ -322,38 +367,40 @@
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "thinking"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "text",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
             "description": "Opaque redacted thinking payload — replayed verbatim on the Anthropic wire.",
+            "type": "object",
+            "required": [
+              "data",
+              "type"
+            ],
             "properties": {
               "data": {
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "redacted_thinking"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "data",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "arguments",
+              "function_id",
+              "id",
+              "type"
+            ],
             "properties": {
               "arguments": true,
               "function_id": {
@@ -363,27 +410,26 @@
                 "type": "string"
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "function_call"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "arguments",
-              "function_id",
-              "id",
-              "type"
-            ],
-            "type": "object"
+            }
           },
           {
+            "type": "object",
+            "required": [
+              "content",
+              "function_call_id",
+              "type"
+            ],
             "properties": {
               "content": {
+                "type": "array",
                 "items": {
                   "$ref": "#/definitions/ContentBlock"
-                },
-                "type": "array"
+                }
               },
               "function_call_id": {
                 "type": "string"
@@ -395,39 +441,35 @@
                 ]
               },
               "type": {
+                "type": "string",
                 "enum": [
                   "function_result"
-                ],
-                "type": "string"
+                ]
               }
-            },
-            "required": [
-              "content",
-              "function_call_id",
-              "type"
-            ],
-            "type": "object"
+            }
           }
         ]
       },
       "ErrorDetails": {
         "description": "What an error's kind alone does not say. Optional on the assistant message and on the router's `ErrorShape`, and serialized only when present, so every reader that does not know it ignores it: `ErrorKind` itself keeps its five values, because its copies elsewhere deserialize it strictly.",
+        "type": "object",
         "properties": {
           "resets_at_ms": {
             "description": "When that limit resets, in milliseconds since the epoch.",
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "usage_limit": {
-            "default": false,
             "description": "The account's usage limit is reached: a `rate_limited` that waiting a moment does not fix, so the router never retries it.",
+            "default": false,
             "type": "boolean"
           },
           "window": {
+            "description": "Which limit was reached, when the provider said so. An unknown value reads as absent.",
             "anyOf": [
               {
                 "$ref": "#/definitions/UsageWindow"
@@ -435,143 +477,101 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "Which limit was reached, when the provider said so. An unknown value reads as absent."
+            ]
           }
-        },
-        "type": "object"
+        }
       },
       "ErrorKind": {
+        "type": "string",
         "enum": [
           "auth_expired",
           "rate_limited",
           "context_overflow",
           "transient",
           "permanent"
-        ],
-        "type": "string"
+        ]
       },
       "StopReason": {
+        "type": "string",
         "enum": [
           "end",
           "length",
           "function_call",
           "aborted",
           "error"
-        ],
-        "type": "string"
+        ]
       },
       "Usage": {
+        "type": "object",
         "properties": {
           "cache_read": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "cache_write": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "cost_usd": {
-            "format": "double",
             "type": [
               "number",
               "null"
-            ]
+            ],
+            "format": "double"
           },
           "input": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "output": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "reasoning": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           }
-        },
-        "type": "object"
+        }
       },
       "UsageWindow": {
         "description": "The usage window an account's limit belongs to.",
         "oneOf": [
           {
             "description": "The rolling five-hour window.",
+            "type": "string",
             "enum": [
               "five_hour"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "The weekly window (any of the plan's seven-day limits).",
+            "type": "string",
             "enum": [
               "week"
-            ],
-            "type": "string"
+            ]
           }
         ]
       }
-    },
-    "description": "Output of the `router::complete` iii function (non-streaming convenience).",
-    "properties": {
-      "message": {
-        "$ref": "#/definitions/AssistantMessage"
-      },
-      "model": {
-        "type": "string"
-      },
-      "provider": {
-        "type": "string"
-      },
-      "retried_usage": {
-        "anyOf": [
-          {
-            "$ref": "#/definitions/Usage"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "As on `ChatResponse`: what the retried attempts reported, summed."
-      },
-      "usage": {
-        "anyOf": [
-          {
-            "$ref": "#/definitions/Usage"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      }
-    },
-    "required": [
-      "message",
-      "model",
-      "provider"
-    ],
-    "title": "CompleteResponse",
-    "type": "object"
+    }
   }
 }

@@ -1,18 +1,20 @@
 {
-  "description": "Resolve a provider's effective credential + api_url + max_tokens (token-gated); a secret://NAME or env://NAME api_key resolves through the secrets worker.",
   "function_id": "router::provider::resolve",
+  "description": "Resolve a provider's effective credential + api_url + max_tokens (token-gated); a secret://NAME or env://NAME api_key resolves through the secrets worker.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ProviderResolveRequest",
     "description": "Input of `router::provider::resolve`.",
+    "type": "object",
     "properties": {
       "begin_discovery": {
-        "default": false,
         "description": "Begin a latest-wins discovery attempt. Older providers omit this.",
+        "default": false,
         "type": "boolean"
       },
       "id": {
-        "default": "",
         "description": "Provider id to resolve credentials/config for.",
+        "default": "",
         "type": "string"
       },
       "token": {
@@ -22,97 +24,17 @@
           "null"
         ]
       }
-    },
-    "title": "ProviderResolveRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "Credential": {
-        "oneOf": [
-          {
-            "properties": {
-              "key": {
-                "type": "string"
-              },
-              "type": {
-                "enum": [
-                  "api_key"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "key",
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "access_token": {
-                "type": "string"
-              },
-              "expires_at": {
-                "format": "int64",
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "provider_extra": true,
-              "refresh_token": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "scopes": {
-                "items": {
-                  "type": "string"
-                },
-                "type": [
-                  "array",
-                  "null"
-                ]
-              },
-              "type": {
-                "enum": [
-                  "oauth"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "access_token",
-              "type"
-            ],
-            "type": "object"
-          }
-        ]
-      },
-      "CredentialOrigin": {
-        "description": "`credential_source`: where the precedence found the provider's credential. `secret` is a `secret://NAME` or `env://NAME` reference in the slice, resolved through the `secrets` worker; `configured` says whether it actually yielded one.",
-        "enum": [
-          "config",
-          "env",
-          "secret",
-          "none"
-        ],
-        "type": "string"
-      },
-      "CredentialSource": {
-        "description": "Where the resolved credential came from, as providers read it. A resolved `secret://` or `env://` reference reports `config` (the reference lives in the configuration entry); `credential_source` tells them apart.",
-        "enum": [
-          "config",
-          "env",
-          "none"
-        ],
-        "type": "string"
-      }
-    },
+    "title": "ProviderResolveOutput",
     "description": "Output of the `router::provider::resolve` iii function: the effective credential and settings plus the credential diagnostics.",
+    "type": "object",
+    "required": [
+      "configured",
+      "source"
+    ],
     "properties": {
       "api_url": {
         "type": [
@@ -148,6 +70,7 @@
         ]
       },
       "credential_source": {
+        "description": "Where the credential comes from: `config`, `env`, `secret` or `none`.",
         "anyOf": [
           {
             "$ref": "#/definitions/CredentialOrigin"
@@ -155,8 +78,7 @@
           {
             "type": "null"
           }
-        ],
-        "description": "Where the credential comes from: `config`, `env`, `secret` or `none`."
+        ]
       },
       "discovery_attempt": {
         "description": "Opaque lease returned only to a token-authenticated discovery caller.",
@@ -166,22 +88,100 @@
         ]
       },
       "max_tokens": {
-        "format": "uint64",
-        "minimum": 0.0,
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "format": "uint64",
+        "minimum": 0.0
       },
       "source": {
         "$ref": "#/definitions/CredentialSource"
       }
     },
-    "required": [
-      "configured",
-      "source"
-    ],
-    "title": "ProviderResolveOutput",
-    "type": "object"
+    "definitions": {
+      "Credential": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "key",
+              "type"
+            ],
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "api_key"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "access_token",
+              "type"
+            ],
+            "properties": {
+              "access_token": {
+                "type": "string"
+              },
+              "expires_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "provider_extra": true,
+              "refresh_token": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "scopes": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "oauth"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "CredentialOrigin": {
+        "description": "`credential_source`: where the precedence found the provider's credential. `secret` is a `secret://NAME` or `env://NAME` reference in the slice, resolved through the `secrets` worker; `configured` says whether it actually yielded one.",
+        "type": "string",
+        "enum": [
+          "config",
+          "env",
+          "secret",
+          "none"
+        ]
+      },
+      "CredentialSource": {
+        "description": "Where the resolved credential came from, as providers read it. A resolved `secret://` or `env://` reference reports `config` (the reference lives in the configuration entry); `credential_source` tells them apart.",
+        "type": "string",
+        "enum": [
+          "config",
+          "env",
+          "none"
+        ]
+      }
+    }
   }
 }

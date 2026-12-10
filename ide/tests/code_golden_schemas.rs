@@ -140,6 +140,47 @@ fn example_as<T: serde::de::DeserializeOwned>(function_id: &str, idx: usize) -> 
     })
 }
 
+/// Models that see `path` after a multi-KB `ops`/`content` value drop it
+/// ("invalid `files[0]`: missing field `path`"). The published schema and
+/// its examples must therefore list `path` FIRST in every `files` entry,
+/// after the same JSON text round trip the wire does (which keeps key order
+/// only because serde_json's `preserve_order` is on).
+#[test]
+fn files_entries_list_path_first_in_schema_and_examples() {
+    for (function_id, spec_def) in [
+        ("coder::create-file", "CreateFileSpec"),
+        ("coder::update-file", "UpdateFileSpec"),
+    ] {
+        let spec = catalog()
+            .into_iter()
+            .find(|s| s.function_id == function_id)
+            .unwrap();
+        let wire = serde_json::to_string(&spec.request_schema).unwrap();
+        let schema: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        let first_key = |v: &serde_json::Value| {
+            v.as_object()
+                .and_then(|o| o.keys().next().cloned())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            first_key(&schema["definitions"][spec_def]["properties"]),
+            "path",
+            "{function_id}: {spec_def} properties must start with `path`"
+        );
+        let examples = schema["examples"].as_array().unwrap();
+        assert!(!examples.is_empty());
+        for example in examples {
+            for entry in example["files"].as_array().unwrap() {
+                assert_eq!(
+                    first_key(entry),
+                    "path",
+                    "{function_id}: example entry {entry} must start with `path`"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn info_example_round_trips() {
     let _input: ide::code::functions::info::InfoInput = example_as("coder::info", 0);

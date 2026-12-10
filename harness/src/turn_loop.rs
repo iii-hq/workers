@@ -399,8 +399,15 @@ fn generate_origin(
     origin["build"] = json!(env!("GIT_SHA"));
     origin["req"] = json!({
         "system_sha": json_sha(&system_prompt),
-        "tools_sha": json_sha(&serde_json::to_value(tools).unwrap_or(Value::Null)),
-        "messages_sha": json_sha(messages),
+        "tools_sha": json_sha(&crate::canonical_json::Sorted(
+            &serde_json::to_value(tools).unwrap_or(Value::Null)
+        )),
+        "messages_sha": json_sha(
+            &messages
+                .iter()
+                .map(crate::canonical_json::Sorted)
+                .collect::<Vec<_>>()
+        ),
         "n": messages.len(),
     });
     origin
@@ -6543,7 +6550,11 @@ mod tests {
         let forward = serde_json::json!({ "a": 1, "b": { "c": 2, "d": 3 } });
         let reversed: serde_json::Value =
             serde_json::from_str(r#"{ "b": { "d": 3, "c": 2 }, "a": 1 }"#).unwrap();
-        assert_eq!(super::json_sha(&forward), super::json_sha(&reversed));
+        use crate::canonical_json::Sorted;
+        assert_eq!(
+            super::json_sha(&Sorted(&forward)),
+            super::json_sha(&Sorted(&reversed))
+        );
 
         let mut annotations = serde_json::Map::new();
         annotations.insert("build".into(), "forged".into());

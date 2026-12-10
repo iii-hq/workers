@@ -1,17 +1,39 @@
 {
-  "description": "Refresh the xAI catalog slice from GET /v1/models and reconcile it through the router; returns ok, retained model count and safe discovery outcome.",
   "function_id": "provider::xai::refresh_models",
+  "description": "Refresh the xAI catalog slice from GET /v1/models and reconcile it through the router; returns ok, retained model count and safe discovery outcome.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "description": "Input of a provider's `provider::<id>::refresh_models` — takes no arguments. A struct (not `Value`) keeps the request schema concrete; unknown fields (e.g. the engine-injected `_caller_worker_id`) are ignored.",
     "title": "RefreshModelsRequest",
+    "description": "Input of a provider's `provider::<id>::refresh_models` — takes no arguments. A struct (not `Value`) keeps the request schema concrete; unknown fields (e.g. the engine-injected `_caller_worker_id`) are ignored.",
     "type": "object"
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "DiscoveryRefreshResponse",
+    "description": "Extended refresh acknowledgement. The legacy {ok,count} stays unchanged.",
+    "type": "object",
+    "required": [
+      "count",
+      "discovery",
+      "ok"
+    ],
+    "properties": {
+      "count": {
+        "type": "integer",
+        "format": "uint",
+        "minimum": 0.0
+      },
+      "discovery": {
+        "$ref": "#/definitions/DiscoveryOutcome"
+      },
+      "ok": {
+        "type": "boolean"
+      }
+    },
     "definitions": {
       "DiscoveryOutcome": {
         "description": "Safe discovery categories. No upstream message, team id or URL is retained.",
+        "type": "string",
         "enum": [
           "success",
           "empty",
@@ -22,30 +44,8 @@
           "rate_limit",
           "unavailable",
           "invalid_response"
-        ],
-        "type": "string"
+        ]
       }
-    },
-    "description": "Extended refresh acknowledgement. The legacy {ok,count} stays unchanged.",
-    "properties": {
-      "count": {
-        "format": "uint",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "discovery": {
-        "$ref": "#/definitions/DiscoveryOutcome"
-      },
-      "ok": {
-        "type": "boolean"
-      }
-    },
-    "required": [
-      "count",
-      "discovery",
-      "ok"
-    ],
-    "title": "DiscoveryRefreshResponse",
-    "type": "object"
+    }
   }
 }

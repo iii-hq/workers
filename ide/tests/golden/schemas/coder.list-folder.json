@@ -1,116 +1,45 @@
 {
-  "description": "List one folder, paginated and sorted by name. Entries carry only name; entry path = response path + '/' + name. Non-accessible entries are listed with non_accessible: true. Paths: relative to the primary root or absolute inside an allowed root (see coder::info).",
   "function_id": "coder::list-folder",
+  "description": "List one folder, paginated and sorted by name. Entries carry only name; entry path = response path + '/' + name. Non-accessible entries are listed with non_accessible: true. Paths: relative to the primary root or absolute inside an allowed root (see coder::info).",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ListFolderInput",
     "examples": [
       {
+        "path": "src",
         "page": 1,
-        "page_size": 50,
-        "path": "src"
+        "page_size": 50
       }
     ],
+    "type": "object",
     "properties": {
+      "path": {
+        "description": "Folder to list (default `.`).",
+        "default": ".",
+        "type": "string"
+      },
       "page": {
         "default": 1,
+        "type": "integer",
         "format": "uint32",
-        "minimum": 0.0,
-        "type": "integer"
+        "minimum": 0.0
       },
       "page_size": {
-        "default": null,
         "description": "Capped at list_max_page_size; defaults to list_default_page_size (see coder::info).",
-        "format": "uint32",
-        "minimum": 0.0,
+        "default": null,
         "type": [
           "integer",
           "null"
-        ]
-      },
-      "path": {
-        "default": ".",
-        "description": "Folder to list (default `.`).",
-        "type": "string"
+        ],
+        "format": "uint32",
+        "minimum": 0.0
       }
-    },
-    "title": "ListFolderInput",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "DirEntry": {
-        "properties": {
-          "kind": {
-            "$ref": "#/definitions/EntryKind"
-          },
-          "mtime": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "name": {
-            "description": "Entry basename. The absolute path is derivable from the response's `path`: entry path = folder path + \"/\" + name.",
-            "type": "string"
-          },
-          "non_accessible": {
-            "description": "True if this entry matches `non_accessible_globs` — caller cannot read/write/delete it via `coder::*` even though it shows up here.",
-            "type": "boolean"
-          },
-          "size": {
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "kind",
-          "mtime",
-          "name",
-          "non_accessible",
-          "size"
-        ],
-        "type": "object"
-      },
-      "EntryKind": {
-        "enum": [
-          "file",
-          "dir",
-          "symlink",
-          "other"
-        ],
-        "type": "string"
-      }
-    },
-    "properties": {
-      "entries": {
-        "items": {
-          "$ref": "#/definitions/DirEntry"
-        },
-        "type": "array"
-      },
-      "has_more": {
-        "type": "boolean"
-      },
-      "page": {
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "page_size": {
-        "format": "uint32",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "path": {
-        "description": "Canonical absolute path of the listed folder (resolved through the jail). Entries carry only `name`; derive an entry's absolute path by joining: entry path = this path + \"/\" + name. Operations on derived paths re-validate through the jail.",
-        "type": "string"
-      },
-      "total": {
-        "format": "uint64",
-        "minimum": 0.0,
-        "type": "integer"
-      }
-    },
+    "title": "ListFolderOutput",
+    "type": "object",
     "required": [
       "entries",
       "has_more",
@@ -119,7 +48,78 @@
       "path",
       "total"
     ],
-    "title": "ListFolderOutput",
-    "type": "object"
+    "properties": {
+      "path": {
+        "description": "Canonical absolute path of the listed folder (resolved through the jail). Entries carry only `name`; derive an entry's absolute path by joining: entry path = this path + \"/\" + name. Operations on derived paths re-validate through the jail.",
+        "type": "string"
+      },
+      "entries": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/DirEntry"
+        }
+      },
+      "total": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "page": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "page_size": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "has_more": {
+        "type": "boolean"
+      }
+    },
+    "definitions": {
+      "DirEntry": {
+        "type": "object",
+        "required": [
+          "kind",
+          "mtime",
+          "name",
+          "non_accessible",
+          "size"
+        ],
+        "properties": {
+          "name": {
+            "description": "Entry basename. The absolute path is derivable from the response's `path`: entry path = folder path + \"/\" + name.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/EntryKind"
+          },
+          "size": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "mtime": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "non_accessible": {
+            "description": "True if this entry matches `non_accessible_globs` — caller cannot read/write/delete it via `coder::*` even though it shows up here.",
+            "type": "boolean"
+          }
+        }
+      },
+      "EntryKind": {
+        "type": "string",
+        "enum": [
+          "file",
+          "dir",
+          "symlink",
+          "other"
+        ]
+      }
+    }
   }
 }

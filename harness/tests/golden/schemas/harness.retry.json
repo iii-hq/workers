@@ -2,6 +2,11 @@
   "function_id": "harness::retry",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RetryRequest",
+    "type": "object",
+    "required": [
+      "session_id"
+    ],
     "properties": {
       "report_to_parent": {
         "description": "For a sub-agent whose parent already heard it end: wake the parent again when the retried turn ends (chat-ux W3.6). Default true.",
@@ -13,25 +18,20 @@
       "session_id": {
         "type": "string"
       }
-    },
-    "required": [
-      "session_id"
-    ],
-    "title": "RetryRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RetryResponse",
+    "type": "object",
+    "required": [
+      "turn_id"
+    ],
     "properties": {
       "turn_id": {
         "description": "The turn that re-runs the failed one.",
         "type": "string"
       }
-    },
-    "required": [
-      "turn_id"
-    ],
-    "title": "RetryResponse",
-    "type": "object"
+    }
   }
 }

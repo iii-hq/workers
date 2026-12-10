@@ -2,298 +2,11 @@
   "function_id": "harness::spawn",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "ExposeMode": {
-        "description": "How allowed functions reach the model (harness.md § Exposure modes).",
-        "enum": [
-          "agent_call",
-          "native"
-        ],
-        "type": "string"
-      },
-      "FunctionPolicy": {
-        "description": "The fail-closed dispatch policy (harness.md § Functions). Absent on the send => every call denied (a plain chat loop).",
-        "properties": {
-          "allow": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "deny": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "expose": {
-            "allOf": [
-              {
-                "$ref": "#/definitions/ExposeMode"
-              }
-            ],
-            "default": "agent_call"
-          }
-        },
-        "type": "object"
-      },
-      "OutputContract": {
-        "description": "Free text by default; `json` constrains the final answer to a JSON value, validated against `schema` when supplied.",
-        "oneOf": [
-          {
-            "properties": {
-              "type": {
-                "enum": [
-                  "text"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "schema": true,
-              "type": {
-                "enum": [
-                  "json"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
-          }
-        ]
-      },
-      "SpawnOptions": {
-        "properties": {
-          "filesystem_root": {
-            "description": "Absolute filesystem root for the child turn; omit to inherit the parent's (a reused child keeps its own).",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "functions": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/FunctionPolicy"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Dispatch policy for the child, intersected with the parent's (narrow, never escalate)."
-          },
-          "max_children": {
-            "description": "Fan-out guard for the child's own spawns.",
-            "format": "uint32",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "max_output_tokens": {
-            "description": "Inherits the parent's ceiling unless explicitly narrowed/overridden.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "max_turns": {
-            "description": "Turn cap for the child, capped at the parent's remaining budget; omit unless required (small values strand the child).",
-            "format": "uint32",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "max_validation_retries": {
-            "description": "Override of the child's validation-retry budget.",
-            "format": "uint32",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "orchestrator": {
-            "description": "Let the child spawn, send, and remove observers (still capped by the parent's policy); default false makes it a leaf.",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "output": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/OutputContract"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The child's deliverable: text / json / json+schema."
-          },
-          "skills": {
-            "description": "Exact skill ids advertised to the child; omitted or empty means all (a reused child inherits when omitted).",
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "system_prompt": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "system_prompt_strategy": {
-            "allOf": [
-              {
-                "$ref": "#/definitions/SystemPromptStrategy"
-              }
-            ],
-            "default": "enrich",
-            "description": "How `system_prompt` combines with the built-in prompt."
-          },
-          "thinking_level": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/ThinkingLevel"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "SubagentColor": {
-        "description": "Closed palette consumed by UIs. A colour outside it (models like to say `orange`) falls back to `neutral` instead of failing the whole spawn on a display-only field — a rejected spawn cost a live orchestrator a step and a re-dispatch (MOT-4718).",
-        "enum": [
-          "neutral",
-          "blue",
-          "purple",
-          "teal",
-          "green",
-          "amber",
-          "rose"
-        ],
-        "type": "string"
-      },
-      "SubagentDisplay": {
-        "description": "Display-only identity for a spawned child. The name becomes the session title; icon and color are closed semantic tokens consumed by UIs.",
-        "properties": {
-          "color": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/SubagentColor"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "icon": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/SubagentIcon"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "name": {
-            "description": "Short functional name such as `Frontend`; trimmed, and cut to its first 48 characters when longer.",
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "required": [
-          "name"
-        ],
-        "type": "object"
-      },
-      "SubagentIcon": {
-        "enum": [
-          "agent",
-          "code",
-          "search",
-          "terminal",
-          "database",
-          "test",
-          "review",
-          "docs",
-          "design"
-        ],
-        "type": "string"
-      },
-      "SystemPromptStrategy": {
-        "description": "How a caller-supplied system prompt combines with the built-in identity prompt.",
-        "oneOf": [
-          {
-            "description": "Caller prompt replaces the built-in prompt verbatim.",
-            "enum": [
-              "override"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "Caller prompt is appended to the built-in identity prompt.",
-            "enum": [
-              "enrich"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "No system prompt is sent to the model.",
-            "enum": [
-              "disabled"
-            ],
-            "type": "string"
-          }
-        ]
-      },
-      "ThinkingLevel": {
-        "oneOf": [
-          {
-            "enum": [
-              "minimal",
-              "low",
-              "medium",
-              "high",
-              "xhigh"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "No reasoning at all; honoured only where the model advertises `supports_thinking_off` (elsewhere the provider falls back to its own lowest setting, or omits the parameter, and warns).",
-            "enum": [
-              "off"
-            ],
-            "type": "string"
-          }
-        ]
-      }
-    },
+    "title": "SpawnRequest",
+    "type": "object",
+    "required": [
+      "task"
+    ],
     "properties": {
       "agent": {
         "description": "Directory agent profile id (`directory::agents::*`) supplying the child's prompt, skills, model, and display; refused with `options.system_prompt`. Omitted, an in-turn spawn continues the parent turn's profile (name `options.system_prompt` for a child that needs a different identity).",
@@ -303,6 +16,7 @@
         ]
       },
       "display": {
+        "description": "Display-only name/icon/color for the child session; never affects ids, policy, or routing.",
         "anyOf": [
           {
             "$ref": "#/definitions/SubagentDisplay"
@@ -310,8 +24,7 @@
           {
             "type": "null"
           }
-        ],
-        "description": "Display-only name/icon/color for the child session; never affects ids, policy, or routing."
+        ]
       },
       "model": {
         "type": [
@@ -354,14 +67,308 @@
         "type": "string"
       }
     },
-    "required": [
-      "task"
-    ],
-    "title": "SpawnRequest",
-    "type": "object"
+    "definitions": {
+      "ExposeMode": {
+        "description": "How allowed functions reach the model (harness.md § Exposure modes).",
+        "type": "string",
+        "enum": [
+          "agent_call",
+          "native"
+        ]
+      },
+      "FunctionPolicy": {
+        "description": "The fail-closed dispatch policy (harness.md § Functions). Absent on the send => every call denied (a plain chat loop).",
+        "type": "object",
+        "properties": {
+          "allow": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "deny": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expose": {
+            "default": "agent_call",
+            "allOf": [
+              {
+                "$ref": "#/definitions/ExposeMode"
+              }
+            ]
+          }
+        }
+      },
+      "OutputContract": {
+        "description": "Free text by default; `json` constrains the final answer to a JSON value, validated against `schema` when supplied.",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "schema": true,
+              "type": {
+                "type": "string",
+                "enum": [
+                  "json"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "SpawnOptions": {
+        "type": "object",
+        "properties": {
+          "filesystem_root": {
+            "description": "Absolute filesystem root for the child turn; omit to inherit the parent's (a reused child keeps its own).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "functions": {
+            "description": "Dispatch policy for the child, intersected with the parent's (narrow, never escalate).",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FunctionPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_children": {
+            "description": "Fan-out guard for the child's own spawns.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "max_output_tokens": {
+            "description": "Inherits the parent's ceiling unless explicitly narrowed/overridden.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "max_turns": {
+            "description": "Turn cap for the child, capped at the parent's remaining budget; omit unless required (small values strand the child).",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "max_validation_retries": {
+            "description": "Override of the child's validation-retry budget.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "orchestrator": {
+            "description": "Let the child spawn, send, and remove observers (still capped by the parent's policy); default false makes it a leaf.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "output": {
+            "description": "The child's deliverable: text / json / json+schema.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/OutputContract"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skills": {
+            "description": "Exact skill ids advertised to the child; omitted or empty means all (a reused child inherits when omitted).",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "system_prompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "system_prompt_strategy": {
+            "description": "How `system_prompt` combines with the built-in prompt.",
+            "default": "enrich",
+            "allOf": [
+              {
+                "$ref": "#/definitions/SystemPromptStrategy"
+              }
+            ]
+          },
+          "thinking_level": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ThinkingLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SubagentColor": {
+        "description": "Closed palette consumed by UIs. A colour outside it (models like to say `orange`) falls back to `neutral` instead of failing the whole spawn on a display-only field — a rejected spawn cost a live orchestrator a step and a re-dispatch (MOT-4718).",
+        "type": "string",
+        "enum": [
+          "neutral",
+          "blue",
+          "purple",
+          "teal",
+          "green",
+          "amber",
+          "rose"
+        ]
+      },
+      "SubagentDisplay": {
+        "description": "Display-only identity for a spawned child. The name becomes the session title; icon and color are closed semantic tokens consumed by UIs.",
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SubagentColor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SubagentIcon"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "description": "Short functional name such as `Frontend`; trimmed, and cut to its first 48 characters when longer.",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "SubagentIcon": {
+        "type": "string",
+        "enum": [
+          "agent",
+          "code",
+          "search",
+          "terminal",
+          "database",
+          "test",
+          "review",
+          "docs",
+          "design"
+        ]
+      },
+      "SystemPromptStrategy": {
+        "description": "How a caller-supplied system prompt combines with the built-in identity prompt.",
+        "oneOf": [
+          {
+            "description": "Caller prompt replaces the built-in prompt verbatim.",
+            "type": "string",
+            "enum": [
+              "override"
+            ]
+          },
+          {
+            "description": "Caller prompt is appended to the built-in identity prompt.",
+            "type": "string",
+            "enum": [
+              "enrich"
+            ]
+          },
+          {
+            "description": "No system prompt is sent to the model.",
+            "type": "string",
+            "enum": [
+              "disabled"
+            ]
+          }
+        ]
+      },
+      "ThinkingLevel": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ]
+          },
+          {
+            "description": "No reasoning at all; honoured only where the model advertises `supports_thinking_off` (elsewhere the provider falls back to its own lowest setting, or omits the parameter, and warns).",
+            "type": "string",
+            "enum": [
+              "off"
+            ]
+          }
+        ]
+      }
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "SpawnResponse",
+    "type": "object",
+    "required": [
+      "child_session_id",
+      "child_turn_id",
+      "report"
+    ],
     "properties": {
       "child_session_id": {
         "type": "string"
@@ -374,17 +381,10 @@
         "type": "string"
       },
       "reused": {
-        "default": false,
         "description": "The named session already existed and was reused — its prior transcript and parent linkage were retained (only possible with an explicit `session_id`).",
+        "default": false,
         "type": "boolean"
       }
-    },
-    "required": [
-      "child_session_id",
-      "child_turn_id",
-      "report"
-    ],
-    "title": "SpawnResponse",
-    "type": "object"
+    }
   }
 }

@@ -1,22 +1,59 @@
 {
-  "description": "Replace a provider's catalog slice — the only catalog write path (token-gated).",
   "function_id": "router::models::reconcile",
+  "description": "Replace a provider's catalog slice — the only catalog write path (token-gated).",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ModelsReconcileRequest",
+    "description": "Input of `router::models::reconcile` — the only catalog write path.",
+    "type": "object",
+    "properties": {
+      "discovery": {
+        "description": "Optional token-gated discovery completion. Failures preserve the slice.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/DiscoveryReport"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "models": {
+        "description": "The full replacement set of models for this provider.",
+        "default": [],
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Model"
+        }
+      },
+      "provider": {
+        "description": "Provider whose catalog slice is being replaced.",
+        "default": "",
+        "type": "string"
+      },
+      "token": {
+        "description": "Registration token gating the write (optional).",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
     "definitions": {
       "DiscoveryCode": {
         "description": "Explicit allowlist: arbitrary error strings cannot cross the router boundary.",
+        "type": "string",
         "enum": [
           "permission-denied",
           "invalid-api-key",
           "insufficient-credits",
           "spending-limit-exceeded",
           "rate-limit-exceeded"
-        ],
-        "type": "string"
+        ]
       },
       "DiscoveryOutcome": {
         "description": "Safe discovery categories. No upstream message, team id or URL is retained.",
+        "type": "string",
         "enum": [
           "success",
           "empty",
@@ -27,11 +64,14 @@
           "rate_limit",
           "unavailable",
           "invalid_response"
-        ],
-        "type": "string"
+        ]
       },
       "DiscoveryReport": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "attempt",
+          "outcome"
+        ],
         "properties": {
           "attempt": {
             "type": "string"
@@ -47,30 +87,33 @@
             ]
           },
           "http_status": {
-            "format": "uint16",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint16",
+            "minimum": 0.0
           },
           "outcome": {
             "$ref": "#/definitions/DiscoveryOutcome"
           }
         },
-        "required": [
-          "attempt",
-          "outcome"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "Model": {
         "description": "The capability record (README § Model descriptor).",
+        "type": "object",
+        "required": [
+          "context_window",
+          "id",
+          "max_output_tokens",
+          "provider"
+        ],
         "properties": {
           "context_window": {
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "display_name": {
             "type": [
@@ -82,17 +125,17 @@
             "type": "string"
           },
           "input_limit": {
-            "format": "uint64",
-            "minimum": 0.0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "uint64",
+            "minimum": 0.0
           },
           "max_output_tokens": {
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
+            "minimum": 0.0
           },
           "pricing": {
             "anyOf": [
@@ -108,15 +151,16 @@
             "type": "string"
           },
           "reasoning_efforts": {
-            "items": {
-              "$ref": "#/definitions/ReasoningEffort"
-            },
             "type": [
               "array",
               "null"
-            ]
+            ],
+            "items": {
+              "$ref": "#/definitions/ReasoningEffort"
+            }
           },
           "speech": {
+            "description": "Set on speech models only; see [`SpeechModel`].",
             "anyOf": [
               {
                 "$ref": "#/definitions/SpeechModel"
@@ -124,18 +168,17 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "Set on speech models only; see [`SpeechModel`]."
+            ]
           },
           "speeds": {
             "description": "Faster inference routes beyond standard; `None`/empty = standard only.",
-            "items": {
-              "$ref": "#/definitions/SpeedTier"
-            },
             "type": [
               "array",
               "null"
-            ]
+            ],
+            "items": {
+              "$ref": "#/definitions/SpeedTier"
+            }
           },
           "supports_cache": {
             "type": [
@@ -181,114 +224,111 @@
             ]
           },
           "thinking_budgets": {
-            "additionalProperties": {
-              "format": "uint64",
-              "minimum": 0.0,
-              "type": "integer"
-            },
             "type": [
               "object",
               "null"
-            ]
+            ],
+            "additionalProperties": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
           }
-        },
-        "required": [
-          "context_window",
-          "id",
-          "max_output_tokens",
-          "provider"
-        ],
-        "type": "object"
+        }
       },
       "PriceTier": {
         "description": "The card a request is billed on once its prompt passes `above_prompt_tokens`, USD per million tokens like the base card. A rate left out is the base card's.",
-        "properties": {
-          "above_prompt_tokens": {
-            "description": "The prompt size (input, cache read and cache write tokens) past which this card applies.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "cache_read": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "cache_write": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "input": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "output": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          }
-        },
+        "type": "object",
         "required": [
           "above_prompt_tokens"
         ],
-        "type": "object"
+        "properties": {
+          "above_prompt_tokens": {
+            "description": "The prompt size (input, cache read and cache write tokens) past which this card applies.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "cache_read": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "cache_write": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "input": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "output": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
       },
       "Pricing": {
         "description": "A model's price card, USD per million tokens.",
+        "type": "object",
         "properties": {
           "cache_read": {
-            "format": "double",
             "type": [
               "number",
               "null"
-            ]
+            ],
+            "format": "double"
           },
           "cache_write": {
-            "format": "double",
             "type": [
               "number",
               "null"
-            ]
+            ],
+            "format": "double"
           },
           "input": {
-            "format": "double",
             "type": [
               "number",
               "null"
-            ]
+            ],
+            "format": "double"
           },
           "output": {
-            "format": "double",
             "type": [
               "number",
               "null"
-            ]
+            ],
+            "format": "double"
           },
           "tiers": {
             "description": "The prices past a prompt size, lowest threshold first, for a model whose provider bills a long prompt on another card (Claude Haiku 5.5 past 100k prompt tokens). The rates above are the card below the first tier's threshold. Absent when the model has one card. Published for readers (a usage panel); the router fills `cost_usd` from the rates above, and a provider that bills tiers reports its own `cost_usd`.",
-            "items": {
-              "$ref": "#/definitions/PriceTier"
-            },
             "type": [
               "array",
               "null"
-            ]
+            ],
+            "items": {
+              "$ref": "#/definitions/PriceTier"
+            }
           }
-        },
-        "type": "object"
+        }
       },
       "ReasoningEffort": {
         "description": "One provider-native reasoning effort advertised for a specific model.\n\nValues intentionally remain strings: provider catalogs can add efforts without requiring a router-wide enum release first.",
+        "type": "object",
+        "required": [
+          "effort"
+        ],
         "properties": {
           "description": {
             "type": [
@@ -299,57 +339,57 @@
           "effort": {
             "type": "string"
           }
-        },
-        "required": [
-          "effort"
-        ],
-        "type": "object"
+        }
       },
       "SpeechModality": {
         "description": "What a speech model does. Chat models carry no `speech` block.",
         "oneOf": [
           {
             "description": "Speech to text, served through `router::transcribe`.",
+            "type": "string",
             "enum": [
               "stt"
-            ],
-            "type": "string"
+            ]
           },
           {
             "description": "Text to speech, served through `router::speak`.",
+            "type": "string",
             "enum": [
               "tts"
-            ],
-            "type": "string"
+            ]
           }
         ]
       },
       "SpeechModel": {
         "description": "Facts about a speech model. Present only on models served through `router::transcribe` / `router::speak`; such models report `context_window` and `max_output_tokens` as 0.",
+        "type": "object",
+        "required": [
+          "modality"
+        ],
         "properties": {
           "languages": {
             "description": "BCP-47 tags of the languages the model handles; empty when the provider does not say.",
+            "type": "array",
             "items": {
               "type": "string"
-            },
-            "type": "array"
+            }
           },
           "modality": {
             "$ref": "#/definitions/SpeechModality"
           },
           "streaming": {
-            "default": false,
             "description": "Realtime input (stt) or streamed audio output (tts) is available.",
+            "default": false,
             "type": "boolean"
           }
-        },
-        "required": [
-          "modality"
-        ],
-        "type": "object"
+        }
       },
       "SpeedTier": {
         "description": "A faster inference route a model offers beyond its standard one (e.g. Anthropic's `speed: \"fast\"`, OpenAI's priority processing). A caller asks for it with `provider_options.<provider>.speed = <speed>`; the provider maps that neutral value onto its own wire field, so clients never carry provider-specific knobs. A model without tiers runs at standard speed only.",
+        "type": "object",
+        "required": [
+          "speed"
+        ],
         "properties": {
           "description": {
             "description": "What the tier trades, in the provider's words, shown beside the choice.",
@@ -359,6 +399,7 @@
             ]
           },
           "pricing": {
+            "description": "Per-MTok card billed when a request runs at this speed; `None` when the provider does not know (cost then falls back to the model card).",
             "anyOf": [
               {
                 "$ref": "#/definitions/Pricing"
@@ -366,75 +407,34 @@
               {
                 "type": "null"
               }
-            ],
-            "description": "Per-MTok card billed when a request runs at this speed; `None` when the provider does not know (cost then falls back to the model card)."
+            ]
           },
           "speed": {
             "description": "The value a caller sends as `speed` (`fast`). Strings, like efforts, so a provider can add a tier without a router-wide enum release.",
             "type": "string"
           }
-        },
-        "required": [
-          "speed"
-        ],
-        "type": "object"
+        }
       }
-    },
-    "description": "Input of `router::models::reconcile` — the only catalog write path.",
-    "properties": {
-      "discovery": {
-        "anyOf": [
-          {
-            "$ref": "#/definitions/DiscoveryReport"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "Optional token-gated discovery completion. Failures preserve the slice."
-      },
-      "models": {
-        "default": [],
-        "description": "The full replacement set of models for this provider.",
-        "items": {
-          "$ref": "#/definitions/Model"
-        },
-        "type": "array"
-      },
-      "provider": {
-        "default": "",
-        "description": "Provider whose catalog slice is being replaced.",
-        "type": "string"
-      },
-      "token": {
-        "description": "Registration token gating the write (optional).",
-        "type": [
-          "string",
-          "null"
-        ]
-      }
-    },
-    "title": "ModelsReconcileRequest",
-    "type": "object"
+    }
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ModelsReconcileResponse",
     "description": "Output of the `router::models::reconcile` iii function.",
-    "properties": {
-      "count": {
-        "format": "uint",
-        "minimum": 0.0,
-        "type": "integer"
-      },
-      "provider": {
-        "type": "string"
-      }
-    },
+    "type": "object",
     "required": [
       "count",
       "provider"
     ],
-    "title": "ModelsReconcileResponse",
-    "type": "object"
+    "properties": {
+      "count": {
+        "type": "integer",
+        "format": "uint",
+        "minimum": 0.0
+      },
+      "provider": {
+        "type": "string"
+      }
+    }
   }
 }

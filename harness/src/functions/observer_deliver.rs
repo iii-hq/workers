@@ -311,6 +311,17 @@ pub async fn handle(
     metadata: Option<Value>,
     origin: Option<&Origin>,
 ) -> Result<DeliverResult, crate::error::HarnessError> {
+    // Boxed: the delivery future is large (`preserve_order` maps grew every
+    // `Value`); keep it off the caller's future and stack.
+    Box::pin(handle_inner(deps, event, metadata, origin)).await
+}
+
+async fn handle_inner(
+    deps: &Deps,
+    event: Value,
+    metadata: Option<Value>,
+    origin: Option<&Origin>,
+) -> Result<DeliverResult, crate::error::HarnessError> {
     let Some(meta) = metadata.and_then(|m| serde_json::from_value::<DeliverMetadata>(m).ok())
     else {
         tracing::warn!("{DELIVER_ID}: delivery without a `__binding` key; dropping");
@@ -1234,13 +1245,13 @@ mod tests {
     #[test]
     fn notification_text_tells_how_to_read_a_shortened_event() {
         let b = wake_binding("state::on-changed");
-        // Keys print sorted, so the char cut drops `scope`: the hint names it.
+        // Keys print in written order, so the char cut drops `scope`: the hint names it.
         let long = json!({ "key": "facts", "new_value": "y".repeat(20_000), "scope": "run" });
         let text = notification_text(&b, &long);
         let hint = text.lines().last().unwrap();
         assert!(hint.contains("only part of the event"), "{hint}");
         assert!(
-            hint.contains(r#"`state::get` {"key":"facts","scope":"run"}"#),
+            hint.contains(r#"`state::get` {"scope":"run","key":"facts"}"#),
             "{hint}"
         );
 
