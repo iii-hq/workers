@@ -162,9 +162,9 @@ The stack build keys its `rust-cache` entry on every installed toolchain, and
 the larger-runner image ships a different preinstalled stable than
 `ubuntu-latest`. The build therefore uninstalls every toolchain except the
 pinned one before restoring the cache, so the entry the trusted `main` push
-publishes from `workers-ci-linux-8core` is the one PR builds on
-`ubuntu-latest` restore. Both pools must stay on this contract; a build that
-logs `No cache found.` on a PR while `main` is publishing means the keys have
+publishes from `ubuntu-latest` is the one PR builds restore, and a benchmark
+build on `workers-ci-linux-8core` restores it too. A build that logs
+`No cache found.` on a PR while `main` is publishing means the keys have
 drifted again.
 
 Use
