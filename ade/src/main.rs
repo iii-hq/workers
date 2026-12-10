@@ -146,6 +146,7 @@ async fn main() -> Result<()> {
     // local seed (`127.0.0.1` unless the seed file says otherwise).
     let bind_host = bind_host_for(host_from_cli, seed_host, runtime_config.http_host);
     server::set_bind_host(bind_host);
+    server::set_port_up_to(cfg.http_port_up_to);
 
     // Ephemeral per-instance state (the workspace tabs/panes layout) lives
     // under `data_dir`, never in the committed configuration YAML. Entries
@@ -244,6 +245,8 @@ async fn main() -> Result<()> {
         ready_addr,
         engine_url_redacted,
     );
+    // `[stdout]` asks iii compose to surface this line on the CLI.
+    println!("[stdout] {}", ready_message(ready_addr));
 
     wait_for_shutdown_signal().await?;
     tracing::info!("ade shutting down");
@@ -273,6 +276,16 @@ async fn wait_for_shutdown_signal() -> std::io::Result<()> {
     {
         tokio::signal::ctrl_c().await
     }
+}
+
+/// The operator-facing ready line. An unspecified bind (`0.0.0.0`) is shown
+/// as loopback so the URL can be opened as printed.
+fn ready_message(addr: std::net::SocketAddr) -> String {
+    let mut addr = addr;
+    if addr.ip().is_unspecified() {
+        addr.set_ip(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    }
+    format!("The ADE is running, open http://{addr}/ to use it.")
 }
 
 /// The interface to bind: an explicit `--http-host` first, then the stored

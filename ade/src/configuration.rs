@@ -540,7 +540,7 @@ async fn rebind(
     control: &ServerControlCell,
     new_port: u16,
 ) -> anyhow::Result<()> {
-    let listener = server::bind_listener(new_port).await?;
+    let listener = server::bind_listener_in_range(new_port).await?;
     let new_control = server::spawn_server(listener, state.clone());
 
     let old = {

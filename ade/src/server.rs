@@ -273,7 +273,7 @@ pub async fn serve(
 
 /// Bind the initial listener and spawn its server task.
 pub async fn start(http_port: u16, state: AppState) -> anyhow::Result<ServerHandle> {
-    let listener = bind_listener(http_port).await?;
+    let listener = bind_listener_in_range(http_port).await?;
     let local_addr = listener
         .local_addr()
         .with_context(|| "reading bound listener local_addr")?;
@@ -300,6 +300,54 @@ pub fn bind_host() -> std::net::IpAddr {
         .get()
         .copied()
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+}
+
+/// Highest port tried when the requested `http_port` is in use
+/// (`http_port_up_to`). Set once at boot; [`DEFAULT_HTTP_PORT_UP_TO`] until then.
+static PORT_UP_TO: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
+/// Default upper bound of the port fallback range.
+pub const DEFAULT_HTTP_PORT_UP_TO: u16 = 3999;
+
+/// Pin the fallback range upper bound for this process. A second call is ignored.
+pub fn set_port_up_to(up_to: u16) {
+    let _ = PORT_UP_TO.set(up_to);
+}
+
+/// The fallback range upper bound — the pinned value, else 3999.
+pub fn port_up_to() -> u16 {
+    PORT_UP_TO.get().copied().unwrap_or(DEFAULT_HTTP_PORT_UP_TO)
+}
+
+/// The ports tried for a request: `http_port..=http_port_up_to`, or just
+/// `http_port` when it is `0` (ephemeral) or already at/above the bound.
+pub fn candidate_ports(http_port: u16, up_to: u16) -> std::ops::RangeInclusive<u16> {
+    if http_port == 0 {
+        0..=0
+    } else {
+        http_port..=up_to.max(http_port)
+    }
+}
+
+/// Bind the first free port from `http_port` up to [`port_up_to`].
+pub async fn bind_listener_in_range(http_port: u16) -> anyhow::Result<TcpListener> {
+    let mut last_error = None;
+    for candidate in candidate_ports(http_port, port_up_to()) {
+        match bind_listener(candidate).await {
+            Ok(listener) => {
+                if candidate != http_port {
+                    tracing::warn!(
+                        requested = http_port,
+                        bound = candidate,
+                        "ADE http_port in use; bound the next free port"
+                    );
+                }
+                return Ok(listener);
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no port to bind")))
 }
 
 /// Bind `<bind_host>:<http_port>` without changing any live server state.
@@ -573,5 +621,18 @@ mod bind_host_tests {
             super::bind_host(),
             "second pin never flips the host"
         );
+    }
+}
+
+#[cfg(test)]
+mod port_range_tests {
+    use super::candidate_ports;
+
+    #[test]
+    fn candidate_ports_walk_up_to_the_bound() {
+        assert_eq!(candidate_ports(3113, 3999).count(), 887);
+        assert_eq!(candidate_ports(3113, 3999).last(), Some(3999));
+        assert_eq!(candidate_ports(0, 3999).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(candidate_ports(5000, 3999).collect::<Vec<_>>(), vec![5000]);
     }
 }
