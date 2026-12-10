@@ -154,3 +154,60 @@ it('falls back to the send’s own error when the session cannot be read', async
     'harness::send failed — harness_mismatch: x',
   )
 })
+
+it('a second request while one is in flight does nothing', async () => {
+  const { api, switchHarness, onSwitched } = setup()
+  let settle!: (result: HarnessSwitchResult) => void
+  switchHarness.mockReturnValueOnce(
+    new Promise<HarnessSwitchResult>((resolve) => {
+      settle = resolve
+    }),
+  )
+  let done!: Promise<void>
+  await act(async () => {
+    done = api().request(claude)
+  })
+  await act(async () => {
+    button('Continue').click()
+  })
+  // Not awaited: without the guard it would wait on a second confirm.
+  await act(async () => {
+    void api().request(catalog.harnesses[0])
+  })
+  expect(switchHarness).toHaveBeenCalledTimes(1)
+  expect(switchHarness).toHaveBeenCalledWith('s-1', 'claude-code')
+  expect(document.body.textContent).not.toContain('Continue in Codex?')
+  await act(async () => {
+    settle({ status: 'switched', from: 'codex', to: 'claude-code' })
+    await done
+  })
+  expect(onSwitched).toHaveBeenCalledTimes(1)
+})
+
+it('pending is true only while the switch call runs', async () => {
+  const sentence = 'A turn is running. Wait for it to end, then switch.'
+  const { api, switchHarness, onNotice } = setup()
+  let settle!: (result: HarnessSwitchResult) => void
+  switchHarness.mockReturnValueOnce(
+    new Promise<HarnessSwitchResult>((resolve) => {
+      settle = resolve
+    }),
+  )
+  let done!: Promise<void>
+  await act(async () => {
+    done = api().request(claude)
+  })
+  expect(document.body.textContent).toContain('Continue in Claude Code?')
+  expect(api().pending).toBe(false)
+  await act(async () => {
+    button('Continue').click()
+  })
+  expect(switchHarness).toHaveBeenCalledTimes(1)
+  expect(api().pending).toBe(true)
+  await act(async () => {
+    settle({ status: 'refused', code: 'switch_refused', message: sentence })
+    await done
+  })
+  expect(api().pending).toBe(false)
+  expect(onNotice).toHaveBeenCalledWith(sentence)
+})

@@ -612,14 +612,17 @@ export function ChatView({
     () => effectiveModelOf(conversation, modelOptions),
     [conversation, modelOptions],
   )
-  // After a switch the chat has no model, and the old agent's model would be
-  // refused; a chat whose own agent named one keeps it.
+  // A chat on another harness with no model of its own (a switched chat, an
+  // imported or discovered one) gets that harness's starting model; a chat
+  // whose own agent named one keeps it, so the transcript must be read first.
   const needsStartingModel =
     !side &&
     !readOnly &&
     !conversation.model &&
     (conversation.draft === true ||
-      (harnessId !== DEFAULT_HARNESS_ID && !effectiveModel))
+      (conversation.hydrated !== false &&
+        harnessId !== DEFAULT_HARNESS_ID &&
+        !effectiveModel))
   useEffect(() => {
     if (!needsStartingModel || !ownStartingModel) return
     conversationsCtx?.setHarness(conversation.id, harnessId, ownStartingModel)

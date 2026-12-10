@@ -204,3 +204,25 @@ it("sends the first message after a switch on the new agent's model, never the o
     expect.objectContaining({ content: 'select a model before sending.' }),
   )
 })
+
+it('does not pick a starting model before the transcript is read', async () => {
+  await open({ ...switched, hydrated: false, messages: [] })
+  expect(mocks.setHarness).not.toHaveBeenCalled()
+  await open({
+    ...switched,
+    messages: [ask, reply('claude-code', 'claude-opus-5-5')],
+  })
+  expect(mocks.setHarness).not.toHaveBeenCalled()
+})
+
+it("picks the starting model once the transcript shows only the earlier harness's replies", async () => {
+  await open({ ...switched, hydrated: false, messages: [] })
+  expect(mocks.setHarness).not.toHaveBeenCalled()
+  await open(switched)
+  expect(mocks.setHarness).toHaveBeenCalledTimes(1)
+  expect(mocks.setHarness).toHaveBeenCalledWith(
+    'c-sw',
+    'claude-code',
+    'claude-code::one',
+  )
+})
