@@ -126,6 +126,7 @@ mod tests {
             assistant_excerpt: None,
             kind: crate::types::PendingKind::Function,
             access_request: None,
+            approved: false,
         }
     }
 
@@ -139,5 +140,12 @@ mod tests {
                 .session_id,
             "s_1"
         );
+    }
+
+    #[test]
+    fn pending_record_without_the_mark_reads_as_not_approved() {
+        let mut stored = serde_json::to_value(record("s_1", "c_1")).unwrap();
+        stored.as_object_mut().unwrap().remove("approved");
+        assert!(!parse_record(&stored).unwrap().approved);
     }
 }

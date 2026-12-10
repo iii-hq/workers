@@ -410,7 +410,9 @@ impl HookBinding {
 /// The bindings of `observers`, each given with its observer's filters, with
 /// one binding per group of identical observers: the same target, the same
 /// parsed binding fields and the same filters. The first of each group is
-/// kept, so an observer registered twice runs once per call.
+/// kept. Only static prompt injections collapse this way, so an
+/// `inject_prompt` observed twice adds its text once; the hook chain keeps
+/// every observer.
 pub fn dedupe(observers: Vec<(HookBinding, Value)>) -> Vec<HookBinding> {
     let mut kept: Vec<(HookBinding, Value)> = Vec::with_capacity(observers.len());
     for (binding, filters) in observers {
@@ -518,20 +520,16 @@ impl HookRegistry {
         }
     }
 
-    /// The active observers of `point`, in chain order, one per group of
-    /// identical observers ([`dedupe`]).
+    /// The active observers of `point`, in chain order. Identical observers
+    /// are all kept: each one is a hook of its own.
     pub fn bindings(&self, point: HookPoint) -> Vec<HookBinding> {
-        ordered(dedupe(
+        ordered(
             self.iii
                 .observers(point.function_id())
                 .iter()
-                .filter_map(|obs| {
-                    HookBinding::from_observer(point, obs)
-                        .ok()
-                        .map(|binding| (binding, obs.filters().clone()))
-                })
+                .filter_map(|obs| HookBinding::from_observer(point, obs).ok())
                 .collect(),
-        ))
+        )
     }
 
     /// The `on-pre-generate` observers with a static `inject_prompt` that
@@ -689,17 +687,26 @@ mod tests {
     }
 
     #[test]
-    fn bindings_keep_one_of_identical_observers() {
+    fn bindings_keep_identical_observers() {
         let point = HookPoint::PreCall;
+        let kept = ordered(vec![
+            binding(point, "first", "approval::gate", Value::Null),
+            binding(point, "second", "approval::gate", json!({})),
+        ]);
+        let ids: Vec<&str> = kept.iter().map(|b| b.observer_id.as_str()).collect();
+        assert_eq!(ids, vec!["first", "second"]);
+    }
+
+    #[test]
+    fn dedupe_keeps_one_of_identical_injections() {
+        let point = HookPoint::PreGenerate;
+        let args = json!({ "inject_prompt": "guidance" });
         let kept = dedupe(vec![
             (
-                binding(point, "first", "approval::gate", Value::Null),
+                binding(point, "first", "fp::inject", args.clone()),
                 json!({}),
             ),
-            (
-                binding(point, "second", "approval::gate", json!({})),
-                json!({}),
-            ),
+            (binding(point, "second", "fp::inject", args), json!({})),
         ]);
         let ids: Vec<&str> = kept.iter().map(|b| b.observer_id.as_str()).collect();
         assert_eq!(ids, vec!["first"]);

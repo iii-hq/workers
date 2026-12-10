@@ -226,6 +226,7 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         assistant_excerpt: None,
         kind: PendingKind::FilesystemAccess,
         access_request: Some(hint),
+        approved: false,
     };
 
     match pending::put(iii, &record).await {
@@ -547,6 +548,7 @@ mod tests {
                 assistant_excerpt: None,
                 kind: PendingKind::Function,
                 access_request: None,
+                approved: false,
             };
             state_set(
                 &stack.iii,
@@ -594,6 +596,7 @@ mod tests {
             assistant_excerpt: None,
             kind: PendingKind::Function,
             access_request: None,
+            approved: false,
         };
         state_set(
             &stack.iii,

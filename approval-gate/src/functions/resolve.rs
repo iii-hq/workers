@@ -73,11 +73,37 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
 
     let payload = build_payload(deps, &req, &record).await;
 
+    // An allowed `function` record is marked approved before the resume,
+    // so a later binding of `approval::gate` on the resumed call lets it
+    // pass instead of holding it again. The marked record is the one this
+    // call resolves.
+    let record = if req.decision == ResolveDecision::Allow && record.kind == PendingKind::Function {
+        let marked = PendingApprovalRecord {
+            approved: true,
+            ..record
+        };
+        pending::put(iii, &marked).await.map_err(|e| {
+            ApprovalError::StateUnavailable(format!("pending record approval mark failed: {e}"))
+        })?;
+        marked
+    } else {
+        record
+    };
+
     // The record is kept on failure so the decision stays resolvable —
-    // never delete before the harness acknowledged.
-    let reply = harness::function_resolve(iii, payload).await.map_err(|e| {
-        ApprovalError::HarnessUnavailable(format!("harness::function::resolve failed: {e}"))
-    })?;
+    // never delete before the harness acknowledged. Its approval mark is
+    // removed, so the call is pending again.
+    let reply = match harness::function_resolve(iii, payload).await {
+        Ok(reply) => reply,
+        Err(e) => {
+            if record.approved {
+                unmark(iii, &record).await;
+            }
+            return Err(ApprovalError::HarnessUnavailable(format!(
+                "harness::function::resolve failed: {e}"
+            )));
+        }
+    };
     let turn_resumed = reply
         .get("turn_resumed")
         .and_then(serde_json::Value::as_bool);
@@ -155,6 +181,24 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
         resolved: true,
         turn_resumed,
     })
+}
+
+/// Put `marked` back unmarked after a failed resume. A failure is logged:
+/// the record stays resolvable, and a gate binding of the call still sees
+/// it as approved until turn/session cleanup.
+async fn unmark(iii: &iii_sdk::IIIClient, marked: &PendingApprovalRecord) {
+    let pending = PendingApprovalRecord {
+        approved: false,
+        ..marked.clone()
+    };
+    if let Err(e) = pending::put(iii, &pending).await {
+        tracing::warn!(
+            session_id = %marked.session_id,
+            function_call_id = %marked.function_call_id,
+            error = %e,
+            "approval mark removal failed after a failed resume"
+        );
+    }
 }
 
 /// Build the `harness::function::resolve` payload for `req`/`record`.
@@ -380,6 +424,7 @@ mod tests {
             assistant_excerpt: None,
             kind: PendingKind::Function,
             access_request: None,
+            approved: false,
         };
         state_set(
             iii,
@@ -411,6 +456,7 @@ mod tests {
                 attempted_path: "/private/tmp".into(),
                 error_code: "S215".into(),
             }),
+            approved: false,
         }
     }
 
@@ -487,6 +533,56 @@ mod tests {
                     .is_null()
             );
         })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_allow_marks_the_record_approved_before_resuming() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            handle(&stack.deps, req(ResolveDecision::Allow, None))
+                .await
+                .unwrap();
+            let seen = log_snapshot(&stack.pending_at_resolve);
+            assert_eq!(seen[0]["approved"], json!(true));
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_allow_deletes_the_approved_record_after_resume() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            handle(&stack.deps, req(ResolveDecision::Allow, None))
+                .await
+                .unwrap();
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_removes_the_mark_when_the_harness_call_fails() {
+        with_stack(
+            BootOpts::needs_approval().failing_function_resolve(),
+            |stack| async move {
+                seed_record(&stack.iii).await;
+                let before = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+                let res = handle(&stack.deps, req(ResolveDecision::Allow, None)).await;
+                assert!(
+                    matches!(res, Err(ApprovalError::HarnessUnavailable(_))),
+                    "{res:?}"
+                );
+                assert_eq!(
+                    state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                    before
+                );
+            },
+        )
         .await;
     }
 
@@ -638,6 +734,7 @@ mod tests {
                 attempted_path: format!("{requested_root}/x"),
                 error_code: "S215".to_string(),
             }),
+            approved: false,
         };
         state_set(
             iii,

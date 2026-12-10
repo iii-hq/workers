@@ -21,7 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{HookBinding, HookPoint, HookRegistry, dedupe, ordered};
+use super::{HookBinding, HookPoint, HookRegistry, ordered};
 use crate::clients::router::generation_capture::{AppendSource, CaptureMode, capture_mode};
 use crate::clients::session::LoadedEntry;
 use crate::filesystem_scope::is_scoped_function;
@@ -852,18 +852,18 @@ async fn deliver_outcome(
         .into_iter()
         .filter(|obs| obs.matches(&call))
         .collect();
-    let bindings = ordered(dedupe(
+    let bindings = ordered(
         matched
             .iter()
             .filter_map(|obs| match HookBinding::from_observer(point, obs) {
-                Ok(binding) => Some((binding, obs.filters().clone())),
+                Ok(binding) => Some(binding),
                 Err(error) => {
                     tracing::warn!(observer = %obs.id(), %error, "hook observer skipped");
                     None
                 }
             })
             .collect(),
-    ));
+    );
     let invoker = ThroughObservers::new(
         iii,
         matched
@@ -1340,8 +1340,9 @@ fn append_prompt(base: Option<String>, injected: &str) -> Option<String> {
 /// resuming a released hold — hooks up to and including the holder already
 /// ran and mutated the checkpointed arguments, so re-running them would
 /// double-apply mutations (and re-hold). The chain resumes after the holder's
-/// first matched binding and drops every later binding of the holder, so an
-/// approval gate observed twice never holds the released call again. If the
+/// first matched binding and keeps every later binding, the holder's own
+/// included: each is a hook of its own. A later `approval::gate` lets the
+/// released call pass because its record is marked approved. If the
 /// holder no longer observes the point, nothing runs: the chain shape changed
 /// under the hold and the safe resume point is unknowable.
 fn chain_slice(
@@ -1358,11 +1359,7 @@ fn chain_slice(
         return matched;
     };
     match matched.iter().position(|b| b.target == holder) {
-        Some(i) => {
-            let mut rest = matched.split_off(i + 1);
-            rest.retain(|b| b.target != holder);
-            rest
-        }
+        Some(i) => matched.split_off(i + 1),
         None => Vec::new(),
     }
 }
@@ -1667,7 +1664,7 @@ mod tests {
     }
 
     #[test]
-    fn chain_slice_skips_every_binding_of_the_holder() {
+    fn chain_slice_keeps_later_bindings_of_the_holder() {
         let chain = vec![
             binding("mutate", 10),
             binding("gate", 20),
@@ -1676,18 +1673,18 @@ mod tests {
         ];
         assert_eq!(
             ids(&chain_slice(chain, "default", "shell::run", Some("gate"))),
-            vec!["audit"]
+            vec!["gate", "audit"]
         );
     }
 
     #[test]
-    fn chain_slice_resumes_after_the_first_holder_and_drops_the_rest() {
+    fn chain_slice_resumes_after_the_first_holder_and_keeps_later_gates() {
         let mut later_gate = binding("gate", 30);
         later_gate.functions = Some(vec!["shell::run".into()]);
         let chain = vec![binding("gate", 10), binding("mutate", 20), later_gate];
         assert_eq!(
             ids(&chain_slice(chain, "default", "shell::run", Some("gate"))),
-            vec!["mutate"]
+            vec!["mutate", "gate"]
         );
     }
 
@@ -1994,6 +1991,25 @@ mod tests {
             "depth": 0,
             "call": { "id": "c_1", "function_id": function_id, "arguments": arguments },
         })
+    }
+
+    #[tokio::test]
+    async fn delivery_chain_keeps_identical_observers() {
+        let invoker = Scripted::new(&[("audit", Ok(json!({ "decision": "continue" })))]);
+        let first = binding("audit", 0);
+        let second = HookBinding {
+            observer_id: "obs-audit-again".into(),
+            ..first.clone()
+        };
+        let outcome = run_chain(
+            HookPoint::PreCall,
+            &invoker,
+            ordered(vec![first, second]),
+            call_input("shell::exec", json!({})),
+        )
+        .await;
+        assert_eq!(outcome.decision, ChainDecision::Continue);
+        assert_eq!(ids_of(&invoker.calls()), vec!["audit", "audit"]);
     }
 
     #[tokio::test]
