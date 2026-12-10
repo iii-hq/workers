@@ -215,31 +215,69 @@ fn set_reference(config: &mut Value, id: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+const ROUTER: &str = "llm-router";
+
+fn consumers_of(meta: &Value) -> Result<Vec<String>> {
+    serde_json::from_value(meta["consumers"].clone()).context("Could not read the key access")
+}
+
+/// `current` plus the router, nobody else added or removed: the list to
+/// write, or `None` when the router can already read the key.
+fn with_router(current: &[String]) -> Option<Vec<String>> {
+    if current.iter().any(|c| c == ROUTER) {
+        return None;
+    }
+    let mut next = current.to_vec();
+    next.push(ROUTER.into());
+    Some(next)
+}
+
+/// Lets the router read the key. The secrets worker has no merge or
+/// compare-and-swap for an allowlist a foreign caller changes, so the write
+/// replaces the list read just before it: a change landing between that read
+/// and the write is still lost, and cannot be seen. A change landing after
+/// the write is seen by the read back, and the grant is written once more on
+/// top of the list now in force.
+async fn allow_router(engine: &Engine, name: &str, mut current: Vec<String>) -> Result<()> {
+    for _ in 0..2 {
+        let Some(next) = with_router(&current) else {
+            return Ok(());
+        };
+        engine
+            .call("secrets::access", json!({"name":name,"consumers":next}))
+            .await
+            .map_err(|_| {
+                anyhow!(
+                    "Could not let the router read the API key. Check the secrets worker and retry."
+                )
+            })?;
+        let meta = engine
+            .call("secrets::get", json!({"name":name}))
+            .await
+            .map_err(|_| {
+                anyhow!("Could not read the key access back. Check the secrets worker.")
+            })?;
+        current = consumers_of(&meta)?;
+    }
+    ensure!(
+        with_router(&current).is_none(),
+        "The key's access changed while it was being updated. Retry in a moment."
+    );
+    Ok(())
+}
+
 async fn save_key(engine: &Engine, provider: &str, name: &str, value: &str) -> Result<()> {
     let list = engine.call("configuration::list", json!({})).await?;
     let router = router_id(&list)?;
-    let meta = engine
-        .call("secrets::get", json!({"name":name}))
-        .await
-        .map_err(|_| {
-            anyhow!("Could not read the key metadata. Check that the secrets worker is running.")
-        })?;
-    let mut consumers: Vec<String> = if meta.is_null() {
-        vec![]
-    } else {
-        serde_json::from_value(meta["consumers"].clone())
-            .context("Could not read existing key access")?
-    };
-    if !consumers.iter().any(|c| c == "llm-router") {
-        consumers.push("llm-router".into());
-    }
-    engine
-        .call(
-            "secrets::set",
-            json!({"name":name,"value":value.trim(),"consumers":consumers}),
-        )
+    // No `consumers` on purpose: the secrets worker keeps the allowlist in
+    // force under its own lock when it rotates a value (`[]` for a new
+    // secret), so a rotation cannot bring back a list read earlier. Its
+    // answer carries that list.
+    let stored = engine
+        .call("secrets::set", json!({"name":name,"value":value.trim()}))
         .await
         .map_err(|_| anyhow!("Could not store the API key. Check the secrets worker and retry."))?;
+    allow_router(engine, name, consumers_of(&stored)?).await?;
     let mut current = engine
         .call("configuration::get", json!({"id":router,"raw":true}))
         .await?;
@@ -408,6 +446,31 @@ mod tests {
         for worker in ["provider-openai", "provider-xai", "provider-zai"] {
             assert_eq!(step(&project, worker), Step::Running);
         }
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn router_grant_keeps_the_current_consumers_and_adds_only_the_router() {
+        assert_eq!(
+            with_router(&names(&["b", "a"])),
+            Some(names(&["b", "a", "llm-router"]))
+        );
+        assert_eq!(with_router(&[]), Some(names(&["llm-router"])));
+    }
+
+    #[test]
+    fn router_grant_is_skipped_when_the_router_already_reads_the_key() {
+        assert_eq!(with_router(&names(&["a", "llm-router"])), None);
+    }
+
+    #[test]
+    fn key_access_is_read_from_the_secret_metadata() {
+        let meta = json!({"name":"KEY","consumers":["a","llm-router"]});
+        assert_eq!(consumers_of(&meta).unwrap(), names(&["a", "llm-router"]));
+        assert!(consumers_of(&json!(null)).is_err());
     }
 
     #[test]
