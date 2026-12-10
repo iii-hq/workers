@@ -1038,6 +1038,8 @@ mod tests {
                 verdict_reason: None,
                 pull_request: None,
                 pr_preview: None,
+                attempts: vec![],
+                diff_note: None,
                 error: None,
             },
             attempts: vec![],

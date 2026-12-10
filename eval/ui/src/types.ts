@@ -307,6 +307,21 @@ export interface Fix {
   pull_request: { url: string; number: number; draft: boolean } | null
   pr_preview: { title: string; body: string } | null // what the PR would contain right now (eval::fixes::get only; null in the list and when there are no commits)
   error: { stage: FixStatus; message: string } | null
+  attempts: Attempt[] // earlier attempts, oldest first (eval::fixes::get only; [] in the list)
+  diff_note: string | null // e.g. "222 files: 13 change code; 209 are tests, golden files, lockfiles or docs.", only when most of the diff is not code (eval::fixes::get only)
+}
+
+/** One earlier attempt of a fix. A retry, from coding or from proving, moves the fix's current result here. */
+export interface Attempt {
+  summary: string | null // Claude Code's final message in that attempt
+  commits: { sha: string; title: string }[]
+  verdict: Verdict | null
+  verdict_reason: string | null
+  comparison: MetricComparison | null
+  by_scenario: ScenarioProof[]
+  proof: NonNullable<Fix['proof']> | null // the whole proof (runs, rule, guardrails); null when it never reached one, or was recorded before history kept proofs
+  error: { stage: FixStatus; message: string } | null // how it ended, when it failed
+  ended_at: Iso | null
 }
 
 export interface FixResponse {

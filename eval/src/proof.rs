@@ -508,21 +508,29 @@ pub fn affects_build(path: &str) -> bool {
     !matches!(second, "tests" | "benches" | "examples") && !path.ends_with(".md")
 }
 
-fn dirs_touched(rec: &FixRec) -> Vec<String> {
+/// The worker dirs to build from each side's commit, and the changed ones left
+/// as released: the model's own provider, which harness-e2e adds as a package
+/// and refuses to see pinned.
+fn dirs_touched(rec: &FixRec, model: &str) -> (Vec<String>, Vec<String>) {
     let wt = rec.fix.worktree.clone().unwrap_or_default();
-    let mut dirs = vec!["harness".to_string()];
+    let own_provider = format!("provider-{}", model.split('/').next().unwrap_or(model));
+    let (mut dirs, mut skipped) = (vec!["harness".to_string()], vec![]);
     for p in rec.fix.changed_paths.iter().filter(|p| affects_build(p)) {
         if let Some((top, _)) = p.split_once('/')
-            && !dirs.iter().any(|d| d == top)
+            && !dirs.iter().chain(&skipped).any(|d| d == top)
             && std::path::Path::new(&wt)
                 .join(top)
                 .join("Cargo.toml")
                 .exists()
         {
-            dirs.push(top.to_string());
+            if top == own_provider {
+                skipped.push(top.to_string());
+            } else {
+                dirs.push(top.to_string());
+            }
         }
     }
-    dirs
+    (dirs, skipped)
 }
 
 /// The stack to dispatch: the one chosen when the proof started (older proofs: the configured one).
@@ -803,13 +811,23 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
             by_scenario: vec![],
             cost_usd: None,
         };
+        let (pinned, skipped) = dirs_touched(&rec, &proof.model);
         proof.rule = format!(
-            "{} Both sides run on stacks/{stack}.yaml{}.",
+            "{} Both sides run on stacks/{stack}.yaml{}, with {} built from each side's commit{}.",
             proof.rule,
             if from_ci {
                 ", the stack CI uses for these scenarios"
             } else {
                 ""
+            },
+            pinned.join(", "),
+            if skipped.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; {} changed too but runs as released, because harness-e2e adds the model's provider itself",
+                    skipped.join(", ")
+                )
             }
         );
         proof.by_scenario = scenario_rows(app, &proof.scenarios, rec.opp.as_ref(), &[], &[]);
@@ -855,7 +873,12 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                     y
                 }
             };
-            let stack = pin_stack(&yaml, &cfg.workers_repo, &s.commit, &dirs_touched(&rec))?;
+            let stack = pin_stack(
+                &yaml,
+                &cfg.workers_repo,
+                &s.commit,
+                &dirs_touched(&rec, &proof.model).0,
+            )?;
             let suite = suite_json(
                 id,
                 &proof.scenarios,

@@ -571,6 +571,12 @@ pub struct Fix {
     #[serde(default)]
     pub pr_preview: Option<PrPreview>,
     pub error: Option<FixError>,
+    /// Earlier attempts, oldest first; set only by eval::fixes::get.
+    #[serde(default)]
+    pub attempts: Vec<Attempt>,
+    /// How much of the diff is code; set only by eval::fixes::get.
+    #[serde(default)]
+    pub diff_note: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -589,6 +595,14 @@ pub struct Attempt {
     pub comparison: Option<MetricComparison>,
     #[serde(default)]
     pub by_scenario: Vec<ScenarioProof>,
+    /// The whole proof of that attempt (runs, rule, guardrails), when it had one.
+    #[serde(default)]
+    pub proof: Option<Proof>,
+    /// How it ended when it failed.
+    #[serde(default)]
+    pub error: Option<FixError>,
+    #[serde(default)]
+    pub ended_at: Option<String>,
 }
 
 /// What the page never sees: the opportunity snapshot the fix was started

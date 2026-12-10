@@ -122,6 +122,8 @@ pub fn start(app: &Arc<App>, req: StartReq) -> R<Fix> {
         verdict_reason: None,
         pull_request: None,
         pr_preview: None,
+        attempts: vec![],
+        diff_note: None,
         error: None,
     };
     app.insert_fix(FixRec {
@@ -202,13 +204,18 @@ pub fn retry(app: &Arc<App>, id: &str, from: &str, notes: Option<String>) -> R<F
         if let Some(n) = notes {
             r.fix.notes = Some(n);
         }
-        if stage == Stage::Coding
+        if stage != Stage::PullRequest
             && (r.fix.claude.summary.is_some()
                 || !r.fix.commits.is_empty()
-                || r.fix.verdict.is_some())
+                || r.fix.verdict.is_some()
+                || r.fix.proof.is_some()
+                || r.fix.error.is_some())
         {
             // starting over must not lose what the last session said and proved
             r.attempts.push(Attempt {
+                proof: r.fix.proof.clone(),
+                error: r.fix.error.clone(),
+                ended_at: Some(r.fix.updated_at.clone()),
                 summary: r.fix.claude.summary.clone(),
                 commits: r.fix.commits.clone(),
                 verdict: r.fix.verdict,
@@ -479,6 +486,9 @@ fn previous_attempt(a: &Attempt, n: usize) -> String {
         "Its summary:\n{}\n",
         a.summary.clone().unwrap_or_else(|| "(none)".into())
     );
+    if let Some(e) = &a.error {
+        b += &format!("\nIt failed: {}\n", e.message);
+    }
     if a.commits.is_empty() {
         b += "\nIt left no commits.\n";
     } else {
@@ -1014,7 +1024,25 @@ pub fn view(app: &App, id: &str) -> R<Fix> {
         let (title, body) = pr_text(&rec, &app.cfg());
         fix.pr_preview = Some(PrPreview { title, body });
     }
+    fix.attempts = rec.attempts.clone();
+    fix.diff_note = diff_note(&fix.changed_paths);
     Ok(fix)
+}
+
+/// "222 files: 13 change code; 209 are tests, golden files or lockfiles", when
+/// most of a diff is not code a reviewer must read.
+fn diff_note(paths: &[String]) -> Option<String> {
+    let code = paths
+        .iter()
+        .filter(|p| crate::proof::affects_build(p) && !p.ends_with("Cargo.lock"))
+        .count();
+    let rest = paths.len() - code;
+    (rest > 0 && rest * 2 >= paths.len()).then(|| {
+        format!(
+            "{} files: {code} change code; {rest} are tests, golden files, lockfiles or docs.",
+            paths.len()
+        )
+    })
 }
 
 fn pr_verdict_sentence(fix: &Fix) -> String {
@@ -1032,6 +1060,7 @@ fn pr_verdict_sentence(fix: &Fix) -> String {
 
 fn pr_body(rec: &FixRec, cfg: &Config) -> String {
     let fix = &rec.fix;
+    let mut limits: Vec<String> = vec![];
     let mut b = format!("## Problem\n{}\n", fix.objective);
     if let Some(o) = &rec.opp {
         b += &format!(
@@ -1056,11 +1085,28 @@ fn pr_body(rec: &FixRec, cfg: &Config) -> String {
         "\n## Change\n{}\n",
         fix.diff_stat.clone().unwrap_or_default()
     );
-    for p in fix.changed_paths.iter().take(30) {
-        b += &format!("- `{p}`\n");
+    // code first; tests, golden files and lockfiles only counted when many
+    let (code, rest): (Vec<&String>, Vec<&String>) = fix
+        .changed_paths
+        .iter()
+        .partition(|p| crate::proof::affects_build(p) && !p.ends_with("Cargo.lock"));
+    if let Some(n) = diff_note(&fix.changed_paths) {
+        b += &format!("\n{n} The code files:\n");
+        for p in code.iter().take(30) {
+            b += &format!("- `{p}`\n");
+        }
+    } else {
+        for p in code.iter().chain(rest.iter()).take(30) {
+            b += &format!("- `{p}`\n");
+        }
     }
-    if fix.changed_paths.len() > 30 {
-        b += &format!("- … and {} more\n", fix.changed_paths.len() - 30);
+    let listed = if diff_note(&fix.changed_paths).is_some() {
+        code.len()
+    } else {
+        fix.changed_paths.len()
+    };
+    if listed > 30 {
+        b += &format!("- … and {} more\n", listed - 30);
     }
     b += &format!(
         "\n## Claude Code's notes\n{}\n",
@@ -1121,6 +1167,22 @@ fn pr_body(rec: &FixRec, cfg: &Config) -> String {
                     );
                 }
             }
+            if let Some(c) = &p.comparison
+                && !c.control.values.is_empty()
+            {
+                let vals = |v: &[f64]| {
+                    v.iter()
+                        .map(|x| format!("{x}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                b += &format!(
+                    "\nPer-case `{}`: control [{}]; candidate [{}].\n",
+                    c.name,
+                    vals(&c.control.values),
+                    vals(&c.candidate.values)
+                );
+            }
             if !p.guardrails.is_empty() {
                 b += "\n| Guardrail | Control | Candidate | |\n| --- | --- | --- | --- |\n";
                 for g in &p.guardrails {
@@ -1135,8 +1197,44 @@ fn pr_body(rec: &FixRec, cfg: &Config) -> String {
             }
         }
     }
+    if let Some(p) = &fix.proof {
+        b += &format!(
+            "\nTo reproduce: each run's \"Resolve the dispatch\" step holds the exact suite and stack it ran; dispatching them again gives a new sample. The candidate commit lives on branch `{}`, not on main, so harness-e2e marks the candidate run as pinned outside the default branch.\n",
+            fix.branch.clone().unwrap_or_default()
+        );
+        let dead: Vec<&str> = p
+            .by_scenario
+            .iter()
+            .filter(|r| {
+                r.control.n > 0
+                    && r.candidate.n > 0
+                    && r.control.passed == 0
+                    && r.candidate.passed == 0
+            })
+            .map(|r| r.scenario.as_str())
+            .collect();
+        if !dead.is_empty() {
+            limits.push(format!(
+                "{} failed in every case on both sides, so it says little about this change.",
+                dead.join(", ")
+            ));
+        }
+        let weak: Vec<&str> = p
+            .by_scenario
+            .iter()
+            .filter(|r| r.baseline_rate.is_some_and(|x| x < 0.1))
+            .map(|r| r.scenario.as_str())
+            .collect();
+        if !weak.is_empty() {
+            limits.push(format!(
+                "The pattern shows up in under 10% of CI cases of {}, so the proof may not exercise the fix there.",
+                weak.join(", ")
+            ));
+        }
+    }
+    let extra: String = limits.iter().map(|l| format!("- {l}\n")).collect();
     b += &format!(
-        "\n## Verdict\n**{}**. {}\n\n## Limitations\n- Small sample ({} repetitions per scenario); the p-value is two-sided and the impact is an estimate.\n- The subject model is {}; other models may behave differently.\n- Claude Code's cost is notional (subscription): {}.\n\nOpened by `eval` ({}). Nothing was merged or published automatically.\n",
+        "\n## Verdict\n**{}**. {}\n\n## Limitations\n{extra}- Small sample ({} repetitions per scenario); the p-value is two-sided and the impact is an estimate.\n- The subject model is {}; other models may behave differently.\n- Claude Code's cost is notional (subscription): {}.\n\nOpened by `eval` ({}). Nothing was merged or published automatically.\n",
         fix.verdict
             .map_or("no verdict".to_string(), |v| serde_json::to_value(v)
                 .ok()
@@ -1178,8 +1276,32 @@ mod tests {
     }
 
     #[test]
+    fn diff_note_counts_code_only_when_most_of_the_diff_is_not() {
+        let mut paths: Vec<String> = (0..9)
+            .map(|i| format!("provider-x/tests/golden/{i}.json"))
+            .collect();
+        paths.push("harness/src/a.rs".into());
+        paths.push("ide/Cargo.lock".into());
+        assert_eq!(
+            diff_note(&paths).as_deref(),
+            Some("11 files: 1 change code; 10 are tests, golden files, lockfiles or docs.")
+        );
+        assert_eq!(
+            diff_note(&[
+                "harness/src/a.rs".into(),
+                "harness/tests/t.rs".into(),
+                "ide/src/b.rs".into()
+            ]),
+            None
+        );
+    }
+
+    #[test]
     fn the_previous_attempt_reaches_the_next_briefing() {
         let a = Attempt {
+            proof: None,
+            error: None,
+            ended_at: None,
             summary: Some("Cut the notice.".into()),
             commits: vec![CommitInfo {
                 sha: "abcdef0123456789".into(),
