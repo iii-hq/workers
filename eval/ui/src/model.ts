@@ -8,6 +8,7 @@ import type {
   Opportunity,
   OpportunityGroup,
   ProofSide,
+  ScenarioProof,
   Verdict,
 } from './types'
 
@@ -116,6 +117,68 @@ export function originLabel(origin: string): string {
 export function originShort(origin: string): string {
   return origin === 'console' ? 'from the console' : origin === 'api' ? 'by API call' : `by ${origin}`
 }
+
+// ---------- proof rigor ----------
+
+/** Unrounded-enough mean or sd: 3 decimals under 10, 2 under 100, 1 under 1000, whole above; exact, never compact. */
+export function fmtMean(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return UNKNOWN
+  const a = Math.abs(n)
+  const d = a === 0 ? 0 : a < 10 ? 3 : a < 100 ? 2 : a < 1000 ? 1 : 0
+  return n.toLocaleString('en-US', { maximumFractionDigits: d })
+}
+
+export const WEAK_BASELINE = 0.25
+
+export interface ScenarioNotes {
+  weak: string | null
+  common: string | null
+}
+
+/** Flags on one by_scenario row: a pattern that rarely shows up, and failures both sides share. */
+export function scenarioNotes(r: ScenarioProof): ScenarioNotes {
+  const weak =
+    r.baseline_rate !== null && r.baseline_rate < WEAK_BASELINE
+      ? 'Rarely shows the pattern in CI: weak test'
+      : null
+  const cFail = r.control.n - r.control.passed
+  const dFail = r.candidate.n - r.candidate.passed
+  const both = Math.min(cFail, dFail)
+  const n = Math.max(r.control.n, r.candidate.n)
+  const common =
+    n > 0 && both / n >= 0.3
+      ? `${both} of ${n} cases failed on both sides: the scenario's own criteria, unrelated to this change`
+      : null
+  return { weak, common }
+}
+
+export function pct0(share: number | null | undefined): string {
+  return share === null || share === undefined ? UNKNOWN : `${Math.round(share * 100)}%`
+}
+
+/** What the proof covered, against what the pattern touches. */
+export function scopeSentence(proofScenarios: number, oppScenarios: number | null, repetitions: number): string {
+  const n = proofScenarios * repetitions
+  const which =
+    oppScenarios !== null && oppScenarios > 0
+      ? `${proofScenarios} of the ${oppScenarios} scenarios where the pattern was seen (the most affected, cheapest)`
+      : `${proofScenarios} scenario${proofScenarios === 1 ? '' : 's'}`
+  return `This proof ran ${which}, ${repetitions} repetitions each: n = ${n} per side.`
+}
+
+export function proofRule(rule: string | null | undefined): string {
+  const r = (rule ?? '').trim()
+  return r && r !== '—' ? r : 'The decision rule was not recorded for this proof.'
+}
+
+/** "attempt 2" from a proof request like "eval-fx_1-a2-control". */
+export function proofAttempt(request: string | null | undefined): number | null {
+  const m = /-a(\d+)-/.exec(request ?? '')
+  return m ? Number(m[1]) : null
+}
+
+export const branchUrl = (repo: string, branch: string) => `https://github.com/${repo}/tree/${branch}`
+export const compareUrl = (repo: string, base: string, branch: string) => `https://github.com/${repo}/compare/${base}...${branch}`
 
 // ---------- reading state ----------
 

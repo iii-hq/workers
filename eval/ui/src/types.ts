@@ -229,13 +229,30 @@ export interface ProofSide {
   failure: string | null // why the run failed before any case ran (first error line of its GitHub log)
 }
 
+export interface SideStats {
+  mean: number | null
+  n: number
+  sd: number | null // sample standard deviation; null when n < 2
+  values: number[] // the per-case values, in case order (for audit)
+}
+
 export interface MetricComparison {
   name: string
   unit: string
-  control: { mean: number | null; n: number }
-  candidate: { mean: number | null; n: number }
+  control: SideStats
+  candidate: SideStats
   delta_pct: number | null // (candidate - control) / control * 100
-  p_value: number | null // Mann-Whitney two-sided
+  p_value: number | null
+  test: string // "Mann-Whitney U, two-sided"
+}
+
+// Per proof scenario: did it exercise the pattern, and how each side did.
+export interface ScenarioProof {
+  scenario: string
+  baseline_rate: number | null // share of this scenario's CI cases in the window where the opportunity's pattern occurred (null without an opportunity)
+  baseline_cases: number // CI cases of this scenario in the window
+  control: { n: number; passed: number; mean: number | null } // mean of the main metric
+  candidate: { n: number; passed: number; mean: number | null }
 }
 
 export interface Guardrail {
@@ -280,12 +297,15 @@ export interface Fix {
     comparison: MetricComparison | null
     secondary: MetricComparison[] // tokens, call_errors, steps
     guardrails: Guardrail[]
+    by_scenario: ScenarioProof[] // filled once the runs are read; [] before
+    stack: string // the E2E stack both sides ran on (stacks/<stack>.yaml): the one CI uses for these scenarios, else the configured default
     rule: string // the decision rule in one sentence, e.g. "Improved when prefix_changes per case drops by at least 5% with p ≤ 0.10 (Mann-Whitney, two-sided) and pass rate and mean score stay within one case of the control."
     cost_usd: number | null // Σ known subject cost of both sides; known once the runs are read
   } | null
   verdict: Verdict | null
   verdict_reason: string | null // one sentence
   pull_request: { url: string; number: number; draft: boolean } | null
+  pr_preview: { title: string; body: string } | null // what the PR would contain right now (eval::fixes::get only; null in the list and when there are no commits)
   error: { stage: FixStatus; message: string } | null
 }
 

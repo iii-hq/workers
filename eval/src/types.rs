@@ -433,6 +433,12 @@ pub struct ProofSide {
 pub struct SideStat {
     pub mean: Option<f64>,
     pub n: u64,
+    /// Sample standard deviation; null when n < 2.
+    #[serde(default)]
+    pub sd: Option<f64>,
+    /// The per-case values, in case order.
+    #[serde(default)]
+    pub values: Vec<f64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -443,6 +449,29 @@ pub struct MetricComparison {
     pub candidate: SideStat,
     pub delta_pct: Option<f64>,
     pub p_value: Option<f64>,
+    #[serde(default = "default_test")]
+    pub test: String,
+}
+
+fn default_test() -> String {
+    "Mann-Whitney U, two-sided".into()
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SideCount {
+    pub n: u64,
+    pub passed: u64,
+    pub mean: Option<f64>,
+}
+
+/// Per proof scenario: did it exercise the pattern, and how each side did.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ScenarioProof {
+    pub scenario: String,
+    pub baseline_rate: Option<f64>,
+    pub baseline_cases: u64,
+    pub control: SideCount,
+    pub candidate: SideCount,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -455,6 +484,9 @@ pub struct Guardrail {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Proof {
+    /// The stack both sides ran on (`stacks/<stack>.yaml` of the E2E repo).
+    #[serde(default)]
+    pub stack: String,
     /// The decision rule in one sentence, from the real thresholds.
     #[serde(default)]
     pub rule: String,
@@ -467,6 +499,9 @@ pub struct Proof {
     pub comparison: Option<MetricComparison>,
     pub secondary: Vec<MetricComparison>,
     pub guardrails: Vec<Guardrail>,
+    /// Filled once the runs are read (baseline columns from the start).
+    #[serde(default)]
+    pub by_scenario: Vec<ScenarioProof>,
     pub cost_usd: Option<f64>,
 }
 
@@ -524,7 +559,16 @@ pub struct Fix {
     pub verdict: Option<Verdict>,
     pub verdict_reason: Option<String>,
     pub pull_request: Option<PullRequest>,
+    /// What the PR would contain right now; set only by eval::fixes::get.
+    #[serde(default)]
+    pub pr_preview: Option<PrPreview>,
     pub error: Option<FixError>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct PrPreview {
+    pub title: String,
+    pub body: String,
 }
 
 /// One finished attempt of a fix, as the next Claude Code session is told about it.

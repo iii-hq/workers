@@ -479,3 +479,27 @@
 [data-iii-ui="eval"] .eval-ui-row-meta {
   align-items: center;
 }
+[data-iii-ui="eval"] .eval-ui-rule {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--color-surface);
+  border-radius: var(--radius-md);
+  padding: 8px 12px;
+}
+[data-iii-ui="eval"] .eval-ui-values {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
+  font-size: 12px;
+  min-width: 0;
+}
+[data-iii-ui="eval"] .eval-ui-flag {
+  max-width: none;
+}
+[data-iii-ui="eval"] .eval-ui-md {
+  font-family: var(--font-sans);
+  max-width: 80ch;
+  padding-top: 8px;
+}

@@ -3,6 +3,13 @@ import {
   canOpenPrAnyway,
   configPatch,
   ago,
+  branchUrl,
+  compareUrl,
+  fmtMean,
+  proofAttempt,
+  proofRule,
+  scenarioNotes,
+  scopeSentence,
   originLabel,
   proofSize,
   quotaLine,
@@ -48,6 +55,7 @@ const fix = (over: Partial<Fix> = {}): Fix => ({
   verdict: null,
   verdict_reason: null,
   pull_request: null,
+  pr_preview: null,
   error: null,
   ...over,
 })
@@ -266,5 +274,37 @@ describe('polish helpers', () => {
   it('multiplies the proof size live and is unknown for bad input', () => {
     expect(proofSize({ 'proof.max_scenarios': '2', 'proof.repetitions': '5' })).toEqual({ scenarios: 2, repetitions: 5, cases: 20 })
     expect(proofSize({ 'proof.max_scenarios': '', 'proof.repetitions': '5' })).toBeNull()
+  })
+})
+
+describe('proof rigor', () => {
+  it('shows means with a few significant decimals', () => {
+    expect(fmtMean(0.65432)).toBe('0.654')
+    expect(fmtMean(61243.7)).toBe('61,244')
+    expect(fmtMean(31.256)).toBe('31.26')
+    expect(fmtMean(null)).toBe('—')
+  })
+  const row = (rate: number | null, cp: number, dp: number, n = 10) => ({
+    scenario: 's', baseline_rate: rate, baseline_cases: 20, control: { n, passed: cp, mean: 1 }, candidate: { n, passed: dp, mean: 1 },
+  })
+  it('flags weak scenarios and failures common to both sides', () => {
+    expect(scenarioNotes(row(0.1, 10, 10)).weak).toMatch(/weak test/)
+    expect(scenarioNotes(row(0.6, 10, 10))).toEqual({ weak: null, common: null })
+    expect(scenarioNotes(row(null, 5, 4)).common).toBe("5 of 10 cases failed on both sides: the scenario's own criteria, unrelated to this change")
+    expect(scenarioNotes(row(0.6, 10, 2)).common).toBeNull()
+  })
+  it('states the scope honestly', () => {
+    expect(scopeSentence(2, 7, 5)).toBe('This proof ran 2 of the 7 scenarios where the pattern was seen (the most affected, cheapest), 5 repetitions each: n = 10 per side.')
+    expect(scopeSentence(1, null, 3)).toBe('This proof ran 1 scenario, 3 repetitions each: n = 3 per side.')
+  })
+  it('never shows a dash for the rule', () => {
+    expect(proofRule('—')).toMatch(/not recorded/)
+    expect(proofRule('Improved when x.')).toBe('Improved when x.')
+  })
+  it('reads the attempt and builds links', () => {
+    expect(proofAttempt('eval-fx_1-a2-control')).toBe(2)
+    expect(proofAttempt('eval-fx_1-control')).toBeNull()
+    expect(branchUrl('iii-hq/workers', 'eval/fx_1')).toBe('https://github.com/iii-hq/workers/tree/eval/fx_1')
+    expect(compareUrl('iii-hq/workers', 'abc', 'eval/fx_1')).toBe('https://github.com/iii-hq/workers/compare/abc...eval/fx_1')
   })
 })

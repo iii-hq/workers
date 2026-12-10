@@ -19,7 +19,7 @@ import {
 import { ArrowLeft, History } from 'lucide-react'
 import { useState } from 'react'
 import type { EvalApi } from './api'
-import { fmtDateTime, fmtFixed, fmtNum, fmtUsd, resultLabel, shortSha } from './model'
+import { fmtDateTime, fmtFixed, fmtNum, fmtUsd, proofAttempt, resultLabel, shortSha } from './model'
 import { ErrorPanel, ExtLink, Facts, Num, Section, useLoad } from './shared'
 import type { Case, Metrics, Run, RunSource } from './types'
 
@@ -47,7 +47,12 @@ export function RunsTab({
 }
 
 function passed(r: Run): string {
-  return `${r.cases_passed} / ${r.cases_total}`
+  return r.cases_total === 0 && r.source === 'proof' ? 'failed before any case' : `${r.cases_passed} / ${r.cases_total}`
+}
+
+const sourceLabel = (r: Run) => {
+  const a = proofAttempt(r.request)
+  return r.source === 'ci' ? 'CI' : `Proof${a ? ` · attempt ${a}` : ''}`
 }
 
 function RunList({ api, narrow, onOpen }: { api: EvalApi; narrow: boolean; onOpen: (r: Run) => void }) {
@@ -98,7 +103,7 @@ function RunList({ api, narrow, onOpen }: { api: EvalApi; narrow: boolean; onOpe
                   <span>{fmtNum(r.tokens_per_case === null ? null : Math.round(r.tokens_per_case))} tokens/case · {fmtFixed(r.errors_per_case, 1)} errors/case</span>
                 </span>
               }
-              trailing={<SourceChip s={r.source} />}
+              trailing={<SourceChip r={r} />}
               onClick={() => onOpen(r)}
             />
           ))}
@@ -129,7 +134,7 @@ function RunList({ api, narrow, onOpen }: { api: EvalApi; narrow: boolean; onOpe
                     <TableCell className="eval-ui-num">{passed(r)}</TableCell>
                     <TableCell className="eval-ui-num">{fmtNum(r.tokens_per_case === null ? null : Math.round(r.tokens_per_case))}</TableCell>
                     <TableCell className="eval-ui-num">{fmtFixed(r.errors_per_case, 1)}</TableCell>
-                    <TableCell><SourceChip s={r.source} /></TableCell>
+                    <TableCell><SourceChip r={r} /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -146,7 +151,7 @@ function RunList({ api, narrow, onOpen }: { api: EvalApi; narrow: boolean; onOpe
   )
 }
 
-const SourceChip = ({ s }: { s: RunSource }) => <Chip>{s === 'ci' ? 'CI' : 'Proof'}</Chip>
+const SourceChip = ({ r }: { r: Run }) => <Chip>{sourceLabel(r)}</Chip>
 
 /** The cases of one campaign: the API has no list-by-run call, so each key is fetched (a few at a time). */
 async function loadCases(api: EvalApi, keys: string[]): Promise<Case[]> {
@@ -171,12 +176,12 @@ function RunView({ api, run, onBack, openCase, openFix }: { api: EvalApi; run: R
         <Facts
           rows={[
             ['Date', fmtDateTime(run.created_at)],
-            ['Result', `${run.conclusion}, ${passed(run)} cases passed`],
+            ['Result', run.cases_total === 0 && run.source === 'proof' ? `${run.conclusion}: failed before any case` : `${run.conclusion}, ${passed(run)} cases passed`],
             ['Harness build', <code title={run.harness_build ?? undefined}>{shortSha(run.harness_build)}</code>],
             ['Tokens per case', fmtNum(run.tokens_per_case, 0)],
             ['Errors per case', fmtNum(run.errors_per_case, 1)],
             ['Source', run.proof ? (
-              <>Proof, {run.proof.side} side of <Button variant="ghost" size="sm" onClick={() => openFix(run.proof!.fix_id)}><code>{run.proof.fix_id}</code></Button></>
+              <>{sourceLabel(run)}, {run.proof.side} side of <Button variant="ghost" size="sm" onClick={() => openFix(run.proof!.fix_id)}><code>{run.proof.fix_id}</code></Button></>
             ) : 'CI campaign'],
             ['GitHub', <ExtLink href={run.url}>Open run {run.gh_run_id}</ExtLink>],
           ]}

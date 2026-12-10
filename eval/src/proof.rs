@@ -1,7 +1,7 @@
 //! The proof: a custom suite and two pinned stacks, dispatched twice (control
 //! at the base commit, candidate at the fix), compared with Mann-Whitney.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use crate::gh;
 use crate::ingest::{self, GhRun};
 use crate::measure::mean;
 use crate::opportunities::case_metric;
-use crate::store::{ApiError, App, R};
+use crate::store::{ApiError, App, CaseRec, R, iso, now_secs};
 use crate::types::*;
 
 /// The decision thresholds, one place for the verdict and the sentence that states it.
@@ -181,9 +181,15 @@ pub struct Outcome {
 }
 
 fn side_stat(values: &[f64]) -> SideStat {
+    let m = mean(values);
+    let sd = m.filter(|_| values.len() > 1).map(|m| {
+        (values.iter().map(|v| (v - m).powi(2)).sum::<f64>() / (values.len() - 1) as f64).sqrt()
+    });
     SideStat {
-        mean: mean(values),
+        mean: m,
         n: values.len() as u64,
+        sd,
+        values: values.to_vec(),
     }
 }
 
@@ -200,6 +206,7 @@ fn comparison(name: &str, unit: &str, c: &[f64], k: &[f64]) -> MetricComparison 
         candidate: ks,
         delta_pct,
         p_value: mann_whitney(c, k),
+        test: "Mann-Whitney U, two-sided".into(),
     }
 }
 
@@ -349,6 +356,112 @@ fn decide(
     }
 }
 
+/// Per proof scenario: how often the pattern occurred in the window's CI cases
+/// (same matching as `pick_scenarios`) and how each side did. Sides may be empty.
+pub fn scenario_rows(
+    app: &App,
+    scenarios: &[String],
+    opp: Option<&Opportunity>,
+    ctrl: &[Case],
+    cand: &[Case],
+) -> Vec<ScenarioProof> {
+    let st = app.st();
+    let cutoff = iso(now_secs() - st.cfg.ingest.days as i64 * 86_400);
+    let sel = opp.map(|o| (o.kind, o.key.as_str()));
+    let side = |cases: &[Case], sc: &str| {
+        let mine: Vec<&Case> = cases.iter().filter(|c| c.scenario_id == sc).collect();
+        let vals: Vec<f64> = mine.iter().filter_map(|c| case_metric(sel, c)).collect();
+        SideCount {
+            n: mine.len() as u64,
+            passed: mine.iter().filter(|c| c.passed).count() as u64,
+            mean: mean(&vals),
+        }
+    };
+    scenarios
+        .iter()
+        .map(|sc| {
+            let ci: Vec<&CaseRec> = st
+                .runs
+                .values()
+                .filter(|r| {
+                    r.run.source == RunSource::Ci
+                        && r.run.ingest_error.is_none()
+                        && r.run.created_at >= cutoff
+                })
+                .flat_map(|r| &r.cases)
+                .filter(|c| &c.case.scenario_id == sc)
+                .collect();
+            let hit = opp.map(|o| {
+                let n = ci
+                    .iter()
+                    .filter(|c| c.hits.iter().any(|h| h.kind == o.kind && h.key == o.key))
+                    .count();
+                n as f64 / ci.len().max(1) as f64
+            });
+            ScenarioProof {
+                scenario: sc.clone(),
+                baseline_rate: hit,
+                baseline_cases: ci.len() as u64,
+                control: side(ctrl, sc),
+                candidate: side(cand, sc),
+            }
+        })
+        .collect()
+}
+
+fn stored_cases(app: &App, s: &ProofSide) -> Vec<Case> {
+    let st = app.st();
+    s.gh_run_id
+        .and_then(|i| st.runs.get(&i))
+        .map(|rf| rf.cases.iter().map(|c| c.case.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// Fill what an older stored proof lacks, for serving only: the rule, the
+/// sd/values and the by-scenario rows. The verdict and guardrails stay as stored.
+pub fn refresh(app: &App, fix: &mut Fix, opp: Option<&Opportunity>) {
+    let Some(p) = fix.proof.as_mut() else { return };
+    if p.rule.is_empty() {
+        let name = p
+            .comparison
+            .as_ref()
+            .map(|c| c.name.clone())
+            .or_else(|| opp.map(|o| o.metric.name.clone()))
+            .unwrap_or_else(|| "tokens".into());
+        p.rule = rule(&name);
+    }
+    let (ctrl, cand) = (
+        stored_cases(app, &p.control),
+        stored_cases(app, &p.candidate),
+    );
+    if ctrl.is_empty() && cand.is_empty() {
+        return;
+    }
+    if p.by_scenario
+        .iter()
+        .all(|r| r.control.n == 0 && r.candidate.n == 0)
+    {
+        p.by_scenario = scenario_rows(app, &p.scenarios, opp, &ctrl, &cand);
+    }
+    if p.comparison
+        .as_ref()
+        .is_some_and(|c| c.control.values.is_empty() && c.control.n > 0)
+    {
+        let metric = opp.map(|o| {
+            (
+                o.kind,
+                o.key.as_str(),
+                o.metric.name.as_str(),
+                o.metric.unit.as_str(),
+            )
+        });
+        let (cr, kr): (Vec<&Case>, Vec<&Case>) = (ctrl.iter().collect(), cand.iter().collect());
+        let out = compare(metric, &cr, &kr, 0, true);
+        p.comparison = Some(out.comparison);
+        p.secondary = out.secondary;
+    }
+}
+
 // ---------- orchestration ----------
 
 fn dirs_touched(rec: &FixRec) -> Vec<String> {
@@ -368,11 +481,81 @@ fn dirs_touched(rec: &FixRec) -> Vec<String> {
     dirs
 }
 
-async fn scenarios_for(app: &App, cfg: &Config, rec: &FixRec) -> R<Vec<String>> {
+/// The stack to dispatch: the one chosen when the proof started (older proofs: the configured one).
+fn stack_name(p: &Proof, cfg: &Config) -> String {
+    if p.stack.is_empty() {
+        cfg.proof.stack.clone()
+    } else {
+        p.stack.clone()
+    }
+}
+
+/// The CI stack of a scenario: its most common suite if `stacks/<suite>.yaml`
+/// exists, else the part of the suite name before the first '-' if that exists,
+/// else the default. Ties break alphabetically.
+pub fn stack_for(suites: &[&str], available: &BTreeSet<String>, default: &str) -> String {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for s in suites {
+        *counts.entry(s).or_default() += 1;
+    }
+    let top = counts
+        .iter()
+        .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+        .map(|(s, _)| *s);
+    let Some(suite) = top else {
+        return default.to_string();
+    };
+    let prefix = suite.split('-').next().unwrap_or(suite);
+    [suite, prefix]
+        .into_iter()
+        .find(|c| available.contains(*c))
+        .map_or_else(|| default.to_string(), str::to_string)
+}
+
+/// Keep, in rank order, the scenarios that share the top-ranked one's stack.
+pub fn keep_one_stack(ranked: &[(String, String)], max: usize) -> (String, Vec<String>) {
+    let Some(stack) = ranked.first().map(|r| r.1.clone()) else {
+        return (String::new(), vec![]);
+    };
+    let kept = ranked
+        .iter()
+        .filter(|r| r.1 == stack)
+        .take(max.max(1))
+        .map(|r| r.0.clone())
+        .collect();
+    (stack, kept)
+}
+
+/// The scenarios to prove and the stack they share.
+async fn scenarios_for(app: &App, cfg: &Config, rec: &FixRec) -> R<(Vec<String>, String)> {
     if let Some(o) = &rec.opp
         && !o.scenarios.is_empty()
     {
-        return Ok(pick_scenarios(app, o, cfg.proof.max_scenarios as usize));
+        let listing = gh::api_json(
+            &app.gh_bin,
+            &format!("repos/{}/contents/stacks", cfg.e2e_repo),
+            &[],
+        )
+        .await
+        .unwrap_or(Value::Null);
+        let available: BTreeSet<String> = listing
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| {
+                f["name"]
+                    .as_str()?
+                    .strip_suffix(".yaml")
+                    .map(str::to_string)
+            })
+            .collect();
+        return Ok(pick_scenarios(
+            app,
+            o,
+            cfg.proof.max_scenarios as usize,
+            &available,
+            &cfg.proof.stack,
+        ));
     }
     let plan: Value = serde_json::from_str(
         &gh::raw_file(&app.gh_bin, &cfg.e2e_repo, "config/test-plan.json").await?,
@@ -393,27 +576,35 @@ async fn scenarios_for(app: &App, cfg: &Config, rec: &FixRec) -> R<Vec<String>> 
             "suite `pr` not found in test-plan.json",
         ))
     } else {
-        Ok(found)
+        Ok((found, cfg.proof.stack.clone()))
     }
 }
 
 /// The opportunity's scenarios where the pattern is most frequent, cheaper
 /// ones first among equals, so a proof measures the pattern without running
 /// every heavy case it was seen in.
-fn pick_scenarios(app: &App, o: &Opportunity, max: usize) -> Vec<String> {
+fn pick_scenarios(
+    app: &App,
+    o: &Opportunity,
+    max: usize,
+    available: &BTreeSet<String>,
+    default: &str,
+) -> (Vec<String>, String) {
     let st = app.st();
-    let mut ranked: Vec<(String, f64, f64)> = o
+    let mut ranked: Vec<(String, f64, f64, String)> = o
         .scenarios
         .iter()
         .map(|sc| {
             let (mut total, mut hit, mut cost, mut priced) = (0u32, 0u32, 0.0, 0u32);
-            for c in st
+            let mut suites: Vec<&str> = vec![];
+            for (r, c) in st
                 .runs
                 .values()
                 .filter(|r| r.run.source == RunSource::Ci)
-                .flat_map(|r| &r.cases)
-                .filter(|c| &c.case.scenario_id == sc)
+                .flat_map(|r| r.cases.iter().map(move |c| (r, c)))
+                .filter(|(_, c)| &c.case.scenario_id == sc)
             {
+                suites.push(&r.run.suite);
                 total += 1;
                 if c.hits.iter().any(|h| h.kind == o.kind && h.key == o.key) {
                     hit += 1;
@@ -429,7 +620,12 @@ fn pick_scenarios(app: &App, o: &Opportunity, max: usize) -> Vec<String> {
             } else {
                 f64::MAX
             };
-            (sc.clone(), rate, mean_cost)
+            (
+                sc.clone(),
+                rate,
+                mean_cost,
+                stack_for(&suites, available, default),
+            )
         })
         .collect();
     // ponytail: rate bucketed to 10% so cost breaks near-ties; a real cost model if proofs get expensive
@@ -438,7 +634,16 @@ fn pick_scenarios(app: &App, o: &Opportunity, max: usize) -> Vec<String> {
             .total_cmp(&(a.1 * 10.0).round())
             .then(a.2.total_cmp(&b.2))
     });
-    ranked.into_iter().take(max.max(1)).map(|r| r.0).collect()
+    let pairs: Vec<(String, String)> = ranked.into_iter().map(|r| (r.0, r.3)).collect();
+    let (stack, kept) = keep_one_stack(&pairs, max);
+    (
+        kept,
+        if stack.is_empty() {
+            default.to_string()
+        } else {
+            stack
+        },
+    )
 }
 
 /// The first error line of a failed run's log (`gh run view --log-failed`).
@@ -520,15 +725,17 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
             .last()
             .map(|c| c.sha.clone())
             .ok_or_else(|| Stop::Failed("no commit to prove".into()))?;
-        let scenarios = scenarios_for(app, &cfg, &rec).await?;
+        let (scenarios, stack) = scenarios_for(app, &cfg, &rec).await?;
+        let from_ci = stack != cfg.proof.stack;
         let attempt = rec.attempt.max(1);
-        let proof = Proof {
+        let mut proof = Proof {
             rule: rule(
                 rec.opp
                     .as_ref()
                     .map_or("tokens", |o| o.metric.name.as_str()),
             ),
             suite_id: format!("eval-{id}"),
+            stack: stack.clone(),
             scenarios,
             repetitions: cfg.proof.repetitions,
             model: cfg.proof.model.clone(),
@@ -537,8 +744,19 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
             comparison: None,
             secondary: vec![],
             guardrails: vec![],
+            by_scenario: vec![],
             cost_usd: None,
         };
+        proof.rule = format!(
+            "{} Both sides run on stacks/{stack}.yaml{}.",
+            proof.rule,
+            if from_ci {
+                ", the stack CI uses for these scenarios"
+            } else {
+                ""
+            }
+        );
+        proof.by_scenario = scenario_rows(app, &proof.scenarios, rec.opp.as_ref(), &[], &[]);
         app.update_fix(id, |r| r.fix.proof = Some(proof))?;
         rec = app.fix_rec(id)?;
     }
@@ -574,7 +792,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
                     let y = gh::raw_file(
                         &app.gh_bin,
                         &cfg.e2e_repo,
-                        &format!("stacks/{}.yaml", cfg.proof.stack),
+                        &format!("stacks/{}.yaml", stack_name(&proof, &cfg)),
                     )
                     .await?;
                     stack_yaml = Some(y.clone());
@@ -766,6 +984,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
     });
     let (cr, kr): (Vec<&Case>, Vec<&Case>) = (ctrl.iter().collect(), cand.iter().collect());
     let mut out = compare(metric, &cr, &kr, expected, complete);
+    let rows = scenario_rows(app, &p.scenarios, rec.opp.as_ref(), &ctrl, &cand);
     let failures: Vec<String> = [("control", &p.control), ("candidate", &p.candidate)]
         .iter()
         .filter_map(|(n, s)| {
@@ -789,6 +1008,7 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
             pr.comparison = Some(out.comparison);
             pr.secondary = out.secondary;
             pr.guardrails = out.guardrails;
+            pr.by_scenario = rows;
             pr.cost_usd = (!known.is_empty()).then(|| known.iter().sum());
         }
         r.fix.verdict = Some(out.verdict);
@@ -929,6 +1149,48 @@ mod tests {
             3,
             "tokens, call_errors and steps stay as secondary"
         );
+    }
+
+    #[test]
+    fn the_stack_follows_what_ci_runs_the_scenario_on() {
+        let have: BTreeSet<String> = ["default", "memory", "workflow", "memory-off"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pick = |suites: &[&str]| stack_for(suites, &have, "default");
+        assert_eq!(
+            pick(&["pr", "pr", "memory"]),
+            "default",
+            "most common suite `pr` has no stack file"
+        );
+        assert_eq!(pick(&["memory", "pr", "memory"]), "memory");
+        assert_eq!(
+            pick(&["memory-learning", "memory-learning", "pr"]),
+            "memory",
+            "the part before the first '-'"
+        );
+        assert_eq!(
+            pick(&["memory-off", "memory-off"]),
+            "memory-off",
+            "an exact stack file wins over the prefix"
+        );
+        assert_eq!(pick(&["after-release"]), "default");
+        assert_eq!(pick(&[]), "default");
+        // one dispatch, one stack: only scenarios sharing the top-ranked one's stack stay
+        let ranked: Vec<(String, String)> = [
+            ("a", "memory"),
+            ("b", "default"),
+            ("c", "memory"),
+            ("d", "memory"),
+        ]
+        .iter()
+        .map(|(s, k)| (s.to_string(), k.to_string()))
+        .collect();
+        assert_eq!(
+            keep_one_stack(&ranked, 2),
+            ("memory".to_string(), vec!["a".to_string(), "c".to_string()])
+        );
+        assert_eq!(keep_one_stack(&[], 3).1, Vec::<String>::new());
     }
 
     #[test]

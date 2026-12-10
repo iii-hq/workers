@@ -7,6 +7,7 @@ import {
   EmptyState,
   List,
   ListItem,
+  Markdown,
   Select,
   ShadcnTextarea,
   Skeleton,
@@ -35,7 +36,15 @@ import {
   fmtP,
   fmtPct,
   fmtUsd,
+  branchUrl,
+  compareUrl,
+  fmtMean,
   GUARDRAIL_NAMES,
+  pct0,
+  proofRule,
+  scenarioNotes,
+  scopeSentence,
+  VERDICT_LABEL,
   sideStatus,
   originLabel,
   originShort,
@@ -51,7 +60,7 @@ import {
   verdictSentence,
 } from './model'
 import { ErrorPanel, ExtLink, Facts, FixChip, Section, Split, useAct, useLoad, VerdictChip } from './shared'
-import type { Fix, MetricComparison, ProofSide, Verdict } from './types'
+import type { Fix, MetricComparison, ProofSide, ScenarioProof, Verdict } from './types'
 
 export function FixesTab({
   api,
@@ -201,6 +210,9 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
   const { confirm, dialog } = useConfirm()
   const [from, setFrom] = useState<RetryFrom | null>(null)
   const [retryNotes, setRetryNotes] = useState('')
+  const cfg = useLoad(api.config, [])
+  const opps = useLoad(api.opportunities, [])
+  const repo = cfg.data?.config.workers_repo ?? null
 
   // Keep the list's row in step with what the detail learns.
   const stamp = got.data?.fix.updated_at
@@ -233,7 +245,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
     }
   }
   const openPr = async () => {
-    if (await confirm({ title: 'Open the pull request anyway?', description: `The proof verdict is “${fix.verdict}”, not improved. The pull request is opened as configured (draft or ready) and carries the proof table.`, confirmLabel: 'Open pull request' })) {
+    if (await confirm({ title: 'Open the pull request anyway?', description: `${fix.verdict ? VERDICT_LABEL[fix.verdict] : 'No verdict'}: ${verdictSentence(fix) ?? 'the proof has no verdict.'} Open a pull request anyway? It is opened as configured (draft or ready) and carries the proof table, including this verdict.`, confirmLabel: 'Open pull request anyway' })) {
       await run('pr', () => api.openPr(fix.id))
     }
   }
@@ -253,7 +265,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
             {fix.opportunity_id ? <> · from opportunity <Button variant="ghost" size="sm" className="eval-ui-textlink" onClick={() => openOpportunity(fix.opportunity_id!)}>{shortTitle(fix.objective, 70)}</Button></> : null}
           </>],
           ['Claude Code cost', `${fmtUsd(fix.claude.cost_usd)} (notional: the subscription is not billed per token)`],
-          ['Proof cost', fix.proof ? `${fmtUsd(fix.proof.cost_usd)} (model cost of both E2E sides)` : 'none yet'],
+          ['Proof cost', fix.proof ? (fix.proof.cost_usd === null && fix.verdict === null ? 'known once the runs are read' : `${fmtUsd(fix.proof.cost_usd)} (model cost of both E2E sides)`) : !isActive(fix) && fix.commits.length === 0 ? 'No proof: Claude Code made no change' : 'none yet'],
         ]}
       />
       {got.error && got.data ? <ErrorPanel headline="Could not refresh this fix" message={got.error} onRetry={got.reload} /> : null}
@@ -305,8 +317,8 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
         <Facts
           rows={[
             ['Turns', fmtNum(fix.claude.num_turns, 0)],
-            ['Branch', fix.branch ? <code>{fix.branch}</code> : '—'],
-            ['Base commit', <code>{shortSha(fix.base_sha)}</code>],
+            ['Branch', fix.branch ? (repo ? <ExtLink href={branchUrl(repo, fix.branch)}><code>{fix.branch}</code></ExtLink> : <code>{fix.branch}</code>) : '—'],
+            ['Base', fix.base_sha ? <>origin/main at <code>{shortSha(fix.base_sha)}</code> when the fix started{repo && fix.branch ? <> · <ExtLink href={compareUrl(repo, fix.base_sha, fix.branch)}>Compare on GitHub</ExtLink></> : null}</> : '—'],
             ['Change', fix.diff_stat ?? (fix.commits.length ? 'unknown' : '—')],
           ]}
         />
@@ -336,8 +348,17 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
       </Section>
 
       <Section title="Proof" hint="The same E2E runs twice: control with the harness built from the base commit, candidate with the harness built from the fix. Lower is better for every metric below.">
-        {fix.proof ? <Proof fix={fix} /> : <p className="eval-ui-hint">{isActive(fix) ? 'The proof starts once Claude Code has pushed a commit.' : 'No proof was run for this fix.'}</p>}
+        {fix.proof ? <Proof fix={fix} oppScenarios={fix.opportunity_id ? opps.data?.opportunities.find((o) => o.id === fix.opportunity_id)?.scenarios.length ?? null : null} /> : <p className="eval-ui-hint">{isActive(fix) ? 'The proof starts once Claude Code has pushed a commit.' : 'No proof was run for this fix.'}</p>}
       </Section>
+
+      {fix.pr_preview ? (
+        <Section title="Pull request preview" hint="What the pull request would contain right now.">
+          <details className="eval-ui-details">
+            <summary>{fix.pr_preview.title}</summary>
+            <div className="eval-ui-prose eval-ui-md"><Markdown>{fix.pr_preview.body}</Markdown></div>
+          </details>
+        </Section>
+      ) : null}
 
       <Section title="Pull request">
         {fix.pull_request ? (
@@ -409,12 +430,17 @@ const VERDICT_PANEL: Record<Verdict, 'success' | 'info' | 'alert' | 'warn'> = {
   inconclusive: 'warn',
 }
 
-function Proof({ fix }: { fix: Fix }) {
+function Proof({ fix, oppScenarios }: { fix: Fix; oppScenarios: number | null }) {
   const p = fix.proof
   if (!p) return null
   const pending = fix.verdict === null
   return (
     <>
+      <p className="eval-ui-prose"><strong>{scopeSentence(p.scenarios.length, oppScenarios, p.repetitions)}</strong></p>
+      <div className="eval-ui-rule">
+        <span className="eval-ui-label">Decision rule</span>
+        <p className="eval-ui-prose">{proofRule(p.rule)}</p>
+      </div>
       {pending ? <p className="eval-ui-hint">No verdict yet: it comes when both sides have finished and been read.</p> : null}
       <Facts
         rows={[
@@ -422,7 +448,6 @@ function Proof({ fix }: { fix: Fix }) {
           ['Candidate', <>the fix&rsquo;s commit <code>{shortSha(p.candidate.commit)}</code></>],
           ['Scenarios', p.scenarios.length ? <span className="eval-ui-mono-list">{p.scenarios.map((s) => <code key={s}>{s}</code>)}</span> : 'unknown'],
           ['Size', `${p.scenarios.length} scenario${p.scenarios.length === 1 ? '' : 's'} × ${p.repetitions} repetitions × 2 sides, ${p.model}`],
-          ['Rule', p.rule || '—'],
           ['Proof cost', p.cost_usd === null && pending ? 'known once the runs are read' : `${fmtUsd(p.cost_usd)} (model cost of both E2E sides)`],
         ]}
       />
@@ -446,6 +471,12 @@ function Proof({ fix }: { fix: Fix }) {
         <>
           <h4 className="eval-ui-subtitle">Other metrics</h4>
           <ComparisonTable rows={p.secondary} />
+        </>
+      ) : null}
+      {p.by_scenario?.length ? (
+        <>
+          <h4 className="eval-ui-subtitle">By scenario</h4>
+          <ScenarioTable rows={p.by_scenario} />
         </>
       ) : null}
       <h4 className="eval-ui-subtitle">Guardrails (must not get worse)</h4>
@@ -495,33 +526,94 @@ function SideRow({ label, s }: { label: string; s: ProofSide }) {
   )
 }
 
+function SideCell({ s }: { s: MetricComparison['control'] }) {
+  return (
+    <>
+      {fmtMean(s.mean)} <span className="eval-ui-hint">(sd {fmtMean(s.sd)}, n = {s.n})</span>
+    </>
+  )
+}
+
 function ComparisonTable({ rows }: { rows: MetricComparison[] }) {
   return (
-    <TableViewport>
-      <TableFrame>
-        <Table density="compact" aria-label="Metric comparison">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Metric</TableHead>
-              <TableHead>Control mean (cases)</TableHead>
-              <TableHead>Candidate mean (cases)</TableHead>
-              <TableHead>Change</TableHead>
-              <TableHead>p-value</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((c) => (
-              <TableRow key={c.name}>
-                <TableCell>{c.name} <span className="eval-ui-hint">{c.unit}</span></TableCell>
-                <TableCell className="eval-ui-num">{fmtNum(c.control.mean, 1)} ({c.control.n})</TableCell>
-                <TableCell className="eval-ui-num">{fmtNum(c.candidate.mean, 1)} ({c.candidate.n})</TableCell>
-                <TableCell className="eval-ui-num">{fmtPct(c.delta_pct)}</TableCell>
-                <TableCell className="eval-ui-num">{fmtP(c.p_value)}</TableCell>
+    <>
+      <TableViewport>
+        <TableFrame>
+          <Table density="compact" aria-label="Metric comparison">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Metric</TableHead>
+                <TableHead>Control mean</TableHead>
+                <TableHead>Candidate mean</TableHead>
+                <TableHead>Change</TableHead>
+                <TableHead>p-value (test)</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </TableFrame>
-    </TableViewport>
+            </TableHeader>
+            <TableBody>
+              {rows.map((c) => (
+                <TableRow key={c.name}>
+                  <TableCell>{c.name} <span className="eval-ui-hint">{c.unit}</span></TableCell>
+                  <TableCell className="eval-ui-num"><SideCell s={c.control} /></TableCell>
+                  <TableCell className="eval-ui-num"><SideCell s={c.candidate} /></TableCell>
+                  <TableCell className="eval-ui-num">{fmtPct(c.delta_pct)}</TableCell>
+                  <TableCell className="eval-ui-num">{fmtP(c.p_value)} <span className="eval-ui-hint">{c.test}</span></TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableFrame>
+      </TableViewport>
+      <details className="eval-ui-details">
+        <summary>Per-case values</summary>
+        {rows.map((c) => (
+          <div key={c.name} className="eval-ui-values">
+            <strong>{c.name}</strong>
+            <span>Control: <code>{(c.control.values ?? []).map((v) => fmtMean(v)).join(', ') || '—'}</code></span>
+            <span>Candidate: <code>{(c.candidate.values ?? []).map((v) => fmtMean(v)).join(', ') || '—'}</code></span>
+          </div>
+        ))}
+      </details>
+    </>
+  )
+}
+
+function ScenarioTable({ rows }: { rows: ScenarioProof[] }) {
+  return (
+    <>
+      <TableViewport>
+        <TableFrame>
+          <Table density="compact" aria-label="Proof by scenario">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Scenario</TableHead>
+                <TableHead>Pattern in CI</TableHead>
+                <TableHead>Control passed, mean</TableHead>
+                <TableHead>Candidate passed, mean</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((r) => (
+                <TableRow key={r.scenario}>
+                  <TableCell><code>{r.scenario}</code></TableCell>
+                  <TableCell className="eval-ui-num">
+                    {pct0(r.baseline_rate)} <span className="eval-ui-hint">of {r.baseline_cases} cases</span>
+                  </TableCell>
+                  <TableCell className="eval-ui-num">{r.control.passed}/{r.control.n}, {fmtMean(r.control.mean)}</TableCell>
+                  <TableCell className="eval-ui-num">{r.candidate.passed}/{r.candidate.n}, {fmtMean(r.candidate.mean)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableFrame>
+      </TableViewport>
+      {rows.map((r) => {
+        const n = scenarioNotes(r)
+        return n.weak || n.common ? (
+          <p key={r.scenario} className="eval-ui-hint eval-ui-flag">
+            <code>{r.scenario}</code>: {[n.weak, n.common].filter(Boolean).join('. ')}
+          </p>
+        ) : null
+      })}
+    </>
   )
 }

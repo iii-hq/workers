@@ -251,7 +251,7 @@ struct FixId {
 
 async fn fixes_get(app: Arc<App>, v: Value) -> R<Value> {
     let a: FixId = arg(v)?;
-    Ok(json!({"fix": app.fix(&a.id)?}))
+    Ok(json!({"fix": fix::view(&app, &a.id)?}))
 }
 
 async fn fixes_cancel(app: Arc<App>, v: Value) -> R<Value> {
