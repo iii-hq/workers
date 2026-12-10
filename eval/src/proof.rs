@@ -539,8 +539,13 @@ fn detectable(main: &MetricComparison) -> String {
         (Some(a), Some(b)) if (b - a).abs() > 1e-9 && (b - a).abs() < mde => {
             let pooled = ((sc * sc + sk * sk) / 2.0).sqrt();
             let need = (2.0 * (2.487 * pooled / (b - a).abs()).powi(2)).ceil();
+            let next = if need > 100.0 {
+                "more than a practical E2E proof: judge the change by review, or aim it where the effect is larger"
+            } else {
+                "raise proof.repetitions in Settings so that scenarios × repetitions reaches it, then retry the proof"
+            };
             format!(
-                " Showing the change this proof saw ({:+.2} per case) reliably would take about {need:.0} cases per side: raise proof.repetitions in Settings so that scenarios × repetitions reaches it, then retry the proof.",
+                " Showing the change this proof saw ({:+.2} per case) reliably would take about {need:.0} cases per side, {next}.",
                 b - a
             )
         }
@@ -1615,7 +1620,8 @@ mod tests {
         assert!(detectable(&flat).contains("don't exercise the change"));
         // 2 · (2.487 · 351.2 / 20.2)² ≈ 3739.6 → 3740
         assert!(
-            t.contains("(-20.20 per case)") && t.contains("about 3740 cases per side"),
+            t.contains("(-20.20 per case)")
+                && t.contains("about 3740 cases per side, more than a practical E2E proof"),
             "{t}"
         );
     }

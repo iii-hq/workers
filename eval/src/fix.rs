@@ -1223,7 +1223,7 @@ fn reproduce(rec: &FixRec, p: &Proof, cfg: &Config) -> String {
         .as_ref()
         .map_or("Mann-Whitney U, two-sided".to_string(), |c| c.test.clone());
     let mut b = format!(
-        "\n### Reproduce\nEach side is one dispatch of `{wf}` on `{repo}`{e2e}, with any new `request` id (this proof used `{rc}` and `{rk}`). eval reads each case's `results.json` and `transcript.json` from the run artifacts the same way it reads CI campaigns (`eval/src/measure.rs`), and the test is {test} (`eval/src/proof.rs`). Workers the stack doesn't build from a commit run at the version it names, so `latest` may have moved since. The candidate commit lives on branch `{branch}`, not on main, so harness-e2e marks that run as pinned outside the default branch.\n",
+        "\n### Reproduce\nEach side is one dispatch of `{wf}` on `{repo}`{e2e}, with any new `request` id (this proof used `{rc}` and `{rk}`). eval reads each case's `results.json` and `transcript.json` from the run artifacts the same way it reads CI campaigns (`eval/src/measure.rs`), and the test is {test} (`eval/src/proof.rs`). Workers the stack doesn't build from a commit run at the version it names, so `latest` may have moved since, and `gh workflow run` runs harness-e2e from its default branch (a dispatch can't name a commit), so compare its head with the commit above. The candidate commit lives on branch `{branch}`, not on main, so harness-e2e marks that run as pinned outside the default branch.\n",
         wf = cfg.e2e_workflow,
         repo = cfg.e2e_repo,
         rc = p.control.request,
@@ -1356,7 +1356,13 @@ fn pr_body(rec: &FixRec, cfg: &Config) -> String {
         b += &format!("- … and {} more\n", listed - 30);
     }
     b += &format!(
-        "\n## Claude Code's notes\n_Written by Claude Code in its worktree before eval pushed the branch and opened this PR._\n\n{}\n",
+        "\n## Claude Code's notes\n_Written by Claude Code in its worktree before eval pushed the branch and opened this PR{}._\n\n{}\n",
+        match fix.verdict {
+            Some(v) if v != Verdict::Improved => {
+                ", and before the proof: where they expect the metric to drop, the proof below did not show it"
+            }
+            _ => "",
+        },
         fix.claude
             .summary
             .clone()
