@@ -2402,6 +2402,222 @@ pub struct StopRequest {
     pub id: String,
 }
 
+/// The JSON Schema of `T`, as the functions register it.
+pub fn format<T: JsonSchema>() -> Value {
+    serde_json::to_value(schemars::schema_for!(T)).expect("a schema serializes")
+}
+
+/// The answers of `list`, `read` and `stop` and the `on-changed` notice, for
+/// the schemas the functions register. The answers are built as JSON
+/// (`Item::json`, `plan_read`, `Item::notice`); the tests check each answer
+/// against these.
+pub mod shape {
+    #![allow(dead_code)]
+
+    use schemars::JsonSchema;
+
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Kind {
+        Shell,
+        Monitor,
+    }
+
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    pub enum State {
+        Running,
+        /// Asked to stop; it still runs.
+        Stopping,
+        Exited,
+        Stopped,
+        /// No longer followed: its agent process went away, or its file
+        /// never ended.
+        Lost,
+    }
+
+    /// Who stopped it; `timeout` is inferred from the deadline.
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    pub enum StoppedBy {
+        User,
+        Agent,
+        Timeout,
+    }
+
+    /// A background shell or monitor, as `list` answers it.
+    #[derive(JsonSchema)]
+    pub struct Item {
+        /// Claude Code's task id.
+        pub id: String,
+        pub kind: Kind,
+        /// Numbers the conversation's shells and its monitors apart (shell
+        /// 1, monitor 1).
+        pub n: u32,
+        /// The Bash or Monitor call that started it.
+        pub tool_call_id: String,
+        /// The iii session whose transcript holds that call: the
+        /// conversation's, or a sub-agent's.
+        pub transcript_session_id: String,
+        /// The sub-agent's iii session, when a sub-agent started it.
+        pub subagent_session_id: Option<String>,
+        /// Cut to 2 KiB.
+        pub command: Option<String>,
+        /// A WebSocket monitor's address, cut to 2 KiB.
+        pub ws_url: Option<String>,
+        /// Cut to 2 KiB.
+        pub description: Option<String>,
+        pub state: State,
+        /// Only when `exited`; null when Claude Code wrote `unknown`.
+        pub exit_code: Option<i64>,
+        /// Only when `stopped`; null when nothing says why.
+        pub stopped_by: Option<StoppedBy>,
+        /// Why the last stop failed, until the state changes again.
+        pub stop_error: Option<String>,
+        pub started_at_ms: u64,
+        pub ended_at_ms: Option<u64>,
+        /// When Claude Code stops it: a shell's `timeout`, a monitor's
+        /// `timeoutMs`; a persistent monitor has none.
+        pub deadline_ms: Option<u64>,
+        pub stop_requested_at_ms: Option<u64>,
+        /// The last line of output, or a monitor's last event, without
+        /// terminal escapes.
+        pub last_line: Option<String>,
+        /// The output `read` can serve so far.
+        pub bytes: u64,
+        /// Monitors only: the events so far.
+        pub event_count: Option<u64>,
+        /// Up on every change of the item, kept across restarts: apply a
+        /// notice only when its `rev` is above the last applied.
+        pub rev: u64,
+    }
+
+    /// `acp-client::background::list`'s answer.
+    #[derive(JsonSchema)]
+    pub struct ListAnswer {
+        /// Oldest first.
+        pub items: Vec<Item>,
+        /// The worker's clock.
+        pub now_ms: u64,
+    }
+
+    /// A monitor's event.
+    #[derive(JsonSchema)]
+    pub struct Event {
+        pub seq: u64,
+        pub at_ms: u64,
+        /// At most 500 characters, without terminal escapes.
+        pub line: String,
+        /// Present, and true, for a line Claude Code marked `[stderr]`.
+        pub stderr: Option<bool>,
+    }
+
+    /// What every `read` answer starts with.
+    #[derive(JsonSchema)]
+    pub struct ReadHead {
+        pub id: String,
+        pub kind: Kind,
+        pub state: State,
+        pub exit_code: Option<i64>,
+        pub stopped_by: Option<StoppedBy>,
+        pub stop_error: Option<String>,
+        pub rev: u64,
+    }
+
+    /// A shell's output from the byte offset `from` to `next`.
+    #[derive(JsonSchema)]
+    pub struct ShellRead {
+        #[serde(flatten)]
+        pub head: ReadHead,
+        pub from: u64,
+        /// Read on from here.
+        pub next: u64,
+        /// As the command wrote it, escapes included.
+        pub text: String,
+        /// More output after `next`.
+        pub more: bool,
+        /// Output before `from` was not served.
+        pub truncated: bool,
+    }
+
+    /// A monitor's events after the `seq` asked for.
+    #[derive(JsonSchema)]
+    pub struct MonitorRead {
+        #[serde(flatten)]
+        pub head: ReadHead,
+        pub events: Vec<Event>,
+        /// The last event's `seq`: read on after it.
+        pub next: u64,
+        /// More events after `next`.
+        pub more: bool,
+        /// Events before the first served are no longer kept.
+        pub truncated: bool,
+    }
+
+    /// `acp-client::background::read`'s answer.
+    #[derive(JsonSchema)]
+    #[serde(untagged)]
+    pub enum ReadAnswer {
+        Shell(ShellRead),
+        Monitor(MonitorRead),
+    }
+
+    /// The answer of a stop is always `stopping`.
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Stopping {
+        Stopping,
+    }
+
+    /// How the stop reached the agent.
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Via {
+        /// Added to the running turn.
+        Steering,
+        /// A short turn of its own.
+        Turn,
+        /// After the tool call that runs now.
+        AfterCall,
+        /// A stop asked before is still on its way.
+        Pending,
+    }
+
+    /// `acp-client::background::stop`'s answer.
+    #[derive(JsonSchema)]
+    pub struct StopAnswer {
+        pub id: String,
+        pub state: Stopping,
+        pub via: Via,
+    }
+
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Change {
+        Added,
+        Output,
+        Events,
+        State,
+    }
+
+    /// `acp-client::background::on-changed`'s payload: the item as `list`
+    /// answers it, and what changed.
+    #[derive(JsonSchema)]
+    pub struct Notice {
+        #[serde(flatten)]
+        pub item: Item,
+        /// The conversation's iii session.
+        pub session_id: String,
+        pub change: Change,
+        /// The worker's clock.
+        pub now_ms: u64,
+        /// A monitor's new events, at most 20.
+        pub events: Option<Vec<Event>>,
+        /// With `events`: the last event's `seq`.
+        pub next: Option<u64>,
+    }
+}
+
 /// What a request's `session_id` names.
 enum Target {
     /// A conversation the worker holds; with a sub-agent's session, only

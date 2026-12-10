@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::background::{self, ListRequest, ReadRequest, StopRequest};
+use crate::background::{self, ListRequest, ReadRequest, StopRequest, shape};
 use crate::config::AgentEntry;
 use crate::host::{CallFuture, FunctionDef, Handler};
 use crate::manager::{AgentRow, AgentsList, Manager};
@@ -208,6 +208,8 @@ fn register_background(iii: &IIIClient, manager: &Arc<Manager>) {
         background::ON_CHANGED_FN,
         RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
             .description(background::ON_CHANGED_DESC)
+            .request_format(background::format::<shape::Notice>())
+            .response_format(background::format::<shape::Notice>())
             .private(),
     );
     let m = manager.clone();
@@ -217,6 +219,7 @@ fn register_background(iii: &IIIClient, manager: &Arc<Manager>) {
             let m = m.clone();
             async move { m.background_list(request).await.map_err(Error::Handler) }
         })
+        .response_format(background::format::<shape::ListAnswer>())
         .description(
             "The background shells and monitors of a conversation's ACP agent (Claude Code's run_in_background Bash calls and Monitor tool): { items: [{ id, kind: shell | monitor, n, tool_call_id, transcript_session_id, subagent_session_id?, command?, ws_url?, description?, state: running | stopping | exited | stopped | lost, exit_code? (exited only, null when unknown), stopped_by? (stopped only: user | agent | timeout | null; timeout is inferred from the deadline), stop_error?, started_at_ms, ended_at_ms?, deadline_ms?, stop_requested_at_ms?, last_line?, bytes, event_count?, rev }], now_ms }, oldest first; now_ms is the worker's clock; rev goes up on every change of an item (apply an on-changed notice only when its rev is above the last applied). session_id is the conversation's, or a sub-agent's session (its transcript's items only). Default: what runs and what ended in the last minute; all: true adds every item kept.",
         )
@@ -229,6 +232,7 @@ fn register_background(iii: &IIIClient, manager: &Arc<Manager>) {
             let m = m.clone();
             async move { m.background_read(request).await.map_err(Error::Handler) }
         })
+        .response_format(background::format::<shape::ReadAnswer>())
         .description(
             "Part of a background item's output; session_id is the conversation's or the sub-agent's whose transcript holds the item. A shell: { id, kind, state, exit_code?, stopped_by?, stop_error?, rev, from, next, text, more, truncated }, bytes from the byte offset after (default: the last limit bytes); read on from next. A monitor: { id, kind, state, exit_code?, stopped_by?, stop_error?, rev, events: [{ seq, at_ms, line, stderr? }], next, more, truncated }, the events after the seq after.",
         )
@@ -241,6 +245,7 @@ fn register_background(iii: &IIIClient, manager: &Arc<Manager>) {
             let m = m.clone();
             async move { m.background_stop(request).await.map_err(Error::Handler) }
         })
+        .response_format(background::format::<shape::StopAnswer>())
         .description(
             "Asks the agent to stop a background shell or monitor with its TaskStop tool: added to the running turn, or a short turn of its own when none runs. session_id is the conversation's or the sub-agent's whose transcript holds the item. Answers { id, state: stopping, via: steering | turn | after_call | pending } at once; the item reads stopping until it ends (on-changed tells), and running again, with stop_error on the item, when TaskStop fails, the agent refuses, or nothing ended it in 2 minutes.",
         )

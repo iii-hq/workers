@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use acp_client::background::{
     self, ListRequest, MAX_LIVE, ON_CHANGED_FN, ReadRequest, SCOPE, STEER_METHOD, StopRequest,
-    TEXT_CAP,
+    TEXT_CAP, shape,
 };
 use acp_client::config::RawConfig;
 use acp_client::runtime::RunTimings;
@@ -189,6 +189,89 @@ fn now() -> u64 {
         .as_millis() as u64
 }
 
+/// `answer` fits `schema`, schemars 0.8's output (`definitions`, `$ref`,
+/// `anyOf`, `oneOf`, `allOf`): its type and enum value, every key it has a
+/// property, every required key there, all the way down.
+fn fits(root: &Value, schema: &Value, answer: &Value) -> Result<(), String> {
+    if let Some(reference) = schema["$ref"].as_str() {
+        let name = reference.trim_start_matches("#/definitions/");
+        return fits(root, &root["definitions"][name], answer);
+    }
+    for part in schema["allOf"].as_array().into_iter().flatten() {
+        fits(root, part, answer)?;
+    }
+    for key in ["anyOf", "oneOf"] {
+        let Some(any) = schema[key].as_array() else {
+            continue;
+        };
+        let errors: Vec<String> = any
+            .iter()
+            .filter_map(|part| fits(root, part, answer).err())
+            .collect();
+        if errors.len() == any.len() {
+            return Err(format!("{answer} fits none of {key}: {errors:?}"));
+        }
+    }
+    let types: Vec<&str> = match &schema["type"] {
+        Value::String(one) => vec![one.as_str()],
+        Value::Array(many) => many.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let typed = |kind: &str| match kind {
+        "null" => answer.is_null(),
+        "boolean" => answer.is_boolean(),
+        "integer" => answer.is_i64() || answer.is_u64(),
+        "number" => answer.is_number(),
+        "string" => answer.is_string(),
+        "array" => answer.is_array(),
+        "object" => answer.is_object(),
+        _ => false,
+    };
+    if !types.is_empty() && !types.iter().any(|kind| typed(kind)) {
+        return Err(format!("{answer} is not {types:?}"));
+    }
+    if let Some(values) = schema["enum"].as_array()
+        && !values.contains(answer)
+    {
+        return Err(format!("{answer} is not one of {values:?}"));
+    }
+    if let (Some(properties), Some(object)) = (schema["properties"].as_object(), answer.as_object())
+    {
+        for (key, value) in object {
+            let Some(property) = properties.get(key) else {
+                return Err(format!("{key} is no property of the schema"));
+            };
+            fits(root, property, value).map_err(|error| format!("{key}: {error}"))?;
+        }
+        for key in schema["required"].as_array().into_iter().flatten() {
+            let key = key.as_str().unwrap();
+            if !object.contains_key(key) {
+                return Err(format!("{key} is missing from {answer}"));
+            }
+        }
+    }
+    if let (Some(items), Some(array)) = (schema.get("items"), answer.as_array()) {
+        for value in array {
+            fits(root, items, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// Panics unless `answer` fits the schema the function registers.
+fn assert_fits(schema: &Value, answer: &Value) {
+    if let Err(error) = fits(schema, schema, answer) {
+        panic!("{error}");
+    }
+}
+
+fn assert_notices_fit(s: &Started) {
+    let schema = background::format::<shape::Notice>();
+    for notice in notices(s) {
+        assert_fits(&schema, &notice);
+    }
+}
+
 /// The payloads of `acp-client::background::on-changed` so far.
 fn notices(s: &Started) -> Vec<Value> {
     s.host
@@ -236,6 +319,7 @@ async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
 
     let before = now();
     let answer = list_answer(s, "s1", false).await;
+    assert_fits(&background::format::<shape::ListAnswer>(), &answer);
     let server = answer["now_ms"].as_u64().unwrap();
     assert!(server >= before && server <= now(), "the server's clock");
     let items = answer["items"].as_array().unwrap().clone();
@@ -299,6 +383,7 @@ async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
     );
     let out = read(s, TICK, Some(7)).await.unwrap();
     assert_eq!(out["text"], &text[7..]);
+    assert_fits(&background::format::<shape::ReadAnswer>(), &out);
 
     // The monitor's file: its lines are events, then it exits 0.
     append(&b.file(MONITOR), &recorded_output(MONITOR));
@@ -316,6 +401,10 @@ async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
         .collect();
     assert_eq!(lines, ["event 2", "event 3"]);
     assert_eq!(out["next"], 3);
+    assert_fits(&background::format::<shape::ReadAnswer>(), &out);
+    let ended = list_answer(s, "s1", true).await;
+    assert_fits(&background::format::<shape::ListAnswer>(), &ended);
+    assert_notices_fit(s);
 
     // The notices: each item added, the output, the events and the endings.
     let notices = notices(s);
@@ -441,6 +530,7 @@ async fn stop_with_no_turn_running_asks_for_a_short_turn() {
         answer,
         json!({"id": TICK, "state": "stopping", "via": "turn"})
     );
+    assert_fits(&background::format::<shape::StopAnswer>(), &answer);
     let steer = steers(s);
     assert_eq!(steer.len(), 1);
     assert_eq!(steer[0]["sessionId"], "fake-1");
@@ -465,6 +555,7 @@ async fn stop_with_no_turn_running_asks_for_a_short_turn() {
     assert_eq!(ended["stopped_by"], "user");
     let stopping = notices.iter().find(|n| n["state"] == "stopping").unwrap();
     assert!(stopping["stop_requested_at_ms"].as_u64().is_some());
+    assert_notices_fit(s);
 
     // An ended item, and an unknown one, cannot be stopped.
     let error = stop(s, TICK).await.unwrap_err();
@@ -607,6 +698,11 @@ async fn a_taskstop_that_fails_gives_the_item_back_with_the_reason() {
     assert_eq!(state_of(s, TICK).await.as_deref(), Some("running"));
     let listed = item(s, TICK).await.unwrap();
     assert_eq!(listed["stop_error"], back["stop_error"]);
+    assert_fits(
+        &background::format::<shape::ListAnswer>(),
+        &list_answer(s, "s1", true).await,
+    );
+    assert_notices_fit(s);
     // A new stop is sent again, not answered `pending`, and the old error goes.
     assert_eq!(stop(s, TICK).await.unwrap()["via"], "turn");
     assert_eq!(steers(s).len(), 2);
@@ -923,6 +1019,7 @@ async fn the_boot_sweep_ends_the_items_a_stopped_worker_left_running() {
         })
         .collect();
     assert_eq!(told, [("b1", "state", "lost"), ("b3", "state", "lost")]);
+    assert_notices_fit(&s);
     assert!(notices.iter().all(|n| n["session_id"] == "s1"
         && n["rev"] == 8
         && n["transcript_session_id"] == "s1"
@@ -1041,4 +1138,56 @@ async fn a_sub_agents_items_are_found_from_its_own_transcript() {
     let ids: Vec<&str> = kept.iter().map(|i| i["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["b7"]);
     assert_eq!(list_in(s, "s1", true).await.len(), 2);
+}
+
+#[test]
+fn the_registered_schemas_are_typed_and_refuse_what_no_answer_carries() {
+    let list = background::format::<shape::ListAnswer>();
+    let read = background::format::<shape::ReadAnswer>();
+    let stop = background::format::<shape::StopAnswer>();
+    let notice = background::format::<shape::Notice>();
+    for schema in [&list, &read, &stop, &notice] {
+        assert!(
+            ["type", "anyOf"]
+                .iter()
+                .any(|key| schema.get(*key).is_some()),
+            "untyped: {schema}"
+        );
+    }
+    let item = json!({"id": "b1", "kind": "shell", "n": 1, "tool_call_id": "c", "transcript_session_id": "s1", "state": "exited", "exit_code": null, "started_at_ms": 5, "bytes": 0, "rev": 2});
+    assert_fits(&list, &json!({"items": [item], "now_ms": 9}));
+    let refused = [
+        json!({"items": [], "now_ms": 9, "extra": 1}),
+        json!({"items": [{"state": "running"}], "now_ms": 9}),
+        json!({"items": [dict(&item, "state", json!("gone"))], "now_ms": 9}),
+        json!({"items": [dict(&item, "stopped_by", json!("someone"))], "now_ms": 9}),
+        json!({"items": [dict(&item, "rev", json!("2"))], "now_ms": 9}),
+    ];
+    for answer in refused {
+        assert!(fits(&list, &list, &answer).is_err(), "{answer}");
+    }
+    let shell = json!({"id": "b1", "kind": "shell", "state": "running", "rev": 1, "from": 0, "next": 4, "text": "abc\n", "more": false, "truncated": false});
+    assert_fits(&read, &shell);
+    assert!(fits(&read, &read, &dict(&shell, "events", json!([]))).is_err());
+    let stopping = json!({"id": "b1", "state": "stopping", "via": "after_call"});
+    assert_fits(&stop, &stopping);
+    assert!(fits(&stop, &stop, &dict(&stopping, "via", json!("later"))).is_err());
+    let added = dict(
+        &dict(
+            &dict(&item, "session_id", json!("s1")),
+            "change",
+            json!("added"),
+        ),
+        "now_ms",
+        json!(9),
+    );
+    assert_fits(&notice, &added);
+    assert!(fits(&notice, &notice, &dict(&added, "change", json!("moved"))).is_err());
+}
+
+/// `value` with `key` set to `to`.
+fn dict(value: &Value, key: &str, to: Value) -> Value {
+    let mut value = value.clone();
+    value[key] = to;
+    value
 }
