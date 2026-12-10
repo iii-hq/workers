@@ -5,7 +5,7 @@
 //! when a background task ends. A task reads all of it while no turn holds
 //! the process, writes it as a turn would, answers what asks for a person
 //! nobody is shown, and stops the process once it has been idle for the
-//! idle timeout with no sub-agent working.
+//! idle timeout with no sub-agent working and no background task running.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -256,12 +256,16 @@ async fn read(
 ) {
     let timings = manager.options.run.clone();
     let mut last = Instant::now();
+    let mut background = live.background.subscribe();
     let (idled, woke) = loop {
         let quiet = live.between.last + timings.quiet;
         let wait = match live.subagents.working() {
             true => idle.max(turn_idle),
             false => idle,
         };
+        // A background shell or monitor holds off the idle stop until it
+        // ends, or until its deadline and grace passed.
+        let held = live.background.hold_until().unwrap_or(last);
         tokio::select! {
             woke = &mut woken => break (false, woke.ok()),
             message = live.inbound.recv() => {
@@ -271,7 +275,9 @@ async fn read(
                 handle(&manager, &conv.key, &mut live, message).await;
                 live.tick().await;
             }
-            () = sleep_until(last + wait) => break (true, None),
+            () = sleep_until((last + wait).max(held)) => break (true, None),
+            // An item ended or was added: the hold is computed again.
+            Ok(()) = background.changed() => {}
             () = sleep_until(quiet), if live.between.mapper.is_open() => live.between.close().await,
             () = sleep(timings.stream_batch), if live.is_pending() => live.tick().await,
         }
@@ -315,6 +321,7 @@ pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, messag
         // No card is open between turns, so a withdrawn request finds none.
         Inbound::Notification { .. } | Inbound::Fence => return,
     };
+    live.background.update(&update, session.as_deref());
     if session.as_deref() != Some(live.acp_session_id.as_str()) {
         live.subagents
             .child(session.as_deref(), &update, None)

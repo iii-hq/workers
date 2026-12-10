@@ -1,6 +1,6 @@
 //! The functions the worker registers: each agent's own in its namespace
 //! `acp-<key>` (the harness's `harness::*` and the agents' `task`), and the
-//! worker's `acp-client::agents::*`.
+//! worker's `acp-client::agents::*` and `acp-client::background::*`.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::background::{self, ListRequest, ReadRequest, StopRequest};
 use crate::config::AgentEntry;
 use crate::host::{CallFuture, FunctionDef, Handler};
 use crate::manager::{AgentRow, AgentsList, Manager};
@@ -194,6 +195,54 @@ pub fn register_static(iii: &IIIClient, manager: &Arc<Manager>) {
         })
         .description(
             "Start an ACP agent once to learn its models, options and sign-in state, then answer its row as acp-client::agents::list does. Waits for the probe.",
+        )
+        .metadata(internal()),
+    );
+    register_background(iii, manager);
+}
+
+/// `acp-client::background::*`: Claude Code's background shells and
+/// monitors of a conversation, and the event of their changes.
+fn register_background(iii: &IIIClient, manager: &Arc<Manager>) {
+    iii.register_function(
+        background::ON_CHANGED_FN,
+        RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
+            .description(background::ON_CHANGED_DESC)
+            .private(),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        background::LIST_FN,
+        RegisterFunction::new_async(move |request: ListRequest| {
+            let m = m.clone();
+            async move { m.background_list(request).await.map_err(Error::Handler) }
+        })
+        .description(
+            "The background shells and monitors of a conversation's ACP agent (Claude Code's run_in_background Bash calls and Monitor tool): { items: [{ id, kind: shell | monitor, n, tool_call_id, subagent_session_id?, command?, ws_url?, description?, state: running | stopping | exited | stopped | lost, exit_code? (exited only, null when unknown), started_at_ms, ended_at_ms?, deadline_ms?, stop_requested_at_ms?, last_line?, bytes, event_count? }] }, oldest first. Default: what runs and what ended in the last minute; all: true adds every item kept.",
+        )
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        background::READ_FN,
+        RegisterFunction::new_async(move |request: ReadRequest| {
+            let m = m.clone();
+            async move { m.background_read(request).await.map_err(Error::Handler) }
+        })
+        .description(
+            "Part of a background item's output. A shell: { id, kind, state, exit_code?, from, next, text, more, truncated }, bytes from the byte offset after (default: the last limit bytes); read on from next. A monitor: { id, kind, state, exit_code?, events: [{ seq, at_ms, line, stderr? }], next, more, truncated }, the events after the seq after.",
+        )
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        background::STOP_FN,
+        RegisterFunction::new_async(move |request: StopRequest| {
+            let m = m.clone();
+            async move { m.background_stop(request).await.map_err(Error::Handler) }
+        })
+        .description(
+            "Asks the agent to stop a background shell or monitor with its TaskStop tool: added to the running turn, or a short turn of its own when none runs. Answers { id, state: stopping, via: steering | turn | after_call | pending } at once; the item reads stopping until it ends (on-changed tells), and running again if nothing ended it in 2 minutes.",
         )
         .metadata(internal()),
     );
