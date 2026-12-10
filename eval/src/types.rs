@@ -587,6 +587,8 @@ pub struct Attempt {
     pub verdict: Option<Verdict>,
     pub verdict_reason: Option<String>,
     pub comparison: Option<MetricComparison>,
+    #[serde(default)]
+    pub by_scenario: Vec<ScenarioProof>,
 }
 
 /// What the page never sees: the opportunity snapshot the fix was started

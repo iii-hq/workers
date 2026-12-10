@@ -998,6 +998,9 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
         r[..1].make_ascii_uppercase();
         out.reason = format!("{r}. Retry the proof once that is fixed.");
     }
+    if let Some(t) = scenario_split(&rows) {
+        out.reason += &t;
+    }
     let known: Vec<f64> = ctrl
         .iter()
         .chain(cand.iter())
@@ -1017,9 +1020,58 @@ pub async fn prove(app: &Arc<App>, id: &str) -> Result<(), Stop> {
     Ok(())
 }
 
+/// The aggregate hides scenarios that moved in opposite directions: say so.
+fn scenario_split(rows: &[ScenarioProof]) -> Option<String> {
+    let moved = |dir: f64| -> Vec<String> {
+        rows.iter()
+            .filter_map(|r| {
+                let (c, k) = (r.control.mean?, r.candidate.mean?);
+                let d = (k - c) / c.abs().max(1e-9);
+                (d * dir >= 0.10).then(|| format!("{} ({c:.1} to {k:.1})", r.scenario))
+            })
+            .collect()
+    };
+    let (down, up) = (moved(-1.0), moved(1.0));
+    (!down.is_empty() && !up.is_empty()).then(|| {
+        format!(
+            " By scenario it moved in opposite directions: down in {}; up in {}.",
+            down.join(", "),
+            up.join(", ")
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opposite_scenarios_are_named() {
+        let row = |s: &str, c: f64, k: f64| ScenarioProof {
+            scenario: s.into(),
+            baseline_rate: None,
+            baseline_cases: 0,
+            control: SideCount {
+                n: 5,
+                passed: 5,
+                mean: Some(c),
+            },
+            candidate: SideCount {
+                n: 5,
+                passed: 5,
+                mean: Some(k),
+            },
+        };
+        let t = scenario_split(&[row("a", 220.0, 0.0), row("b", 546.0, 725.6)]).unwrap();
+        assert!(
+            t.contains("down in a (220.0 to 0.0); up in b (546.0 to 725.6)"),
+            "{t}"
+        );
+        assert_eq!(
+            scenario_split(&[row("a", 220.0, 0.0), row("b", 546.0, 560.0)]),
+            None
+        );
+    }
 
     fn case(passed: bool, awarded: f64, tokens: u64, errors: u64) -> Case {
         Case {

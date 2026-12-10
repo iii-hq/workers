@@ -214,6 +214,12 @@ pub fn retry(app: &Arc<App>, id: &str, from: &str, notes: Option<String>) -> R<F
                 verdict: r.fix.verdict,
                 verdict_reason: r.fix.verdict_reason.clone(),
                 comparison: r.fix.proof.as_ref().and_then(|p| p.comparison.clone()),
+                by_scenario: r
+                    .fix
+                    .proof
+                    .as_ref()
+                    .map(|p| p.by_scenario.clone())
+                    .unwrap_or_default(),
             });
         }
         r.fix.status = status;
@@ -461,6 +467,18 @@ fn previous_attempt(a: &Attempt, n: usize) -> String {
             c.candidate.n,
             c.delta_pct.map_or("-".into(), |d| format!("{d:+.1}%")),
             fmt_opt(c.p_value)
+        );
+    }
+    for s in &a.by_scenario {
+        b += &format!(
+            "- scenario `{}`: control mean {} ({} of {} passed), candidate mean {} ({} of {} passed)\n",
+            s.scenario,
+            fmt_opt(s.control.mean),
+            s.control.passed,
+            s.control.n,
+            fmt_opt(s.candidate.mean),
+            s.candidate.passed,
+            s.candidate.n
         );
     }
     b
@@ -1084,6 +1102,21 @@ mod tests {
                 p_value: Some(0.4),
                 test: "Mann-Whitney U, two-sided".into(),
             }),
+            by_scenario: vec![ScenarioProof {
+                scenario: "canvas".into(),
+                baseline_rate: None,
+                baseline_cases: 0,
+                control: SideCount {
+                    n: 5,
+                    passed: 5,
+                    mean: Some(546.0),
+                },
+                candidate: SideCount {
+                    n: 5,
+                    passed: 4,
+                    mean: Some(725.6),
+                },
+            }],
         };
         let b = previous_attempt(&a, 1);
         for needle in [
@@ -1094,6 +1127,7 @@ mod tests {
             "prefix_changes did not change.",
             "control mean 1.00 (n=5)",
             "p 0.40",
+            "scenario `canvas`: control mean 546.00 (5 of 5 passed), candidate mean 725.60 (4 of 5 passed)",
         ] {
             assert!(b.contains(needle), "missing {needle}: {b}");
         }
