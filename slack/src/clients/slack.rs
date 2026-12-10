@@ -125,7 +125,7 @@ pub async fn call_with_token(
     let req = if requires_form_encoding(method) {
         req.header(
             reqwest::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded; charset=utf-8",
+            "application/x-www-form-urlencoded",
         )
         .body(encode_form_params(&params))
     } else {
