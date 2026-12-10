@@ -402,6 +402,13 @@ async fn a_real_turns_shell_and_monitor_are_followed_to_their_endings() {
     assert_eq!(lines, ["event 2", "event 3"]);
     assert_eq!(out["next"], 3);
     assert_fits(&background::format::<shape::ReadAnswer>(), &out);
+    // A cursor past every event: nothing after it, and nothing dropped.
+    let past = read(s, MONITOR, Some(u64::MAX)).await.unwrap();
+    assert_eq!(past["events"], json!([]));
+    assert_eq!(
+        (past["truncated"].as_bool(), past["more"].as_bool()),
+        (Some(false), Some(false))
+    );
     let ended = list_answer(s, "s1", true).await;
     assert_fits(&background::format::<shape::ListAnswer>(), &ended);
     assert_notices_fit(s);
@@ -1304,11 +1311,10 @@ async fn a_sub_agents_link_that_failed_to_be_kept_is_written_again() {
     let sub = acp_client::subagents::child_session_id("s1", child);
     s.host.fail_state("state::set", SCOPE, Some(&sub), 1);
     run_turn(s, "t1").await;
-    eventually("the first link's write failed", || async {
-        s.host
-            .calls()
-            .iter()
-            .any(|(id, p)| id == "state::set" && p["key"] == sub.as_str())
+    // The writer handles the link before the conversation's own write, so
+    // once that holds b7 the link's failure was handled.
+    eventually("the conversation's write holds b7", || async {
+        kept_ids(s, "s1") == ["b7"]
     })
     .await;
     assert_eq!(s.host.state_value(SCOPE, &sub), None);
@@ -1348,13 +1354,15 @@ async fn revs_after_a_restart_order_after_every_rev_an_earlier_worker_gave() {
 }
 
 #[tokio::test]
-async fn a_failed_read_of_the_epoch_writes_no_lower_one_and_is_tried_again() {
+async fn the_sweep_tells_nothing_until_this_worker_has_an_epoch() {
     let s = boot(json!({}), json!({}), fast_run()).await;
-    let earlier = now() / 60_000 + 100;
-    let top = (earlier << REV_BITS) + 1_000;
+    // The last worker started this minute and told b1 up to rev `seen`,
+    // though the store has an older one.
+    let epoch = now() / 60_000;
+    let seen = (epoch << REV_BITS) + 3;
     s.host
-        .set_state_value(EPOCH_SCOPE, "epoch", json!({"epoch": earlier}));
-    let kept = json!({"session_id": "s1", "items": [kept_item("b1", "running", top)]});
+        .set_state_value(EPOCH_SCOPE, "epoch", json!({"epoch": epoch}));
+    let kept = json!({"session_id": "s1", "items": [kept_item("b1", "running", seen - 2)]});
     s.host.set_state_value(SCOPE, "s1", kept);
     s.host
         .fail_state("state::get", EPOCH_SCOPE, Some("epoch"), 1);
@@ -1363,21 +1371,83 @@ async fn a_failed_read_of_the_epoch_writes_no_lower_one_and_is_tried_again() {
         kept_state(&s, "s1", "b1").as_deref() == Some("lost")
     })
     .await;
-    // The item's rev still goes up; the kept epoch is not lowered.
+    // Its revs are from the epoch it then reserved, above what was seen.
+    let base = (epoch + 1) << REV_BITS;
     let rev = s.host.state_value(SCOPE, "s1").unwrap()["items"][0]["rev"]
         .as_u64()
         .unwrap();
-    assert_eq!(rev, top + 1);
+    assert_eq!(rev, base + 1);
+    assert!(rev > seen);
     assert_eq!(
         s.host.state_value(EPOCH_SCOPE, "epoch"),
-        Some(json!({"epoch": earlier}))
+        Some(json!({"epoch": epoch + 1}))
     );
-    // The next need of it reads it again.
-    list_answer(&s, "s1", true).await;
-    assert_eq!(
-        s.host.state_value(EPOCH_SCOPE, "epoch"),
-        Some(json!({"epoch": earlier + 1}))
-    );
+    eventually("b1 is told", || async { !notices(&s).is_empty() }).await;
+    assert!(notices(&s).iter().all(|n| n["rev"].as_u64() > Some(seen)));
+}
+
+#[tokio::test]
+async fn a_turn_tells_nothing_until_this_worker_has_an_epoch() {
+    let b = bed(fast_run(), |_| {
+        turn_of(shell_in(None, "toolu_1", "b8", "sleep 600"))
+    })
+    .await;
+    let s = &b.s;
+    let epoch = now() / 60_000;
+    s.host
+        .set_state_value(EPOCH_SCOPE, "epoch", json!({"epoch": epoch}));
+    s.host
+        .fail_state("state::get", EPOCH_SCOPE, Some("epoch"), 1);
+    run_turn(s, "t1").await;
+    // Followed, but neither told nor kept before the epoch is reserved.
+    assert_eq!(state_of(s, "b8").await.as_deref(), Some("running"));
+    assert!(notices(s).is_empty());
+    assert_eq!(s.host.state_value(SCOPE, "s1"), None);
+    // The poller reads the store again: then b8 is told and kept, with a
+    // rev of the new epoch.
+    eventually("b8 is told", || async { !notices(s).is_empty() }).await;
+    let base = (epoch + 1) << REV_BITS;
+    assert!(notices(s).iter().all(|n| n["rev"].as_u64() > Some(base)));
+    eventually("b8 is kept", || async { kept_ids(s, "s1") == ["b8"] }).await;
+    assert_notices_fit(s);
+}
+
+#[tokio::test]
+async fn the_default_list_shows_what_the_store_had_end_in_the_last_minute() {
+    let b = bed(fast_run(), |_| {
+        turn_of(shell_in(None, "toolu_1", "b8", "sleep 600"))
+    })
+    .await;
+    let s = &b.s;
+    let mut recent = kept_item("b1", "lost", 3);
+    recent["ended_at_ms"] = json!(now() - 10_000);
+    let kept = json!({"session_id": "s1", "items": [recent, kept_item("b2", "exited", 3)]});
+    s.host.set_state_value(SCOPE, "s1", kept);
+    let ids = |items: Vec<Value>| {
+        let mut ids: Vec<String> = items
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    // From the store, before the conversation runs, and once it runs.
+    assert_eq!(ids(list(s, false).await), ["b1"]);
+    run_turn(s, "t1").await;
+    assert_eq!(ids(list(s, false).await), ["b1", "b8"]);
+    assert_eq!(ids(list(s, true).await), ["b1", "b2", "b8"]);
+}
+
+#[tokio::test]
+async fn a_rejected_store_write_is_tried_again_with_no_later_change() {
+    let b = bed(fast_run(), |_| {
+        turn_of(shell_in(None, "toolu_1", "b8", "sleep 600"))
+    })
+    .await;
+    let s = &b.s;
+    s.host.fail_state("state::set", SCOPE, Some("s1"), 1);
+    run_turn(s, "t1").await;
+    eventually("b8 is kept", || async { kept_ids(s, "s1") == ["b8"] }).await;
 }
 
 #[tokio::test]
@@ -1400,9 +1470,11 @@ async fn the_boot_sweep_does_not_hold_up_the_boot_nor_write_over_a_turn() {
         kept_ids(s, "s1") == ["b1", "b8"] && kept_state(s, "s1", "b1").as_deref() == Some("lost")
     })
     .await;
-    // Once the sweep ran, the store still holds both, and b1 was told once.
+    // Once the sweep ran, the store still holds both, b8 still runs (the
+    // sweep left the conversation to the turn), and b1 was told once.
     tokio::time::sleep(Duration::from_millis(2_500)).await;
     assert_eq!(kept_ids(s, "s1"), ["b1", "b8"]);
+    assert_eq!(kept_state(s, "s1", "b8").as_deref(), Some("running"));
     let told = notices(s)
         .iter()
         .filter(|n| n["id"] == "b1" && n["change"] == "state")

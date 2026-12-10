@@ -34,14 +34,15 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
@@ -123,6 +124,19 @@ const TIMEOUT_SLACK: Duration = Duration::from_secs(10);
 const OBSERVERS_WAIT: Duration = Duration::from_secs(3);
 /// How soon a failed read of the store is tried again.
 const LOAD_RETRY: Duration = Duration::from_secs(2);
+/// How long a conversation made again waits for the old one's store writes
+/// before it reads the store.
+const DRAIN_WAIT: Duration = Duration::from_secs(3);
+/// A failed store write is tried again after this, doubled each time up to
+/// `WRITE_RETRY_MAX`.
+const WRITE_RETRY_FIRST: Duration = Duration::from_millis(500);
+const WRITE_RETRY_MAX: Duration = Duration::from_secs(30);
+/// How many times more a failed store write is tried once its conversation
+/// is gone.
+const WRITE_TRIES_AFTER_CLOSE: u32 = 5;
+/// The boot sweep waits for an epoch this many times, the wait doubling from
+/// `WRITE_RETRY_FIRST` up to `WRITE_RETRY_MAX`.
+const SWEEP_TRIES: u32 = 10;
 /// Tool calls remembered per conversation, for their input.
 const CALLS_KEPT: usize = 256;
 
@@ -355,13 +369,30 @@ pub fn named_folder(path: &Path, roots: &Roots, id: &str) -> Option<String> {
         || std::fs::canonicalize(root)
             .is_ok_and(|r| std::fs::canonicalize(&roots.claude_dir).is_ok_and(|c| c == r));
     let name = folder.file_name()?.to_str()?;
-    (same && one_name(name)).then(|| name.to_string())
+    if !same || !one_name(name) {
+        return None;
+    }
+    // A folder on the way that is there but no real folder (a link) is never
+    // opened: the name is dropped, and the item's own folders are read. One
+    // not there yet is waited for.
+    let mut on_the_way = roots.claude_dir.join(name);
+    for next in [roots.session.as_str(), "tasks"] {
+        match std::fs::symlink_metadata(&on_the_way) {
+            Ok(meta) if !meta.is_dir() => return None,
+            Ok(_) => on_the_way.push(next),
+            Err(_) => break,
+        }
+    }
+    if std::fs::symlink_metadata(&on_the_way).is_ok_and(|meta| !meta.is_dir()) {
+        return None;
+    }
+    Some(name.to_string())
 }
 
 /// Opens `<claude dir>/<folder>/<session>/tasks/<id>.output` from the Claude
 /// Code folder down, one name at a time, never through a link, and only a
-/// regular file, without blocking: no link, FIFO or device on the way or by
-/// that name is followed or read. Off unix, nothing is read.
+/// regular file, without blocking: no link on the way or by that name is
+/// followed, and no FIFO or device is read. Off unix, nothing is read.
 fn open_output(roots: &Roots, folder: &str, id: &str) -> Option<(File, Metadata)> {
     if !one_name(folder) || !valid_task_id(id) {
         return None;
@@ -390,11 +421,26 @@ fn open_output(roots: &Roots, folder: &str, id: &str) -> Option<(File, Metadata)
         let folder = at(&root, folder, dir)?;
         let session = at(&folder, &roots.session, dir)?;
         let tasks = at(&session, "tasks", dir)?;
-        let file = File::from(at(
-            &tasks,
-            &format!("{id}.output"),
-            libc::O_RDONLY | libc::O_NONBLOCK,
-        )?);
+        let name = format!("{id}.output");
+        // Only a regular file is opened; one swapped in after this check is
+        // opened without blocking and, not being one, never read.
+        let c_name = CString::new(name.as_str()).ok()?;
+        // SAFETY: a zeroed `stat` is valid to fill.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: an open directory, a NUL-terminated name and a `stat` to
+        // fill.
+        let found = unsafe {
+            libc::fstatat(
+                tasks.as_raw_fd(),
+                c_name.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if found != 0 || stat.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return None;
+        }
+        let file = File::from(at(&tasks, &name, libc::O_RDONLY | libc::O_NONBLOCK)?);
         let meta = file.metadata().ok()?;
         meta.is_file().then_some((file, meta))
     }
@@ -571,35 +617,85 @@ pub(crate) struct Shared {
     /// reads and rewrites its stored items; `true` once the conversation
     /// took them over, so the sweep leaves them.
     gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<bool>>>>,
+    /// Per session, what its trackers share to write the store.
+    kept: Mutex<HashMap<String, Weak<Kept>>>,
+}
+
+/// What the trackers of one session share to write its stored items. A
+/// conversation removed and made again (its agent turned off and on) is a
+/// new tracker with a writer of its own, while the old one's writes may
+/// still be queued: they are numbered and written one at a time across
+/// both, never an older over a newer, and the new one reads the store once
+/// the old one's are done.
+struct Kept {
+    /// Numbers the store writes, in the order of the changes.
+    seq: AtomicU64,
+    /// The last number written; held while a write runs.
+    written: tokio::sync::Mutex<u64>,
+    /// Store writes queued and not settled yet.
+    queued: watch::Sender<usize>,
+}
+
+impl Default for Kept {
+    fn default() -> Kept {
+        Kept {
+            seq: AtomicU64::new(0),
+            written: tokio::sync::Mutex::new(0),
+            queued: watch::Sender::new(0),
+        }
+    }
+}
+
+impl Kept {
+    /// A store write was queued.
+    fn queue(&self) -> u64 {
+        self.queued.send_modify(|n| *n += 1);
+        self.seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// A queued store write was written, dropped for a newer, or given up.
+    fn settle(&self) {
+        self.queued.send_modify(|n| *n = n.saturating_sub(1));
+    }
 }
 
 impl Shared {
     /// Where this worker's `rev`s start: its epoch, one above the last
     /// worker's as kept in state (or the minutes since 1970, when higher),
-    /// times 2^24. Until it is read and kept, the minutes, tried again on
-    /// the next call: nothing lower is written over a kept epoch, and the
-    /// base only goes up.
-    async fn base(&self, host: &dyn Host) -> u64 {
+    /// times 2^24. `None` until it is read and the new one kept: no rev of
+    /// an epoch another worker may have used goes out, and the next call
+    /// tries again.
+    async fn base(&self, host: &dyn Host) -> Option<u64> {
         let mut epoch = self.epoch.lock().await;
         if let Some(epoch) = *epoch {
-            return epoch << REV_BITS;
+            return Some(epoch << REV_BITS);
         }
-        let minutes = now_ms() / 60_000;
         let kept = match state_get(host, EPOCH_SCOPE, EPOCH_KEY).await {
             Ok(value) => value.and_then(|v| v["epoch"].as_u64()).unwrap_or(0),
             Err(error) => {
                 tracing::warn!(%error, "could not read the background epoch; trying again later");
-                return minutes << REV_BITS;
+                return None;
             }
         };
-        let next = (kept + 1).max(minutes);
-        match state_set(host, EPOCH_SCOPE, EPOCH_KEY, json!({"epoch": next})).await {
-            Ok(()) => *epoch = Some(next),
-            Err(error) => {
-                tracing::warn!(%error, "could not keep the background epoch; trying again later");
-            }
+        let next = (kept + 1).max(now_ms() / 60_000);
+        if let Err(error) = state_set(host, EPOCH_SCOPE, EPOCH_KEY, json!({"epoch": next})).await {
+            tracing::warn!(%error, "could not keep the background epoch; trying again later");
+            return None;
         }
-        next << REV_BITS
+        *epoch = Some(next);
+        Some(next << REV_BITS)
+    }
+
+    /// What the trackers of `session_id` share to write the store.
+    fn kept(&self, session_id: &str) -> Arc<Kept> {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|_, k| k.strong_count() > 0);
+        if let Some(k) = kept.get(session_id).and_then(Weak::upgrade) {
+            return k;
+        }
+        let k = Arc::new(Kept::default());
+        kept.insert(session_id.to_string(), Arc::downgrade(&k));
+        k
     }
 
     fn gate(&self, session_id: &str) -> Arc<tokio::sync::Mutex<bool>> {
@@ -830,6 +926,13 @@ impl Item {
         })
     }
 
+    /// No ending and no output for `LOST_GRACE` after its deadline: it is
+    /// not followed any more. Output after the deadline puts it off.
+    fn overdue(&self, now: Instant) -> bool {
+        self.deadline
+            .is_some_and(|d| now >= d.max(self.grew) + LOST_GRACE)
+    }
+
     /// The file is in `folder`: what was read elsewhere does not count.
     fn move_to(&mut self, folder: String) {
         if self.folder.as_deref() != Some(folder.as_str()) {
@@ -843,6 +946,11 @@ impl Item {
     /// with nothing of before kept but the events.
     fn restart_at(&mut self, start: u64) {
         self.rev = next_rev(self.rev, self.base);
+        // A shell's output read so far is gone: observers are told.
+        if self.kind == Kind::Shell && (self.complete > 0 || self.last_line.is_some()) {
+            self.last_line = None;
+            self.dirty = true;
+        }
         self.offset = start;
         self.complete = start;
         self.seen.clear();
@@ -1241,8 +1349,6 @@ struct Inner {
     unsaved: bool,
     /// When a read of the store last failed.
     load_failed: Option<Instant>,
-    /// Numbers the store writes, in the order of the changes.
-    persist_seq: u64,
     /// This worker's first `rev`, once a process attached.
     base: u64,
     next_n: [u32; 2],
@@ -1269,6 +1375,7 @@ pub(crate) struct Background {
     host: Arc<dyn Host>,
     session_id: String,
     shared: Arc<Shared>,
+    kept: Arc<Kept>,
     inner: Mutex<Inner>,
     /// Bumped when an item is added or ends: the idle stop's hold changes.
     changes: watch::Sender<u64>,
@@ -1321,6 +1428,7 @@ impl Background {
         Arc::new(Background {
             host,
             session_id: session_id.to_string(),
+            kept: shared.kept(session_id),
             shared,
             inner: Mutex::default(),
             changes: watch::Sender::new(0),
@@ -1353,16 +1461,38 @@ impl Background {
         let tx = self.outbox.get_or_init(|| {
             let (tx, rx) = mpsc::unbounded_channel();
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                let host = self.host.clone();
-                let session_id = self.session_id.clone();
-                let links = self.links.clone();
-                runtime.spawn(write_out(host, session_id, links, rx));
+                let writer = Writer {
+                    host: self.host.clone(),
+                    session_id: self.session_id.clone(),
+                    links: self.links.clone(),
+                    kept: self.kept.clone(),
+                };
+                runtime.spawn(writer.run(rx));
             }
             tx
         });
         for out in out {
-            let _ = tx.send(out);
+            if let Err(mpsc::error::SendError(Out::Persist(..))) = tx.send(out) {
+                self.kept.settle();
+            }
         }
+    }
+
+    /// `send`, but no notice before the store was read: until then this
+    /// worker has no epoch of its own, and an item may be one an earlier
+    /// worker told with a higher rev. Each item is told once it is read.
+    fn publish(&self, inner: &Inner, mut out: Vec<Out>) {
+        if !inner.loaded {
+            out.retain(|o| !matches!(o, Out::Notice(_)));
+        }
+        self.send(out);
+    }
+
+    /// Until the store writes this conversation queued before it was made
+    /// again are done, for a few seconds at most.
+    async fn drained(&self) {
+        let mut queued = self.kept.queued.subscribe();
+        let _ = timeout(DRAIN_WAIT, queued.wait_for(|n| *n == 0)).await;
     }
 
     /// The store's value: every item that runs, then the newest ended.
@@ -1375,9 +1505,8 @@ impl Background {
         }
         let mut items: Vec<Value> = inner.stored.clone();
         items.extend(inner.items.iter().map(Item::json));
-        inner.persist_seq += 1;
         let value = json!({"session_id": self.session_id, "items": kept(items)});
-        Some(Out::Persist(inner.persist_seq, value))
+        Some(Out::Persist(self.kept.queue(), value))
     }
 
     /// Reads the store until it succeeds: items an earlier worker kept, and
@@ -1393,10 +1522,14 @@ impl Background {
         let mut taken = gate.lock().await;
         // The boot sweep leaves this conversation's items to it from now on.
         *taken = true;
-        let base = self.shared.base(self.host.as_ref()).await;
         if self.lock().loaded {
             return;
         }
+        self.drained().await;
+        let Some(base) = self.shared.base(self.host.as_ref()).await else {
+            self.lock().load_failed = Some(Instant::now());
+            return;
+        };
         let stored = match state_get(self.host.as_ref(), SCOPE, &self.session_id).await {
             Ok(value) => value,
             Err(error) => {
@@ -1414,6 +1547,18 @@ impl Background {
         }
         inner.loaded = true;
         inner.load_failed = None;
+        inner.base = base;
+        // What this worker followed before it could read the store moves to
+        // its epoch, and is told now.
+        let session_id = self.session_id.clone();
+        for item in inner.items.iter_mut() {
+            item.base = base;
+            item.rev = next_rev(item.rev, base);
+            out.push(Out::Notice(item.notice(&session_id, "state")));
+        }
+        if !inner.items.is_empty() {
+            inner.unsaved = true;
+        }
         // A pointer an earlier write may have missed is written again.
         let children: HashSet<String> = items
             .iter()
@@ -1476,7 +1621,6 @@ impl Background {
         claude_dir: Option<PathBuf>,
     ) -> Attached {
         self.load().await;
-        let base = self.shared.base(self.host.as_ref()).await;
         let roots = claude_dir
             .and_then(|dir| Roots::new(dir, cwd, acp_session_id))
             .map(Arc::new);
@@ -1484,7 +1628,6 @@ impl Background {
             tracing::debug!(session_id = %self.session_id, "no tasks folder to read for this agent process");
         }
         let mut inner = self.lock();
-        inner.base = base;
         inner.generation += 1;
         let generation = inner.generation;
         inner.process = Some(Process {
@@ -1553,7 +1696,7 @@ impl Background {
         if changed {
             out.extend(self.snapshot(&mut inner));
         }
-        self.send(out);
+        self.publish(&inner, out);
         drop(inner);
         if changed {
             self.bump();
@@ -1734,8 +1877,8 @@ impl Background {
             out.extend(self.snapshot(&mut inner));
         }
         let now = Instant::now();
-        let unsaved = !inner.loaded && inner.unsaved;
-        let reading = unsaved || inner.items.iter().any(|i| i.needs_reading(now));
+        let waiting = !inner.loaded && (inner.unsaved || !inner.items.is_empty());
+        let reading = waiting || inner.items.iter().any(|i| i.needs_reading(now));
         if !inner.polling && reading {
             inner.polling = true;
             let weak = Arc::downgrade(self);
@@ -1751,7 +1894,7 @@ impl Background {
                 }
             });
         }
-        self.send(out);
+        self.publish(&inner, out);
         drop(inner);
         if changed {
             self.bump();
@@ -2008,11 +2151,7 @@ impl Background {
                     ));
                     out.push(Out::Notice(item.notice(&self.session_id, "state")));
                 }
-                if item.state.is_live()
-                    && item
-                        .deadline
-                        .is_some_and(|d| now >= d + LOST_GRACE && item.grew < d)
-                {
+                if item.state.is_live() && item.overdue(now) {
                     item.end(State::Lost, None);
                     item.file_done = true;
                     out.push(Out::Notice(item.notice(&self.session_id, "state")));
@@ -2020,17 +2159,17 @@ impl Background {
             }
             ended |= was_live && !item.state.is_live();
         }
-        // Changes the store could not take yet keep the poller, which reads
-        // the store again.
-        let unsaved = !inner.loaded && inner.unsaved;
-        let more = unsaved || inner.items.iter().any(|i| i.needs_reading(now));
+        // Items while the store is not read yet keep the poller, which reads
+        // it again.
+        let waiting = !inner.loaded && (inner.unsaved || !inner.items.is_empty());
+        let more = waiting || inner.items.iter().any(|i| i.needs_reading(now));
         if only.is_none() && !more {
             inner.polling = false;
         }
         if ended {
             out.extend(self.snapshot(&mut inner));
         }
-        self.send(out);
+        self.publish(&inner, out);
         drop(inner);
         if ended {
             self.bump();
@@ -2050,8 +2189,8 @@ impl Background {
     }
 
     /// The items of `list`: what runs and what ended in the last minute, or
-    /// with `all` every item known, the store's too; with `only`, those whose
-    /// call is in that sub-agent's transcript.
+    /// with `all` every item known; the store's count as this worker's do.
+    /// With `only`, those whose call is in that sub-agent's transcript.
     pub(crate) async fn list(&self, all: bool, only: Option<&str>) -> Vec<Value> {
         if all {
             self.load().await;
@@ -2063,14 +2202,13 @@ impl Background {
             .filter(|i| only.is_none_or(|t| i.transcript_session_id == t))
             .map(Item::json)
             .collect();
-        if all {
-            let stored = inner.stored.iter();
-            items.extend(
-                stored
-                    .filter(|v| only.is_none_or(|t| transcript_of(v, &self.session_id) == t))
-                    .cloned(),
-            );
-        }
+        items.extend(
+            inner
+                .stored
+                .iter()
+                .filter(|v| only.is_none_or(|t| transcript_of(v, &self.session_id) == t))
+                .cloned(),
+        );
         drop(inner);
         listed(items, all, now_ms())
     }
@@ -2161,7 +2299,8 @@ impl Background {
             answer["events"] = json!(events);
             answer["next"] = json!(next);
             answer["more"] = json!(more);
-            answer["truncated"] = json!(first > after + 1);
+            // Events were dropped between `after` and the first kept.
+            answer["truncated"] = json!(after < first.saturating_sub(1));
             return Ok((answer, None));
         }
         let end = item.bytes();
@@ -2228,7 +2367,7 @@ impl Background {
             };
             let text = stop_text(id, &item.label());
             self.stopping(&mut inner, &mut out, id, true);
-            self.send(std::mem::take(&mut out));
+            self.publish(&inner, std::mem::take(&mut out));
             (rpc, acp_session_id, generation, text)
         };
         let params =
@@ -2290,7 +2429,7 @@ impl Background {
         }
         item.resume(single_line(error, STOP_ERROR_CHARS));
         let notice = item.notice(&self.session_id, "state");
-        self.send(vec![Out::Notice(notice)]);
+        self.publish(&inner, vec![Out::Notice(notice)]);
     }
 
     fn is_stored(&self, inner: &Inner, id: &str, only: Option<&str>) -> bool {
@@ -2323,36 +2462,124 @@ impl Background {
     }
 }
 
-/// Writes a conversation's notices and store writes in the order sent. A
-/// store write older than one already written is dropped; a pointer whose
-/// write failed is given up, so the next item of that sub-agent tries again.
-async fn write_out(
+/// A conversation's writer: its notices and store writes, in the order
+/// sent.
+struct Writer {
     host: Arc<dyn Host>,
     session_id: String,
     links: Arc<Mutex<HashSet<String>>>,
-    mut rx: mpsc::UnboundedReceiver<Out>,
-) {
-    let mut written = 0;
-    while let Some(out) = rx.recv().await {
-        match out {
-            Out::Notice(payload) => host.emit(ON_CHANGED_FN, payload).await,
-            Out::Persist(seq, _) if seq <= written => {}
-            Out::Persist(seq, value) => {
-                written = seq;
-                if let Err(error) = state_set(host.as_ref(), SCOPE, &session_id, value).await {
-                    tracing::warn!(%session_id, %error, "could not keep the background items");
+    kept: Arc<Kept>,
+}
+
+enum Step {
+    Got(Out),
+    Closed,
+    Retry,
+}
+
+/// When a failed store write is tried again: notices meanwhile do not put
+/// it off.
+struct Retry {
+    wait: Duration,
+    at: Instant,
+}
+
+impl Default for Retry {
+    fn default() -> Retry {
+        Retry {
+            wait: WRITE_RETRY_FIRST,
+            at: Instant::now(),
+        }
+    }
+}
+
+impl Retry {
+    fn failed(&mut self) {
+        self.at = Instant::now() + self.wait;
+        self.wait = (self.wait * 2).min(WRITE_RETRY_MAX);
+    }
+}
+
+impl Writer {
+    /// A store write that fails waits and is tried again, until a newer one
+    /// replaces it (a few times more once the conversation is gone). A
+    /// pointer whose write failed is given up, so the next item of that
+    /// sub-agent writes it again.
+    async fn run(self, mut rx: mpsc::UnboundedReceiver<Out>) {
+        let mut pending: Option<(u64, Value)> = None;
+        let mut retry = Retry::default();
+        let mut open = true;
+        let mut tries_left = WRITE_TRIES_AFTER_CLOSE;
+        loop {
+            let step = match (&pending, open) {
+                (None, false) => break,
+                (None, true) => rx.recv().await.map_or(Step::Closed, Step::Got),
+                (Some(_), true) => tokio::select! {
+                    out = rx.recv() => out.map_or(Step::Closed, Step::Got),
+                    () = sleep_until(retry.at) => Step::Retry,
+                },
+                (Some(_), false) => {
+                    if tries_left == 0 {
+                        tracing::warn!(session_id = %self.session_id, "gave up keeping the background items");
+                        pending = None;
+                        self.kept.settle();
+                        continue;
+                    }
+                    tries_left -= 1;
+                    sleep_until(retry.at).await;
+                    Step::Retry
+                }
+            };
+            match step {
+                Step::Closed => open = false,
+                Step::Retry => pending = self.write(pending.take(), &mut retry).await,
+                Step::Got(Out::Notice(payload)) => self.host.emit(ON_CHANGED_FN, payload).await,
+                Step::Got(Out::Link(child)) => self.link(child).await,
+                Step::Got(Out::Persist(seq, value)) => {
+                    // A newer one replaces the one waiting.
+                    if pending.take().is_some() {
+                        self.kept.settle();
+                    }
+                    retry = Retry::default();
+                    pending = self.write(Some((seq, value)), &mut retry).await;
                 }
             }
-            Out::Link(child) => {
-                let link = json!({"session_id": child, "root_session_id": session_id});
-                if let Err(error) = state_set(host.as_ref(), SCOPE, &child, link).await {
-                    tracing::warn!(%session_id, %error, "could not keep a sub-agent's background link");
-                    links
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&child);
-                }
+        }
+    }
+
+    /// Writes `pending` unless a newer one was written; what failed, to try
+    /// again at `retry.at`.
+    async fn write(
+        &self,
+        pending: Option<(u64, Value)>,
+        retry: &mut Retry,
+    ) -> Option<(u64, Value)> {
+        let (seq, value) = pending?;
+        let mut written = self.kept.written.lock().await;
+        if seq <= *written {
+            self.kept.settle();
+            return None;
+        }
+        match state_set(self.host.as_ref(), SCOPE, &self.session_id, value.clone()).await {
+            Ok(()) => {
+                *written = seq;
+                self.kept.settle();
+                None
             }
+            Err(error) => {
+                tracing::warn!(session_id = %self.session_id, %error, "could not keep the background items; trying again");
+                retry.failed();
+                Some((seq, value))
+            }
+        }
+    }
+
+    async fn link(&self, child: String) {
+        let link = json!({"session_id": child, "root_session_id": self.session_id});
+        if let Err(error) = state_set(self.host.as_ref(), SCOPE, &child, link).await {
+            tracing::warn!(session_id = %self.session_id, %error, "could not keep a sub-agent's background link");
+            let mut links = self.links.lock().unwrap_or_else(|e| e.into_inner());
+            links.remove(&child);
         }
     }
 }
@@ -2463,9 +2690,7 @@ fn read_range(at: &FileAt, from: u64, to: u64) -> Option<Part> {
     if file_id(&meta) != Some(at.known) || meta.len() < to {
         return None;
     }
-    file.seek(SeekFrom::Start(from)).ok()?;
-    let mut data = Vec::with_capacity((to - from) as usize);
-    file.take(to - from).read_to_end(&mut data).ok()?;
+    let data = read_span(&mut file, from, to - from)?;
     let (skip, used, text) = whole_chars(&data);
     let from = from + skip as u64;
     Some(Part {
@@ -2474,6 +2699,15 @@ fn read_range(at: &FileAt, from: u64, to: u64) -> Option<Part> {
         text,
         cut: false,
     })
+}
+
+/// `len` bytes of `file` from `from`; `None` when it holds fewer by then
+/// (it shrank after its length was read), so the kept tail serves instead.
+fn read_span(file: &mut File, from: u64, len: u64) -> Option<Vec<u8>> {
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut data = Vec::with_capacity(len as usize);
+    file.take(len).read_to_end(&mut data).ok()?;
+    (data.len() as u64 == len).then_some(data)
 }
 
 /// What the kept bytes hold of `[asked, asked + limit)`; they end at `end`.
@@ -2604,7 +2838,23 @@ fn listed(mut items: Vec<Value>, all: bool, now: u64) -> Vec<Value> {
 /// meanwhile reads its stored items itself, under the same per-conversation
 /// gate, and the sweep then leaves them, so neither writes over the other.
 pub(crate) async fn sweep(host: Arc<dyn Host>, shared: Arc<Shared>) {
-    let base = shared.base(host.as_ref()).await;
+    // Nothing is told or kept with a rev before this worker has an epoch.
+    let mut wait = WRITE_RETRY_FIRST;
+    let mut tries = SWEEP_TRIES;
+    let base = loop {
+        if let Some(base) = shared.base(host.as_ref()).await {
+            break base;
+        }
+        tries -= 1;
+        if tries == 0 {
+            tracing::warn!(
+                "no background epoch; the items a stopped worker left running are settled when their conversations start"
+            );
+            return;
+        }
+        sleep(wait).await;
+        wait = (wait * 2).min(WRITE_RETRY_MAX);
+    };
     let values = match state_list(host.as_ref(), SCOPE).await {
         Ok(values) => values,
         Err(error) => {
@@ -2950,8 +3200,11 @@ impl Manager {
             Target::Live(background, only) => background.list(req.all, only.as_deref()).await,
             Target::Stored(root, stored, only) => {
                 let mut items = stored_items(stored, &root);
-                let base = self.runs.background_shared.base(self.host().as_ref()).await;
-                lose_stored(&mut items, now_ms(), base);
+                // With no epoch yet, the items as kept.
+                let shared = &self.runs.background_shared;
+                if let Some(base) = shared.base(self.host().as_ref()).await {
+                    lose_stored(&mut items, now_ms(), base);
+                }
                 if let Some(only) = &only {
                     items.retain(|v| transcript_of(v, &root) == only);
                 }
@@ -3194,14 +3447,11 @@ mod tests {
         let away = dir.path().join("away");
         std::fs::create_dir_all(away.join("sess-1").join("tasks")).unwrap();
         std::fs::write(away.join("sess-1/tasks/b2.output"), "secret\n").unwrap();
-        // A working folder that is a link to it: not followed, though its
-        // name passes as a folder.
+        // A working folder that is a link to it: a path through it names no
+        // folder, and the link is not followed.
         std::os::unix::fs::symlink(&away, roots.claude_dir.join("-linked")).unwrap();
         let path = roots.claude_dir.join("-linked/sess-1/tasks/b2.output");
-        assert_eq!(
-            named_folder(&path, &roots, "b2").as_deref(),
-            Some("-linked")
-        );
+        assert_eq!(named_folder(&path, &roots, "b2"), None);
         assert!(open_output(&roots, "-linked", "b2").is_none());
         // A session or tasks folder swapped for a link, as a race would.
         let swapped = roots.claude_dir.join("-swapped").join("sess-1");
@@ -3335,6 +3585,79 @@ mod tests {
         shell.candidate = Some(elsewhere.join("b1.output"));
         pass(&mut shell, now + FIND_AFTER * 4);
         assert_eq!(shell.folder.as_deref(), Some("-named"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_path_through_a_link_is_dropped_and_the_items_own_folder_read() {
+        let (dir, roots, tasks) = claude_folder();
+        let roots = Arc::new(roots);
+        std::fs::write(tasks.join("b1.output"), "ours\n").unwrap();
+        let away = dir.path().join("away");
+        std::fs::create_dir_all(away.join("sess-1/tasks")).unwrap();
+        std::fs::write(away.join("sess-1/tasks/b1.output"), "theirs\n").unwrap();
+        std::os::unix::fs::symlink(&away, roots.claude_dir.join("-alias")).unwrap();
+        let mut shell = item(Kind::Shell);
+        shell.roots = Some(roots.clone());
+        shell.folder = Some(roots.formula.clone());
+        shell.candidate = Some(roots.claude_dir.join("-alias/sess-1/tasks/b1.output"));
+        let now = Instant::now();
+        let job = shell.job(now).unwrap();
+        shell.apply(work(job), now);
+        assert!(shell.candidate.is_none() && !shell.named);
+        assert_eq!(shell.folder.as_deref(), Some("-work-demo"));
+        assert_eq!(shell.last_line.as_deref(), Some("ours"));
+    }
+
+    #[test]
+    fn a_file_reset_that_drops_shown_output_is_told() {
+        let mut shell = item(Kind::Shell);
+        assert_eq!(shell.take(b"old\n", false), None);
+        shell.notice("s1", "output");
+        assert!(!shell.dirty);
+        assert_eq!(shell.last_line.as_deref(), Some("old"));
+        // Replaced by an empty file: read again from its start, with nothing.
+        let rev = shell.rev;
+        shell.restart_at(0);
+        assert!(shell.dirty && shell.last_line.is_none());
+        assert_eq!(shell.bytes(), 0);
+        assert!(shell.rev > rev);
+        let now = Instant::now() + NOTICE_EVERY;
+        assert_eq!(shell.notice_due(now), Some("output"));
+        // Nothing shown yet: nothing to tell.
+        let mut fresh = item(Kind::Shell);
+        fresh.restart_at(0);
+        assert!(!fresh.dirty);
+    }
+
+    #[test]
+    fn output_after_the_deadline_puts_lost_off_until_it_stops() {
+        let mut shell = item(Kind::Shell);
+        let deadline = Instant::now();
+        shell.deadline = Some(deadline);
+        shell.grew = deadline - Duration::from_secs(1);
+        assert!(!shell.overdue(deadline + LOST_GRACE - Duration::from_millis(1)));
+        assert!(shell.overdue(deadline + LOST_GRACE));
+        // Output 10 s after the deadline: lost 30 s after it, not before.
+        shell.grew = deadline + Duration::from_secs(10);
+        assert!(!shell.overdue(deadline + LOST_GRACE));
+        assert!(shell.overdue(deadline + Duration::from_secs(10) + LOST_GRACE));
+        shell.deadline = None;
+        assert!(!shell.overdue(deadline + Duration::from_secs(3_600)));
+    }
+
+    #[test]
+    fn a_file_that_shrank_after_its_length_was_read_gives_no_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        std::fs::write(&path, "abcd").unwrap();
+        let mut file = File::open(&path).unwrap();
+        assert_eq!(read_span(&mut file, 0, 4).as_deref(), Some(&b"abcd"[..]));
+        assert_eq!(read_span(&mut file, 1, 2).as_deref(), Some(&b"bc"[..]));
+        // Shorter than asked: the kept tail serves instead.
+        assert_eq!(read_span(&mut file, 0, 8), None);
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(read_span(&mut file, 0, 4), None);
     }
 
     fn item(kind: Kind) -> Item {
@@ -3732,8 +4055,31 @@ mod tests {
         assert_eq!(part.from, shell.complete - KEEP_BYTES as u64);
     }
 
-    /// Records `state::set`; nothing else is called.
-    struct Recorder(Mutex<Vec<Value>>);
+    /// Answers `state::get` with nothing and records each `state::get` and
+    /// `state::set` once done. The first `delay_sets` sets wait 300 ms; the
+    /// first `fail_sets` fail.
+    #[derive(Default)]
+    struct Recorder {
+        log: Mutex<Vec<(String, Value)>>,
+        delay_sets: std::sync::atomic::AtomicU32,
+        fail_sets: std::sync::atomic::AtomicU32,
+    }
+
+    impl Recorder {
+        fn sets(&self) -> Vec<Value> {
+            let log = self.log.lock().unwrap();
+            log.iter()
+                .filter(|(f, p)| f == "state::set" && p["scope"] == SCOPE)
+                .map(|(_, p)| p["value"].clone())
+                .collect()
+        }
+
+        fn take(counter: &std::sync::atomic::AtomicU32) -> bool {
+            counter
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+        }
+    }
 
     #[async_trait::async_trait]
     impl Host for Recorder {
@@ -3746,30 +4092,114 @@ mod tests {
         }
 
         async fn call(&self, function_id: &str, payload: Value, _: u64) -> Result<Value, String> {
-            if function_id == "state::set" {
-                self.0.lock().unwrap().push(payload["value"].clone());
+            let ours = function_id == "state::set" && payload["scope"] == SCOPE;
+            if ours && Recorder::take(&self.delay_sets) {
+                sleep(Duration::from_millis(300)).await;
             }
-            Ok(json!({}))
+            if ours && Recorder::take(&self.fail_sets) {
+                return Err("state::set failed (injected)".into());
+            }
+            self.log
+                .lock()
+                .unwrap()
+                .push((function_id.to_string(), payload));
+            Ok(Value::Null)
         }
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..300 {
+            if done() {
+                return;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting: {what}");
+    }
+
+    /// Writes `background`'s store value with `id` among its kept items.
+    fn persist_with(background: &Background, id: &str) {
+        let mut inner = background.lock();
+        inner
+            .stored
+            .push(json!({"id": id, "state": "exited", "ended_at_ms": 1}));
+        let out = background.snapshot(&mut inner);
+        background.send(out.into_iter().collect());
+    }
+
+    fn ids(value: &Value) -> Vec<&str> {
+        value["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap())
+            .collect()
     }
 
     #[tokio::test]
     async fn a_store_write_older_than_one_written_is_dropped() {
-        let host = Arc::new(Recorder(Mutex::default()));
+        let host = Arc::new(Recorder::default());
         let background = Background::new(host.clone(), "s1", Arc::default());
         background.send(vec![
             Out::Persist(2, json!({"n": 2})),
             Out::Persist(1, json!({"n": 1})),
             Out::Persist(3, json!({"n": 3})),
         ]);
-        for _ in 0..100 {
-            if host.0.lock().unwrap().len() == 2 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(*host.0.lock().unwrap(), [json!({"n": 2}), json!({"n": 3})]);
+        until("two writes", || host.sets().len() == 2).await;
+        sleep(Duration::from_millis(50)).await;
+        assert_eq!(host.sets(), [json!({"n": 2}), json!({"n": 3})]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_store_write_is_tried_again_until_a_newer_one_replaces_it() {
+        let host = Arc::new(Recorder::default());
+        host.fail_sets.store(2, Ordering::SeqCst);
+        let background = Background::new(host.clone(), "s1", Arc::default());
+        background.load().await;
+        persist_with(&background, "a");
+        // Failed twice, then kept: no later change was needed.
+        until("the write is kept", || host.sets().len() == 1).await;
+        assert_eq!(ids(&host.sets()[0]), ["a"]);
+        assert_eq!(*background.kept.queued.borrow(), 0);
+        // A newer write replaces one still waiting.
+        host.fail_sets.store(1, Ordering::SeqCst);
+        persist_with(&background, "b");
+        persist_with(&background, "c");
+        until("the newest is kept", || host.sets().len() == 2).await;
+        sleep(Duration::from_millis(700)).await;
+        let sets = host.sets();
+        assert_eq!(sets.len(), 2, "{sets:?}");
+        assert_eq!(ids(&sets[1]), ["a", "b", "c"]);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_made_again_writes_after_the_old_ones_queued_write() {
+        let host = Arc::new(Recorder::default());
+        let shared = Arc::new(Shared::default());
+        let old = Background::new(host.clone(), "s1", shared.clone());
+        old.load().await;
+        // The old conversation's last write is slow, and it is removed.
+        host.delay_sets.store(1, Ordering::SeqCst);
+        persist_with(&old, "old");
+        drop(old);
+        let new = Background::new(host.clone(), "s1", shared.clone());
+        new.load().await;
+        persist_with(&new, "new");
+        until("both writes", || host.sets().len() == 2).await;
+        let sets = host.sets();
+        assert_eq!(ids(&sets[0]), ["old"]);
+        assert_eq!(ids(&sets[1]), ["new"]);
+        // The new one read the store after the old one's write.
+        let log = host.log.lock().unwrap();
+        let calls: Vec<&str> = log
+            .iter()
+            .filter(|(_, p)| p["scope"] == SCOPE)
+            .map(|(f, _)| f.as_str())
+            .collect();
+        assert_eq!(
+            calls,
+            ["state::get", "state::set", "state::get", "state::set"]
+        );
     }
 
     #[test]
