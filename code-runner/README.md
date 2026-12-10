@@ -216,7 +216,8 @@ The in-process Node and Python bus bridges refuse `state::claim-namespace`,
 that runs in another harness with its own permissions:
 `<namespace>::harness::{turn,cancel,answer,release}`,
 `harness::turn::report`, `harness::ask::{open,answer}`, `harness::switch`,
-`harness::handoff::*`, `kanban::question::answer` and `acp-client::*`; and
+`session::set-harness`, `harness::handoff::*`, `kanban::question::answer` and
+`acp-client::*`; and
 a `harness::send` to a conversation another harness runs (the request's
 `harness`, else the session's stored one). A write to the
 `acp-client` configuration entry (`configuration::set`, `::register` or

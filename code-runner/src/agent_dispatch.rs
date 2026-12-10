@@ -28,8 +28,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "engine::observers::dispose"
         || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
         // Another harness's turn controls and release, the calls its worker
-        // makes back, the switch and the hand-off text: a guest must not drive
-        // an agent that runs with its own permissions, or move a chat.
+        // makes back, the switch, the write behind it and the hand-off text:
+        // a guest must not drive an agent that runs with its own permissions,
+        // or move a chat.
         || [
             "::harness::turn",
             "::harness::cancel",
@@ -43,6 +44,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // A card answer reaches `<ns>::harness::answer` one hop later.
         || function_id == "harness::ask::answer"
         || function_id == "harness::switch"
+        || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"
         || [
             "harness::state::",
