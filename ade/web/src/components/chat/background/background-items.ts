@@ -375,7 +375,7 @@ export function monitorOutcome(item: BackgroundItem): string | null {
 
 export type ItemTone = 'live' | 'stopping' | 'ok' | 'alert' | 'ended' | 'lost'
 
-/** The status dot's tone: live is the accent; status keeps its palette. */
+/** The status dot's tone: live is the online green (pulsing); status keeps its palette. */
 export function itemTone(item: BackgroundItem): ItemTone {
   switch (item.state) {
     case 'running':

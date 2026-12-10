@@ -7,10 +7,11 @@ import {
 
 const DOT: Record<
   ItemTone,
-  { tone: 'accent' | 'warn' | 'ok' | 'alert' | 'ghost'; pulse?: boolean }
+  { tone: 'warn' | 'ok' | 'alert' | 'ghost'; pulse?: boolean }
 > = {
-  // Live is the accent, the one glow while it runs (design system).
-  live: { tone: 'accent', pulse: true },
+  // Live is the green of the header's online dot, pulsing while it runs
+  // (acp-agents §4.1: "the green live dot").
+  live: { tone: 'ok', pulse: true },
   stopping: { tone: 'warn', pulse: true },
   ok: { tone: 'ok' },
   alert: { tone: 'alert' },

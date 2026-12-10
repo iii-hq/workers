@@ -75,7 +75,7 @@ export function BackgroundTray({
   )
   const icon = (
     <span className="flex size-4 items-center justify-center">
-      <StatusDot tone={running ? 'accent' : 'ghost'} pulse={running} />
+      <StatusDot tone={running ? 'ok' : 'ghost'} pulse={running} />
     </span>
   )
   const trailing = (
