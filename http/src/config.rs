@@ -36,8 +36,7 @@ pub struct RestApiConfig {
     /// Highest port tried when `port` is already in use: the server binds the
     /// first free port in `port..=port_up_to`, in order. Defaults to 3999.
     /// Ignored for port 0 or when `port` is already at/above this bound.
-    /// `http_port_up_to` is accepted as an alias.
-    #[serde(default = "default_port_up_to", alias = "http_port_up_to")]
+    #[serde(default = "default_port_up_to")]
     pub port_up_to: u16,
 
     /// Host/interface to bind. Defaults to "0.0.0.0" (all interfaces).
@@ -583,11 +582,12 @@ middleware:
     }
 
     #[test]
-    fn port_up_to_defaults_to_3999_and_accepts_the_http_alias() {
+    fn port_up_to_defaults_to_3999_and_is_in_the_schema() {
         let config = RestApiConfig::from_json(&serde_json::json!({})).unwrap();
         assert_eq!(config.port_up_to, 3999);
-        let config =
-            RestApiConfig::from_json(&serde_json::json!({"http_port_up_to": 3200})).unwrap();
+        let config = RestApiConfig::from_json(&serde_json::json!({"port_up_to": 3200})).unwrap();
         assert_eq!(config.port_up_to, 3200);
+        let schema = serde_json::to_value(schemars::schema_for!(RestApiConfig)).unwrap();
+        assert_eq!(schema["properties"]["port_up_to"]["default"], 3999);
     }
 }

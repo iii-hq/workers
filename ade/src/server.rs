@@ -303,20 +303,21 @@ pub fn bind_host() -> std::net::IpAddr {
 }
 
 /// Highest port tried when the requested `http_port` is in use
-/// (`http_port_up_to`). Set once at boot; [`DEFAULT_HTTP_PORT_UP_TO`] until then.
-static PORT_UP_TO: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+/// (`http_port_up_to`). Set at boot and on configuration changes.
+static PORT_UP_TO: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(DEFAULT_HTTP_PORT_UP_TO);
 
 /// Default upper bound of the port fallback range.
 pub const DEFAULT_HTTP_PORT_UP_TO: u16 = 3999;
 
-/// Pin the fallback range upper bound for this process. A second call is ignored.
+/// Set the fallback range upper bound used by the next bind.
 pub fn set_port_up_to(up_to: u16) {
-    let _ = PORT_UP_TO.set(up_to);
+    PORT_UP_TO.store(up_to, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The fallback range upper bound — the pinned value, else 3999.
+/// The fallback range upper bound (3999 unless configured).
 pub fn port_up_to() -> u16 {
-    PORT_UP_TO.get().copied().unwrap_or(DEFAULT_HTTP_PORT_UP_TO)
+    PORT_UP_TO.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The ports tried for a request: `http_port..=http_port_up_to`, or just
@@ -347,7 +348,16 @@ pub async fn bind_listener_in_range(http_port: u16) -> anyhow::Result<TcpListene
             Err(error) => last_error = Some(error),
         }
     }
-    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no port to bind")))
+    let range = candidate_ports(http_port, port_up_to());
+    let error = last_error.unwrap_or_else(|| anyhow::anyhow!("no port to bind"));
+    if range.start() == range.end() {
+        return Err(error);
+    }
+    Err(error.context(format!(
+        "no free ADE port in {}..={} (http_port..=http_port_up_to)",
+        range.start(),
+        range.end()
+    )))
 }
 
 /// Bind `<bind_host>:<http_port>` without changing any live server state.

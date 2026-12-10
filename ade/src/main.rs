@@ -146,7 +146,11 @@ async fn main() -> Result<()> {
     // local seed (`127.0.0.1` unless the seed file says otherwise).
     let bind_host = bind_host_for(host_from_cli, seed_host, runtime_config.http_host);
     server::set_bind_host(bind_host);
-    server::set_port_up_to(cfg.http_port_up_to);
+    server::set_port_up_to(
+        runtime_config
+            .http_port_up_to
+            .unwrap_or(cfg.http_port_up_to),
+    );
 
     // Ephemeral per-instance state (the workspace tabs/panes layout) lives
     // under `data_dir`, never in the committed configuration YAML. Entries

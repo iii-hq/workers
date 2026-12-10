@@ -326,7 +326,16 @@ pub async fn bind_in_range(host: &str, port: u16, up_to: u16) -> std::io::Result
             Err(error) => last_error = Some(error),
         }
     }
-    Err(last_error.unwrap_or_else(|| std::io::Error::other("no port to bind")))
+    let range = candidate_ports(port, up_to);
+    let last = last_error.unwrap_or_else(|| std::io::Error::other("no port to bind"));
+    Err(std::io::Error::new(
+        last.kind(),
+        format!(
+            "no free port on {host} in {}..={} (port..=port_up_to): {last}",
+            range.start(),
+            range.end()
+        ),
+    ))
 }
 
 /// Bind on `config.host:config.port` (port 0 → OS-assigned ephemeral), assemble
