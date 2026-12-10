@@ -1,0 +1,156 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { ChatBackend } from '@/lib/backend'
+import type { HarnessSwitchResult } from '@/lib/backend/types'
+import { parseHarnessCatalog } from '@/lib/harnesses'
+import { getSession } from '@/lib/sessions/api'
+import { useHarnessSwitch } from './use-harness-switch'
+
+vi.mock('@/lib/sessions/api', () => ({ getSession: vi.fn() }))
+
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+const cleanup: Array<() => void> = []
+afterEach(() => {
+  for (const stop of cleanup.splice(0)) stop()
+  vi.clearAllMocks()
+})
+const button = (text: string) => {
+  const found = [...document.querySelectorAll('button')].find(
+    (b) => b.textContent === text,
+  )
+  if (!found) throw new Error(`Missing button: ${text}`)
+  return found
+}
+
+const catalog = parseHarnessCatalog({
+  harnesses: [
+    {
+      id: 'codex',
+      name: 'Codex',
+      state: 'ready',
+      capabilities: { switch_from: true, switch_to: true },
+    },
+    {
+      id: 'claude-code',
+      name: 'Claude Code',
+      state: 'ready',
+      capabilities: { switch_from: true, switch_to: true },
+    },
+  ],
+})
+const claude = catalog.harnesses[1]
+const CONFIRM_TEXT =
+  'It gets the earlier messages as text. The current agent’s process ends, with any background task, and its memory does not carry over.'
+
+function setup(result?: HarnessSwitchResult) {
+  const switchHarness = vi.fn().mockResolvedValue(result)
+  const backend = { id: 'real', switchHarness } as unknown as ChatBackend
+  const onSwitched = vi.fn()
+  const onNotice = vi.fn()
+  let latest!: ReturnType<typeof useHarnessSwitch>
+  const root = createRoot(
+    document.body.appendChild(document.createElement('div')),
+  )
+  function Probe() {
+    latest = useHarnessSwitch({
+      backend,
+      sessionId: 's-1',
+      catalog,
+      onSwitched,
+      onNotice,
+    })
+    return <>{latest.dialog}</>
+  }
+  act(() => root.render(<Probe />))
+  cleanup.push(() => act(() => root.unmount()))
+  return { api: () => latest, switchHarness, onSwitched, onNotice }
+}
+
+it('asks once, then switches and hands the new harness over', async () => {
+  const { api, switchHarness, onSwitched, onNotice } = setup({
+    status: 'switched',
+    from: 'codex',
+    to: 'claude-code',
+  })
+  let done!: Promise<void>
+  await act(async () => {
+    done = api().request(claude)
+  })
+  expect(document.body.textContent).toContain('Continue in Claude Code?')
+  expect(document.body.textContent).toContain(CONFIRM_TEXT)
+  await act(async () => {
+    button('Continue').click()
+    await done
+  })
+  expect(switchHarness).toHaveBeenCalledTimes(1)
+  expect(switchHarness).toHaveBeenCalledWith('s-1', 'claude-code')
+  expect(onSwitched).toHaveBeenCalledWith('claude-code')
+  expect(onNotice).not.toHaveBeenCalled()
+})
+
+it('does nothing when the person cancels', async () => {
+  const { api, switchHarness, onSwitched } = setup({
+    status: 'switched',
+    from: 'codex',
+    to: 'claude-code',
+  })
+  let done!: Promise<void>
+  await act(async () => {
+    done = api().request(claude)
+  })
+  await act(async () => {
+    button('Cancel').click()
+    await done
+  })
+  expect(switchHarness).not.toHaveBeenCalled()
+  expect(onSwitched).not.toHaveBeenCalled()
+})
+
+it('shows a refusal’s sentence as a notice, word for word', async () => {
+  const sentence =
+    'This chat has observers that would wake it: wake. Remove them, then switch.'
+  const { api, onSwitched, onNotice } = setup({
+    status: 'refused',
+    code: 'switch_refused',
+    message: sentence,
+  })
+  let done!: Promise<void>
+  await act(async () => {
+    done = api().request(claude)
+  })
+  await act(async () => {
+    button('Continue').click()
+    await done
+  })
+  expect(onNotice).toHaveBeenCalledWith(sentence)
+  expect(onSwitched).not.toHaveBeenCalled()
+})
+
+it('follows a chat another client moved, and says the message was not sent', async () => {
+  vi.mocked(getSession).mockResolvedValue({ harness: 'claude-code' } as never)
+  const { api, onSwitched, onNotice } = setup()
+  await act(async () => {
+    await api().followMove('harness::send failed — harness_mismatch: …')
+  })
+  expect(getSession).toHaveBeenCalledWith('s-1')
+  expect(onSwitched).toHaveBeenCalledWith('claude-code')
+  expect(onNotice).toHaveBeenCalledWith(
+    'This chat now runs in Claude Code. Your message was not sent: send it again.',
+  )
+})
+
+it('falls back to the send’s own error when the session cannot be read', async () => {
+  vi.mocked(getSession).mockRejectedValue(new Error('down'))
+  const { api, onSwitched, onNotice } = setup()
+  await act(async () => {
+    await api().followMove('harness::send failed — harness_mismatch: x')
+  })
+  expect(onSwitched).not.toHaveBeenCalled()
+  expect(onNotice).toHaveBeenCalledWith(
+    'harness::send failed — harness_mismatch: x',
+  )
+})
