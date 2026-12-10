@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   conversations: [] as unknown[],
   models: [{ id: 'claude-code::one', label: 'one' }],
   keys: ['claude-code::one'],
+  // Set: the source still reports the list it read for this harness.
+  staleHarness: null as string | null,
   none: [] as never[],
   call: vi.fn<(id: string, payload: unknown) => Promise<unknown>>(),
   setHarness:
@@ -20,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   stream: vi.fn<ChatBackend['stream']>(async function* () {}),
   composer: null as null | {
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
+    modelOptions: { id: string }[]
+    catalogLoading?: boolean
   },
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -59,7 +63,7 @@ vi.mock('@/hooks/use-model-picker-source', () => ({
     catalogKeys: enabled ? mocks.keys : mocks.none,
     catalogLoading: false,
     presentProviders: mocks.none,
-    listHarness: enabled ? (opts?.harness ?? null) : null,
+    listHarness: enabled ? (mocks.staleHarness ?? opts?.harness ?? null) : null,
     refresh: async () => {},
   }),
 }))
@@ -125,6 +129,9 @@ beforeEach(() => {
   mocks.append.mockReset()
   mocks.stream.mockClear()
   mocks.composer = null
+  mocks.staleHarness = null
+  mocks.models = [{ id: 'claude-code::one', label: 'one' }]
+  mocks.keys = ['claude-code::one']
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -222,6 +229,38 @@ it("picks the starting model once the transcript shows only the earlier harness'
   expect(mocks.setHarness).toHaveBeenCalledTimes(1)
   expect(mocks.setHarness).toHaveBeenCalledWith(
     'c-sw',
+    'claude-code',
+    'claude-code::one',
+  )
+})
+
+it("does not offer the earlier harness's models while the new list is read", async () => {
+  mocks.staleHarness = 'codex'
+  mocks.models = [{ id: 'codex::gpt-5.5', label: 'gpt-5.5' }]
+  mocks.keys = ['codex::gpt-5.5']
+  await open(switched)
+  expect(mocks.composer?.modelOptions).toEqual([])
+  expect(mocks.composer?.catalogLoading).toBe(true)
+  expect(mocks.setHarness).not.toHaveBeenCalled()
+  mocks.staleHarness = null
+  mocks.models = [{ id: 'claude-code::one', label: 'one' }]
+  mocks.keys = ['claude-code::one']
+  await open({ ...switched })
+  expect(mocks.composer?.modelOptions).toEqual(mocks.models)
+  expect(mocks.composer?.catalogLoading).toBe(false)
+})
+
+it('a draft gets its starting model before any transcript read', async () => {
+  await open({
+    ...switched,
+    id: 'c-draft',
+    draft: true,
+    started: false,
+    hydrated: false,
+    messages: [],
+  })
+  expect(mocks.setHarness).toHaveBeenCalledWith(
+    'c-draft',
     'claude-code',
     'claude-code::one',
   )

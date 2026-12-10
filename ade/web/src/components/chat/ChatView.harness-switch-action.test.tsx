@@ -286,3 +286,33 @@ it('follows a moved chat instead of drawing a failure card', async () => {
     onAppendMessage.mock.calls.map(([, message]) => message.kind),
   ).not.toContain('turn-failure')
 })
+
+it('a send refused as harness_mismatch puts the message back in the composer', async () => {
+  let draft: string | undefined
+  if (!mocks.ctx) throw new Error('no conversations context')
+  mocks.ctx.getDraftText = () => draft
+  mocks.ctx.setDraftText = (_id: string, text: string) => {
+    draft = text
+  }
+  const stream = vi.fn(async function* () {
+    yield {
+      kind: 'stop-reason',
+      reason: 'error',
+      code: 'harness_mismatch',
+      message: 'harness::send failed — moved',
+    }
+    yield { kind: 'assistant-end' }
+  })
+  const { onAppendMessage } = await open(started, {
+    id: 'mock',
+    stream,
+  } as unknown as ChatBackend)
+  await act(async () =>
+    mocks.composer?.onSubmit({ text: 'Fix the parser', attachments: [] }),
+  )
+  expect(draft).toBe('Fix the parser')
+  expect(mocks.followMove).toHaveBeenCalledWith('harness::send failed — moved')
+  expect(
+    onAppendMessage.mock.calls.map(([, message]) => message.kind),
+  ).not.toContain('turn-failure')
+})

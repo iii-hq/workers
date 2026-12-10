@@ -443,6 +443,9 @@ const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
   ),
 }
 
+/** The picker's list while another harness's list is being read. */
+const NO_MODELS: ModelOption[] = []
+
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
   conversation,
@@ -576,11 +579,16 @@ export function ChatView({
     harness: harnessId,
     viaHarness: true,
   })
+  // Right after a switch the source still holds the earlier agent's list:
+  // offering it would send that agent's model to this one.
+  const ownListStale = ownModelList && ownModels.listHarness !== harnessId
   const modelOptions = ownModelList
-    ? ownModels.modelOptions
+    ? ownListStale
+      ? NO_MODELS
+      : ownModels.modelOptions
     : contextModelOptions
   const catalogLoading = ownModelList
-    ? ownModels.catalogLoading
+    ? ownListStale || ownModels.catalogLoading
     : contextCatalogLoading
   // A draft on another harness starts on that harness's model: the last one
   // picked when it is in this list, else the harness's default, else its first.
@@ -3044,6 +3052,8 @@ export function ChatView({
             case 'stop-reason': {
               // The chat moved to another harness: its notice replaces the failure card.
               if (event.code === 'harness_mismatch') {
+                // Nothing was stored: the text goes back so it can be sent again.
+                restoreDraft(payload)
                 void harnessSwitch.followMove(event.message ?? '')
                 break
               }
