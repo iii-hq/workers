@@ -324,6 +324,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
           value={retryScenarios}
           onChange={setRetryScenarios}
           rates={fix.scenario_rates ?? []}
+          max={cfg.data?.config.proof.max_scenarios}
           placeholder={fix.requested_scenarios.join(', ')}
           empty={fix.requested_scenarios.length ? `the ones ${fix.requested_by ?? 'someone'} named` : retryFrom === 'coding' ? 'the choice to Claude Code, or else where the pattern is most frequent' : "eval's choice: where the pattern is most frequent"}
         />
@@ -464,10 +465,10 @@ function historyHint(fix: Fix): string {
 
 /** Scenarios for the next proof, with how often the pattern shows in each in
  *  CI, and a warning before a proof is spent where it can't show anything. */
-export function ScenarioField({ id, value, onChange, rates, placeholder, empty }: { id: string; value: string; onChange: (v: string) => void; rates: ScenarioRate[]; placeholder: string; empty: string }) {
+export function ScenarioField({ id, value, onChange, rates, placeholder, empty, max }: { id: string; value: string; onChange: (v: string) => void; rates: ScenarioRate[]; placeholder: string; empty: string; max?: number }) {
   const named = splitList(value)
-  const warn = scenarioWarnings(named, rates)
-  const power = combinedPower(named.length ? named : defaultProofScenarios(rates), rates)
+  const warn = scenarioWarnings(named, rates, max)
+  const power = combinedPower(named.length ? named.slice(0, max ?? named.length) : defaultProofScenarios(rates, max), rates)
   return (
     <div className="eval-ui-form eval-ui-retry-notes">
       <label className="eval-ui-label" htmlFor={id}>Scenarios for the proof (optional)</label>

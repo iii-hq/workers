@@ -238,7 +238,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
         <Split
           narrow={narrow}
           list={listBody}
-          detail={current ? <OpportunityDetail key={current.id} api={api} o={current} nav={nav} onChanged={opps.reload} fixes={fixById} /> : null}
+          detail={current ? <OpportunityDetail key={current.id} api={api} o={current} nav={nav} onChanged={opps.reload} fixes={fixById} maxScenarios={cfg.data?.config.proof.max_scenarios} /> : null}
           placeholder={
             <EmptyState
               compact
@@ -260,7 +260,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
 const DISMISS_REASONS = ['Model or provider cause', 'By design', 'Test fixture or noise', 'Not worth fixing'] as const
 type DismissReason = (typeof DISMISS_REASONS)[number]
 
-function OpportunityDetail({ api, o, nav, onChanged, fixes }: { api: EvalApi; o: Opportunity; nav: Nav; onChanged: () => void; fixes: Record<string, Fix> }) {
+function OpportunityDetail({ api, o, nav, onChanged, fixes, maxScenarios }: { api: EvalApi; o: Opportunity; nav: Nav; onChanged: () => void; fixes: Record<string, Fix>; maxScenarios?: number }) {
   const [notes, setNotes] = useState('')
   const [scenarios, setScenarios] = useState('')
   const [why, setWhy] = useState<DismissReason>(DISMISS_REASONS[0])
@@ -374,6 +374,7 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes }: { api: EvalApi; o:
           value={scenarios}
           onChange={setScenarios}
           rates={rates}
+          max={maxScenarios}
           placeholder=""
           empty="the choice to Claude Code, or else where the pattern is most frequent"
         />

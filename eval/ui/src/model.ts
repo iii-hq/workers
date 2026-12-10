@@ -616,11 +616,13 @@ export function configPatch(
 
 /** What to warn about before a proof runs on these scenarios: ones where the
  *  pattern is rare in CI (under 10%), and ones that aren't the opportunity's. */
-export function scenarioWarnings(names: string[], rates: { scenario: string; rate: number | null; cases: number; detectable_drop?: number | null }[]): string[] {
+export function scenarioWarnings(names: string[], rates: { scenario: string; rate: number | null; cases: number; detectable_drop?: number | null }[], max?: number): string[] {
   if (!rates.length) return []
   const out: string[] = []
   const unknown = names.filter((n) => !rates.some((r) => r.scenario === n))
   if (unknown.length) out.push(`${unknown.join(', ')} ${unknown.length === 1 ? "isn't" : "aren't"} among the opportunity's scenarios, so the proof leaves ${unknown.length === 1 ? 'it' : 'them'} out.`)
+  const known = names.filter((n) => !unknown.includes(n))
+  if (max && known.length > max) out.push(`A proof runs ${max} scenario${max === 1 ? '' : 's'} (Settings › Proof › Scenarios per proof): ${known.slice(max).join(', ')} would be left out. Raise the setting or name fewer.`)
   const weak = rates.filter((r) => names.includes(r.scenario) && r.rate !== null && r.rate < 0.1)
   if (weak.length) out.push(`The pattern shows in under 10% of CI cases of ${weak.map((r) => `${r.scenario} (${Math.round((r.rate ?? 0) * 100)}% of ${r.cases})`).join(', ')}: the proof will likely see no difference there.`)
   const blind = rates.filter((r) => names.includes(r.scenario) && (r.detectable_drop ?? 0) >= 1)

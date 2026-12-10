@@ -376,6 +376,10 @@ describe('scenarioWarnings', () => {
   })
   it('says nothing without rates', () => {
     expect(scenarioWarnings(['x'], [])).toEqual([])
+    // naming more than a proof runs says which are left out
+    expect(scenarioWarnings(['dispatch_pipeline', 'state_machine_canvas_build'], rates, 1)).toContain(
+      'A proof runs 1 scenario (Settings › Proof › Scenarios per proof): state_machine_canvas_build would be left out. Raise the setting or name fewer.',
+    )
   })
 })
 
