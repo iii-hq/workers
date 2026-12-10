@@ -1890,6 +1890,13 @@ mod tests {
             "{note}"
         );
         assert!(crate::proof::repeat_note(&[real], "other").is_none());
+        // a size can't come out improved by chance: no warning for it
+        let size = attempt(
+            proof(10),
+            Some(cmp(stat(622.0, 10, 0.0), stat(454.0, 10, 0.0))),
+            Some(1),
+        );
+        assert!(crate::proof::repeat_note(&[size], "head0123456789").is_none());
     }
 
     #[test]

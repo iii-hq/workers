@@ -23,6 +23,7 @@ import {
   fmtNum,
   fmtShare,
   fmtFixed,
+  fmtUsd,
   GROUP_LABEL,
   type GroupFilter,
   rankOpportunities,
@@ -34,12 +35,13 @@ import {
   splitList,
   firstParagraph,
   probeLine,
+  typicalCost,
   wantsTargeted,
 } from './model'
 
 import { ScenarioField } from './fixes'
 import { ErrorPanel, ExtLink, Facts, OppChip, Section, Split, useAct, useLoad } from './shared'
-import type { Fix, Opportunity, ScenarioRate, TargetedScenario } from './types'
+import type { Config, Fix, Opportunity, ScenarioRate, TargetedScenario } from './types'
 
 export interface Nav {
   openFix: (id: string) => void
@@ -56,7 +58,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
   const fixById = Object.fromEntries((fixList.data?.fixes ?? []).map((f) => [f.id, f]))
   const [details, setDetails] = useState(false)
   const [filter, setFilter] = useState<GroupFilter>('all')
-  const [open, setOpen] = useState({ caveat: false, dismissed: false })
+  const [open, setOpen] = useState({ tried: false, caveat: false, dismissed: false })
 
   // A finished read changes the data under the list.
   const finished = cfg.data?.ingest.last_finished_at ?? null
@@ -115,7 +117,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
         ) : null}
         {(!narrow || details) && ingest?.state !== 'paused' && quotaLine(ingest?.quota ?? null) ? <p className="eval-ui-hint">{quotaLine(ingest?.quota ?? null)}</p> : null}
       </div>
-      <Button variant="primary" onClick={readNow} disabled={blocked !== null || read.busy === 'read'} title={blocked ?? undefined}>
+      <Button variant="secondary" onClick={readNow} disabled={blocked !== null || read.busy === 'read'} title={blocked ?? undefined}>
         {reading ? 'Reading…' : 'Read now'}
       </Button>
     </header>
@@ -175,7 +177,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
                 {o.caveat ? <span className="eval-ui-caveat">{o.caveat}</span> : null}
               </span>
             }
-            trailing={<OppChip status={o.status} />}
+            trailing={o.status === 'open' ? undefined : <OppChip status={o.status} />}
             onClick={() => setSelected(o.id)}
           />
           {fx ? (
@@ -193,7 +195,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
           {row(o)}
         </div>
       ))
-    const fold = (key: 'caveat' | 'dismissed', label: string, items: Opportunity[]) =>
+    const fold = (key: 'tried' | 'caveat' | 'dismissed', label: string, items: Opportunity[]) =>
       items.length === 0 ? null : (
         <>
           <Button variant="ghost" size="sm" className="eval-ui-fold" aria-expanded={open[key]} onClick={() => setOpen({ ...open, [key]: !open[key] })}>
@@ -219,7 +221,8 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
         <p className="eval-ui-hint">{filter === 'all' ? 'Reliability first, then efficiency, then quality; biggest total first within each.' : 'Biggest estimated total first.'}</p>
         <List aria-label="Opportunities">
           {rows(ranked.main, filter === 'all')}
-          {ranked.main.length === 0 && ranked.caveat.length === 0 && ranked.dismissed.length === 0 ? <p className="eval-ui-hint">Nothing in this group.</p> : null}
+          {ranked.main.length === 0 && ranked.tried.length === 0 && ranked.caveat.length === 0 && ranked.dismissed.length === 0 ? <p className="eval-ui-hint">Nothing in this group.</p> : null}
+          {fold('tried', `${ranked.tried.length} already tried without an improvement`, ranked.tried)}
           {fold('caveat', `${ranked.caveat.length} more that are by design, fixture noise or too small`, ranked.caveat)}
           {fold('dismissed', `${ranked.dismissed.length} dismissed`, ranked.dismissed)}
         </List>
@@ -240,12 +243,12 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
         <Split
           narrow={narrow}
           list={listBody}
-          detail={current ? <OpportunityDetail key={current.id} api={api} o={current} nav={nav} onChanged={opps.reload} fixes={fixById} maxScenarios={cfg.data?.config.proof.max_scenarios} /> : null}
+          detail={current ? <OpportunityDetail key={current.id} api={api} o={current} nav={nav} onChanged={opps.reload} fixes={fixById} config={cfg.data?.config} /> : null}
           placeholder={
             <EmptyState
               compact
               title="Pick an opportunity"
-              description="It shows what was seen, the evidence in real runs and a button that asks Claude Code to fix it."
+              description="It shows what was seen, the evidence in real runs and a button that asks Claude Code to fix it. A campaign is one E2E run in CI; a case is one scenario run once inside it; a proof runs the same scenarios before and after a fix."
             />
           }
           detailKey={selected}
@@ -335,7 +338,17 @@ function TargetedSection({ api, o, t, rates, onChanged }: { api: EvalApi; o: Opp
   )
 }
 
-function OpportunityDetail({ api, o, nav, onChanged, fixes, maxScenarios }: { api: EvalApi; o: Opportunity; nav: Nav; onChanged: () => void; fixes: Record<string, Fix>; maxScenarios?: number }) {
+function costLine(fixes: Fix[]) {
+  const c = typicalCost(fixes)
+  if (c.claude === null && c.proof === null) return null
+  const parts = [
+    c.claude !== null ? `${fmtUsd(c.claude)} of Claude Code (your plan; not billed per token)` : null,
+    c.proof !== null ? `${fmtUsd(c.proof)} of model cost for the E2E` : null,
+  ].filter(Boolean)
+  return <p className="eval-ui-hint">A fix here typically costs {parts.join(' and ')}.</p>
+}
+
+function OpportunityDetail({ api, o, nav, onChanged, fixes, config }: { api: EvalApi; o: Opportunity; nav: Nav; onChanged: () => void; fixes: Record<string, Fix>; config?: Config }) {
   const [notes, setNotes] = useState('')
   const [scenarios, setScenarios] = useState('')
   const [why, setWhy] = useState<DismissReason>(DISMISS_REASONS[0])
@@ -378,6 +391,61 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes, maxScenarios }: { ap
           action={<Button variant="secondary" size="sm" onClick={toggle} disabled={a.busy !== null}>Restore</Button>}
         />
       ) : null}
+
+      <Section
+        title="Fix with Claude Code"
+        hint="What happens when you start one:"
+      >
+        <ol className="eval-ui-steps">
+          <li>Claude Code reads this opportunity and its evidence and works in its own worktree of <code>origin/main</code>, never your checkout, for up to {config?.fix.max_minutes ?? 60} minutes. It can't push or browse the web, and it ends with one commit or with why nothing should change.</li>
+          <li>eval pushes the branch <code>eval/&lt;fix id&gt;</code> to {config?.workers_repo ?? 'the workers repository'} and runs the E2E twice in {config?.e2e_repo ?? 'the E2E repository'}, before and after the change, {config ? `${config.proof.repetitions} repetitions on up to ${config.proof.max_scenarios} scenarios` : 'on the same scenarios'}: about 30 to 90 minutes.</li>
+          <li>{config?.pull_request.enabled === false ? 'You get the verdict; pull requests are off in Settings.' : `If the metric drops and nothing gets worse, eval opens a ${config?.pull_request.draft === false ? '' : 'draft '}pull request with the proof. It never merges.`} You can close the console meanwhile.</li>
+        </ol>
+        {costLine(Object.values(fixes))}
+        <label className="eval-ui-label" htmlFor={`notes-${o.id}`}>Notes for Claude Code (optional)</label>
+        <ShadcnTextarea
+          id={`notes-${o.id}`}
+          rows={3}
+          value={notes}
+          placeholder="Where to look, what to avoid, constraints…"
+          onChange={(e) => setNotes(e.target.value)}
+        />
+        <ScenarioField
+          id={`scenarios-${o.id}`}
+          value={scenarios}
+          onChange={setScenarios}
+          rates={rates}
+          max={config?.proof.max_scenarios}
+          placeholder=""
+          empty="the choice to Claude Code, or else where the pattern is most frequent"
+        />
+        <div className="eval-ui-actions">
+          <Button variant="primary" onClick={fix} disabled={a.busy !== null || o.status === 'dismissed' || o.status === 'fixing'}>
+            {a.busy === 'fix' ? 'Starting…' : 'Fix with Claude Code'}
+          </Button>
+          {o.status === 'dismissed' ? null : (
+            <span className="eval-ui-retry">
+              <span className="eval-ui-hint">Not worth fixing?</span>
+              <Select<DismissReason>
+                aria-label="Dismiss because"
+                value={why}
+                options={DISMISS_REASONS.map((r) => ({ value: r, label: r }))}
+                onChange={setWhy}
+              />
+              <Button variant="secondary" onClick={toggle} disabled={a.busy !== null}>Dismiss</Button>
+            </span>
+          )}
+        </div>
+        {o.status === 'fixing' ? <p className="eval-ui-hint">A fix is already running for this opportunity.</p> : null}
+        {o.fix_ids.length ? (
+          <p className="eval-ui-hint">
+            Earlier fixes:{' '}
+            {o.fix_ids.map((id) => (
+              <Button key={id} variant="ghost" size="sm" onClick={() => nav.openFix(id)}><code>{id}</code></Button>
+            ))}
+          </p>
+        ) : null}
+      </Section>
 
       <Facts
         rows={[
@@ -435,53 +503,6 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes, maxScenarios }: { ap
 
       <TargetedSection api={api} o={o} t={one.data?.opportunity.targeted ?? null} rates={rates} onChanged={one.reload} />
 
-      <Section
-        title="Fix with Claude Code"
-        hint="Claude Code gets a briefing with this opportunity and its evidence, works in its own worktree, and the fix is then proven with a control and a candidate E2E before any pull request."
-      >
-        <label className="eval-ui-label" htmlFor={`notes-${o.id}`}>Notes for Claude Code (optional)</label>
-        <ShadcnTextarea
-          id={`notes-${o.id}`}
-          rows={3}
-          value={notes}
-          placeholder="Where to look, what to avoid, constraints…"
-          onChange={(e) => setNotes(e.target.value)}
-        />
-        <ScenarioField
-          id={`scenarios-${o.id}`}
-          value={scenarios}
-          onChange={setScenarios}
-          rates={rates}
-          max={maxScenarios}
-          placeholder=""
-          empty="the choice to Claude Code, or else where the pattern is most frequent"
-        />
-        <div className="eval-ui-actions">
-          <Button variant="primary" onClick={fix} disabled={a.busy !== null || o.status === 'dismissed' || o.status === 'fixing'}>
-            {a.busy === 'fix' ? 'Starting…' : 'Fix with Claude Code'}
-          </Button>
-          {o.status === 'dismissed' ? null : (
-            <span className="eval-ui-retry">
-              <Select<DismissReason>
-                aria-label="Dismiss because"
-                value={why}
-                options={DISMISS_REASONS.map((r) => ({ value: r, label: r }))}
-                onChange={setWhy}
-              />
-              <Button variant="secondary" onClick={toggle} disabled={a.busy !== null}>Dismiss</Button>
-            </span>
-          )}
-        </div>
-        {o.status === 'fixing' ? <p className="eval-ui-hint">A fix is already running for this opportunity.</p> : null}
-        {o.fix_ids.length ? (
-          <p className="eval-ui-hint">
-            Earlier fixes:{' '}
-            {o.fix_ids.map((id) => (
-              <Button key={id} variant="ghost" size="sm" onClick={() => nav.openFix(id)}><code>{id}</code></Button>
-            ))}
-          </p>
-        ) : null}
-      </Section>
     </article>
   )
 }

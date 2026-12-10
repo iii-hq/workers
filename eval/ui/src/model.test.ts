@@ -42,6 +42,11 @@ import {
   stageTimeline,
   toForm,
   verdictSentence,
+  nextStep,
+  slipped,
+  slipSentence,
+  splitReason,
+  typicalCost,
 } from './model'
 import type { Config, Fix, IngestState, Opportunity } from './types'
 
@@ -143,6 +148,44 @@ describe('stageTimeline', () => {
   })
 })
 
+describe('typicalCost and slipped', () => {
+  it('takes the median of finished fixes, skipping running ones and zeros', () => {
+    const f = (c: number, p: number | null, status: Fix['status'] = 'done') =>
+      fix({ status, claude: { ...fix().claude, cost_usd: c }, proof: p === null ? null : ({ cost_usd: p } as Fix['proof']) })
+    expect(typicalCost([f(1, 1.5), f(2, 19), f(0.5, null), f(9, 9, 'coding')])).toEqual({ claude: 1, proof: 10.25 })
+    expect(typicalCost([])).toEqual({ claude: null, proof: null })
+  })
+  it('names a guardrail that fell within its tolerance', () => {
+    const proof = { guardrails: [{ name: 'pass rate', control: 1, candidate: 1, ok: true }, { name: 'mean score', control: 0.98, candidate: 0.91, ok: true }] } as unknown as Fix['proof']
+    expect(slipped({ proof })).toEqual(['mean score'])
+    expect(slipSentence({ proof, verdict: 'improved' })).toBe('But mean score fell from 0.98 to 0.91, within the tolerance of one case: look at what failed before trusting it.')
+    expect(slipSentence({ proof, verdict: 'no_change' })).toBeNull()
+  })
+  it('splits a reason after its first sentence, not inside parentheses', () => {
+    expect(splitReason('X dropped from 1 to 2 (no spread. ok), and held. Criteria moved (a. b).')).toEqual(['X dropped from 1 to 2 (no spread. ok), and held.', 'Criteria moved (a. b).'])
+    expect(splitReason('One sentence.')).toEqual(['One sentence.', ''])
+  })
+})
+
+describe('nextStep', () => {
+  const commit = [{ sha: 'a'.repeat(40), title: 'fix' }] as Fix['commits']
+  it('says nothing while the fix runs', () => {
+    expect(nextStep(fix())).toBeNull()
+  })
+  it('points an improved fix at its pull request, and never at a merge', () => {
+    const s = nextStep(fix({ status: 'done', verdict: 'improved', commits: commit, pull_request: { number: 12, url: 'u', draft: true } as Fix['pull_request'] }))
+    expect(s).toContain('#12')
+    expect(s).toContain('never merges')
+  })
+  it('tells a no-change fix with code apart from one without', () => {
+    expect(nextStep(fix({ status: 'done', verdict: 'no_change', commits: commit }))).toContain('open the PR anyway')
+    expect(nextStep(fix({ status: 'done', verdict: 'no_change' }))).toContain('nothing to change')
+  })
+  it('sends an inconclusive proof to more frequent scenarios', () => {
+    expect(nextStep(fix({ status: 'done', verdict: 'inconclusive', commits: commit }))).toContain('scenarios where the pattern happens more often')
+  })
+})
+
 describe('verdictSentence', () => {
   const comparison = {
     name: 'tokens',
@@ -200,10 +243,11 @@ describe('actions', () => {
 describe('rankOpportunities', () => {
   const opp = (id: string, group: Opportunity['group'], status: Opportunity['status'] = 'open', caveat: string | null = null) =>
     ({ id, group, status, caveat }) as Opportunity
-  const list = [opp('a', 'efficiency'), opp('b', 'reliability'), opp('c', 'quality', 'open', 'cold start'), opp('d', 'reliability', 'dismissed')]
-  it('keeps the backend order, folds caveats and dismissed ones', () => {
+  const list = [opp('a', 'efficiency'), opp('b', 'reliability'), opp('c', 'quality', 'open', 'cold start'), opp('d', 'reliability', 'dismissed'), { ...opp('e', 'reliability'), fix_ids: ['fx_1'] }]
+  it('keeps the backend order, folds caveats, dismissed ones and ones already tried', () => {
     const r = rankOpportunities(list, 'all')
     expect(r.main.map((o) => o.id)).toEqual(['a', 'b'])
+    expect(r.tried.map((o) => o.id)).toEqual(['e'])
     expect(r.caveat.map((o) => o.id)).toEqual(['c'])
     expect(r.dismissed.map((o) => o.id)).toEqual(['d'])
   })

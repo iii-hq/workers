@@ -246,6 +246,7 @@ export const GROUP_LABEL: Record<OpportunityGroup, string> = {
 export type GroupFilter = OpportunityGroup | 'all'
 
 export interface RankedOpportunities {
+  tried: Opportunity[]
   main: Opportunity[] // ranked as the backend sorts them (total desc), no caveat
   caveat: Opportunity[] // may not be Harness problems; collapsed by default
   dismissed: Opportunity[]
@@ -254,8 +255,11 @@ export interface RankedOpportunities {
 /** One ranked list. The backend already sorts it (no caveat first, then total desc); this only splits and filters. */
 export function rankOpportunities(list: Opportunity[], filter: GroupFilter): RankedOpportunities {
   const shown = list.filter((o) => filter === 'all' || o.group === filter)
+  // open with fixes behind it: every one ended without an improvement
+  const tried = (o: Opportunity) => o.status === 'open' && (o.fix_ids?.length ?? 0) > 0
   return {
-    main: shown.filter((o) => o.status !== 'dismissed' && !o.caveat),
+    main: shown.filter((o) => o.status !== 'dismissed' && !o.caveat && !tried(o)),
+    tried: shown.filter((o) => !o.caveat && tried(o)),
     caveat: shown.filter((o) => o.status !== 'dismissed' && o.caveat),
     dismissed: shown.filter((o) => o.status === 'dismissed'),
   }
@@ -470,6 +474,72 @@ export function verdictSentence(fix: Fix): string | null {
       const side = fix.proof ? `control ${fix.proof.control.cases} cases, candidate ${fix.proof.candidate.cases} cases` : 'no proof'
       return `Inconclusive: a side is incomplete (${side}).`
     }
+  }
+}
+
+/** What to do about a finished fix, in one sentence. Null while it runs. */
+export function nextStep(fix: Fix): string | null {
+  if (isActive(fix)) return null
+  if (fix.error) return `Retry from ${RETRY_LABEL[retryOptions(fix)[0] ?? 'coding']} below once the cause is fixed.`
+  if (fix.status === 'cancelled') return 'Retry below to pick it up where it stopped.'
+  switch (fix.verdict) {
+    case 'improved':
+      return fix.pull_request
+        ? `Review pull request #${fix.pull_request.number} like any other: the proof is in its description. eval never merges.`
+        : 'Open the pull request below when you want it reviewed.'
+    case 'no_change':
+      return fix.commits.length === 0
+        ? "Claude Code found nothing to change; its reasoning is below. Retry with a note if you disagree, or dismiss the opportunity."
+        : 'Retry from Claude Code with a note on what to try instead, or dismiss the opportunity. If the change stands on its own, open the PR anyway and let review decide.'
+    case 'inconclusive':
+      return 'Retry the proof on scenarios where the pattern happens more often (listed with their rates below), or raise the repetitions in Settings.'
+    case 'regression':
+      return 'Retry from Claude Code with a note on what got worse, or drop it.'
+    default:
+      return null
+  }
+}
+
+/** A verdict reason as its first sentence and the rest, so the headline stays one line of thought. */
+export function splitReason(text: string): [string, string] {
+  let depth = 0
+  for (let i = 0; i < text.length - 1; i++) {
+    const ch = text[i]
+    if (ch === '(') depth++
+    else if (ch === ')') depth = Math.max(0, depth - 1)
+    else if (ch === '.' && depth === 0 && text[i + 1] === ' ') return [text.slice(0, i + 1), text.slice(i + 2).trim()]
+  }
+  return [text, '']
+}
+
+/** Guardrails that came out lower on the candidate, even within their tolerance. */
+export function slipped(fix: Pick<Fix, 'proof'>): string[] {
+  return slips(fix).map((g) => g.name)
+}
+
+function slips(fix: Pick<Fix, 'proof'>) {
+  return (fix.proof?.guardrails ?? []).filter((g) => g.control !== null && g.candidate !== null && g.candidate < g.control)
+}
+
+/** "mean score fell from 0.98 to 0.91, within the tolerance of one case": what "held" hides. */
+export function slipSentence(fix: Pick<Fix, 'proof' | 'verdict'>): string | null {
+  const s = slips(fix)
+  if (fix.verdict !== 'improved' || !s.length) return null
+  const each = s.map((g) => `${g.name} fell from ${g.control!.toFixed(2)} to ${g.candidate!.toFixed(2)}`)
+  return `But ${each.join(' and ')}, within the tolerance of one case: look at what failed before trusting it.`
+}
+
+/** The median cost of finished fixes, so the fix button can say what one costs before it is pressed. */
+export function typicalCost(fixes: Fix[]): { claude: number | null; proof: number | null } {
+  const median = (xs: number[]) => {
+    if (!xs.length) return null
+    const s = [...xs].sort((a, b) => a - b)
+    return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2
+  }
+  const done = fixes.filter((f) => !isActive(f))
+  return {
+    claude: median(done.map((f) => f.claude.cost_usd ?? 0).filter((c) => c > 0)),
+    proof: median(done.map((f) => f.proof?.cost_usd ?? 0).filter((c) => c > 0)),
   }
 }
 

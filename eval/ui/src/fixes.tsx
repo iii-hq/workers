@@ -56,6 +56,10 @@ import {
   originShort,
   shortTitle,
   isActive,
+  nextStep,
+  slipped,
+  slipSentence,
+  splitReason,
   RETRY_LABEL,
   type RetryFrom,
   retryOptions,
@@ -218,6 +222,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
   const [from, setFrom] = useState<RetryFrom | null>(null)
   const [retryNotes, setRetryNotes] = useState('')
   const [retryScenarios, setRetryScenarios] = useState('')
+  const [showRetry, setShowRetry] = useState(false)
   const cfg = useLoad(api.config, [])
   const opps = useLoad(api.opportunities, [])
   const repo = cfg.data?.config.workers_repo ?? null
@@ -244,7 +249,9 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
       onChanged()
     }
   }
-  const options = retryOptions(fix)
+  // an improved fix with its PR is done: retrying stays one click away, not in the way
+  const quiet = fix.verdict === 'improved' && !!fix.pull_request && !showRetry
+  const options = quiet ? [] : retryOptions(fix)
   const retryFrom = from && options.includes(from) ? from : options[0]
   const command = resumeCommand(fix)
 
@@ -268,6 +275,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
       </div>
       <h2 className="eval-ui-title">{fix.objective}</h2>
       <p className="eval-ui-prose">{fix.stage_detail}</p>
+      {fix.verdict ? <VerdictPanel fix={fix} /> : null}
       <Facts
         rows={[
           ['Started', originLabel(fix.origin)],
@@ -275,7 +283,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
             When the fix started: {fix.objective}
             {currentOpp ? <><br />Now: <Button variant="ghost" size="sm" className="eval-ui-textlink" onClick={() => openOpportunity(currentOpp.id)}>{currentOpp.metric.cases_affected} of {currentOpp.metric.cases_total} cases</Button></> : null}
           </>] as [string, React.ReactNode]] : []),
-          ...(fix.notes ? [['Your note', <span className="eval-ui-wrap">{fix.notes}</span>] as [string, React.ReactNode]] : []),
+          ...(fix.notes ? [['Your note', <LongText text={fix.notes} />] as [string, React.ReactNode]] : []),
           ...(fix.targeted?.spec && fix.targeted.status === 'ready' ? [['Targeted scenario', <span className="eval-ui-wrap">
             <code>{fix.targeted.spec.id}</code> ({(fix.targeted.sha256 ?? '').slice(0, 19)}…), frozen when the fix started: Claude Code reads it as a reproduction and the proof reads the metric on it as <code>spec_1</code>.
           </span>] as [string, React.ReactNode]] : []),
@@ -304,6 +312,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
             </Button>
           </span>
         ) : null}
+        {quiet && retryOptions(fix).length ? <Button variant="ghost" onClick={() => setShowRetry(true)}>Retry or change this fix</Button> : null}
         {canOpenPrAnyway(fix) ? (
           <Button variant="ghost" onClick={openPr} disabled={a.busy !== null} title="The proof did not show an improvement: a PR would rest on review alone.">Open PR anyway</Button>
         ) : null}
@@ -333,7 +342,6 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
         />
       ) : null}
       {dialog}
-      {fix.verdict ? <StatusPanel variant={VERDICT_PANEL[fix.verdict]} headline={verdictSentence(fix) ?? ''} /> : null}
 
       {fix.attempt > 1 ? (
         <Section title="Earlier attempts" hint={historyHint(fix)}>
@@ -517,7 +525,7 @@ function AttemptEntry({ at }: { at: Attempt }) {
         </span>
         {reason ? <span className="eval-ui-prose eval-ui-wrap eval-ui-attempt__reason">{reason}</span> : null}
       </summary>
-      {at.notes ? <Facts rows={[['Your note', <span className="eval-ui-wrap">{at.notes}</span>]]} /> : null}
+      {at.notes ? <Facts rows={[['Your note', <LongText text={at.notes} />]]} /> : null}
       {at.comparison ? <ComparisonTable rows={[at.comparison]} /> : null}
       {at.by_scenario.length ? <ScenarioTable rows={at.by_scenario} /> : null}
       {p ? (
@@ -548,6 +556,42 @@ function Briefing({ text }: { text: string | null | undefined }) {
     <details className="eval-ui-details">
       <summary>What Claude Code was told</summary>
       <pre className="eval-ui-log" tabIndex={0} aria-label="Briefing sent to Claude Code">{text}</pre>
+    </details>
+  )
+}
+
+/** The verdict in one sentence, what it hides, what to do, and the rest of the reason folded. */
+function VerdictPanel({ fix }: { fix: Fix }) {
+  const [head, rest] = splitReason(verdictSentence(fix) ?? '')
+  const slip = slipSentence(fix)
+  const next = nextStep(fix)
+  return (
+    <StatusPanel
+      variant={fix.verdict === 'improved' && slipped(fix).length ? 'warn' : VERDICT_PANEL[fix.verdict!]}
+      headline={head}
+      detail={
+        <>
+          {slip && !head.includes(' fell from ') ? <span className="eval-ui-verdict-line">{slip}</span> : null}
+          {next ? <span className="eval-ui-verdict-line">{next}</span> : null}
+          {rest ? (
+            <details className="eval-ui-details">
+              <summary>More from the proof</summary>
+              <span className="eval-ui-wrap">{rest}</span>
+            </details>
+          ) : null}
+        </>
+      }
+    />
+  )
+}
+
+/** A long note folds to its first line so it doesn't push the verdict and the proof out of sight. */
+function LongText({ text }: { text: string }) {
+  if (text.length <= 240) return <span className="eval-ui-wrap">{text}</span>
+  return (
+    <details className="eval-ui-details">
+      <summary className="eval-ui-wrap">{text.slice(0, 160).trimEnd()}…</summary>
+      <span className="eval-ui-wrap">{text}</span>
     </details>
   )
 }

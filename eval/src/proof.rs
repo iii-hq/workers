@@ -430,7 +430,7 @@ fn decide(
             .map_or("n/a".to_string(), |d| format!("{d:+.0}%"));
         if fixed {
             format!(
-                "{} {verb} from {cm:.2} to {km:.2} in every case of each side ({d}; no spread, so no test is needed){tail}",
+                "{} {verb} from {cm:.2} to {km:.2} in every case of each side ({d}; no spread, so no test is needed: this is a size, and only the guardrails speak for behavior){tail}",
                 main.name
             )
         } else {
@@ -449,7 +449,7 @@ fn decide(
     } else if p <= ALPHA && main.delta_pct.is_some_and(|d| d <= -IMPROVE_PCT) {
         (
             Verdict::Improved,
-            sentence("dropped", ", and pass rate and mean score held."),
+            sentence("dropped", &guard_tail(guards)),
         )
     } else {
         let lean = match main.delta_pct {
@@ -477,14 +477,39 @@ pub fn flat(c: &MetricComparison) -> bool {
             .is_some_and(|(x, y)| (x - y).abs() < 1e-9)
 }
 
+/// How the guardrails ended, saying so when one slipped within its tolerance
+/// rather than calling it held.
+fn guard_tail(guards: &[Guardrail]) -> String {
+    let slipped: Vec<String> = guards
+        .iter()
+        .filter_map(|g| match (g.control, g.candidate) {
+            (Some(c), Some(k)) if k < c => Some(format!("{} fell from {c:.2} to {k:.2}", g.name)),
+            _ => None,
+        })
+        .collect();
+    if slipped.is_empty() {
+        ", and pass rate and mean score held.".into()
+    } else {
+        format!(
+            ", but {}, within the tolerance of one case: look at what failed before trusting it.",
+            slipped.join(" and ")
+        )
+    }
+}
+
 /// Other metrics that moved at p ≤ ALPHA, so a side effect is not missed.
 fn secondary_moves(secondary: &[MetricComparison]) -> Option<String> {
     let moved: Vec<String> = secondary
         .iter()
         .filter(|c| c.p_value.is_some_and(|p| p <= ALPHA))
         .filter_map(|c| {
+            let p = if deterministic(c) {
+                "the same in every case".to_string()
+            } else {
+                format!("p={:.3}", c.p_value.unwrap_or(1.0))
+            };
             c.delta_pct
-                .map(|d| format!("{} {d:+.0}% (p={:.3})", c.name, c.p_value.unwrap_or(1.0)))
+                .map(|d| format!("{} {d:+.0}% ({p})", c.name))
         })
         .collect();
     (!moved.is_empty()).then(|| {
@@ -502,7 +527,11 @@ pub fn repeat_note(attempts: &[Attempt], head: &str) -> Option<String> {
         .iter()
         .filter(|a| {
             a.proof.as_ref().is_some_and(|p| p.candidate.commit == head)
-                && a.comparison.as_ref().is_some_and(|c| c.candidate.n > 0)
+                // a size can't come out "improved" by chance: no warning for it
+                && a
+                    .comparison
+                    .as_ref()
+                    .is_some_and(|c| c.candidate.n > 0 && !deterministic(c))
         })
         .map(|a| {
             let p = a
@@ -2185,6 +2214,23 @@ mod tests {
         assert!(deterministic(&o.comparison));
         let n = smoke_note(&o.guardrails, 5).unwrap();
         assert!(n.contains("about 60% of cases"), "{n}");
+        assert!(o.reason.contains("held"), "{}", o.reason);
+        // a score that slipped within its tolerance is named, not called held
+        let mut slipped_cand = fixed_cand.clone();
+        slipped_cand[0].score.awarded = 60.0;
+        let o = compare(
+            None,
+            &fixed_ctrl.iter().collect::<Vec<_>>(),
+            &slipped_cand.iter().collect::<Vec<_>>(),
+            5,
+            true,
+        );
+        assert_eq!(o.verdict, Verdict::Improved, "{}", o.reason);
+        assert!(
+            o.reason.contains("but mean score fell from") && !o.reason.contains("held"),
+            "{}",
+            o.reason
+        );
 
         let o = compare(None, &b, &c, 5, true);
         assert_eq!(o.verdict, Verdict::Regression);

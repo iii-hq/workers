@@ -187,6 +187,20 @@
   border-radius: var(--radius-md);
   padding: 8px 12px;
 }
+[data-iii-ui="eval"] .eval-ui-verdict-line {
+  display: block;
+}
+[data-iii-ui="eval"] .eval-ui-steps {
+  margin: 0;
+  padding-left: 20px;
+  list-style: decimal;
+  font-size: 13px;
+  line-height: 1.6;
+  max-width: 72ch;
+}
+[data-iii-ui="eval"] .eval-ui-steps li + li {
+  margin-top: 4px;
+}
 [data-iii-ui="eval"] .eval-ui-hint {
   margin: 0;
   font-size: 12px;
