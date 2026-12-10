@@ -10,6 +10,7 @@ import type {
   OpportunityGroup,
   ProofSide,
   ScenarioProof,
+  ScenarioRate,
   Verdict,
 } from './types'
 
@@ -624,4 +625,40 @@ export function scenarioWarnings(names: string[], rates: { scenario: string; rat
 export function firstParagraph(text: string): string {
   const p = (text.trim().split(/\n\s*\n/)[0] ?? '').replace(/\*\*|__|`/g, '').trim()
   return p.length > 400 ? `${p.slice(0, 399).replace(/\s+\S*$/, '')}…` : p
+}
+
+export interface PowerNote {
+  scenarios: string[]
+  perSide: number // cases per side at the configured repetitions
+  drop: number // smallest reliably shown drop, as a share of the CI mean
+  fullPerSide: number // cases per side to show the pattern gone entirely
+  halfPerSide: number // cases per side to show it halved
+  repsNeeded: number // proof.repetitions that gets there with these scenarios
+  repetitions: number
+}
+
+/** Power of a proof on these scenarios, before it runs: the same estimate the
+ *  proof uses (p ≤ 0.10 two-sided, 80% power, pooled CI spread). Scenarios
+ *  without a CI spread are left out; null when none has one. */
+export function combinedPower(names: string[], rates: ScenarioRate[]): PowerNote | null {
+  const known = rates.filter((r) => names.includes(r.scenario) && r.ci_mean != null && r.ci_sd != null && (r.ci_mean ?? 0) > 0)
+  const reps = known[0]?.repetitions ?? 0
+  if (!known.length || reps <= 0) return null
+  const k = known.length
+  const mean = known.reduce((a, r) => a + (r.ci_mean ?? 0), 0) / k
+  const sd = Math.sqrt(known.reduce((a, r) => a + (r.ci_sd ?? 0) ** 2, 0) / k)
+  const perSide = reps * k
+  const mde = 2.487 * sd * Math.sqrt(2 / perSide)
+  const fullPerSide = Math.ceil(2 * ((2.487 * sd) / mean) ** 2)
+  const halfPerSide = Math.ceil(2 * ((2.487 * sd) / (mean / 2)) ** 2)
+  return { scenarios: known.map((r) => r.scenario), perSide, drop: mde / mean, fullPerSide, halfPerSide, repsNeeded: Math.ceil(fullPerSide / k), repetitions: reps }
+}
+
+/** Without named scenarios: the ones eval would favour, where the pattern is most frequent (with a CI spread). */
+export function defaultProofScenarios(rates: ScenarioRate[], max = 2): string[] {
+  return [...rates]
+    .filter((r) => r.ci_mean != null && r.ci_sd != null && (r.rate ?? 0) >= 0.1)
+    .sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0))
+    .slice(0, max)
+    .map((r) => r.scenario)
 }

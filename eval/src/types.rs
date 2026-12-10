@@ -627,6 +627,14 @@ pub struct ScenarioRate {
     /// repetitions, would reliably show, as a share of its CI mean.
     #[serde(default)]
     pub detectable_drop: Option<f64>,
+    /// The metric per case in the scenario's CI cases (from at least 5), and
+    /// the configured repetitions: what the page combines for a set of scenarios.
+    #[serde(default)]
+    pub ci_mean: Option<f64>,
+    #[serde(default)]
+    pub ci_sd: Option<f64>,
+    #[serde(default)]
+    pub repetitions: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -656,11 +656,18 @@ pub fn scenario_rates(app: &App, o: &Opportunity) -> Vec<ScenarioRate> {
     let reps = app.cfg().proof.repetitions;
     scenario_rows(app, &o.scenarios, Some(o), &[], &[])
         .into_iter()
-        .map(|r| ScenarioRate {
-            detectable_drop: power(std::slice::from_ref(&r), reps).map(|(mde, mean, _)| mde / mean),
-            scenario: r.scenario,
-            rate: r.baseline_rate,
-            cases: r.baseline_cases,
+        .map(|r| {
+            let enough = r.baseline_cases >= 5;
+            ScenarioRate {
+                detectable_drop: power(std::slice::from_ref(&r), reps)
+                    .map(|(mde, mean, _)| mde / mean),
+                ci_mean: r.ci_mean.filter(|_| enough),
+                ci_sd: r.ci_sd.filter(|_| enough),
+                repetitions: reps,
+                scenario: r.scenario,
+                rate: r.baseline_rate,
+                cases: r.baseline_cases,
+            }
         })
         .collect()
 }

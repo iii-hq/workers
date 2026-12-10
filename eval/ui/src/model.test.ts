@@ -3,6 +3,8 @@ import {
   canOpenPrAnyway,
   splitList,
   scenarioWarnings,
+  combinedPower,
+  defaultProofScenarios,
   firstParagraph,
   configPatch,
   ago,
@@ -386,5 +388,23 @@ describe('firstParagraph', () => {
 describe('fmtMean of an empty sum', () => {
   it('reads -0 as 0', () => {
     expect(fmtMean(-0)).toBe('0')
+  })
+})
+
+describe('combinedPower', () => {
+  const r = (scenario: string, rate: number, mean: number, sd: number) => ({ scenario, rate, cases: 20, ci_mean: mean, ci_sd: sd, repetitions: 5 })
+  const rates = [r('canvas', 1, 300, 200), r('form', 0.95, 300, 200), r('rare', 0.05, 300, 200)]
+  it('combines the named scenarios and says the repetitions needed', () => {
+    // sd 200, 10 per side: 2.487·200·√0.2 ≈ 222.4 → 74% of 300; full removal 2·(2.487·200/300)² ≈ 5.5 → 6 per side
+    const p = combinedPower(['canvas', 'form'], rates)!
+    expect(p.perSide).toBe(10)
+    expect(Math.round(p.drop * 100)).toBe(74)
+    expect(p.fullPerSide).toBe(6)
+    expect(p.halfPerSide).toBe(22)
+    expect(p.repsNeeded).toBe(3)
+  })
+  it('defaults to where the pattern is most frequent', () => {
+    expect(defaultProofScenarios(rates)).toEqual(['canvas', 'form'])
+    expect(combinedPower([], rates)).toBeNull()
   })
 })

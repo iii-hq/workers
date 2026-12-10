@@ -34,6 +34,8 @@ import {
   ago,
   splitList,
   scenarioWarnings,
+  combinedPower,
+  defaultProofScenarios,
   canOpenPrAnyway,
   fmtDateTime,
   fmtNum,
@@ -462,18 +464,28 @@ function historyHint(fix: Fix): string {
 /** Scenarios for the next proof, with how often the pattern shows in each in
  *  CI, and a warning before a proof is spent where it can't show anything. */
 export function ScenarioField({ id, value, onChange, rates, placeholder, empty }: { id: string; value: string; onChange: (v: string) => void; rates: ScenarioRate[]; placeholder: string; empty: string }) {
-  const warn = scenarioWarnings(splitList(value), rates)
+  const named = splitList(value)
+  const warn = scenarioWarnings(named, rates)
+  const power = combinedPower(named.length ? named : defaultProofScenarios(rates), rates)
   return (
     <div className="eval-ui-form eval-ui-retry-notes">
       <label className="eval-ui-label" htmlFor={id}>Scenarios for the proof (optional)</label>
       <Input id={id} value={value} preserveCase placeholder={placeholder || rates.slice(0, 2).map((r) => r.scenario).join(', ')} onChange={onChange} />
-      <p className="eval-ui-hint">Comma-separated. Empty leaves {empty}. &ldquo;Shows drops of N%+&rdquo; is the smallest drop a proof of that scenario alone, at the configured repetitions, would reliably show, from its spread in CI.</p>
+      <p className="eval-ui-hint">Comma-separated. Empty leaves {empty}. The drops are what a proof at the configured repetitions would reliably show, from the metric&rsquo;s spread in CI.</p>
       {rates.length ? (
         <p className="eval-ui-hint">
           Pattern in CI:{' '}
           {[...rates].sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0)).map((r, i) => (
-            <span key={r.scenario}>{i ? ' · ' : ''}<code>{r.scenario}</code> {pct0(r.rate)} of {r.cases}{r.detectable_drop != null ? `, shows drops of ${r.detectable_drop >= 1 ? 'no size' : `${Math.round(r.detectable_drop * 100)}%+`}` : ''}</span>
+            <span key={r.scenario}>{i ? ' · ' : ''}<code>{r.scenario}</code> {pct0(r.rate)} of {r.cases}{r.detectable_drop != null ? (r.detectable_drop >= 1 ? ', alone shows no drop short of removal' : `, alone shows drops of ${Math.round(r.detectable_drop * 100)}%+`) : ''}</span>
           ))}
+        </p>
+      ) : null}
+      {power ? (
+        <p className={`eval-ui-hint${power.repsNeeded > power.repetitions ? ' eval-ui-flag' : ''}`} role="status">
+          {named.length ? 'A proof of ' : 'A proof of the scenarios where the pattern is most frequent, '}
+          {power.scenarios.map((s, i) => <span key={s}>{i ? ', ' : ''}<code>{s}</code></span>)} at {power.repetitions} repetitions ({power.perSide} cases per side) reliably shows a drop of {power.drop >= 1 ? 'no size short of removing the pattern' : `${Math.round(power.drop * 100)}% of the CI mean or more`}.{' '}
+          Showing it halved takes about {power.halfPerSide} cases per side, and gone entirely about {power.fullPerSide}
+          {power.repsNeeded > power.repetitions ? <>: raise proof.repetitions in Settings from {power.repetitions} to {power.repsNeeded} (about {Math.ceil(power.repsNeeded / power.repetitions)}× the E2E cost), or eval won&rsquo;t dispatch the proof.</> : ', within the configured repetitions.'}
         </p>
       ) : null}
       {warn.map((w) => <p key={w} className="eval-ui-hint eval-ui-flag" role="status">{w}</p>)}

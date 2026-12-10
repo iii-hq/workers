@@ -265,6 +265,9 @@ export interface ScenarioRate {
   rate: number | null // share of the scenario's CI cases in the window that show the pattern
   cases: number
   detectable_drop?: number | null // smallest drop a proof of this scenario alone (configured repetitions) would reliably show, as a share of its CI mean
+  ci_mean?: number | null // the metric per case in the scenario's CI cases (from at least 5)
+  ci_sd?: number | null
+  repetitions?: number // proof.repetitions now
 }
 
 export interface Guardrail {
