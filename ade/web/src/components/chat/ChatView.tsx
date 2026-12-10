@@ -580,8 +580,12 @@ export function ChatView({
     viaHarness: true,
   })
   // Right after a switch the source still holds the earlier agent's list:
-  // offering it would send that agent's model to this one.
-  const ownListStale = ownModelList && ownModels.listHarness !== harnessId
+  // offering it would send that agent's model to this one. A list never read
+  // (null) is not another agent's: the hook's own loading state stands.
+  const ownListStale =
+    ownModelList &&
+    ownModels.listHarness !== null &&
+    ownModels.listHarness !== harnessId
   const modelOptions = ownModelList
     ? ownListStale
       ? NO_MODELS

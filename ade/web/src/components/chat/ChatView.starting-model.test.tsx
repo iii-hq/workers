@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   keys: ['claude-code::one'],
   // Set: the source still reports the list it read for this harness.
   staleHarness: null as string | null,
+  // Set: the source's first read failed, so it holds no list at all.
+  unread: false,
   none: [] as never[],
   call: vi.fn<(id: string, payload: unknown) => Promise<unknown>>(),
   setHarness:
@@ -63,7 +65,10 @@ vi.mock('@/hooks/use-model-picker-source', () => ({
     catalogKeys: enabled ? mocks.keys : mocks.none,
     catalogLoading: false,
     presentProviders: mocks.none,
-    listHarness: enabled ? (mocks.staleHarness ?? opts?.harness ?? null) : null,
+    listHarness:
+      enabled && !mocks.unread
+        ? (mocks.staleHarness ?? opts?.harness ?? null)
+        : null,
     refresh: async () => {},
   }),
 }))
@@ -130,6 +135,7 @@ beforeEach(() => {
   mocks.stream.mockClear()
   mocks.composer = null
   mocks.staleHarness = null
+  mocks.unread = false
   mocks.models = [{ id: 'claude-code::one', label: 'one' }]
   mocks.keys = ['claude-code::one']
   host = document.createElement('div')
@@ -248,6 +254,15 @@ it("does not offer the earlier harness's models while the new list is read", asy
   await open({ ...switched })
   expect(mocks.composer?.modelOptions).toEqual(mocks.models)
   expect(mocks.composer?.catalogLoading).toBe(false)
+})
+
+it('a list that could not be read shows no loading state', async () => {
+  mocks.unread = true
+  mocks.models = []
+  mocks.keys = []
+  await open(switched)
+  expect(mocks.composer?.catalogLoading).toBe(false)
+  expect(mocks.composer?.modelOptions).toEqual([])
 })
 
 it('a draft gets its starting model before any transcript read', async () => {

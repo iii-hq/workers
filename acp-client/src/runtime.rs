@@ -85,7 +85,7 @@ pub struct SessionRow {
     pub context_owed: bool,
     /// The user entry the owed earlier messages end before: that of the turn
     /// that opened the agent session.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_before: Option<String>,
 }
 

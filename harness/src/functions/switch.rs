@@ -25,7 +25,7 @@ use crate::types::message::AgentMessage;
 use crate::types::turn::TurnStatus;
 
 pub const SWITCH_ID: &str = "harness::switch";
-pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness } -> { session_id, from, to }. Only between agent-worker harnesses that advertise switch_from / switch_to. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, session::set-harness stores the new harness and clears model, thinking_level and speed, and a harness_switch entry marks the transcript. Refused before anything changes with target_unavailable, target_cannot_switch, or switch_refused and a reason.";
+pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness } -> { session_id, from, to }. Only between agent-worker harnesses that advertise switch_from / switch_to. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, session::set-harness stores the new harness and clears model, thinking_level and speed, and a harness_switch entry marks the transcript. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; every refusal but release_failed comes before anything changes, and after release_failed the chat is still on the old harness.";
 
 const RELEASE_TIMEOUT_MS: u64 = 15_000;
 /// The per-chat model settings the ADE writes: the new harness has its own.
