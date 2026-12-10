@@ -1,0 +1,503 @@
+//! The VMs the runtime keeps, one per app view, keyed by the app's `vm_id` (app projects/worker-ui-on-engine,
+//! "The F0 contract"): opened by `ui-runtime::open`, fed in order by `post`, kept alive by `renew` and `post`
+//! (the lease), closed by `close` or by the sweep. Each VM's batches, logs, memory samples and failure go out in
+//! order through an [`EventSink`], with one `seq` per VM from 0.
+//!
+//! Nothing here touches the engine: [`crate::functions`] and [`crate::bundle`] do, and the sink is the event
+//! function's caller in production and a list in the tests.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use serde_json::{Value, json};
+
+use crate::limits::VmLimits;
+use crate::quickjs::Memory;
+use crate::vm::{BytecodeCache, FailureKind, VmFailure, VmListener, WorkerVm};
+
+/// Where a VM's events go, already numbered and in order (one call at a time per VM, under its lock).
+pub trait EventSink: Send + Sync {
+    fn emit(&self, event: Value);
+}
+
+/// The answer codes of the `ui-runtime::*` functions (the contract's Errors column).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RtError {
+    InvalidArgs(String),
+    VmExists(String),
+    Capacity(usize),
+    UnknownVm(String),
+    NoNativeUi(String),
+    BundleUnavailable(String),
+    BundleTooLarge(usize),
+    BundleChanged(String),
+}
+
+impl RtError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            RtError::InvalidArgs(_) => "INVALID_ARGS",
+            RtError::VmExists(_) => "VM_EXISTS",
+            RtError::Capacity(_) => "CAPACITY",
+            RtError::UnknownVm(_) => "UNKNOWN_VM",
+            RtError::NoNativeUi(_) => "NO_NATIVE_UI",
+            RtError::BundleUnavailable(_) => "BUNDLE_UNAVAILABLE",
+            RtError::BundleTooLarge(_) => "BUNDLE_TOO_LARGE",
+            RtError::BundleChanged(_) => "BUNDLE_CHANGED",
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            RtError::InvalidArgs(m) => m.clone(),
+            RtError::VmExists(id) => format!("a VM with id '{id}' is already open"),
+            RtError::Capacity(n) => format!("the runtime already runs {n} VMs"),
+            RtError::UnknownVm(id) => {
+                format!("no VM with id '{id}' (closed, failed or never opened)")
+            }
+            RtError::NoNativeUi(m) => m.clone(),
+            RtError::BundleUnavailable(m) => m.clone(),
+            RtError::BundleTooLarge(n) => {
+                format!(
+                    "Its bundle is bigger than {} KiB ({n} bytes).",
+                    MAX_BUNDLE_BYTES / 1024
+                )
+            }
+            RtError::BundleChanged(m) => m.clone(),
+        }
+    }
+}
+
+/// The largest bundle (the catalogue's `limits.maxBundleBytes`).
+pub const MAX_BUNDLE_BYTES: usize = 1 << 20;
+
+#[derive(Debug, Clone)]
+pub struct RuntimeConfig {
+    /// VMs open at once; `CAPACITY` past it.
+    pub max_vms: usize,
+    /// How long a VM lives without `renew` or `post`.
+    pub lease: Duration,
+    pub limits: VmLimits,
+    /// Posts ahead of a missing one the runtime holds before the VM fails (`protocol`).
+    pub hold_max_posts: usize,
+    /// How long a missing post may be awaited before the VM fails (`protocol`).
+    pub hold_max: Duration,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            max_vms: 64,
+            lease: Duration::from_millis(20_000),
+            limits: VmLimits::default(),
+            hold_max_posts: 64,
+            hold_max: Duration::from_secs(5),
+        }
+    }
+}
+
+/// One json-v0 entry of a post, with how it coalesces and drops (`VmPort.post`'s arguments on the device).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostEntry {
+    pub text: String,
+    pub key: Option<String>,
+    pub drop: bool,
+}
+
+/// A VM's outgoing events: the seq and the sink, under one lock so the order of the seqs is the order of the
+/// sink's calls; nothing goes out after the failure.
+struct Outbox {
+    vm_id: String,
+    sink: Arc<dyn EventSink>,
+    state: Mutex<OutState>,
+    runtime: Weak<RtInner>,
+}
+
+#[derive(Default)]
+struct OutState {
+    seq: u64,
+    done: bool,
+}
+
+impl Outbox {
+    fn emit(&self, kind: &str, fields: Value) -> bool {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.done {
+            return false;
+        }
+        let mut event = json!({ "vm_id": self.vm_id, "seq": s.seq, "kind": kind });
+        if let (Some(e), Value::Object(f)) = (event.as_object_mut(), fields) {
+            e.extend(f);
+        }
+        s.seq += 1;
+        if kind == "failure" {
+            s.done = true;
+        }
+        self.sink.emit(event);
+        true
+    }
+}
+
+impl VmListener for Outbox {
+    fn on_message(&self, bin: &[u8]) -> Result<(), String> {
+        let data = base64::engine::general_purpose::STANDARD.encode(bin);
+        self.emit("batch", json!({ "data": data }));
+        Ok(())
+    }
+
+    fn on_log(&self, level: i32, message: &str) {
+        tracing::debug!(vm_id = %self.vm_id, level, message, "vm log");
+        self.emit("log", json!({ "level": level, "message": message }));
+    }
+
+    fn on_memory(&self, m: Memory) {
+        self.emit(
+            "memory",
+            json!({
+                "malloc_size": m.malloc_size,
+                "memory_used_size": m.memory_used_size,
+                "object_count": m.object_count,
+            }),
+        );
+    }
+
+    fn on_failure(&self, failure: VmFailure) {
+        tracing::info!(vm_id = %self.vm_id, kind = failure.kind.wire(), message = %failure.message, "vm failed");
+        let mut fields = json!({ "failure": failure.kind.wire(), "message": failure.message });
+        if let (Some(d), Some(f)) = (failure.details, fields.as_object_mut()) {
+            f.insert("details".into(), Value::String(d));
+        }
+        self.emit("failure", fields);
+        if let Some(rt) = self.runtime.upgrade() {
+            rt.forget(&self.vm_id);
+        }
+    }
+}
+
+/// The host's posts in `seq` order.
+#[derive(Default)]
+struct InputOrder {
+    next: u64,
+    held: BTreeMap<u64, Vec<PostEntry>>,
+    /// Since when the oldest gap has been waited for.
+    waiting_since: Option<Instant>,
+}
+
+pub struct Session {
+    pub vm_id: String,
+    pub ns: String,
+    vm: WorkerVm,
+    input: Mutex<InputOrder>,
+    lease_until: Mutex<Instant>,
+}
+
+impl Session {
+    fn renew(&self, lease: Duration) {
+        *self.lease_until.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now() + lease;
+    }
+
+    fn apply(&self, entries: Vec<PostEntry>) {
+        for e in entries {
+            self.vm.post(e.text, e.key, e.drop);
+        }
+    }
+}
+
+struct RtInner {
+    config: RuntimeConfig,
+    cache: Arc<BytecodeCache>,
+    sink: Arc<dyn EventSink>,
+    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    /// Ids whose `open` is fetching the bundle: counted against `max_vms`, refused as `VM_EXISTS`.
+    opening: Mutex<HashSet<String>>,
+}
+
+impl RtInner {
+    fn sessions(&self) -> MutexGuard<'_, HashMap<String, Arc<Session>>> {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn opening(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.opening.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn forget(&self, vm_id: &str) {
+        self.sessions().remove(vm_id);
+    }
+}
+
+/// An `open` in progress: the id is taken until [`Runtime::start`] or the drop.
+#[derive(Debug)]
+pub struct Reservation {
+    vm_id: String,
+    runtime: Weak<RtInner>,
+}
+
+impl Reservation {
+    pub fn vm_id(&self) -> &str {
+        &self.vm_id
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if let Some(rt) = self.runtime.upgrade() {
+            rt.opening().remove(&self.vm_id);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Runtime {
+    inner: Arc<RtInner>,
+}
+
+impl Runtime {
+    pub fn new(config: RuntimeConfig, sink: Arc<dyn EventSink>) -> Self {
+        Self {
+            inner: Arc::new(RtInner {
+                config,
+                cache: Arc::new(BytecodeCache::default()),
+                sink,
+                sessions: Mutex::new(HashMap::new()),
+                opening: Mutex::new(HashSet::new()),
+            }),
+        }
+    }
+
+    pub fn config(&self) -> &RuntimeConfig {
+        &self.inner.config
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.sessions().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Takes `vm_id` for an `open`: `VM_EXISTS` when it is open or opening, `CAPACITY` past `max_vms`.
+    pub fn reserve(&self, vm_id: &str) -> Result<Reservation, RtError> {
+        validate_vm_id(vm_id)?;
+        let sessions = self.inner.sessions();
+        let mut opening = self.inner.opening();
+        if sessions.contains_key(vm_id) || opening.contains(vm_id) {
+            return Err(RtError::VmExists(vm_id.to_string()));
+        }
+        if sessions.len() + opening.len() >= self.inner.config.max_vms {
+            return Err(RtError::Capacity(self.inner.config.max_vms));
+        }
+        opening.insert(vm_id.to_string());
+        Ok(Reservation {
+            vm_id: vm_id.to_string(),
+            runtime: Arc::downgrade(&self.inner),
+        })
+    }
+
+    /// Starts the VM of a reserved id with the bundle's checked source; its thread is loading when this returns.
+    pub fn start(&self, reservation: Reservation, ns: &str, source: Vec<u8>, sha256: &str) {
+        let vm_id = reservation.vm_id.clone();
+        let vm = WorkerVm::new(ns, self.inner.config.limits, self.inner.cache.clone());
+        let session = Arc::new(Session {
+            vm_id: vm_id.clone(),
+            ns: ns.to_string(),
+            vm: vm.clone(),
+            input: Mutex::new(InputOrder::default()),
+            lease_until: Mutex::new(Instant::now() + self.inner.config.lease),
+        });
+        let outbox = Arc::new(Outbox {
+            vm_id: vm_id.clone(),
+            sink: self.inner.sink.clone(),
+            state: Mutex::new(OutState::default()),
+            runtime: Arc::downgrade(&self.inner),
+        });
+        // In the map before the thread starts, so a failure while loading finds it to forget.
+        self.inner.sessions().insert(vm_id.clone(), session);
+        drop(reservation);
+        // The cached bytecode spares the compile; the source is still checked against its hash by the fetch.
+        let source = if vm.has_bytecode(sha256) {
+            None
+        } else {
+            Some(source)
+        };
+        vm.start(source, sha256.to_string(), outbox);
+        tracing::info!(vm_id, ns, "vm opened");
+    }
+
+    fn session(&self, vm_id: &str) -> Result<Arc<Session>, RtError> {
+        self.inner
+            .sessions()
+            .get(vm_id)
+            .cloned()
+            .ok_or_else(|| RtError::UnknownVm(vm_id.to_string()))
+    }
+
+    /// The host's entries, applied in `seq` order: a duplicate is ignored, one ahead waits for the missing ones.
+    pub fn post(&self, vm_id: &str, seq: u64, entries: Vec<PostEntry>) -> Result<(), RtError> {
+        let s = self.session(vm_id)?;
+        s.renew(self.inner.config.lease);
+        let overflow = {
+            let mut input = s.input.lock().unwrap_or_else(|e| e.into_inner());
+            if seq < input.next {
+                return Ok(());
+            }
+            if seq > input.next {
+                input.held.insert(seq, entries);
+                if input.waiting_since.is_none() {
+                    input.waiting_since = Some(Instant::now());
+                }
+                (input.held.len() > self.inner.config.hold_max_posts).then_some(input.next)
+            } else {
+                s.apply(entries);
+                input.next += 1;
+                loop {
+                    let next = input.next;
+                    let Some(held) = input.held.remove(&next) else {
+                        break;
+                    };
+                    s.apply(held);
+                    input.next += 1;
+                }
+                input.waiting_since = if input.held.is_empty() {
+                    None
+                } else {
+                    Some(Instant::now())
+                };
+                None
+            }
+        };
+        if let Some(missing) = overflow {
+            s.vm.fail(
+                FailureKind::Protocol,
+                "Lost part of the app's input to the UI.",
+                Some(format!(
+                    "post {missing} never came; more than {} posts held after it",
+                    self.inner.config.hold_max_posts
+                )),
+            );
+        }
+        if s.vm.disposed() {
+            return Err(RtError::UnknownVm(vm_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// The lease, renewed: how long it lasts now.
+    pub fn renew(&self, vm_id: &str) -> Result<Duration, RtError> {
+        let s = self.session(vm_id)?;
+        s.renew(self.inner.config.lease);
+        Ok(self.inner.config.lease)
+    }
+
+    /// Disposes the VM without an event. An unknown id is fine.
+    pub fn close(&self, vm_id: &str) {
+        let s = self.inner.sessions().remove(vm_id);
+        if let Some(s) = s {
+            s.vm.dispose();
+            tracing::info!(vm_id, ns = %s.ns, "vm closed");
+        }
+    }
+
+    pub fn gc(&self, vm_id: &str) -> Result<(), RtError> {
+        self.session(vm_id)?.vm.gc();
+        Ok(())
+    }
+
+    /// The lease and the post order, checked once a second by the worker: a VM whose lease ran out fails with
+    /// `lease`, one that waited too long for a missing post with `protocol`.
+    pub fn sweep(&self, now: Instant) {
+        let sessions: Vec<Arc<Session>> = self.inner.sessions().values().cloned().collect();
+        for s in sessions {
+            let expired = *s.lease_until.lock().unwrap_or_else(|e| e.into_inner()) <= now;
+            if expired {
+                s.vm.fail(
+                    FailureKind::Lease,
+                    "The app stopped renewing its lease.",
+                    None,
+                );
+                continue;
+            }
+            let stuck = {
+                let input = s.input.lock().unwrap_or_else(|e| e.into_inner());
+                input
+                    .waiting_since
+                    .filter(|since| now.duration_since(*since) >= self.inner.config.hold_max)
+                    .map(|_| input.next)
+            };
+            if let Some(missing) = stuck {
+                s.vm.fail(
+                    FailureKind::Protocol,
+                    "Lost part of the app's input to the UI.",
+                    Some(format!(
+                        "post {missing} never came within {} s",
+                        self.inner.config.hold_max.as_secs()
+                    )),
+                );
+            }
+        }
+        // A VM that ended without an event (its thread could not start) leaves too.
+        let gone: Vec<String> = self
+            .inner
+            .sessions()
+            .iter()
+            .filter(|(_, s)| s.vm.disposed())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for id in gone {
+            self.inner.forget(&id);
+        }
+    }
+
+    /// Disposes every VM (the worker's shutdown).
+    pub fn close_all(&self) {
+        let all: Vec<Arc<Session>> = self.inner.sessions().drain().map(|(_, s)| s).collect();
+        for s in all {
+            s.vm.dispose();
+        }
+    }
+}
+
+/// `^[A-Za-z0-9._:-]{1,128}$`.
+pub fn validate_vm_id(vm_id: &str) -> Result<(), RtError> {
+    let ok = (1..=128).contains(&vm_id.len())
+        && vm_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(RtError::InvalidArgs(
+            "vm_id must match ^[A-Za-z0-9._:-]{1,128}$".into(),
+        ))
+    }
+}
+
+/// `^[a-z0-9][a-z0-9_-]{0,63}$`.
+pub fn validate_ns(ns: &str) -> Result<(), RtError> {
+    let mut b = ns.bytes();
+    let first = b
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    let ok = first
+        && ns.len() <= 64
+        && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err(RtError::InvalidArgs(
+            "ns must match ^[a-z0-9][a-z0-9_-]{0,63}$".into(),
+        ))
+    }
+}
+
+/// 64 lowercase hex.
+pub fn validate_hash(hash: &str) -> Result<(), RtError> {
+    if hash.len() == 64 && hash.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(())
+    } else {
+        Err(RtError::InvalidArgs("hash must be 64 lowercase hex".into()))
+    }
+}

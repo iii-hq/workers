@@ -1,0 +1,12 @@
+# Agent permissions for the ui-runtime worker.
+version: 1
+
+rules:
+  # Every ui-runtime function is the iii app's plumbing: it opens, feeds and
+  # closes the VMs that draw workers' native UIs on a device. None is for agents.
+  - '!ui-runtime::open'
+  - '!ui-runtime::post'
+  - '!ui-runtime::renew'
+  - '!ui-runtime::close'
+  - '!ui-runtime::gc'
+  - '!ui-runtime::on-vm-event'

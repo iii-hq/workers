@@ -1,0 +1,281 @@
+//! The host→VM entries that wait for the VM's next turn (the app's `HostQueue.swift`): posted from any thread,
+//! drained by the VM thread, which sleeps in [`HostQueue::drain`] until an entry, a [`HostQueue::wake`], a timer's
+//! due time or [`HostQueue::close`].
+//!
+//! - An entry with a coalesce key replaces the text of a queued one with the same key, in its place: of a field's
+//!   edits in one turn only the last arrives, and never after an event that was posted after an earlier edit.
+//! - Past `capacity`, the oldest droppable entry goes; with none queued, a droppable newcomer goes; a newcomer that
+//!   isn't droppable stays even past `capacity` (a response or a mount is never lost; the watchdog bounds how long
+//!   a VM can keep from draining). Drops are counted for [`HostQueue::drop_report`].
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use crate::limits::MAX_PENDING_HOST_ENTRIES;
+
+/// One queued entry: its json-v0 text, and how it coalesces and drops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub text: String,
+    pub key: Option<String>,
+    pub droppable: bool,
+    id: u64,
+}
+
+#[derive(Default)]
+struct State {
+    entries: VecDeque<Entry>,
+    /// The id of the queued entry holding each key.
+    by_key: HashMap<String, u64>,
+    next_id: u64,
+    closed: bool,
+    woken: bool,
+    dropped: usize,
+    last_report: Option<Instant>,
+}
+
+pub struct HostQueue {
+    capacity: usize,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Default for HostQueue {
+    fn default() -> Self {
+        Self::new(MAX_PENDING_HOST_ENTRIES)
+    }
+}
+
+impl HostQueue {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            state: Mutex::new(State::default()),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn len(&self) -> usize {
+        self.lock().entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Queues an entry; false when the queue is closed (the entry is dropped).
+    pub fn post(&self, text: String, key: Option<String>, droppable: bool) -> bool {
+        let mut s = self.lock();
+        if s.closed {
+            return false;
+        }
+        if let Some(k) = &key
+            && let Some(&id) = s.by_key.get(k)
+            && let Some(queued) = s.entries.iter_mut().find(|e| e.id == id)
+        {
+            queued.text = text;
+            return true;
+        }
+        if s.entries.len() >= self.capacity {
+            let oldest = s.entries.iter().position(|e| e.droppable);
+            if let Some(i) = oldest
+                && let Some(e) = s.entries.remove(i)
+                && let Some(k) = e.key
+                && s.by_key.get(&k) == Some(&e.id)
+            {
+                s.by_key.remove(&k);
+            }
+            if oldest.is_some() || droppable {
+                s.dropped += 1;
+            }
+            if oldest.is_none() && droppable {
+                return true;
+            }
+        }
+        let id = s.next_id;
+        s.next_id += 1;
+        if let Some(k) = &key {
+            s.by_key.insert(k.clone(), id);
+        }
+        s.entries.push_back(Entry {
+            text,
+            key,
+            droppable,
+            id,
+        });
+        self.changed.notify_one();
+        true
+    }
+
+    /// Waits up to `wait_ns` (0: not at all; negative: until something happens) for an entry, a `wake` or `close`,
+    /// then moves up to `max` entries, oldest first, into `out`. False once the queue is closed.
+    pub fn drain(&self, wait_ns: i64, max: usize, out: &mut Vec<Entry>) -> bool {
+        let mut s = self.lock();
+        if wait_ns < 0 {
+            while s.entries.is_empty() && !s.woken && !s.closed {
+                s = self.changed.wait(s).unwrap_or_else(|e| e.into_inner());
+            }
+        } else if wait_ns > 0 {
+            let until = Instant::now() + Duration::from_nanos(wait_ns as u64);
+            while s.entries.is_empty() && !s.woken && !s.closed {
+                let now = Instant::now();
+                if now >= until {
+                    break;
+                }
+                s = self
+                    .changed
+                    .wait_timeout(s, until - now)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+        }
+        s.woken = false;
+        if s.closed {
+            return false;
+        }
+        let n = max.min(s.entries.len());
+        for _ in 0..n {
+            let Some(e) = s.entries.pop_front() else {
+                break;
+            };
+            if let Some(k) = &e.key
+                && s.by_key.get(k) == Some(&e.id)
+            {
+                s.by_key.remove(k);
+            }
+            out.push(e);
+        }
+        true
+    }
+
+    /// Ends a `drain` wait without an entry (a gc request).
+    pub fn wake(&self) {
+        let mut s = self.lock();
+        s.woken = true;
+        self.changed.notify_one();
+    }
+
+    /// Drops every queued entry and refuses new ones; a waiting `drain` returns false.
+    pub fn close(&self) {
+        let mut s = self.lock();
+        s.closed = true;
+        s.entries.clear();
+        s.by_key.clear();
+        self.changed.notify_all();
+    }
+
+    /// The entries dropped since the last report, at most once a minute (the first drop is reported at once): 0
+    /// when there is nothing to report yet.
+    pub fn drop_report(&self, now: Instant) -> usize {
+        let mut s = self.lock();
+        if s.dropped == 0 {
+            return 0;
+        }
+        if let Some(last) = s.last_report
+            && now.duration_since(last) < Duration::from_secs(60)
+        {
+            return 0;
+        }
+        let n = s.dropped;
+        s.dropped = 0;
+        s.last_report = Some(now);
+        n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(out: &[Entry]) -> Vec<&str> {
+        out.iter().map(|e| e.text.as_str()).collect()
+    }
+
+    #[test]
+    fn coalesces_in_place() {
+        let q = HostQueue::new(10);
+        q.post("a1".into(), Some("a".into()), false);
+        q.post("b".into(), None, false);
+        q.post("a2".into(), Some("a".into()), false);
+        let mut out = Vec::new();
+        assert!(q.drain(0, 10, &mut out));
+        assert_eq!(texts(&out), ["a2", "b"]);
+        // The key is free again after the drain.
+        q.post("a3".into(), Some("a".into()), false);
+        q.post("c".into(), None, false);
+        q.post("a4".into(), Some("a".into()), false);
+        out.clear();
+        q.drain(0, 10, &mut out);
+        assert_eq!(texts(&out), ["a4", "c"]);
+    }
+
+    #[test]
+    fn drops_the_oldest_droppable_past_capacity() {
+        let q = HostQueue::new(2);
+        q.post("t1".into(), None, true);
+        q.post("r1".into(), None, false);
+        q.post("r2".into(), None, false);
+        let mut out = Vec::new();
+        q.drain(0, 10, &mut out);
+        assert_eq!(texts(&out), ["r1", "r2"]);
+        assert_eq!(q.drop_report(Instant::now()), 1);
+    }
+
+    #[test]
+    fn a_droppable_newcomer_goes_when_none_queued_is_droppable() {
+        let q = HostQueue::new(1);
+        q.post("r1".into(), None, false);
+        assert!(q.post("t1".into(), None, true));
+        q.post("r2".into(), None, false);
+        let mut out = Vec::new();
+        q.drain(0, 10, &mut out);
+        assert_eq!(texts(&out), ["r1", "r2"]);
+        assert_eq!(q.drop_report(Instant::now()), 1);
+        assert_eq!(q.drop_report(Instant::now()), 0);
+    }
+
+    #[test]
+    fn drains_at_most_max_and_refuses_after_close() {
+        let q = HostQueue::new(10);
+        for i in 0..5 {
+            q.post(format!("e{i}"), None, false);
+        }
+        let mut out = Vec::new();
+        q.drain(0, 2, &mut out);
+        assert_eq!(texts(&out), ["e0", "e1"]);
+        assert_eq!(q.len(), 3);
+        q.close();
+        assert!(!q.post("x".into(), None, false));
+        assert!(!q.drain(0, 10, &mut out));
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn wake_ends_a_wait() {
+        let q = std::sync::Arc::new(HostQueue::new(10));
+        let q2 = q.clone();
+        let t = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let r = q2.drain(-1, 10, &mut out);
+            (r, out.len())
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        q.wake();
+        assert_eq!(t.join().unwrap(), (true, 0));
+    }
+
+    #[test]
+    fn a_timed_wait_returns_empty() {
+        let q = HostQueue::new(10);
+        let mut out = Vec::new();
+        let t0 = Instant::now();
+        assert!(q.drain(20_000_000, 10, &mut out));
+        assert!(out.is_empty());
+        assert!(t0.elapsed() >= Duration::from_millis(15));
+    }
+}
