@@ -266,6 +266,44 @@ async fn allow_router(engine: &Engine, name: &str, mut current: Vec<String>) -> 
     Ok(())
 }
 
+/// The router configuration is rewritten at most this many times when
+/// someone else keeps changing it.
+const CONFIG_WRITES: usize = 3;
+
+/// One write of the router configuration: `value` was built on `base`, the
+/// snapshot read before it.
+struct Write {
+    base: Value,
+    value: Value,
+}
+
+impl Write {
+    fn new(base: Value, provider: &str, name: &str) -> Result<Self> {
+        let mut value = base.clone();
+        set_reference(&mut value, provider, name)?;
+        Ok(Self { base, value })
+    }
+
+    /// `configuration::set` hands back the value it replaced, atomically with
+    /// the write. When that is not the snapshot this write was built on, the
+    /// configuration changed in between and the write has just replaced that
+    /// change (reading again would only return this write). The next write
+    /// puts the selected provider's reference on top of the replaced value
+    /// and nothing else of ours. `None` when only the snapshot was replaced,
+    /// or the answer carries no previous value to compare.
+    fn rebase(self, replaced: &Value, provider: &str, name: &str) -> Result<Option<Self>> {
+        if replaced.is_null() || *replaced == self.base {
+            return Ok(None);
+        }
+        let mut value = replaced.clone();
+        set_reference(&mut value, provider, name)?;
+        Ok(Some(Self {
+            base: self.value,
+            value,
+        }))
+    }
+}
+
 async fn save_key(engine: &Engine, provider: &str, name: &str, value: &str) -> Result<()> {
     let list = engine.call("configuration::list", json!({})).await?;
     let router = router_id(&list)?;
@@ -278,13 +316,14 @@ async fn save_key(engine: &Engine, provider: &str, name: &str, value: &str) -> R
         .await
         .map_err(|_| anyhow!("Could not store the API key. Check the secrets worker and retry."))?;
     allow_router(engine, name, consumers_of(&stored)?).await?;
-    let mut current = engine
+    let current = engine
         .call("configuration::get", json!({"id":router,"raw":true}))
         .await?;
-    let config = current
-        .get_mut("value")
+    let base = current
+        .get("value")
+        .cloned()
         .context("The router did not return its configuration")?;
-    if config
+    if base
         .get("providers")
         .and_then(|v| v.get(provider))
         .and_then(|v| v.get("api_key"))
@@ -292,12 +331,25 @@ async fn save_key(engine: &Engine, provider: &str, name: &str, value: &str) -> R
     {
         return Ok(());
     }
-    set_reference(config, provider, name)?;
-    engine
-        .call("configuration::set", json!({"id":router,"value":config}))
-        .await
-        .map_err(|_| anyhow!("The key was stored, but the router could not save its reference."))?;
-    Ok(())
+    let mut write = Write::new(base, provider, name)?;
+    for _ in 0..CONFIG_WRITES {
+        let saved = engine
+            .call(
+                "configuration::set",
+                json!({"id":router,"value":write.value}),
+            )
+            .await
+            .map_err(|_| {
+                anyhow!("The key was stored, but the router could not save its reference.")
+            })?;
+        match write.rebase(&saved["old_value"], provider, name)? {
+            None => return Ok(()),
+            Some(next) => write = next,
+        }
+    }
+    bail!(
+        "The key was stored, but the router configuration kept changing and a change made at the same time may have been overwritten. Check the router settings and retry."
+    )
 }
 
 pub(super) async fn install(engine: &Engine, id: &str) -> Result<Catalog> {
@@ -446,6 +498,63 @@ mod tests {
         for worker in ["provider-openai", "provider-xai", "provider-zai"] {
             assert_eq!(step(&project, worker), Step::Running);
         }
+    }
+
+    /// The configuration worker's `set`: stores `value`, answers what it replaced.
+    fn put(stored: &mut Value, value: &Value) -> Value {
+        std::mem::replace(stored, value.clone())
+    }
+
+    #[test]
+    fn two_providers_connected_from_one_snapshot_both_end_up_referenced() {
+        let snapshot =
+            json!({"providers":{"other":{"api_key":"env://OTHER"}},"routing":{"retries":3}});
+        let mut stored = snapshot.clone();
+        let alpha = Write::new(snapshot.clone(), "alpha", "A_KEY").unwrap();
+        let beta = Write::new(snapshot, "beta", "B_KEY").unwrap();
+
+        let replaced = put(&mut stored, &alpha.value);
+        assert!(alpha.rebase(&replaced, "alpha", "A_KEY").unwrap().is_none());
+
+        // Built on the same snapshot, beta has just replaced alpha's write.
+        let replaced = put(&mut stored, &beta.value);
+        let beta = beta.rebase(&replaced, "beta", "B_KEY").unwrap().unwrap();
+        let replaced = put(&mut stored, &beta.value);
+        assert!(beta.rebase(&replaced, "beta", "B_KEY").unwrap().is_none());
+
+        assert_eq!(
+            stored,
+            json!({"providers":{
+                "other":{"api_key":"env://OTHER"},
+                "alpha":{"api_key":"secret://A_KEY"},
+                "beta":{"api_key":"secret://B_KEY"}
+            },"routing":{"retries":3}})
+        );
+    }
+
+    #[test]
+    fn rebase_changes_only_the_selected_provider_of_the_replaced_value() {
+        let write = Write::new(json!({"providers":{}}), "alpha", "KEY").unwrap();
+        let replaced = json!({"providers":{},"routing":{"retries":5}});
+        let next = write.rebase(&replaced, "alpha", "KEY").unwrap().unwrap();
+        assert_eq!(
+            next.value,
+            json!({"providers":{"alpha":{"api_key":"secret://KEY"}},"routing":{"retries":5}})
+        );
+    }
+
+    #[test]
+    fn write_is_final_when_the_replaced_value_is_the_snapshot_or_unknown() {
+        let snapshot = json!({"providers":{}});
+        let write = Write::new(snapshot.clone(), "alpha", "KEY").unwrap();
+        assert!(write.rebase(&snapshot, "alpha", "KEY").unwrap().is_none());
+        let write = Write::new(snapshot, "alpha", "KEY").unwrap();
+        assert!(
+            write
+                .rebase(&Value::Null, "alpha", "KEY")
+                .unwrap()
+                .is_none()
+        );
     }
 
     fn names(list: &[&str]) -> Vec<String> {
