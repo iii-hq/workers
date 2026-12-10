@@ -262,7 +262,7 @@ function BackgroundRow({
               data-background-stop={item.id}
               onClick={() => onStop(item.id)}
             >
-              <Square aria-hidden="true" className="size-3.5 fill-current" />
+              <Square aria-hidden="true" className="size-4 fill-current" />
             </IconButton>
           )
         ) : null}
