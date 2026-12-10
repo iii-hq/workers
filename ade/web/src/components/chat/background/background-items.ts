@@ -524,6 +524,11 @@ export function isEnded(item: Pick<BackgroundItem, 'state'>): boolean {
 export function mergeNotice(
   current: BackgroundItem | undefined,
   notice: Pick<BackgroundNotice, 'change' | 'item'>,
+  /**
+   * The notice is older, by the worker's clock (`now_ms`), than one already
+   * applied to the item: its counts may still move on, its state is past.
+   */
+  stale = false,
 ): BackgroundItem {
   const incoming = notice.item
   if (!current) return incoming
@@ -546,6 +551,7 @@ export function mergeNotice(
     else merged.lastLine = lastLine
     return merged
   }
+  if (stale) return counts(current)
   if (isEnded(current)) {
     // The ending stands against a live notice; a `state` notice may still
     // correct how it ended.

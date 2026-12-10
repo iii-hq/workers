@@ -184,6 +184,50 @@ describe('BackgroundStore', () => {
     expect(items(store)[0]).toMatchObject({ state: 'exited', bytes: 52 })
   })
 
+  it("applies a notice's state only when its now_ms is not older than the last applied; a fresh list resets", async () => {
+    let listed: Record<string, unknown> = {
+      items: [wire()],
+      now_ms: T0 + 1_000,
+    }
+    const fake = fakeClient({ [BACKGROUND_LIST_FN]: () => listed })
+    const store = started(fake)
+    await settle()
+    const notice = (extra: Record<string, unknown>, nowMs: number) =>
+      fake.emit({
+        ...wire(extra),
+        session_id: 's_1',
+        change: 'state',
+        now_ms: nowMs,
+      })
+    // The worker sent `stopping`, then ms later `running` with its error;
+    // the engine delivered them the other way round.
+    notice(
+      { bytes: 20, stop_error: 'Nothing ended it within 120 s of the stop.' },
+      T0 + 3_001,
+    )
+    notice({ state: 'stopping', stop_requested_at_ms: T0 + 2_000 }, T0 + 3_000)
+    expect(items(store)[0]).toMatchObject({ state: 'running', bytes: 20 })
+    expect(store.getSnapshot().stopErrors.b1).toBe(
+      'Nothing ended it within 120 s of the stop.',
+    )
+    // The same clock is not older: it applies.
+    notice({ state: 'stopping', bytes: 20 }, T0 + 3_001)
+    expect(items(store)[0].state).toBe('stopping')
+    // A fresh list resets what counts as older: its own clock.
+    listed = {
+      items: [wire({ bytes: 24, stop_error: 'TaskStop failed' })],
+      now_ms: T0 + 5_000,
+    }
+    fake.setConnection('reconnecting')
+    fake.setConnection('connected')
+    await settle()
+    expect(items(store)[0]).toMatchObject({ state: 'running', bytes: 24 })
+    expect(store.getSnapshot().stopErrors.b1).toBe('TaskStop failed')
+    notice({ state: 'stopping', bytes: 24 }, T0 + 4_000)
+    expect(items(store)[0].state).toBe('running')
+    expect(store.getSnapshot().stopErrors.b1).toBe('TaskStop failed')
+  })
+
   it('"Stopping…" holds against a late output notice; a state notice gives it back', async () => {
     const fake = fakeClient({
       [BACKGROUND_LIST_FN]: () => ({ items: [wire()] }),

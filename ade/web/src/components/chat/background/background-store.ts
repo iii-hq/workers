@@ -151,6 +151,12 @@ export class BackgroundStore {
   private timers = new Set<ReturnType<typeof setTimeout>>()
   /** Ids a notice changed since the pending `list` was asked for. */
   private noticedSince: Set<string> | null = null
+  /**
+   * Per item, the worker's clock (`now_ms`) of the newest notice or `list`
+   * applied to it: an older notice, delivered late or out of order (the
+   * engine does not keep their order), cannot change its state.
+   */
+  private readonly appliedAt = new Map<string, number>()
   private readonly monitors = new Map<string, MonitorSync>()
   /** Stops whose call is still out. */
   private readonly stopsOut = new Set<string>()
@@ -339,7 +345,23 @@ export class BackgroundStore {
     if (!this.running) return
     this.listFailures = 0
     this.sampleClock(answer.nowMs)
-    let items = mergeListed(this.snapshot.items, answer.items, asked)
+    // A notice that came while the list was out wins only when it is newer
+    // than the list by the worker's clock (with no clock, always); the
+    // list's items then count from the list's clock.
+    const listedAt = answer.nowMs
+    const kept =
+      listedAt === undefined
+        ? asked
+        : new Set(
+            [...asked].filter(
+              (id) =>
+                (this.appliedAt.get(id) ?? Number.NEGATIVE_INFINITY) > listedAt,
+            ),
+          )
+    if (listedAt !== undefined)
+      for (const item of answer.items)
+        if (!kept.has(item.id)) this.appliedAt.set(item.id, listedAt)
+    let items = mergeListed(this.snapshot.items, answer.items, kept)
     // A stop whose call is still out keeps its "Stopping…" over a list
     // that was answered before the worker took it.
     for (const id of this.stopsOut) {
@@ -351,7 +373,7 @@ export class BackgroundStore {
     // acp-client keeps a failed stop's error on the item until its state
     // changes: `list` says which items have one.
     for (const item of answer.items) {
-      if (asked.has(item.id)) continue
+      if (kept.has(item.id)) continue
       const stopError = answer.stopErrors[item.id]
       stopErrors = stopError
         ? { ...stopErrors, [item.id]: stopError }
@@ -369,20 +391,32 @@ export class BackgroundStore {
 
   private onNotice(notice: BackgroundNotice): void {
     const { item: incoming } = notice
-    this.noticedSince?.add(incoming.id)
     this.sampleClock(notice.nowMs)
     const current = this.item(incoming.id)
-    const merged = mergeNotice(current, notice)
+    const last = this.appliedAt.get(incoming.id)
+    const stale =
+      current !== undefined &&
+      notice.nowMs !== undefined &&
+      last !== undefined &&
+      notice.nowMs < last
+    if (!stale) {
+      this.noticedSince?.add(incoming.id)
+      if (notice.nowMs !== undefined)
+        this.appliedAt.set(incoming.id, notice.nowMs)
+    }
+    const merged = mergeNotice(current, notice, stale)
     const patch: Partial<BackgroundSnapshot> = {}
     if (merged !== current)
       patch.items = upsertItem(this.snapshot.items, merged)
-    // The item carries its stop's error until its state changes.
-    if (notice.stopError)
+    // The item carries its stop's error until its state changes (a past
+    // notice's error, or its absence, is past too).
+    if (!stale && notice.stopError)
       patch.stopErrors = {
         ...this.snapshot.stopErrors,
         [incoming.id]: notice.stopError,
       }
     else if (
+      !stale &&
       notice.change === 'state' &&
       incoming.id in this.snapshot.stopErrors
     )
