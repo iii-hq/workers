@@ -245,6 +245,16 @@
 
 ### Fixed
 
+- **`shell::exec` returns when the command exits, even if it left a process
+  running.** A command that started something in the background (`bash -c
+  "cd app && nohup node index.mjs > /tmp/w.log 2>&1 & sleep 3; cat
+  /tmp/w.log"`) left that process holding its output pipe, so the call waited
+  for it: `timeout_ms` had no effect, and after 300 s the engine ended the
+  call with no output and no exit code. The call now returns once the output
+  has been quiet for a second after the command exits, or at `timeout_ms` if
+  that process keeps writing, with its output, exit code and a new
+  `output_open: true`. That process keeps running; what it writes later is
+  not captured. A process that must stay up belongs in `shell::exec_bg`.
 - **A scrubbed `shell::exec` environment keeps the telemetry opt-outs.** With
   `env.inherit: false`, a command got only the `env.allow` keys, so an `iii`
   it started saw neither `III_TELEMETRY_ENABLED`/`III_TELEMETRY_DEV` nor the

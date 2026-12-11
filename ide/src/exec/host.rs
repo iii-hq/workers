@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 use crate::config::ShellConfig;
@@ -44,6 +44,13 @@ const TELEMETRY_ENV_KEYS: &[&str] = &[
     "DRONE",
     "TEAMCITY_VERSION",
 ];
+
+/// How long a stream may stay silent after the command's direct child has
+/// exited before the call stops reading it. A process the command left in the
+/// background can inherit the pipe and hold it open forever; without this the
+/// call would wait for it instead of returning when the command exits. One
+/// that keeps writing is cut at the call's timeout instead.
+const OUTPUT_IDLE_MS: u64 = 1_000;
 
 /// Build the host `Command`. `overrides` carries the already-validated per-call
 /// `cwd`/`env` (see `crate::exec::policy`): when both are `None` (the common
@@ -209,6 +216,19 @@ pub async fn run_to_completion(
     timeout_ms: u64,
     overrides: &ExecOverrides,
 ) -> Result<ExecOutcome, String> {
+    let idle = Duration::from_millis(OUTPUT_IDLE_MS);
+    run_with_idle(argv, cfg, timeout_ms, overrides, idle).await
+}
+
+/// [`run_to_completion`] with the idle time as an argument, so a test picks
+/// its own.
+async fn run_with_idle(
+    argv: &[String],
+    cfg: &ShellConfig,
+    timeout_ms: u64,
+    overrides: &ExecOverrides,
+    idle: Duration,
+) -> Result<ExecOutcome, String> {
     let started = std::time::Instant::now();
     let mut cmd = build_command(argv, cfg, overrides)?;
     let mut child = cmd.spawn().map_err(|e| {
@@ -223,14 +243,23 @@ pub async fn run_to_completion(
     })?;
     pump_stdin(&mut child, &overrides.stdin);
 
-    let mut stdout_reader = child.stdout.take().ok_or("no stdout pipe")?;
-    let mut stderr_reader = child.stderr.take().ok_or("no stderr pipe")?;
+    let stdout_reader = child.stdout.take().ok_or("no stdout pipe")?;
+    let stderr_reader = child.stderr.take().ok_or("no stderr pipe")?;
 
     let limit = cfg.max_output_bytes;
     let timeout = Duration::from_millis(timeout_ms);
 
-    let stdout_task = tokio::spawn(async move { read_bounded(&mut stdout_reader, limit).await });
-    let stderr_task = tokio::spawn(async move { read_bounded(&mut stderr_reader, limit).await });
+    // Dropping `exited_tx` tells the readers the direct child is gone.
+    let (exited_tx, exited) = tokio::sync::watch::channel(());
+    let deadline = tokio::time::Instant::from_std(started) + timeout;
+    let stdout_task = tokio::spawn(read_bounded(
+        stdout_reader,
+        limit,
+        exited.clone(),
+        deadline,
+        idle,
+    ));
+    let stderr_task = tokio::spawn(read_bounded(stderr_reader, limit, exited, deadline, idle));
 
     let wait_res = tokio::time::timeout(timeout, child.wait()).await;
 
@@ -247,10 +276,11 @@ pub async fn run_to_completion(
             (None, true)
         }
     };
+    drop(exited_tx);
 
-    let (stdout_bytes, stdout_truncated) =
+    let (stdout_bytes, stdout_truncated, stdout_open) =
         stdout_task.await.map_err(|e| format!("stdout: {}", e))?;
-    let (stderr_bytes, stderr_truncated) =
+    let (stderr_bytes, stderr_truncated, stderr_open) =
         stderr_task.await.map_err(|e| format!("stderr: {}", e))?;
 
     Ok(ExecOutcome {
@@ -261,15 +291,59 @@ pub async fn run_to_completion(
         timed_out,
         stdout_truncated,
         stderr_truncated,
+        output_open: stdout_open || stderr_open,
     })
 }
 
-async fn read_bounded<R: AsyncReadExt + Unpin>(reader: &mut R, limit: usize) -> (Vec<u8>, bool) {
+/// Read one stream to its end and keep its first `limit` bytes. Returns them,
+/// whether output was cut, and whether the pipe was still open when reading
+/// stopped: once `exited` closes, a read that waits `idle` for
+/// nothing ends it, and so does `deadline` (or the idle time after the exit,
+/// whichever is later).
+async fn read_bounded<R: AsyncRead + Unpin + Send + 'static>(
+    mut reader: R,
+    limit: usize,
+    mut exited: tokio::sync::watch::Receiver<()>,
+    deadline: tokio::time::Instant,
+    idle: Duration,
+) -> (Vec<u8>, bool, bool) {
     let mut buf = Vec::with_capacity(limit.min(8192));
     let mut chunk = [0u8; 8192];
     let mut truncated = false;
+    let mut cut_off = None;
     loop {
-        match reader.read(&mut chunk).await {
+        // `read` is cancel-safe: a read that loses the race has taken no bytes.
+        let read = if let Some(cut_off) = cut_off {
+            let now = tokio::time::Instant::now();
+            // Checked here too: a read that always has data ready returns
+            // before its timer is looked at.
+            let read = if now >= cut_off {
+                None
+            } else {
+                let until = (now + idle).min(cut_off);
+                tokio::time::timeout_at(until, reader.read(&mut chunk))
+                    .await
+                    .ok()
+            };
+            let Some(read) = read else {
+                // Keep the pipe drained: a closed one would fail the
+                // background process's next write (EPIPE/SIGPIPE).
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
+                });
+                return (buf, truncated, true);
+            };
+            read
+        } else {
+            tokio::select! {
+                read = reader.read(&mut chunk) => read,
+                _ = exited.changed() => {
+                    cut_off = Some(deadline.max(tokio::time::Instant::now() + idle));
+                    continue;
+                }
+            }
+        };
+        match read {
             Ok(0) => break,
             Ok(n) => {
                 if !truncated {
@@ -291,7 +365,7 @@ async fn read_bounded<R: AsyncReadExt + Unpin>(reader: &mut R, limit: usize) -> 
             Err(_) => break,
         }
     }
-    (buf, truncated)
+    (buf, truncated, false)
 }
 
 pub struct HostExecBackend {
@@ -384,6 +458,8 @@ mod tests {
         assert_eq!(out.exit_code, Some(0));
         assert_eq!(out.stdout.trim(), "hi");
         assert!(!out.timed_out);
+        assert!(!out.stdout_truncated && !out.stderr_truncated);
+        assert!(!out.output_open);
     }
 
     #[tokio::test]
@@ -412,6 +488,75 @@ mod tests {
         .unwrap();
         assert!(out.timed_out);
         assert_eq!(out.exit_code, None);
+        assert!(!out.output_open, "the group kill closes the pipes");
+    }
+
+    /// A process the command leaves in the background inherits the pipes and
+    /// holds them open; the call still returns once the command exits.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_process_holding_the_pipes_does_not_hold_the_call() {
+        let out = run_with_idle(
+            &["sh".into(), "-c".into(), "sleep 5 & echo hi".into()],
+            &test_cfg(),
+            10_000,
+            &ExecOverrides::default(),
+            Duration::from_millis(200),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.stdout, "hi\n");
+        assert_eq!(out.exit_code, Some(0));
+        assert!(!out.timed_out);
+        // Open, so the call returned before `sleep` ended and closed the pipe.
+        assert!(out.output_open);
+    }
+
+    /// Output that arrives within the idle time after the command exits is
+    /// kept, and a pipe that then closes is not reported open. The idle time
+    /// is long here so a stalled runner cannot lose the late line.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_written_just_after_the_command_exits_is_kept() {
+        let out = run_with_idle(
+            &[
+                "sh".into(),
+                "-c".into(),
+                "(sleep 0.1; echo late) & echo early".into(),
+            ],
+            &test_cfg(),
+            10_000,
+            &ExecOverrides::default(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.stdout, "early\nlate\n");
+        assert_eq!(out.exit_code, Some(0));
+        assert!(!out.output_open);
+    }
+
+    /// A background process that keeps writing never goes idle; the call is
+    /// cut at its timeout instead of waiting for it (here a 10 s loop).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_chatty_background_process_is_cut_at_the_timeout() {
+        let script = "i=0; while [ $i -lt 100 ]; do echo x; sleep 0.1; i=$((i+1)); done & echo hi";
+        let out = run_to_completion(
+            &["sh".into(), "-c".into(), script.into()],
+            &test_cfg(),
+            2_000,
+            &ExecOverrides::default(),
+        )
+        .await
+        .unwrap();
+        // Counted, not timed: a stalled runner still leaves the loop unfinished.
+        let lines = out.stdout.matches("x\n").count();
+        assert!(lines > 0 && lines < 100, "{out:?}");
+        assert!(out.stdout.contains("hi\n"));
+        assert!(out.output_open);
+        assert_eq!(out.exit_code, Some(0));
+        assert!(!out.timed_out);
     }
 
     #[tokio::test]

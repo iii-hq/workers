@@ -194,10 +194,17 @@ pub struct ExecResponse {
     pub timed_out: bool,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+    /// True when the command exited while a process it left running still
+    /// held its output. The call then returns once that output is quiet for
+    /// about a second, or at timeout_ms if it keeps writing; stdout and stderr
+    /// hold what was written until then, and later output of that process is
+    /// not captured. A process that must stay up belongs in shell::exec_bg.
+    /// Host target only: a sandbox target does not report it (always false).
+    pub output_open: bool,
 }
 
 // `ExecOutcome` (backend-side) and `ExecResponse` (wire-side) hold the
-// same 7 fields; the conversion is a structural copy. Going through
+// same 8 fields; the conversion is a structural copy. Going through
 // `From` instead of an inline manual copy in handlers means a future
 // field added to one but not the other surfaces as a compile error
 // rather than a silent drop.
@@ -211,6 +218,7 @@ impl From<ExecOutcome> for ExecResponse {
             timed_out: o.timed_out,
             stdout_truncated: o.stdout_truncated,
             stderr_truncated: o.stderr_truncated,
+            output_open: o.output_open,
         }
     }
 }

@@ -20,6 +20,9 @@ pub struct ExecOutcome {
     pub timed_out: bool,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+    /// The command exited while a process it left running still held its
+    /// output; see `ExecResponse::output_open`.
+    pub output_open: bool,
 }
 
 #[async_trait]
@@ -55,6 +58,7 @@ mod tests {
             timed_out: false,
             stdout_truncated: false,
             stderr_truncated: false,
+            output_open: false,
         };
         assert_eq!(o.clone(), o);
     }
