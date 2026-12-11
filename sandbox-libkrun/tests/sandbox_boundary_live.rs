@@ -7,21 +7,18 @@
 //! network::set, network::events, stop.
 //!
 //! ```text
-//! III_SANDBOX_BOUNDARY=jail|vm   (default jail)
+//! III_SANDBOX_BOUNDARY=jail|vm   (default jail; vm also needs embed-libkrunfw)
 //! III_SANDBOX_LIVE_IMAGES=node,python,rust   (default node,python)
 //! III_SANDBOX_LIVE_INTERNET=1    also run `npm install` with the network open
 //! III_JAIL_LAUNCHER=<iii-jail>   a launcher in place of the embedded one
 //! cargo test --features embed-init,integration-jail --test sandbox_boundary_live
 //! ```
 //!
-//! The jail checks port the jail experiment (P1-P7 on each image, the 19
-//! probes, 64 MiB each way, `npm install`); the same checks run on a VM,
-//! with the VM's answers where a VM differs (root has its rights there).
+//! The checks port the jail experiment (P1-P7 on each image, the 19 probes,
+//! 64 MiB each way, `npm install`). On a VM, root keeps its rights, so the
+//! rights checks expect them.
 
-#![cfg(all(
-    target_os = "linux",
-    any(feature = "integration-jail", feature = "integration-vm")
-))]
+#![cfg(all(target_os = "linux", feature = "integration-jail"))]
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -383,10 +380,11 @@ async fn p_checks(live: &Live, image: &str) {
         !seen.stdout.lines().any(|l| l == host_name.trim()),
         "P6 {image}: host name shows"
     );
-    let pids = sb.ok("ls /proc | grep -c '^[0-9]'").await;
-    let pids: u32 = pids.trim().parse().unwrap();
-    assert!(pids < 20, "P6 {image}: {pids} processes show");
     if jail() {
+        // A VM lists its own kernel threads too.
+        let pids = sb.ok("ls /proc | grep -c '^[0-9]'").await;
+        let pids: u32 = pids.trim().parse().unwrap();
+        assert!(pids < 20, "P6 {image}: {pids} processes show");
         let rights = sb
             .ok("grep -E '^(CapEff|CapBnd|NoNewPrivs)' /proc/self/status | tr -s '\\t\\n' '  '; id -u")
             .await;
@@ -428,6 +426,11 @@ async fn p1_to_p7_on_each_image() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exec_and_fs_round_trip() {
     let live = live();
+    let offered = sandbox_libkrun::sandbox_daemon::boundary::host_boundaries();
+    assert!(
+        offered.contains(&boundary()),
+        "this host offers {offered:?}"
+    );
     let sb = live.create("python", false).await;
     assert_eq!(sb.ok("echo hi").await, "hi\n");
     let out = sb.sh("echo err >&2; exit 7").await;
@@ -450,6 +453,48 @@ async fn exec_and_fs_round_trip() {
         sandbox_libkrun::sandbox_daemon::list::handle_list(Default::default(), &live.registry)
             .await;
     assert_eq!(listed.sandboxes[0].boundary.as_deref(), Some(boundary()));
+}
+
+/// Every one-shot `fs::*` call, as `sandbox::fs::*` sends them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_fs_call_answers() {
+    let live = live();
+    let sb = live.create("python", false).await;
+    let call = |op: serde_json::Value| {
+        let op: iii_shell_proto::FsOp = serde_json::from_value(op).unwrap();
+        let sock = sb.shell_sock();
+        async move {
+            let result = IiiShellFsRunner.fs_call(sock.await, op.clone()).await;
+            serde_json::to_value(result.unwrap_or_else(|e| panic!("{op:?}: {e}"))).unwrap()
+        }
+    };
+    call(serde_json::json!({"op": "mkdir", "path": "/work/d", "mode": "0755", "parents": true}))
+        .await;
+    sb.write("/work/d/a.txt", b"hello world\n".to_vec()).await;
+    let ls = call(serde_json::json!({"op": "ls", "path": "/work/d"})).await;
+    assert!(ls.to_string().contains("a.txt"), "{ls}");
+    let stat = call(serde_json::json!({"op": "stat", "path": "/work/d/a.txt"})).await;
+    assert!(stat.to_string().contains("12"), "{stat}");
+    let grep = call(
+        serde_json::json!({"op": "grep", "path": "/work/d", "pattern": "wor",
+        "recursive": true, "ignore_case": false, "include_glob": [], "exclude_glob": [],
+        "max_matches": 10, "max_line_bytes": 200}),
+    )
+    .await;
+    assert!(grep.to_string().contains("hello world"), "{grep}");
+    call(
+        serde_json::json!({"op": "sed", "files": ["/work/d/a.txt"], "pattern": "world",
+        "replacement": "earth", "regex": false, "first_only": false, "ignore_case": false}),
+    )
+    .await;
+    call(serde_json::json!({"op": "chmod", "path": "/work/d/a.txt", "mode": "0600", "recursive": false})).await;
+    call(serde_json::json!({"op": "mv", "src": "/work/d/a.txt", "dst": "/work/d/b.txt", "overwrite": false})).await;
+    assert_eq!(
+        sb.ok("stat -c %a /work/d/b.txt && cat /work/d/b.txt").await,
+        "600\nhello earth\n"
+    );
+    call(serde_json::json!({"op": "rm", "path": "/work/d", "recursive": true})).await;
+    assert_eq!(sb.sh("test -e /work/d").await.exit_code, Some(1));
 }
 
 /// 64 MiB each way through the stack, and through fs::write / fs::read,
