@@ -18,6 +18,7 @@ use crate::config::AgentEntry;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::manager::Manager;
+use crate::media::Pictures;
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
@@ -135,6 +136,8 @@ struct Turn {
     row: SessionRow,
     mapper: Mapper,
     writer: TranscriptWriter,
+    /// Parks the pictures of the agent's reply.
+    pictures: Pictures,
     context: Option<Context>,
     last_progress: Option<Instant>,
     /// For the progress reports, which learn first that the turn is stale.
@@ -196,6 +199,7 @@ pub(crate) async fn run(
     let mut turn = Turn {
         mapper: Mapper::new(&req.turn_id),
         writer,
+        pictures: Pictures::new(manager.host().clone(), &req.session_id),
         context: None,
         last_progress: None,
         events: sender,
@@ -997,7 +1001,7 @@ impl Turn {
     /// An update goes by its session: the conversation's own is this turn's,
     /// a sub-agent's goes to its child session, any other is dropped.
     async fn route(&mut self, live: &mut Live, message: Inbound) {
-        let (session, update) = match message {
+        let (session, mut update) = match message {
             // Not `params["update"]`: that panics on an array or a scalar.
             Inbound::Notification { method, mut params } if method == "session/update" => (
                 params
@@ -1056,6 +1060,7 @@ impl Turn {
                 live.between.update_call(&update).await;
             }
             _ => {
+                self.pictures.prepare(&mut update).await;
                 let writes = self.mapper.update(&update);
                 self.write(writes).await;
             }

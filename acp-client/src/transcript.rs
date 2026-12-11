@@ -2,9 +2,12 @@
 //! expects, in the order they must land: a call, then its result, then what
 //! the agent says next.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::media::blank_images;
 use crate::permission::single_line;
 
 /// Tool results are capped like iii's own.
@@ -125,6 +128,10 @@ pub struct Mapper {
     held: Vec<(Message, StopReason)>,
     /// The text of the last text block written so far.
     last_text: String,
+    /// The bytes of the pictures parked this turn, by attachment id, while
+    /// a message or a call that holds them can still be written: their
+    /// blocks go without them until then (see [`Mapper::picture`]).
+    images: HashMap<String, String>,
 }
 
 impl Mapper {
@@ -138,6 +145,7 @@ impl Mapper {
             reply: (0, String::new()),
             held: Vec::new(),
             last_text: String::new(),
+            images: HashMap::new(),
         }
     }
 
@@ -222,6 +230,14 @@ impl Mapper {
     /// One `session/update`'s `update`. Kinds that are not transcript write nothing.
     pub fn update(&mut self, update: &Value) -> Vec<Write> {
         match update.get("sessionUpdate").and_then(Value::as_str) {
+            // A picture `media::Pictures::prepare` resolved has `mime`; an
+            // ACP one (`mimeType`) it did not see is dropped, as text-less.
+            Some("agent_message_chunk")
+                if update["content"]["type"] == "image"
+                    && update["content"].get("mime").is_some() =>
+            {
+                self.picture(update["content"].clone())
+            }
             Some("agent_message_chunk") => self.chunk(update, "text"),
             Some("agent_thought_chunk") => self.chunk(update, "thinking"),
             Some("tool_call" | "tool_call_update") => self.tool_call(update),
@@ -302,6 +318,60 @@ impl Mapper {
         out
     }
 
+    /// A picture of the agent's message, at its place between the text
+    /// chunks. A parked one goes with empty `data` while its message streams
+    /// (a reader fetches it by `attachment_id`, as with
+    /// `include_image_data: false`), so each streamed write stays small; the
+    /// close writes its bytes inline.
+    fn picture(&mut self, mut block: Value) -> Vec<Write> {
+        let mut out = Vec::new();
+        if self.open.as_ref().is_some_and(|m| !m.calls.is_empty()) {
+            out.extend(self.close(StopReason::FunctionCall));
+        }
+        self.stash(&mut block);
+        out.push(self.edit(|m| m.blocks.push(block)));
+        out
+    }
+
+    /// Keeps a parked picture's bytes aside and blanks them in `block`.
+    fn stash(&mut self, block: &mut Value) {
+        let Some(id) = block["attachment_id"].as_str().map(str::to_string) else {
+            return;
+        };
+        if let Some(Value::String(data)) = block.get_mut("data")
+            && !data.is_empty()
+        {
+            self.images.insert(id, std::mem::take(data));
+        }
+    }
+
+    /// `blocks` with the stashed bytes of their pictures inline again.
+    fn filled(&self, blocks: &[Value]) -> Vec<Value> {
+        let mut blocks = blocks.to_vec();
+        for block in &mut blocks {
+            if block["type"] != "image" || block["data"] != "" {
+                continue;
+            }
+            let data = block["attachment_id"]
+                .as_str()
+                .and_then(|id| self.images.get(id));
+            if let Some(data) = data {
+                block["data"] = json!(data);
+            }
+        }
+        blocks
+    }
+
+    /// Forgets the stashed bytes of the pictures in `blocks`: nothing
+    /// writes them again.
+    fn release(&mut self, blocks: &[Value]) {
+        for block in blocks {
+            if let Some(id) = block["attachment_id"].as_str() {
+                self.images.remove(id);
+            }
+        }
+    }
+
     /// `tool_call` and `tool_call_update` alike: an id not seen yet is a new
     /// call, a known one is merged, and a final status adds its result. The
     /// content of an update while the call runs goes in the call's
@@ -339,19 +409,26 @@ impl Mapper {
             }
             out.push(self.stream());
         }
-        let Some(call) = self.calls.iter_mut().find(|c| c.id == id) else {
+        let Some(at) = self.calls.iter().position(|c| c.id == id) else {
             return out;
         };
-        if let Some(content) = present(update, "content").filter(|_| !call.done) {
-            call.content = Some(content.clone());
+        let done = self.calls[at].done;
+        if let Some(content) = present(update, "content").filter(|_| !done) {
+            let mut content = content.clone();
+            for item in content.as_array_mut().into_iter().flatten() {
+                if item["type"] == "content" && item["content"]["type"] == "image" {
+                    self.stash(&mut item["content"]);
+                }
+            }
+            self.calls[at].content = Some(content);
         }
+        let call = &mut self.calls[at];
         if let Some(raw) = present(update, "rawOutput").filter(|_| !call.done) {
             call.raw_output = Some(raw.clone());
         }
         match update.get("status").and_then(Value::as_str) {
             Some(status @ ("completed" | "failed")) => {
-                let merged = json!({"content": call.content, "rawOutput": call.raw_output});
-                let content = vec![text(&cap(result_text(&merged)))];
+                let content = self.result_content(at);
                 out.extend(self.result(id, content, Value::Null, status == "failed"));
             }
             _ if !call.done => {
@@ -368,6 +445,38 @@ impl Mapper {
             _ => {}
         }
         out
+    }
+
+    /// The result of the call at `at`: its text content (else its raw
+    /// output as JSON, without the base64 of any picture), then each picture
+    /// of its content as an `image` block, bytes inline.
+    fn result_content(&mut self, at: usize) -> Vec<Value> {
+        let call = &self.calls[at];
+        let images: Vec<Value> = call
+            .content
+            .iter()
+            .flat_map(|c| c.as_array().into_iter().flatten())
+            .filter(|item| item["type"] == "content" && item["content"]["type"] == "image")
+            .map(|item| item["content"].clone())
+            .collect();
+        let images = self.filled(&images);
+        let known: Vec<&str> = images
+            .iter()
+            .filter_map(|block| block["data"].as_str())
+            .filter(|data| !data.is_empty())
+            .collect();
+        let mut raw = call.raw_output.clone();
+        if let Some(raw) = &mut raw {
+            blank_images(raw, &known);
+        }
+        let merged = json!({"content": call.content, "rawOutput": raw});
+        let mut content: Vec<Value> = result_text(&merged, !images.is_empty())
+            .map(|t| text(&cap(t)))
+            .into_iter()
+            .collect();
+        self.release(&images);
+        content.extend(images);
+        content
     }
 
     /// Changes the arguments of the call `id` where its block is: in the
@@ -392,10 +501,12 @@ impl Mapper {
                 if !change(&mut block["arguments"]) {
                     return Some(vec![]);
                 }
+                let (entry_id, blocks, stop_reason) =
+                    (m.entry_id.clone(), m.blocks.clone(), *stop_reason);
                 return Some(vec![Write::Rewrite {
-                    entry_id: m.entry_id.clone(),
-                    content: m.blocks.clone(),
-                    stop_reason: *stop_reason,
+                    entry_id,
+                    content: self.filled(&blocks),
+                    stop_reason,
                 }]);
             }
         }
@@ -471,8 +582,13 @@ impl Mapper {
         (call.content, call.raw_output) = (None, None);
         let function_id = call.function_id.clone();
         let calls = &self.calls;
-        self.held
-            .retain(|(m, _)| m.calls.iter().any(|id| running(calls, id)));
+        let (held, done): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|(m, _)| m.calls.iter().any(|id| running(calls, id)));
+        self.held = held;
+        for (m, _) in done {
+            self.release(&m.blocks);
+        }
         let mut out = Vec::new();
         if self
             .open
@@ -527,16 +643,18 @@ impl Mapper {
     /// block can change after the close.
     fn close(&mut self, stop_reason: StopReason) -> Option<Write> {
         let m = self.open.take()?;
+        let content = self.filled(&m.blocks);
         if !m.calls.iter().any(|id| running(&self.calls, id)) {
+            self.release(&m.blocks);
             return Some(Write::CloseAssistant {
                 entry_id: m.entry_id,
-                content: m.blocks,
+                content,
                 stop_reason,
             });
         }
         let write = Write::CloseAssistant {
             entry_id: m.entry_id.clone(),
-            content: m.blocks.clone(),
+            content,
             stop_reason,
         };
         self.held.push((m, stop_reason));
@@ -592,15 +710,17 @@ fn present<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 /// The text content of a finished call and one line per diff; without
-/// either, its raw output as JSON.
-fn result_text(update: &Value) -> String {
+/// either, its raw output as JSON; without that, `(no output)`, unless the
+/// call has pictures to show, which say it then.
+fn result_text(update: &Value, pictures: bool) -> Option<String> {
     let lines = update.get("content").map(content_lines).unwrap_or_default();
     if !lines.is_empty() {
-        return lines.join("\n");
+        return Some(lines.join("\n"));
     }
     match present(update, "rawOutput") {
-        Some(raw) => raw.to_string(),
-        None => "(no output)".to_string(),
+        Some(raw) => Some(raw.to_string()),
+        None if pictures => None,
+        None => Some("(no output)".to_string()),
     }
 }
 
@@ -1244,5 +1364,149 @@ mod tests {
                 data: json!({"reason": "stopped", "message": "stopped by user."}),
             }]
         );
+    }
+
+    fn picture(id: &str, data: &str) -> Value {
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mime": "image/png", "data": data, "attachment_id": id}})
+    }
+
+    fn image(id: &str, data: &str) -> Value {
+        json!({"type": "image", "mime": "image/png", "data": data, "attachment_id": id})
+    }
+
+    #[test]
+    fn a_picture_sits_between_the_text_streams_without_its_bytes_and_closes_with_them() {
+        let mut m = Mapper::new("t1");
+        m.update(&message("Before"));
+        assert_eq!(
+            m.update(&picture("a_1", "QUJD")),
+            vec![Write::Stream {
+                entry_id: "e_t1_1_assistant".into(),
+                content: vec![text("Before"), image("a_1", "")],
+            }]
+        );
+        let writes = m.update(&message("after"));
+        let [Write::Stream { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(
+            content,
+            &vec![text("Before"), image("a_1", ""), text("after")]
+        );
+        // The text after the picture is a new text block, and the reply's.
+        assert_eq!(m.last_text(), "after");
+        assert_eq!(
+            m.finish(End::Stop(StopReason::End)),
+            vec![Write::CloseAssistant {
+                entry_id: "e_t1_1_assistant".into(),
+                content: vec![text("Before"), image("a_1", "QUJD"), text("after")],
+                stop_reason: StopReason::End,
+            }]
+        );
+        assert!(m.images.is_empty(), "nothing writes them again");
+    }
+
+    #[test]
+    fn an_unresolved_acp_picture_is_dropped_as_before() {
+        let mut m = Mapper::new("t1");
+        let raw = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mimeType": "image/png", "data": "QUJD"}});
+        assert_eq!(m.update(&raw), vec![]);
+        assert!(m.wrote_nothing());
+    }
+
+    #[test]
+    fn a_picture_without_an_id_keeps_its_bytes_while_it_streams() {
+        let mut m = Mapper::new("t1");
+        let inline = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mime": "image/png", "data": "QUJD"}});
+        assert_eq!(
+            m.update(&inline),
+            vec![Write::OpenAssistant {
+                entry_id: "e_t1_1_assistant".into(),
+                content: vec![json!({"type": "image", "mime": "image/png", "data": "QUJD"})],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_picture_after_a_running_call_opens_a_new_message_and_a_rewrite_keeps_its_bytes() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        // The call's message closes and is held; the picture opens the next.
+        m.update(&picture("a_1", "QUJD"));
+        let writes = m.update(&progress("c1", "a.txt"));
+        let [Write::Rewrite { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content[0]["id"], "c1");
+        let writes = m.finish(End::Stop(StopReason::End));
+        let Write::CloseAssistant {
+            entry_id, content, ..
+        } = &writes[0]
+        else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(entry_id, "e_t1_2_assistant");
+        assert_eq!(content, &vec![image("a_1", "QUJD")]);
+    }
+
+    #[test]
+    fn a_held_message_rewritten_keeps_its_pictures_bytes() {
+        let mut m = Mapper::new("t1");
+        m.update(&picture("a_1", "QUJD"));
+        m.update(&ls_call());
+        m.update(&message("waiting"));
+        let writes = m.update(&progress("c1", "a.txt"));
+        let [Write::Rewrite { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content[0], image("a_1", "QUJD"));
+        m.update(&completed("c1", "done"));
+        assert!(m.images.is_empty(), "released with the held message");
+    }
+
+    #[test]
+    fn a_tool_picture_is_a_result_image_and_its_raw_output_loses_the_base64() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        let update = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "completed",
+            "content": [{"type": "content", "content": image("a_1", "QUJD")}],
+            "rawOutput": {"image": {"data": "QUJD"}, "note": "kept"},
+        });
+        let writes = m.update(&update);
+        let Write::AppendResult { content, .. } = &writes[1] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(
+            content,
+            &vec![
+                text(r#"{"image":{"data":"<image>"},"note":"kept"}"#),
+                image("a_1", "QUJD"),
+            ]
+        );
+        assert!(m.images.is_empty());
+    }
+
+    #[test]
+    fn a_tool_pictures_text_comes_first_and_the_raw_output_is_not_used() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        let update = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "completed",
+            "content": [
+                {"type": "content", "content": image("a_1", "QUJD")},
+                {"type": "content", "content": {"type": "text", "text": "a screenshot"}},
+            ],
+            "rawOutput": "QUJD",
+        });
+        let writes = m.update(&update);
+        let Write::AppendResult { content, .. } = &writes[1] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content, &vec![text("a screenshot"), image("a_1", "QUJD")]);
     }
 }

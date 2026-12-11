@@ -1,0 +1,563 @@
+//! Pictures an ACP agent shows: an `image` chunk of its message, a
+//! `resource` chunk with an image blob, a `resource_link` to an image file on
+//! this machine, and an `image` in a tool call's content. Each is parked with
+//! `session::put-attachment` as `image-<n>.<ext>` (`<n>` counts the turn's
+//! pictures from 1) and written as the apps write a person's picture:
+//! `{type: "image", mime, data, attachment_id}`. A picture that can't be
+//! shown (over [`MAX_IMAGE_BYTES`], unreadable, or of a type the apps don't
+//! draw) becomes the text `[image: <name or MIME type>, not shown]`; any
+//! other `resource_link` becomes a markdown link to its URI.
+//!
+//! [`Pictures::prepare`] rewrites an update in place before the mapper reads
+//! it: a resolved picture is an `image` with `mime` (ACP's has `mimeType`),
+//! so the mapper tells the two apart, and an unresolved one is dropped there
+//! as before.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use base64::Engine;
+use serde_json::{Value, json};
+
+use crate::host::Host;
+
+/// The largest picture shown, decoded: the apps' attachment limit
+/// (file-attachments D6).
+pub const MAX_IMAGE_BYTES: u64 = 11 * 1024 * 1024;
+const PUT_ATTACHMENT: &str = "session::put-attachment";
+/// Up to 11 MB of base64 goes in one call.
+const PUT_TIMEOUT_MS: u64 = 30_000;
+
+/// The picture types the apps draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Heic,
+}
+
+impl Kind {
+    /// A MIME type's kind, its parameters ignored.
+    pub fn from_mime(mime: &str) -> Option<Kind> {
+        let base = mime.split(';').next().unwrap_or_default().trim();
+        match base.to_ascii_lowercase().as_str() {
+            "image/png" => Some(Kind::Png),
+            "image/jpeg" | "image/jpg" | "image/pjpeg" => Some(Kind::Jpeg),
+            "image/gif" => Some(Kind::Gif),
+            "image/webp" => Some(Kind::Webp),
+            "image/heic" | "image/heif" | "image/heic-sequence" | "image/heif-sequence" => {
+                Some(Kind::Heic)
+            }
+            _ => None,
+        }
+    }
+
+    /// The kind a file name's extension says, compared ignoring case.
+    pub fn from_extension(name: &str) -> Option<Kind> {
+        let (_, extension) = name.rsplit_once('.')?;
+        match extension.to_ascii_lowercase().as_str() {
+            "png" => Some(Kind::Png),
+            "jpg" | "jpeg" => Some(Kind::Jpeg),
+            "gif" => Some(Kind::Gif),
+            "webp" => Some(Kind::Webp),
+            "heic" | "heif" => Some(Kind::Heic),
+            _ => None,
+        }
+    }
+
+    /// What a file's first bytes say it is.
+    pub fn sniff(bytes: &[u8]) -> Option<Kind> {
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(Kind::Png)
+        } else if bytes.starts_with(b"\xff\xd8\xff") {
+            Some(Kind::Jpeg)
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            Some(Kind::Gif)
+        } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            Some(Kind::Webp)
+        } else if bytes.len() >= 12
+            && &bytes[4..8] == b"ftyp"
+            && matches!(
+                &bytes[8..12],
+                b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1"
+            )
+        {
+            Some(Kind::Heic)
+        } else {
+            None
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            Kind::Png => "image/png",
+            Kind::Jpeg => "image/jpeg",
+            Kind::Gif => "image/gif",
+            Kind::Webp => "image/webp",
+            Kind::Heic => "image/heic",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Kind::Png => "png",
+            Kind::Jpeg => "jpg",
+            Kind::Gif => "gif",
+            Kind::Webp => "webp",
+            Kind::Heic => "heic",
+        }
+    }
+}
+
+/// What a picture becomes in the reply.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shown {
+    /// session-manager's `image` block, its bytes inline.
+    Image(Value),
+    Text(String),
+}
+
+impl Shown {
+    /// As the `content` of an `agent_message_chunk` the mapper reads.
+    fn into_content(self) -> Value {
+        match self {
+            Shown::Image(block) => block,
+            Shown::Text(text) => json!({"type": "text", "text": text}),
+        }
+    }
+}
+
+/// The text a picture that can't be shown leaves.
+pub fn not_shown(what: &str) -> String {
+    format!("[image: {what}, not shown]")
+}
+
+/// `[name](uri)`: the name's brackets escaped, a URI with spaces or
+/// parentheses in angle brackets.
+pub fn markdown_link(name: &str, uri: &str) -> String {
+    let name = if name.trim().is_empty() { uri } else { name };
+    let name = name.replace('[', "\\[").replace(']', "\\]");
+    if uri.contains([' ', '(', ')', '<', '>']) {
+        format!("[{name}](<{}>)", uri.replace('>', "%3E"))
+    } else {
+        format!("[{name}]({uri})")
+    }
+}
+
+/// The decoded size of standard base64, without decoding it.
+pub fn decoded_len(data: &str) -> u64 {
+    let data = data.trim_end();
+    let padding = data.bytes().rev().take_while(|b| *b == b'=').count() as u64;
+    (data.len() as u64 / 4 * 3
+        + match data.len() % 4 {
+            2 => 1,
+            3 => 2,
+            _ => 0,
+        })
+    .saturating_sub(padding)
+}
+
+/// The first bytes of standard base64, for sniffing.
+fn head(data: &str) -> Vec<u8> {
+    let cut = data.len().min(32) / 4 * 4;
+    base64::engine::general_purpose::STANDARD
+        .decode(&data.as_bytes()[..cut])
+        .unwrap_or_default()
+}
+
+/// The local file a URI names: a `file://` URI (host empty or `localhost`,
+/// percent-decoded) or an absolute path.
+pub fn local_path(uri: &str) -> Option<PathBuf> {
+    if let Some(rest) = uri.strip_prefix("file://") {
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        if !rest.starts_with('/') {
+            return None;
+        }
+        let path = percent_decode(rest)?;
+        return Some(PathBuf::from(path));
+    }
+    Path::new(uri).is_absolute().then(|| PathBuf::from(uri))
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The last segment of a path or URI, for a name.
+fn file_name(uri: &str) -> Option<String> {
+    let path = uri.split(['?', '#']).next().unwrap_or_default();
+    let last = path.rsplit('/').next().filter(|s| !s.is_empty())?;
+    Some(percent_decode(last).unwrap_or_else(|| last.to_string()))
+}
+
+/// Blanks the base64 a tool's raw output carries: a string equal to one of
+/// `known` (the call's pictures), a `data:image/…;base64,` URL, and the
+/// `data` of an object that says it is an image (`type` `image` or
+/// `base64`, or an image MIME type under `mimeType`, `mime_type`,
+/// `media_type` or `mime`). Each becomes `"<image>"`.
+pub fn blank_images(value: &mut Value, known: &[&str]) {
+    match value {
+        Value::String(s) => {
+            let data_url = s.starts_with("data:image/") && s.contains(";base64,");
+            if data_url || known.contains(&s.as_str()) {
+                *s = "<image>".into();
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| blank_images(v, known)),
+        Value::Object(map) => {
+            let typed = matches!(
+                map.get("type").and_then(Value::as_str),
+                Some("image" | "base64")
+            );
+            let image_mime = ["mimeType", "mime_type", "media_type", "mime"]
+                .iter()
+                .any(|k| {
+                    map.get(*k)
+                        .and_then(Value::as_str)
+                        .is_some_and(|m| m.starts_with("image/"))
+                });
+            if (typed || image_mime)
+                && let Some(Value::String(data)) = map.get_mut("data")
+                && !data.is_empty()
+            {
+                *data = "<image>".into();
+            }
+            map.values_mut().for_each(|v| blank_images(v, known));
+        }
+        _ => {}
+    }
+}
+
+/// A picture to park: its kind and its bytes as base64.
+struct Picture {
+    kind: Kind,
+    data: String,
+}
+
+/// One turn's pictures, parked in its session.
+pub struct Pictures {
+    host: Arc<dyn Host>,
+    session_id: String,
+    count: u32,
+    max_bytes: u64,
+}
+
+impl Pictures {
+    pub fn new(host: Arc<dyn Host>, session_id: &str) -> Pictures {
+        Pictures {
+            host,
+            session_id: session_id.to_string(),
+            count: 0,
+            max_bytes: MAX_IMAGE_BYTES,
+        }
+    }
+
+    /// A smaller cap, for tests.
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Pictures {
+        self.max_bytes = max_bytes;
+        self
+    }
+
+    /// Resolves, in place, the pictures `update` carries: an
+    /// `agent_message_chunk`'s `content`, and each image item of a tool
+    /// call's `content`. Anything else is left as it is.
+    pub async fn prepare(&mut self, update: &mut Value) {
+        match update.get("sessionUpdate").and_then(Value::as_str) {
+            Some("agent_message_chunk") => {
+                let Some(content) = update.get_mut("content") else {
+                    return;
+                };
+                if let Some(shown) = self.message_content(content).await {
+                    *content = shown.into_content();
+                }
+            }
+            Some("tool_call" | "tool_call_update") => {
+                let Some(items) = update.get_mut("content").and_then(Value::as_array_mut) else {
+                    return;
+                };
+                for item in items {
+                    let raw_image = item["type"] == "content"
+                        && item["content"]["type"] == "image"
+                        && item["content"].get("mime").is_none();
+                    if raw_image {
+                        let shown = self.image(&item["content"]).await;
+                        item["content"] = shown.into_content();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// An `agent_message_chunk`'s content as the reply shows it; `None`
+    /// leaves it as it is (text, or a kind the reply never shows).
+    async fn message_content(&mut self, content: &Value) -> Option<Shown> {
+        match content.get("type").and_then(Value::as_str)? {
+            "image" if content.get("mime").is_none() => Some(self.image(content).await),
+            "resource" => self.resource(&content["resource"]).await,
+            "resource_link" => Some(self.link(content).await),
+            _ => None,
+        }
+    }
+
+    /// An ACP `image` content block. One with no data but a local `uri` is
+    /// read from that file.
+    async fn image(&mut self, content: &Value) -> Shown {
+        let data = content["data"].as_str().unwrap_or_default();
+        let mime = content["mimeType"].as_str().unwrap_or_default();
+        let uri = content["uri"].as_str().unwrap_or_default();
+        let what = match file_name(uri) {
+            Some(name) if !uri.is_empty() => name,
+            _ if !mime.is_empty() => mime.to_string(),
+            _ => "image".to_string(),
+        };
+        if data.is_empty() {
+            return match local_path(uri) {
+                Some(path) => self.file(&path, Kind::from_mime(mime), &what).await,
+                None => Shown::Text(not_shown(&what)),
+            };
+        }
+        self.inline(data, mime, &what).await
+    }
+
+    /// Base64 bytes the agent sent, of MIME type `mime` (sniffed when that
+    /// names no kind the apps draw).
+    async fn inline(&mut self, data: &str, mime: &str, what: &str) -> Shown {
+        if decoded_len(data) > self.max_bytes {
+            return Shown::Text(not_shown(what));
+        }
+        // Sniffed only without a type: one that names another (an SVG,
+        // say) is not shown.
+        let kind = match mime {
+            "" => Kind::sniff(&head(data)),
+            mime => Kind::from_mime(mime),
+        };
+        let Some(kind) = kind else {
+            return Shown::Text(not_shown(what));
+        };
+        self.park(Picture {
+            kind,
+            data: data.to_string(),
+        })
+        .await
+    }
+
+    /// A `resource` chunk: shown when it is an image blob; any other
+    /// resource is left out of the reply, as before.
+    async fn resource(&mut self, resource: &Value) -> Option<Shown> {
+        let blob = resource["blob"].as_str()?;
+        let mime = resource["mimeType"].as_str().unwrap_or_default();
+        let uri = resource["uri"].as_str().unwrap_or_default();
+        let named = Kind::from_extension(uri).filter(|_| mime.is_empty());
+        if !mime.starts_with("image/") && named.is_none() {
+            return None;
+        }
+        let what = file_name(uri).unwrap_or_else(|| mime.to_string());
+        let mime = match named {
+            Some(kind) => kind.mime(),
+            None => mime,
+        };
+        Some(self.inline(blob, mime, &what).await)
+    }
+
+    /// A `resource_link`: a local image file is read and shown; anything
+    /// else is a markdown link to its URI (never fetched: D2).
+    async fn link(&mut self, content: &Value) -> Shown {
+        let uri = content["uri"].as_str().unwrap_or_default();
+        let name = content["name"].as_str().unwrap_or_default();
+        let mime = content["mimeType"].as_str().unwrap_or_default();
+        let link = || Shown::Text(markdown_link(name, uri));
+        let Some(path) = local_path(uri) else {
+            return link();
+        };
+        let by_name = Kind::from_extension(&path.to_string_lossy());
+        let by_mime = Kind::from_mime(mime);
+        let named_other = path
+            .extension()
+            .is_some_and(|e| !e.is_empty() && by_name.is_none())
+            || (!mime.is_empty() && by_mime.is_none());
+        let hint = by_name.or(by_mime);
+        if hint.is_none() && (named_other || !sniffs_as_image(&path).await) {
+            return link();
+        }
+        let what = match name.trim() {
+            "" => file_name(uri).unwrap_or_else(|| uri.to_string()),
+            name => name.to_string(),
+        };
+        self.file(&path, hint, &what).await
+    }
+
+    /// A local image file, read when it is a file of at most the cap.
+    async fn file(&mut self, path: &Path, hint: Option<Kind>, what: &str) -> Shown {
+        let max = self.max_bytes;
+        let path = path.to_path_buf();
+        let read = tokio::task::spawn_blocking(move || read_capped(&path, max)).await;
+        let Ok(Some(bytes)) = read else {
+            return Shown::Text(not_shown(what));
+        };
+        let Some(kind) = Kind::sniff(&bytes).or(hint) else {
+            return Shown::Text(not_shown(what));
+        };
+        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        self.park(Picture { kind, data }).await
+    }
+
+    /// Parks the picture as `image-<n>.<ext>`; without an id (an engine
+    /// that can't store files, say) the block keeps its bytes alone.
+    async fn park(&mut self, picture: Picture) -> Shown {
+        self.count += 1;
+        let name = format!("image-{}.{}", self.count, picture.kind.extension());
+        let mime = picture.kind.mime();
+        let payload = json!({
+            "session_id": self.session_id,
+            "name": name,
+            "mime": mime,
+            "data": picture.data,
+        });
+        let parked = self
+            .host
+            .call(PUT_ATTACHMENT, payload, PUT_TIMEOUT_MS)
+            .await;
+        let mut block = json!({"type": "image", "mime": mime, "data": picture.data});
+        match parked {
+            Ok(answer) => match answer.pointer("/attachment/attachment_id") {
+                Some(id @ Value::String(_)) => block["attachment_id"] = id.clone(),
+                _ => {
+                    tracing::warn!(session_id = %self.session_id, "session::put-attachment answered no attachment id");
+                }
+            },
+            Err(error) => {
+                tracing::warn!(session_id = %self.session_id, %error, "could not park a picture of the reply; it stays inline");
+            }
+        }
+        Shown::Image(block)
+    }
+}
+
+/// Whether the first bytes of the file at `path` are a picture.
+async fn sniffs_as_image(path: &Path) -> bool {
+    let path = path.to_path_buf();
+    let sniffed = tokio::task::spawn_blocking(move || {
+        let mut head = [0u8; 16];
+        let mut file = std::fs::File::open(&path).ok()?;
+        let n = file.read(&mut head).ok()?;
+        Kind::sniff(&head[..n])
+    })
+    .await;
+    matches!(sniffed, Ok(Some(_)))
+}
+
+/// The bytes of the regular file at `path` when it has at most `max`.
+fn read_capped(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(path)
+        .ok()?
+        .take(max + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= max).then_some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    const HEIC: &[u8] = b"\0\0\0\x18ftypheic\0\0\0\0";
+
+    #[test]
+    fn kinds_come_from_the_type_the_name_or_the_bytes() {
+        assert_eq!(Kind::from_mime("image/PNG"), Some(Kind::Png));
+        assert_eq!(Kind::from_mime("image/jpeg; q=1"), Some(Kind::Jpeg));
+        assert_eq!(Kind::from_mime("image/heif"), Some(Kind::Heic));
+        assert_eq!(Kind::from_mime("image/svg+xml"), None);
+        assert_eq!(Kind::from_extension("/a/b/Shot.JPEG"), Some(Kind::Jpeg));
+        assert_eq!(Kind::from_extension("x.svg"), None);
+        assert_eq!(Kind::from_extension("noext"), None);
+        assert_eq!(Kind::sniff(PNG), Some(Kind::Png));
+        assert_eq!(Kind::sniff(HEIC), Some(Kind::Heic));
+        assert_eq!(Kind::sniff(b"<svg"), None);
+        assert_eq!(Kind::Jpeg.extension(), "jpg");
+    }
+
+    #[test]
+    fn decoded_len_counts_padding() {
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        for n in 0..10 {
+            assert_eq!(decoded_len(&b64(&vec![1u8; n])), n as u64, "{n}");
+        }
+    }
+
+    #[test]
+    fn local_paths_are_file_uris_or_absolute_paths() {
+        assert_eq!(
+            local_path("file:///tmp/a%20b.png"),
+            Some(PathBuf::from("/tmp/a b.png"))
+        );
+        assert_eq!(
+            local_path("file://localhost/x.png"),
+            Some(PathBuf::from("/x.png"))
+        );
+        assert_eq!(local_path("/abs/y.gif"), Some(PathBuf::from("/abs/y.gif")));
+        assert_eq!(local_path("file://host/x.png"), None);
+        assert_eq!(local_path("https://example.com/x.png"), None);
+        assert_eq!(local_path("rel/x.png"), None);
+    }
+
+    #[test]
+    fn links_escape_their_name_and_odd_uris() {
+        assert_eq!(
+            markdown_link("spec.pdf", "https://x.test/spec.pdf"),
+            "[spec.pdf](https://x.test/spec.pdf)"
+        );
+        assert_eq!(
+            markdown_link("a [b]", "file:///a b.txt"),
+            "[a \\[b\\]](<file:///a b.txt>)"
+        );
+        assert_eq!(markdown_link("", "/x.txt"), "[/x.txt](/x.txt)");
+    }
+
+    #[test]
+    fn raw_output_loses_its_base64() {
+        let mut raw = json!([
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}},
+            {"type": "text", "text": "kept"},
+            {"nested": {"mimeType": "image/gif", "data": "BBBB"}},
+            "data:image/png;base64,CCCC",
+            "KNOWN",
+            {"type": "text", "data": "not an image"},
+        ]);
+        blank_images(&mut raw, &["KNOWN"]);
+        assert_eq!(
+            raw,
+            json!([
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "<image>"}},
+                {"type": "text", "text": "kept"},
+                {"nested": {"mimeType": "image/gif", "data": "<image>"}},
+                "<image>",
+                "<image>",
+                {"type": "text", "data": "not an image"},
+            ])
+        );
+    }
+}

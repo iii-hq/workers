@@ -11,6 +11,7 @@ pub mod functions;
 pub mod handoff;
 pub mod host;
 pub mod manager;
+pub mod media;
 pub mod permission;
 pub mod probe;
 pub mod process;
