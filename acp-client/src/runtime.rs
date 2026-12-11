@@ -199,7 +199,7 @@ pub struct AdoptRequest {
     pub session_id: String,
     /// The agent's own id of the session to continue.
     pub agent_session_id: String,
-    /// The folder the agent session was started in.
+    /// The folder the agent session ran in, where the chat resumes it.
     pub cwd: String,
 }
 

@@ -54,6 +54,7 @@ impl RpcError {
             } if data["reason"] == "thread_active_writer" => {
                 // The ACP SDK adds this prefix, not the agent.
                 Some(message.strip_prefix("Invalid request: ").unwrap_or(message))
+                    .filter(|sentence| !sentence.trim().is_empty())
             }
             _ => None,
         }
@@ -419,7 +420,12 @@ mod tests {
             error("Invalid request: busy", Some(held.clone())).in_use(),
             Some("busy")
         );
-        assert_eq!(error("busy", Some(held)).in_use(), Some("busy"));
+        assert_eq!(error("busy", Some(held.clone())).in_use(), Some("busy"));
+        assert_eq!(
+            error("Invalid request: ", Some(held.clone())).in_use(),
+            None
+        );
+        assert_eq!(error("", Some(held)).in_use(), None);
         assert_eq!(
             error("busy", Some(json!({"reason": "archived"}))).in_use(),
             None
