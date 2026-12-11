@@ -183,9 +183,29 @@ pub fn local_path(uri: &str) -> Option<PathBuf> {
             return None;
         }
         let path = percent_decode(rest)?;
-        return Some(PathBuf::from(path));
+        return Some(PathBuf::from(native_path(path)));
     }
     Path::new(uri).is_absolute().then(|| PathBuf::from(uri))
+}
+
+/// A file URI's path as the platform writes it: on Windows `/C:/x.png`
+/// (from `file:///C:/x.png`) is `C:/x.png`; elsewhere it is as it came.
+fn native_path(path: String) -> String {
+    if cfg!(windows)
+        && let Some(drive) = drive_path(&path)
+    {
+        return drive.to_string();
+    }
+    path
+}
+
+/// The path after the slash a file URI puts before a drive letter:
+/// `/C:/x.png` is `C:/x.png`; any other path has none.
+fn drive_path(path: &str) -> Option<&str> {
+    let bytes = path.as_bytes();
+    let drive =
+        bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':';
+    (drive && matches!(bytes.get(3), None | Some(b'/'))).then(|| &path[1..])
 }
 
 fn percent_decode(text: &str) -> Option<String> {
@@ -671,10 +691,32 @@ mod tests {
             local_path("file://localhost/x.png"),
             Some(PathBuf::from("/x.png"))
         );
+        #[cfg(unix)]
         assert_eq!(local_path("/abs/y.gif"), Some(PathBuf::from("/abs/y.gif")));
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                local_path(r"C:\abs\y.gif"),
+                Some(PathBuf::from(r"C:\abs\y.gif"))
+            );
+            assert_eq!(
+                local_path("file:///C:/Users/a%20b/y.gif"),
+                Some(PathBuf::from("C:/Users/a b/y.gif"))
+            );
+        }
         assert_eq!(local_path("file://host/x.png"), None);
         assert_eq!(local_path("https://example.com/x.png"), None);
         assert_eq!(local_path("rel/x.png"), None);
+    }
+
+    #[test]
+    fn a_file_uri_names_a_windows_drive_after_its_slash() {
+        assert_eq!(drive_path("/C:/Users/x.png"), Some("C:/Users/x.png"));
+        assert_eq!(drive_path("/d:"), Some("d:"));
+        assert_eq!(drive_path("/tmp/x.png"), None);
+        assert_eq!(drive_path("/C:x.png"), None);
+        assert_eq!(drive_path("/1:/x.png"), None);
+        assert_eq!(drive_path("C:/x.png"), None);
     }
 
     #[test]
