@@ -7033,9 +7033,9 @@ mod tests {
                 "is_error": false, "timestamp": 3
             }}))
         };
-        let compaction = |tail: Value| {
+        let compaction = |id: &str, tail: Value| {
             entry(
-                json!({ "entry_id": "k1", "custom": { "custom_type": "compaction",
+                json!({ "entry_id": id, "custom": { "custom_type": "compaction",
                 "data": { "summary": "S", "tail_start_entry_id": tail } } }),
             )
         };
@@ -7056,25 +7056,40 @@ mod tests {
             user("u1"),
             call(),
             result(),
-            compaction(Value::Null),
+            compaction("k1", Value::Null),
             user("u2")
         ]));
         assert!(!wanted(&[
             user("u1"),
             call(),
             result(),
-            compaction(json!("a1")),
+            compaction("k1", json!("a1")),
             user("u2")
         ]));
         assert!(!wanted(&[
             user("u1"),
             call(),
             result(),
-            compaction(Value::Null),
+            compaction("k1", Value::Null),
             notice(),
             user("u2")
         ]));
-        assert!(!wanted(&[user("u1"), compaction(Value::Null), user("u2")]));
+        assert!(!wanted(&[
+            user("u1"),
+            compaction("k1", Value::Null),
+            user("u2")
+        ]));
+        // A second compaction cut the first notice out of the window.
+        assert!(wanted(&[
+            user("u1"),
+            call(),
+            result(),
+            compaction("k1", Value::Null),
+            notice(),
+            user("u2"),
+            compaction("k2", Value::Null),
+            user("u3")
+        ]));
     }
 
     #[test]

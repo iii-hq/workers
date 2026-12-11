@@ -3395,6 +3395,7 @@ pub(crate) mod tests {
             (crate::functions::SEND_ID, &other_send),
             (crate::functions::SPAWN_ID, &observe),
             (crate::functions::ASK_ID, &observe),
+            (crate::todo::TODO_ID, &observe),
         ] {
             // No engine is connected: a dispatched call would wait or fail in transport.
             let result = tokio::time::timeout(

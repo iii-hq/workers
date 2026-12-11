@@ -12,6 +12,7 @@ use super::ScenarioDriver;
 use super::dsl::{
     ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send, TODO,
 };
+use crate::evidence_data::message_text;
 use crate::fixtures::ScenarioFixture;
 
 const ID: &str = "INT-056";
@@ -117,6 +118,11 @@ pub(super) fn scenario() -> ScenarioFixture {
                 "a harness::todo call failed: {result}"
             );
         }
+        let first = message_text(results[0]);
+        anyhow::ensure!(
+            first.contains("In progress: Redraw hero grids."),
+            "the first result does not name the folded label: {first}"
+        );
         let todo = &run.status["todo"];
         anyhow::ensure!(
             todo["items"] == second_list()["items"],

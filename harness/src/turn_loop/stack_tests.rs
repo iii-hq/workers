@@ -3995,8 +3995,8 @@ async fn offered_tools(functions: Value) -> Vec<Value> {
     calls
         .iter()
         .find(|(function, _)| function == "router::chat")
-        .and_then(|(_, data)| data["tools"].as_array().cloned())
-        .unwrap_or_default()
+        .map(|(_, data)| data["tools"].as_array().cloned().unwrap_or_default())
+        .expect("the model is asked")
 }
 
 fn tool_names(tools: &[Value]) -> Vec<&str> {
@@ -4097,7 +4097,8 @@ async fn a_refused_list_is_an_error_result() {
     assert!(text.contains("completed"), "{text}");
 }
 
-/// A failed state write is the model's to read, not a failed step.
+/// A failed state write is the model's to read, not a failed step. A closing
+/// list beside the reply still ends the turn on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_todo_write_is_an_error_result_not_a_failed_step() {
     let (result, calls, turn) = run_on_faulty_engine(
@@ -4109,7 +4110,8 @@ async fn a_failed_todo_write_is_an_error_result_not_a_failed_step() {
         step_one,
     )
     .await;
-    assert!(result.is_ok(), "{result:?} {turn}");
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
     let results = todo_results(&calls);
     assert_eq!(results.len(), 1, "{calls:?}");
     assert_eq!(results[0]["is_error"], true, "{}", results[0]);
