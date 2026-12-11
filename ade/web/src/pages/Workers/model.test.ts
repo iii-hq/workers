@@ -17,9 +17,11 @@ import {
   groupContainers,
   hasSettingsChanges,
   inPlaceVersion,
+  isCurrent,
   isSecretValue,
   MASK,
   matchParts,
+  outdatedVersion,
   parseLogLine,
   rebaseSettingsDraft,
   restoreSettingsDraft,
@@ -27,6 +29,7 @@ import {
   shortPath,
   startWaves,
   submittedSettingsEntry,
+  updatePlan,
   usualParent,
   waveLabel,
 } from './model'
@@ -41,6 +44,7 @@ function declared(
     source: 'path',
     ref: `/home/me/workspaces/workers/${name}`,
     version: null,
+    resolved: null,
     start_after: [],
     environment: [],
     run: null,
@@ -1126,6 +1130,91 @@ describe('inPlaceVersion', () => {
     expect(
       inPlaceVersion({ name: 'queue', ref: '/w/queue', source: 'path' }),
     ).toBe(false)
+  })
+})
+
+describe('outdatedVersion', () => {
+  const versions = [
+    { version: '2.0.0-next.2', tags: ['next'], created_at: null },
+    { version: '1.11.30', tags: ['latest'], created_at: null },
+    { version: '1.11.14', tags: [], created_at: null },
+  ]
+  const at = (version: string | null, resolved: string | null = null) =>
+    outdatedVersion({ version, resolved }, versions)
+
+  it('compares an exact pin with the registry latest', () => {
+    expect(at('1.11.14')).toBe('1.11.30')
+    expect(at('1.11.30')).toBeNull()
+  })
+
+  it('compares what a channel resolved to with the version its tag carries now', () => {
+    expect(at('latest', '1.11.14')).toBe('1.11.30')
+    expect(at('latest', '1.11.30')).toBeNull()
+    expect(at('next', '2.0.0-next.1')).toBe('2.0.0-next.2')
+    expect(at('next', '2.0.0-next.2')).toBeNull()
+  })
+
+  it('is never outdated without a locked version, a range, or a tag the registry lacks', () => {
+    expect(at('latest')).toBeNull()
+    expect(at('>=1.3.14', '1.11.14')).toBeNull()
+    expect(at(null, '1.11.14')).toBeNull()
+    expect(at('beta', '1.0.0')).toBeNull()
+  })
+})
+
+describe('isCurrent', () => {
+  const versions = [
+    { version: '2.0.0-next.2', tags: ['next'], created_at: null },
+    { version: '1.11.30', tags: ['latest'], created_at: null },
+  ]
+  const at = (version: string | null, resolved: string | null = null) =>
+    isCurrent({ version, resolved }, versions)
+
+  it('is current only when what runs is what the selector picks today', () => {
+    expect(at('1.11.30')).toBe(true)
+    expect(at('latest', '1.11.30')).toBe(true)
+    expect(at('next', '2.0.0-next.2')).toBe(true)
+    expect(at(null, '1.11.30')).toBe(true)
+  })
+
+  it('does not claim current when what runs is unknown or behind', () => {
+    expect(at('latest')).toBe(false)
+    expect(at(null, '1.11.14')).toBe(false)
+    expect(at('>=1.3.14', '1.11.14')).toBe(false)
+    expect(at('1.11.14')).toBe(false)
+  })
+})
+
+describe('updatePlan', () => {
+  const pin = declared('storage', {
+    source: 'package',
+    ref: 'api.workers.iii.dev/storage',
+    version: '1.0.0',
+  })
+  const follower = declared('ade', {
+    source: 'package',
+    ref: 'api.workers.iii.dev/ade',
+    version: 'latest',
+    resolved: '1.11.14',
+  })
+  const target = (name: string) => (name === 'ade' ? '1.11.30' : '1.2.0')
+
+  it('moves exact pins in place through compose::add', () => {
+    expect(updatePlan(['storage'], [pin, follower], target)).toEqual({
+      targets: ['storage@1.2.0'],
+      changes: [{ ref: 'api.workers.iii.dev/storage', version: '1.2.0' }],
+    })
+  })
+
+  it('resolves a channel follower again through compose::update, keeping its selector', () => {
+    expect(updatePlan(['ade'], [pin, follower], target)).toEqual({
+      targets: ['ade@latest'],
+      changes: null,
+    })
+    expect(updatePlan(['storage', 'ade'], [pin, follower], target)).toEqual({
+      targets: ['storage@1.2.0', 'ade@latest'],
+      changes: null,
+    })
   })
 })
 

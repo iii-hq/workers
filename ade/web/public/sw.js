@@ -8,6 +8,13 @@
  * part of the injected-UI contract: their file names never change while
  * their export lists do, so a cache-first copy would strand every worker page
  * that imports a newer export.
+ *
+ * The ADE replaces `__SHELL_VERSION__` with a hash of the shell it serves, so
+ * every release changes these bytes: the browser installs the new worker,
+ * which precaches the new shell and deletes the older releases' caches.
+ * Only content-hashed `assets/` are served cache-first; `icons/` and the
+ * manifest keep fixed names across releases, so they are revalidated and
+ * the cached copy only answers when the network fails.
  */
 
 const scopeUrl = new URL(self.registration.scope)
@@ -16,7 +23,7 @@ const scopePath = scopeUrl.pathname.endsWith('/')
   : `${scopeUrl.pathname}/`
 const scopeKey = scopePath.replace(/[^a-z0-9]/gi, '-') || 'root'
 const cachePrefix = `iii-console-shell-${scopeKey}-`
-const cacheName = `${cachePrefix}v4`
+const cacheName = `${cachePrefix}__SHELL_VERSION__`
 const shellUrl = new URL('./', self.registration.scope).href
 
 function relativePath(url) {
@@ -26,11 +33,23 @@ function relativePath(url) {
   return url.pathname.slice(scopePath.length)
 }
 
+function isHashedAsset(path) {
+  return path.startsWith('assets/')
+}
+
+function isFixedNameAsset(path) {
+  return path.startsWith('icons/') || path === 'manifest.webmanifest'
+}
+
 function isStaticAsset(path) {
-  return (
-    path.startsWith('assets/') ||
-    path.startsWith('icons/') ||
-    path === 'manifest.webmanifest'
+  return isHashedAsset(path) || isFixedNameAsset(path)
+}
+
+function storeCopy(event, request, response) {
+  if (!response.ok) return
+  const copy = response.clone()
+  event.waitUntil(
+    caches.open(cacheName).then((cache) => cache.put(request, copy)),
   )
 }
 
@@ -49,9 +68,33 @@ async function cacheApplicationShell() {
     return path !== null && isStaticAsset(path)
   })
 
+  const hrefs = new Set(staticUrls.map((url) => url.href))
+  const manifestUrl = staticUrls.find(
+    (url) => relativePath(url) === 'manifest.webmanifest',
+  )
+  if (manifestUrl) {
+    // Installed apps show icons only the manifest names; refresh those too.
+    const manifest = await fetch(manifestUrl.href, { cache: 'no-cache' })
+    const { icons = [] } = manifest.ok
+      ? await manifest.json().catch(() => ({}))
+      : {}
+    for (const { src } of icons) {
+      const url = new URL(src, manifestUrl)
+      const path = relativePath(url)
+      if (path !== null && isStaticAsset(path)) hrefs.add(url.href)
+    }
+  }
+
   const cache = await caches.open(cacheName)
   await cache.put(shellUrl, response)
-  await cache.addAll([...new Set(staticUrls.map((url) => url.href))])
+  await cache.addAll(
+    Array.from(hrefs, (href) =>
+      isHashedAsset(relativePath(new URL(href)))
+        ? href
+        : // Skips an HTTP-cache copy an older release marked immutable.
+          new Request(href, { cache: 'no-cache' }),
+    ),
+  )
 }
 
 self.addEventListener('install', (event) => {
@@ -65,7 +108,9 @@ self.addEventListener('activate', (event) => {
       .then((names) =>
         Promise.all(
           names
-            .filter((name) => name.startsWith(cachePrefix) && name !== cacheName)
+            .filter(
+              (name) => name.startsWith(cachePrefix) && name !== cacheName,
+            )
             .map((name) => caches.delete(name)),
         ),
       )
@@ -78,6 +123,8 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return
 
   const url = new URL(request.url)
+  // Hash routes reach the worker with their fragment; the shell has none.
+  url.hash = ''
   const path = relativePath(url)
   if (path === null) return
 
@@ -102,19 +149,26 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  if (!isStaticAsset(path)) return
+  if (isFixedNameAsset(path)) {
+    event.respondWith(
+      fetch(request, { cache: 'no-cache' })
+        .then((response) => {
+          storeCopy(event, request, response)
+          return response
+        })
+        .catch(() => caches.match(request)),
+    )
+    return
+  }
+
+  if (!isHashedAsset(path)) return
 
   event.respondWith(
     caches.match(request).then(
       (cached) =>
         cached ??
         fetch(request).then((response) => {
-          if (response.ok) {
-            const copy = response.clone()
-            event.waitUntil(
-              caches.open(cacheName).then((cache) => cache.put(request, copy)),
-            )
-          }
+          storeCopy(event, request, response)
           return response
         }),
     ),
