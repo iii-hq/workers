@@ -27,15 +27,16 @@ fn validate_function(function_id: &str) -> Result<(), String> {
     if function_id == "state::claim-namespace"
         || function_id == "engine::observers::dispose"
         || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
-        // Another harness's turn controls and release, the calls its worker
-        // makes back, the switch, the write behind it and the hand-off text:
-        // a guest must not drive an agent that runs with its own permissions,
-        // or move a chat.
+        // Another harness's turn controls, release and the adoption of a
+        // session, the calls its worker makes back, the switch, the write
+        // behind it and the hand-off text: a guest must not drive an agent
+        // that runs with its own permissions, or move a chat.
         || [
             "::harness::turn",
             "::harness::cancel",
             "::harness::answer",
             "::harness::release",
+            "::harness::adopt",
         ]
             .iter()
             .any(|suffix| function_id.ends_with(suffix))
@@ -55,6 +56,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // An import with `continue_in` makes the ADE call `<ns>::harness::adopt` one hop later.
+            "ade::conversations::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))

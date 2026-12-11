@@ -199,6 +199,38 @@ it('leaves an iii chat and a read-only one', async () => {
   expect(mocks.setHarness).not.toHaveBeenCalled()
 })
 
+it("gives an imported chat that continues in its agent that agent's starting model", async () => {
+  // No turn yet: without this answer the chat never learns it, and the setup
+  // line could never show.
+  mocks.call.mockImplementation(async (id) =>
+    id === 'harness::status'
+      ? null
+      : Promise.reject(new Error('no engine in tests')),
+  )
+  const continued: Conversation = {
+    ...switched,
+    id: 'c-cont',
+    harness: 'acp-claude',
+    workingDir: '/work/app',
+    sessionMetadata: {
+      external_source: 'claude-code',
+      external_session_id: 'x',
+      source_cwd: '/work/app',
+    },
+  }
+  await open(continued)
+  expect(mocks.setHarness).toHaveBeenCalledWith(
+    'c-cont',
+    'acp-claude',
+    'claude-code::one',
+  )
+  expect(host.innerHTML).toContain('Choose an ADE model and working directory')
+  await open({ ...continued, model: 'claude-code::one' })
+  expect(host.innerHTML).not.toContain(
+    'Choose an ADE model and working directory',
+  )
+})
+
 it("sends the first message after a switch on the new agent's model, never the old one", async () => {
   await open({ ...switched, model: 'claude-code::one' })
   await send()

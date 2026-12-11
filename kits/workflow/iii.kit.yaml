@@ -1,8 +1,8 @@
 iii: v1
 name: iii/workflow
-version: 0.1.33
+version: 0.2.0
 iii_engine_version: ">=0.26.0"
-description: "Sizes a goal first: a small one is done directly, with no ticket and no run, one or two work items as one workflow run each, with no ticket by default, and a broad one as multi-agent work on the kanban board, one workflow run per wave: the ticket strategy of iii/deepwork (a run ticket, subtask cards, bounded rounds, independent verification) with every phase as a workflow node, each one with its own profile and model, retried by the run's check loop. Code goals get a run branch, one run per ticket that runs alone, one worktree per ticket of a parallel wave and a kept branch. Installs beside iii/deepwork."
+description: "Does a goal itself, as a developer at the keyboard does, and starts a workflow run only where one pays and you opt in (the runs setting). The review is chosen from what a wrong result would cost. Every other feature loads on demand, the 0.1 program included: it sizes a goal, runs one or two work items as one workflow run each, with no ticket by default, and a broad one as multi-agent work on the kanban board, one workflow run per wave: the ticket strategy of iii/deepwork with every phase as a workflow node. Installs beside iii/deepwork."
 license: Apache-2.0
 repo: https://github.com/iii-hq/workers/tree/main/kits/workflow
 tags: [orchestration, workflows, kanban, verification, sub-agents]

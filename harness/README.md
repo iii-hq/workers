@@ -1226,8 +1226,9 @@ when every call says `work_remains: false` (a waiting user message still
 goes to the model; under a `submit_result` contract the step never ends
 there); otherwise the model is asked again as after any call. If that next
 step ends with no text (or the step cap ends the turn), the earlier reply is
-the turn's result; a next step that is only descriptions with no text goes
-on like any call step (the reply stays kept for an empty end). A user
+the turn's result; a next step that is only descriptions with no text, or
+one cut at the output limit before any call or text, goes on like any call
+step (the reply stays kept for an empty end). A user
 message read after that reply drops it.
 
 **Titles.** When a root conversation's first turn completes (not failed or
@@ -1725,8 +1726,10 @@ A send is refused before anything is written, `harness/rejected` with a
 
 An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`,
-`::answer` or `::release`, `harness::turn::report`, `harness::ask::open`,
-`harness::switch`, `session::set-harness` or `harness::handoff::*`.
+`::answer`, `::release` or `::adopt`, `harness::turn::report`, `harness::ask::open`,
+`harness::switch`, `session::set-harness`, `harness::handoff::*` or
+`ade::conversations::*` (an import that continues a session calls the
+agent's `adopt`).
 
 These internal functions serve the owning worker:
 

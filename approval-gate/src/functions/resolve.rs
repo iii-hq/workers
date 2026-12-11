@@ -1,8 +1,25 @@
 //! `approval::resolve` — apply a human decision to a held call
-//! (approval-gate.md § Decision flow). No decision record is persisted —
-//! the decision flows straight into `harness::function::resolve`, the
-//! transcript carries the durable outcome, and the pending record dies
-//! with the resolution.
+//! (approval-gate.md § Decision flow). The decision flows into
+//! `harness::function::resolve`, the transcript carries the durable outcome,
+//! and the pending record dies with the resolution.
+//!
+//! The approval mark: before the resume, an `allow` on a `function` record
+//! sets `approved: true` on the stored record with `state::compare-and-set`
+//! against the value it read, so a later `approval::gate` binding of the same
+//! call in the same turn continues instead of holding it again. A mark has a
+//! single owner: only the resolve that wrote it resumes the call, removes it
+//! on a failed resume and deletes the record afterwards. An `allow` that
+//! reads a record already marked by another resolve, or whose swap fails
+//! (another resolve marked or settled the record, or a new hold replaced it),
+//! writes, resumes, deletes and emits nothing and answers `resolved: false`.
+//! A failed resume removes the mark with the same compare-and-set, so a
+//! record settled meanwhile is never revived and a later `allow` can own the
+//! released record. A record left marked (a crashed owner, a failed unmark)
+//! is settled by a `deny` or by turn/session cleanup, not by a retried
+//! `allow`. After the resume the stored record counts as the one resolved
+//! whether or not it carries the mark, so a `deny` settles a marked record.
+//! `filesystem_access` records are never marked: their `allow` ignores the
+//! `approved` field.
 //!
 //! Crash ordering: `harness::function::resolve` FIRST, then delete, then
 //! emit — a crash between the first two leaks one record until turn/session
@@ -37,7 +54,7 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
     validate_id("function_call_id", &req.function_call_id)?;
 
     let iii = deps.iii.as_ref();
-    let Some(record) = pending::get(iii, &req.session_id, &req.function_call_id)
+    let Some((record, stored)) = pending::read(iii, &req.session_id, &req.function_call_id)
         .await
         .map_err(|e| ApprovalError::StateUnavailable(format!("pending record read failed: {e}")))?
     else {
@@ -48,6 +65,17 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
             turn_resumed: None,
         });
     };
+    resolve_record(deps, &req, record, stored).await
+}
+
+/// Apply `req` to `record`, read from the key as `stored`.
+async fn resolve_record(
+    deps: &Deps,
+    req: &ResolveRequest,
+    record: PendingApprovalRecord,
+    stored: Value,
+) -> Result<ResolveResponse, ApprovalError> {
+    let iii = deps.iii.as_ref();
 
     // An old surface shows no namespace, so it may not allow a call held in
     // another one. `deny` is always safe.
@@ -71,13 +99,74 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
         );
     }
 
-    let payload = build_payload(deps, &req, &record).await;
+    // One owner per approval mark: a record another resolve already marked
+    // is that resolve's to resume, unmark or delete. Stopping here keeps a
+    // failed owner's unmark from withdrawing an approval this resolve would
+    // otherwise act on.
+    if req.decision == ResolveDecision::Allow
+        && record.kind == PendingKind::Function
+        && record.approved
+    {
+        tracing::info!(
+            session_id = %req.session_id,
+            function_call_id = %req.function_call_id,
+            "allow ignored: the record is already marked approved by another resolve"
+        );
+        return Ok(ResolveResponse {
+            resolved: false,
+            turn_resumed: None,
+        });
+    }
 
-    // The record is kept on failure so the decision stays resolvable —
-    // never delete before the harness acknowledged.
-    let reply = harness::function_resolve(iii, payload).await.map_err(|e| {
-        ApprovalError::HarnessUnavailable(format!("harness::function::resolve failed: {e}"))
-    })?;
+    let payload = build_payload(deps, req, &record).await;
+
+    // An allowed `function` record is marked approved before the resume,
+    // so a later binding of `approval::gate` on the resumed call lets it
+    // pass instead of holding it again. The mark is a compare-and-set
+    // against the value read: a record another resolve settled or a
+    // replaced hold meanwhile is never revived or marked, and this resolve
+    // then stops as a duplicate decision.
+    let marked = if req.decision == ResolveDecision::Allow && record.kind == PendingKind::Function {
+        let mut marked = stored.clone();
+        if let Some(fields) = marked.as_object_mut() {
+            fields.insert("approved".into(), Value::Bool(true));
+        }
+        let swapped = pending::swap(
+            iii,
+            &req.session_id,
+            &req.function_call_id,
+            &stored,
+            marked.clone(),
+        )
+        .await
+        .map_err(|e| {
+            ApprovalError::StateUnavailable(format!("pending record approval mark failed: {e}"))
+        })?;
+        if !swapped {
+            return Ok(ResolveResponse {
+                resolved: false,
+                turn_resumed: None,
+            });
+        }
+        Some(marked)
+    } else {
+        None
+    };
+
+    // The record is kept on failure — never delete before the harness
+    // acknowledged. Its approval mark is removed, so the call is pending
+    // again and a new decision can settle it.
+    let reply = match harness::function_resolve(iii, payload).await {
+        Ok(reply) => reply,
+        Err(e) => {
+            if let Some(marked) = &marked {
+                unmark(iii, req, marked, stored).await;
+            }
+            return Err(ApprovalError::HarnessUnavailable(format!(
+                "harness::function::resolve failed: {e}"
+            )));
+        }
+    };
     let turn_resumed = reply
         .get("turn_resumed")
         .and_then(serde_json::Value::as_bool);
@@ -90,7 +179,7 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
     // cleanup-only: the function has already executed, so returning an error
     // here could encourage a duplicate retry.
     let next_pending = match pending::get(iii, &req.session_id, &req.function_call_id).await {
-        Ok(current) => current.filter(|current| current != &record),
+        Ok(current) => current.filter(|current| !same_hold(current, &record)),
         Err(e) => {
             tracing::warn!(
                 session_id = %req.session_id,
@@ -155,6 +244,46 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
         resolved: true,
         turn_resumed,
     })
+}
+
+/// Whether `current` is the hold `record` describes, whether or not either
+/// carries the approval mark: a concurrent allow may have marked it.
+fn same_hold(current: &PendingApprovalRecord, record: &PendingApprovalRecord) -> bool {
+    PendingApprovalRecord {
+        approved: record.approved,
+        ..current.clone()
+    } == *record
+}
+
+/// Put the record back as it was read (`unmarked`) after a failed resume,
+/// only while the key still holds the `marked` value this resolve wrote: a
+/// record another resolve settled or replaced meanwhile stays as it is. A
+/// failure is logged: the record is left marked, so a later `allow` stops
+/// on it and a gate binding of the call still sees it as approved; a `deny`
+/// or turn/session cleanup settles it.
+async fn unmark(iii: &iii_sdk::IIIClient, req: &ResolveRequest, marked: &Value, unmarked: Value) {
+    match pending::swap(
+        iii,
+        &req.session_id,
+        &req.function_call_id,
+        marked,
+        unmarked,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => tracing::info!(
+            session_id = %req.session_id,
+            function_call_id = %req.function_call_id,
+            "approval mark left as is: the record was settled or replaced meanwhile"
+        ),
+        Err(e) => tracing::warn!(
+            session_id = %req.session_id,
+            function_call_id = %req.function_call_id,
+            error = %e,
+            "approval mark removal failed after a failed resume"
+        ),
+    }
 }
 
 /// Build the `harness::function::resolve` payload for `req`/`record`.
@@ -360,7 +489,8 @@ mod tests {
     use super::*;
     use crate::pending::PENDING_SCOPE;
     use crate::testkit::{
-        BootOpts, TestStack, log_push, log_snapshot, state_get, state_set, with_stack,
+        BootOpts, TestStack, log_push, log_snapshot, settle, state_get, state_set, wait_for,
+        with_stack,
     };
 
     async fn seed_record(iii: &iii_sdk::IIIClient) {
@@ -380,6 +510,7 @@ mod tests {
             assistant_excerpt: None,
             kind: PendingKind::Function,
             access_request: None,
+            approved: false,
         };
         state_set(
             iii,
@@ -411,6 +542,7 @@ mod tests {
                 attempted_path: "/private/tmp".into(),
                 error_code: "S215".into(),
             }),
+            approved: false,
         }
     }
 
@@ -485,6 +617,316 @@ mod tests {
                 state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
                     .await
                     .is_null()
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_allow_marks_the_record_approved_before_resuming() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            handle(&stack.deps, req(ResolveDecision::Allow, None))
+                .await
+                .unwrap();
+            let seen = log_snapshot(&stack.pending_at_resolve);
+            assert_eq!(seen[0]["approved"], json!(true));
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_allow_deletes_the_approved_record_after_resume() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            handle(&stack.deps, req(ResolveDecision::Allow, None))
+                .await
+                .unwrap();
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_removes_the_mark_when_the_harness_call_fails() {
+        with_stack(
+            BootOpts::needs_approval().failing_function_resolve(),
+            |stack| async move {
+                seed_record(&stack.iii).await;
+                let before = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+                let res = handle(&stack.deps, req(ResolveDecision::Allow, None)).await;
+                assert!(
+                    matches!(res, Err(ApprovalError::HarnessUnavailable(_))),
+                    "{res:?}"
+                );
+                assert_eq!(
+                    state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                    before
+                );
+            },
+        )
+        .await;
+    }
+
+    /// The seeded record as a resolve reads it, before anything races it.
+    async fn read_seeded(iii: &iii_sdk::IIIClient) -> (PendingApprovalRecord, Value) {
+        pending::read(iii, "s_1", "c_1")
+            .await
+            .unwrap()
+            .expect("seeded record")
+    }
+
+    fn with_mark(stored: &Value) -> Value {
+        let mut marked = stored.clone();
+        marked["approved"] = json!(true);
+        marked
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_allow_does_not_revive_a_record_resolved_meanwhile() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let (record, stored) = read_seeded(&stack.iii).await;
+            // A concurrent deny settles and deletes the record after the
+            // allow read it.
+            assert!(
+                handle(&stack.deps, req(ResolveDecision::Deny, Some("no")))
+                    .await
+                    .unwrap()
+                    .resolved
+            );
+            assert!(wait_for(3_000, || !log_snapshot(&stack.resolved).is_empty()).await);
+
+            let allow = req(ResolveDecision::Allow, None);
+            let res = resolve_record(&stack.deps, &allow, record, stored)
+                .await
+                .unwrap();
+
+            assert!(!res.resolved);
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            assert_eq!(log_snapshot(&stack.harness_calls).len(), 1, "deny only");
+            settle().await;
+            let resolved = log_snapshot(&stack.resolved);
+            assert_eq!(resolved.len(), 1, "{resolved:?}");
+            assert_eq!(resolved[0]["outcome"], json!("deny"));
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_allow_stops_when_the_record_changed_before_the_mark() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let (record, stored) = read_seeded(&stack.iii).await;
+            let replacement = serde_json::to_value(filesystem_replacement()).unwrap();
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", replacement.clone()).await;
+
+            let allow = req(ResolveDecision::Allow, None);
+            let res = resolve_record(&stack.deps, &allow, record, stored)
+                .await
+                .unwrap();
+
+            assert!(!res.resolved);
+            assert_eq!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                replacement
+            );
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+            settle().await;
+            assert!(log_snapshot(&stack.resolved).is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_unmark_does_not_revive_a_settled_record() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let (_, stored) = read_seeded(&stack.iii).await;
+            // The allow marked the record, then its resume failed; a
+            // concurrent deny settled and deleted it in between.
+            let marked = with_mark(&stored);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", marked.clone()).await;
+            assert!(
+                handle(&stack.deps, req(ResolveDecision::Deny, None))
+                    .await
+                    .unwrap()
+                    .resolved
+            );
+
+            unmark(
+                &stack.iii,
+                &req(ResolveDecision::Allow, None),
+                &marked,
+                stored,
+            )
+            .await;
+
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_deny_settles_a_record_another_resolve_marked() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let (record, stored) = read_seeded(&stack.iii).await;
+            // A concurrent allow marks the record after the deny read it.
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", with_mark(&stored)).await;
+
+            let deny = req(ResolveDecision::Deny, Some("no"));
+            let res = resolve_record(&stack.deps, &deny, record, stored)
+                .await
+                .unwrap();
+
+            assert!(res.resolved);
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            assert!(wait_for(3_000, || !log_snapshot(&stack.resolved).is_empty()).await);
+            settle().await;
+            let resolved = log_snapshot(&stack.resolved);
+            assert_eq!(resolved.len(), 1, "{resolved:?}");
+            assert_eq!(resolved[0]["outcome"], json!("deny"));
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_allow_leaves_a_record_another_resolve_marked() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let (_, stored) = read_seeded(&stack.iii).await;
+            let marked = with_mark(&stored);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", marked.clone()).await;
+
+            let res = handle(&stack.deps, req(ResolveDecision::Allow, None))
+                .await
+                .unwrap();
+
+            assert!(!res.resolved);
+            assert_eq!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                marked
+            );
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+            settle().await;
+            assert!(log_snapshot(&stack.resolved).is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_allow_stops_when_another_allow_marked_first() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let (record, stored) = read_seeded(&stack.iii).await;
+            // Another allow marks the record after this one read it
+            // unmarked, before this one's compare-and-set.
+            let marked = with_mark(&stored);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", marked.clone()).await;
+
+            let allow = req(ResolveDecision::Allow, None);
+            let res = resolve_record(&stack.deps, &allow, record, stored)
+                .await
+                .unwrap();
+
+            assert!(!res.resolved);
+            assert_eq!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                marked
+            );
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+            settle().await;
+            assert!(log_snapshot(&stack.resolved).is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_failed_owner_leaves_the_record_unmarked() {
+        with_stack(
+            BootOpts::needs_approval().failing_function_resolve(),
+            |stack| async move {
+                seed_record(&stack.iii).await;
+                let res = handle(&stack.deps, req(ResolveDecision::Allow, None)).await;
+                assert!(
+                    matches!(res, Err(ApprovalError::HarnessUnavailable(_))),
+                    "{res:?}"
+                );
+
+                let (record, _) = pending::read(&stack.iii, "s_1", "c_1")
+                    .await
+                    .unwrap()
+                    .expect("the record stays pending");
+                assert!(!record.approved);
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_new_allow_settles_a_record_its_failed_owner_released() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let (_, stored) = read_seeded(&stack.iii).await;
+            // The owner marked the record, its resume failed and its unmark
+            // released the record.
+            let marked = with_mark(&stored);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", marked.clone()).await;
+            let allow = req(ResolveDecision::Allow, None);
+            unmark(&stack.iii, &allow, &marked, stored).await;
+
+            let res = handle(&stack.deps, allow).await.unwrap();
+
+            assert!(res.resolved);
+            let harness = log_snapshot(&stack.harness_calls);
+            assert_eq!(harness.len(), 1, "{harness:?}");
+            assert_eq!(harness[0]["action"], json!("execute"));
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            assert!(wait_for(3_000, || !log_snapshot(&stack.resolved).is_empty()).await);
+            settle().await;
+            let resolved = log_snapshot(&stack.resolved);
+            assert_eq!(resolved.len(), 1, "{resolved:?}");
+            assert_eq!(resolved[0]["outcome"], json!("allow"));
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_rejects_an_invalid_allow_before_the_mark_check() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let mut held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            held["namespace"] = json!("laptop");
+            held["implicit_namespace"] = json!("default");
+            held["approved"] = json!(true);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", held).await;
+
+            let res = handle(&stack.deps, req(ResolveDecision::Allow, None)).await;
+
+            assert!(
+                matches!(res, Err(ApprovalError::InvalidPayload(_))),
+                "{res:?}"
             );
         })
         .await;
@@ -638,6 +1080,7 @@ mod tests {
                 attempted_path: format!("{requested_root}/x"),
                 error_code: "S215".to_string(),
             }),
+            approved: false,
         };
         state_set(
             iii,
@@ -699,6 +1142,28 @@ mod tests {
 
             let harness = log_snapshot(&stack.harness_calls);
             assert_eq!(harness.len(), 1, "only function::resolve, no grant call");
+            assert_eq!(harness[0]["action"], json!("execute"));
+            assert_eq!(harness[0]["fs_scope"]["grants"], json!(["/a/b"]));
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_filesystem_access_allow_ignores_the_mark() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_filesystem_access_record(&stack.iii, "/a/b").await;
+            let mut held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            held["approved"] = json!(true);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", held).await;
+            register_filesystem_grant_fake(&stack, false);
+
+            let res = handle(&stack.deps, grant_req(Some(AccessDuration::Once)))
+                .await
+                .unwrap();
+
+            assert!(res.resolved);
+            let harness = log_snapshot(&stack.harness_calls);
+            assert_eq!(harness.len(), 1, "{harness:?}");
             assert_eq!(harness[0]["action"], json!("execute"));
             assert_eq!(harness[0]["fs_scope"]["grants"], json!(["/a/b"]));
         })

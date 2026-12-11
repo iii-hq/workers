@@ -98,6 +98,17 @@ impl AssistantMessage {
             .iter()
             .any(|block| !matches!(block, ContentBlock::Text { text } if text.trim().is_empty()))
     }
+
+    /// Cut at the output limit before any function call or reply text: only
+    /// reasoning, or nothing. The model decided nothing in it.
+    pub fn cut_before_reply(&self) -> bool {
+        self.stop_reason == StopReason::Length
+            && !crate::description::has_reply_text(&self.content)
+            && !self
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::FunctionCall { .. }))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

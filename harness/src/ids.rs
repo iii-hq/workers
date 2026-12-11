@@ -121,6 +121,12 @@ pub fn transient_resume_nudge_entry_id(turn_id: &str, attempt: u32) -> String {
     format!("e_{turn_id}_transient_resume_{attempt}")
 }
 
+/// The note after step `step`'s reply was cut at the output limit before any
+/// call or text: `e_<turn_id>_<step>_length_cut`.
+pub fn length_cut_entry_id(turn_id: &str, step: u64) -> String {
+    format!("e_{turn_id}_{step}_length_cut")
+}
+
 /// User-visible lifecycle entries for one transient recovery attempt.
 pub fn transient_recovery_entry_id(turn_id: &str, attempt: u32, outcome: &str) -> String {
     format!(

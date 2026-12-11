@@ -1,3 +1,4 @@
+import type { HarnessCatalog, HarnessEntry } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 
 export const conversationSources = {
@@ -16,6 +17,8 @@ export type ExternalConversation = {
   message_count?: number
   /** Tool calls with a recorded result. Older workers leave it out. */
   command_count?: number
+  /** The folder a continued chat runs in. Claude Code: where the session was started. Codex: the folder of the thread's latest settings. */
+  launch_cwd?: string
 }
 export type Discovery = {
   source: ConversationSource
@@ -283,15 +286,37 @@ export async function previewConversation(
     { source, id },
   )
 }
+// shortcut: the built-in agents' ids only; an entry under another key is not offered. Read it from the catalogue when a harness can say which histories it continues.
+const SOURCE_HARNESS: Partial<Record<ConversationSource, string>> = {
+  'claude-code': 'acp-claude',
+  codex: 'acp-codex',
+}
+
+/** The harness that can continue a source's sessions, when it is ready and its worker has adopt. */
+export function continueHarness(
+  source: ConversationSource,
+  catalog: HarnessCatalog,
+  adoptHarnesses: readonly string[],
+): HarnessEntry | null {
+  const id = SOURCE_HARNESS[source]
+  if (!id || !adoptHarnesses.includes(id)) return null
+  return (
+    catalog.harnesses.find(
+      (harness) => harness.id === id && harness.state === 'ready',
+    ) ?? null
+  )
+}
+
 export async function importConversation(
   source: ConversationSource,
   id: string,
-) {
+  continueIn?: string,
+): Promise<ImportResult> {
   try {
     // The client's own call timeout applies: an import runs batch after batch server-side.
     return await (await getIiiClient()).call<ImportResult>(
       'ade::conversations::import',
-      { source, id },
+      continueIn ? { source, id, continue_in: continueIn } : { source, id },
     )
   } catch (error) {
     // A call that times out only stops waiting: the import can still finish, and importing

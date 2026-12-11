@@ -669,7 +669,22 @@ jobs:
             echo "- correlation: \`${CORRELATION_ID:-none}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Sigstore's Rekor fails uploads in bursts ("(500) unexpected result
+      # from transparency log", 2026-12-11), so a failed attestation gets one
+      # more try after a pause. Longer outages are Release Control's re-run.
       - name: Attest the build manifest
+        id: attest
+        continue-on-error: true
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: manifest.json
+
+      - name: Wait out a transparency log failure
+        if: steps.attest.outcome == 'failure'
+        run: sleep 90
+
+      - name: Attest the build manifest again
+        if: steps.attest.outcome == 'failure'
         uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
         with:
           subject-path: manifest.json

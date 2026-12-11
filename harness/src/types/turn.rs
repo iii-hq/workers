@@ -606,6 +606,11 @@ pub struct TurnRecord {
     /// recovery and nudge transcript entries, which the store dedupes by id.
     #[serde(default)]
     pub transient_resumes_total: u32,
+    /// Replies in a row cut at the output limit before any call or text that
+    /// the turn went on after. Any other reply resets it; a failed generation
+    /// is no reply and leaves it, so a retried error gives no more cuts.
+    #[serde(default)]
+    pub length_cuts: u32,
     /// The step whose `harness::ask` was accepted (its card is shown). Read
     /// back to end the turn on the question, also when the step is
     /// redelivered after a crash.
@@ -801,6 +806,7 @@ pub(crate) mod tests {
             validation_retries: 0,
             transient_resumes: 0,
             transient_resumes_total: 0,
+            length_cuts: 0,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
@@ -1111,6 +1117,7 @@ pub(crate) mod tests {
         assert_eq!(r.options.max_validation_retries, 2);
         assert_eq!(r.options.max_transient_resumes, 3);
         assert_eq!(r.transient_resumes, 0);
+        assert_eq!(r.length_cuts, 0);
         assert_eq!(r.options.output, OutputContract::Text);
         assert_eq!(r.options.skill_context, None);
         assert_eq!(r.skill_ack, None);

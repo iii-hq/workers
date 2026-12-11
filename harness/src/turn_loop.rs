@@ -2182,6 +2182,11 @@ async fn finish_step(
             )
             .await;
     }
+    // After the error branch on purpose: a failed generation is no reply and keeps the streak.
+    let cut_before_reply = outcome.message.cut_before_reply();
+    if !cut_before_reply {
+        record.length_cuts = 0;
+    }
 
     // Call the planned functions in content order.
     let expose = record
@@ -3074,6 +3079,30 @@ async fn finish_step(
     if has_user_after_watermark(&session, &record).await? || has_queued(deps, &record).await? {
         // The next step answers the new message, not the kept reply.
         record.kept_reply = None;
+        return advance(deps, &mut record).await;
+    }
+
+    // A reply cut before any call or text decided nothing: go on, a bounded
+    // number of times in a row. The JSON contracts already retry it.
+    if cut_before_reply
+        && matches!(strategy, crate::contract::OutputStrategy::Text)
+        && record.length_cuts < MAX_LENGTH_CUTS
+    {
+        record.length_cuts += 1;
+        // A notice, not a user message: it is no steering and keeps the kept reply.
+        // shortcut: a crash before `advance` can leave the note before a regenerated call, as the other nudges can; fix them together if seen.
+        session
+            .append_custom(
+                &record.session_id,
+                crate::window::MODEL_NOTICE,
+                crate::window::notice_data(
+                    LENGTH_CUT_NOTICE_KIND,
+                    &notice_message(LENGTH_CUT_NOTICE.to_string()),
+                ),
+                &ids::length_cut_entry_id(&record.turn_id, record.step),
+                Some(&origin(&record.turn_id)),
+            )
+            .await?;
         return advance(deps, &mut record).await;
     }
 
@@ -6082,6 +6111,10 @@ fn parallel_request_notice(
 const PRELOADED_STALE_NOTICE_KIND: &str = "preloaded-stale";
 const RUNTIME_CONTEXT_NOTICE_KIND: &str = "runtime-context";
 const HOOK_NOTICE_KIND: &str = "hook";
+const LENGTH_CUT_NOTICE_KIND: &str = "output-limit";
+const LENGTH_CUT_NOTICE: &str = "NOTE: your previous reply reached the maximum output length before it made a function call or wrote any text, so none of it was kept. Go on with the work, and make your next call with less deliberation.";
+/// Cut replies in a row the turn goes on after; the next one ends it.
+const MAX_LENGTH_CUTS: u32 = 2;
 
 /// The single-line notice delivered as a tail message when a function the
 /// session may call changed after it had acknowledged the earlier set.

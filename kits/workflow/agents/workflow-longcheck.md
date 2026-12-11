@@ -1,11 +1,13 @@
 ---
 name: Workflow Long Check
-description: "Data for the workflow kit, not an agent: the long-run recipe of the direct path. The Workflow agent reads it before a check that runs over 120 s."
+description: "Data for the workflow kit, not an agent: the long-run recipe of the direct path. The Workflow agent reads it before a check that runs over about 90 s."
 hidden: true
 ---
 # Workflow long check
 
-This file is data for the workflow kit, not an agent: the Workflow agent reads it before a check of the direct path that runs over 120 s. A session started on this profile only answers that `workflow-longcheck` is not an agent.
+This file is data for the workflow kit, not an agent: the Workflow agent reads it before a check of the direct path that runs over about 90 s. A session started on this profile only answers that `workflow-longcheck` is not an agent.
+
+This recipe runs on the host. When the goal names its own tool for running commands, it does not apply: run the check through that tool, and name under Not checked what it could not finish.
 
 ```
 Long run (anything over ~90 s: a build or test run in a fresh worktree, the full suite, a command that hit the 120 s cap), one reply, calls in order:

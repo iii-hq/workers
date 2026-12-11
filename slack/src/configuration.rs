@@ -78,13 +78,28 @@ async fn fetch_config_with_timeout(
     iii: &IIIClient,
     timeout_ms: u64,
 ) -> Result<WorkerConfig, String> {
-    match try_get_config_value(iii, timeout_ms).await? {
-        Some(value) if !value.is_null() => WorkerConfig::from_json(&value),
+    let cfg = match try_get_config_value(iii, timeout_ms).await? {
+        Some(value) if !value.is_null() => WorkerConfig::from_json(&value)?,
         _ => {
             tracing::info!("no slack configuration value found; using built-in default");
-            Ok(WorkerConfig::default())
+            WorkerConfig::default()
         }
-    }
+    };
+    Ok(cfg.expand_process_env().with_env_fallback())
+}
+
+/// `true` when the configuration worker failed `${VAR}` expansion against the
+/// engine's environment (`EXPAND_FAILED`). In that case the variable may live
+/// in this worker's own environment (e.g. Compose `env_file` / `environment`),
+/// so we retry with `raw: true` and expand against our process env.
+fn is_expand_failed(error: &str) -> bool {
+    const RETRY_WRAPPER: &str = "configuration::get failed after 3 attempts: ";
+    const _: () = assert!(CONFIG_RETRIES == 3);
+    let raw = error.trim();
+    let raw = raw.strip_prefix(RETRY_WRAPPER).unwrap_or(raw);
+    raw == "EXPAND_FAILED"
+        || raw == "remote error (EXPAND_FAILED):"
+        || raw.starts_with("remote error (EXPAND_FAILED): ")
 }
 
 /// `true` for the one error that is a definitive answer rather than a
@@ -113,6 +128,8 @@ fn is_not_found(error: &str) -> bool {
 }
 
 /// Read within the requested deadline; propagate all errors except genuine entry absence.
+/// If the engine's configuration worker fails `${VAR}` expansion (`EXPAND_FAILED`),
+/// re-read with `raw: true` so the worker can expand templates against its own process env.
 async fn try_get_config_value(iii: &IIIClient, timeout_ms: u64) -> Result<Option<Value>, String> {
     match call_configuration_with_retry(
         iii,
@@ -124,6 +141,24 @@ async fn try_get_config_value(iii: &IIIClient, timeout_ms: u64) -> Result<Option
     {
         Ok(resp) => Ok(resp.get("value").cloned()),
         Err(e) if is_not_found(&e) => Ok(None),
+        Err(e) if is_expand_failed(&e) => {
+            tracing::debug!(
+                error = %e,
+                "configuration::get env expansion failed in engine; falling back to raw read with worker env"
+            );
+            match call_configuration_with_retry(
+                iii,
+                "configuration::get",
+                json!({ "id": config_id(), "raw": true }),
+                timeout_ms,
+            )
+            .await
+            {
+                Ok(resp) => Ok(resp.get("value").cloned()),
+                Err(raw_err) if is_not_found(&raw_err) => Ok(None),
+                Err(raw_err) => Err(raw_err),
+            }
+        }
         Err(e) => Err(e),
     }
 }
@@ -221,8 +256,13 @@ async fn call_configuration_with_retry(
             Ok(v) => return Ok(v),
             Err(e) => {
                 last_err = e.to_string();
-                if matches!(&e, iii_sdk::errors::Error::Remote { code, .. } if code == "function_not_found" || code == "NOT_FOUND")
-                {
+                if matches!(
+                    &e,
+                    iii_sdk::errors::Error::Remote { code, .. }
+                        if code == "function_not_found"
+                            || code == "NOT_FOUND"
+                            || code == "EXPAND_FAILED"
+                ) {
                     return Err(last_err);
                 }
                 if attempt < CONFIG_RETRIES {
@@ -313,6 +353,22 @@ mod tests {
         let snap = cell.read().await.clone();
         assert_eq!(snap.bot_token, "xoxb-new");
         assert_eq!(snap.timeout_ms, 500);
+    }
+
+    #[test]
+    fn expand_failed_matches_only_the_envelope_code() {
+        assert!(super::is_expand_failed("EXPAND_FAILED"));
+        assert!(super::is_expand_failed(
+            "remote error (EXPAND_FAILED): configuration 'default-slack' references unset environment variable(s): SLACK_BOT_TOKEN"
+        ));
+        assert!(super::is_expand_failed(
+            "configuration::get failed after 3 attempts: remote error (EXPAND_FAILED): unset SLACK_BOT_TOKEN"
+        ));
+        assert!(!super::is_expand_failed("NOT_FOUND"));
+        assert!(!super::is_expand_failed("function_not_found"));
+        assert!(!super::is_expand_failed(
+            "remote error (OTHER): remote error (EXPAND_FAILED): nested"
+        ));
     }
 
     #[tokio::test]
