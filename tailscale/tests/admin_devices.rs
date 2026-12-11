@@ -256,3 +256,53 @@ fn a_credential_value_in_the_settings_is_refused() {
     config.api.base_url = "https://api.tailscale.com".into();
     assert!(config.validate().is_ok());
 }
+
+#[tokio::test]
+async fn a_success_that_is_not_json_is_an_error_not_an_empty_tailnet() {
+    let w = world(hook_token(), |_| {}).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/tailnet/-/devices"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("{", "application/json"))
+        .mount(&w.server)
+        .await;
+    let error = devices::list(&w.api, ListInput::default())
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("api_error:"), "{error}");
+}
+
+#[tokio::test]
+async fn an_approved_route_the_device_does_not_advertise_is_no_exit_node() {
+    let w = world(hook_token(), |_| {}).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/device/nHub/routes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "advertisedRoutes": [], "enabledRoutes": ["0.0.0.0/0", "::/0"],
+        })))
+        .mount(&w.server)
+        .await;
+    let routes = devices::routes_list(
+        &w.api,
+        DeviceInput {
+            device: "nHub".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!routes.exit_node_enabled);
+    assert_eq!(routes.enabled_routes.len(), 2, "approvals stay visible");
+}
+
+#[test]
+fn settings_that_cannot_form_an_api_path_are_refused() {
+    let mut config = tailscale::config::WorkerConfig::default();
+    for bad in [".", "..", "a/b", " corp.example ", ""] {
+        config.api.tailnet = bad.into();
+        assert!(config.validate().is_err(), "tailnet {bad:?}");
+    }
+    config.api.tailnet = "example.com".into();
+    config.validate().unwrap();
+    config.api.tailnet = "-".into();
+    config.api.base_url = "https://api.tailscale.com/ ".into();
+    assert!(config.validate().is_err(), "a padded base_url");
+}

@@ -159,7 +159,7 @@ impl Api {
                 renewed = true;
                 continue;
             }
-            return into_result(response);
+            return into_result(response, &token);
         }
     }
 
@@ -205,13 +205,29 @@ impl Api {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.contains("json") && !value.contains("hujson"));
-        let text = response.text().await.map_err(|error| {
-            format!("unavailable: reading the admin API's answer failed: {error}")
-        })?;
+        let text = match response.text().await {
+            Ok(text) => text,
+            // A refusal is decided by its status: an unreadable body must not keep a refused token.
+            Err(_) if status == 401 => String::new(),
+            Err(error) => {
+                return Err(format!(
+                    "unavailable: reading the admin API's answer failed: {error}"
+                ));
+            }
+        };
         let body = if text.trim().is_empty() {
             Value::Null
         } else if is_json {
-            serde_json::from_str(&text).unwrap_or(Value::String(text))
+            match serde_json::from_str(&text) {
+                Ok(value) => value,
+                // A success that is not the JSON it claims must not read as an empty answer.
+                Err(error) if (200..300).contains(&status) => {
+                    return Err(format!(
+                        "api_error: the admin API answered {status} with malformed JSON: {error}"
+                    ));
+                }
+                Err(_) => Value::String(text),
+            }
         } else {
             serde_json::from_str::<Value>(&text)
                 .ok()
@@ -224,7 +240,9 @@ impl Api {
 
 pub const HUJSON: &str = "application/hujson";
 
-fn into_result(response: Response) -> Result<Response, String> {
+/// An error for a non-2xx answer; its text never carries a credential, the
+/// bearer the request was sent with included.
+fn into_result(response: Response, bearer: &str) -> Result<Response, String> {
     if (200..300).contains(&response.status) {
         return Ok(response);
     }
@@ -249,6 +267,11 @@ fn into_result(response: Response) -> Result<Response, String> {
             Value::Null => String::new(),
             other => other.to_string().chars().take(300).collect(),
         });
+    let detail = if bearer.is_empty() {
+        detail
+    } else {
+        detail.replace(bearer, secrets::WITHHELD)
+    };
     let detail = secrets::scrub(&detail);
     Err(format!(
         "{code}: the Tailscale admin API answered {}{}",
@@ -266,7 +289,7 @@ fn into_result(response: Response) -> Result<Response, String> {
 /// can never point the token at another origin.
 pub fn endpoint(base_url: &str, path: &str, query: &[(String, String)]) -> Result<Url, String> {
     check_path(path)?;
-    let base = base_url.trim_end_matches('/');
+    let base = base_url.trim().trim_end_matches('/');
     let mut url = Url::parse(&format!("{base}/api/v2{path}"))
         .map_err(|error| format!("invalid_request: `{path}` is not a valid API path: {error}"))?;
     let origin = Url::parse(base_url).map_err(|error| format!("invalid_config: {error}"))?;
@@ -366,25 +389,55 @@ mod tests {
             status: 400,
             etag: None,
             body: serde_json::json!({"message": "bad key tskey-auth-abc", "key": "tskey-auth-abc"}),
-        })
+        }, "")
         .unwrap_err();
         assert!(!error.contains("tskey-auth-abc"), "{error}");
-        let error = into_result(Response {
-            status: 400,
-            etag: None,
-            body: Value::String("echo tskey-auth-abc".into()),
-        })
+        let error = into_result(
+            Response {
+                status: 400,
+                etag: None,
+                body: Value::String("echo tskey-auth-abc".into()),
+            },
+            "",
+        )
         .unwrap_err();
         assert!(!error.contains("tskey-auth-abc"), "{error}");
     }
 
     #[test]
+    fn errors_never_echo_the_bearer_they_were_sent_with() {
+        let error = into_result(
+            Response {
+                status: 403,
+                etag: None,
+                body: serde_json::json!({"message": "token opaque-bearer-123 lacks scope"}),
+            },
+            "opaque-bearer-123",
+        )
+        .unwrap_err();
+        assert!(!error.contains("opaque-bearer-123"), "{error}");
+        assert!(error.contains("lacks scope"), "{error}");
+    }
+
+    #[test]
+    fn a_padded_base_url_still_builds_an_api_path() {
+        let url = endpoint(" https://api.tailscale.com/ ", "/tailnet/-/devices", &[]).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://api.tailscale.com/api/v2/tailnet/-/devices"
+        );
+    }
+
+    #[test]
     fn errors_carry_a_code_and_the_api_message() {
-        let error = into_result(Response {
-            status: 412,
-            etag: None,
-            body: serde_json::json!({"message": "precondition failed"}),
-        })
+        let error = into_result(
+            Response {
+                status: 412,
+                etag: None,
+                body: serde_json::json!({"message": "precondition failed"}),
+            },
+            "",
+        )
         .unwrap_err();
         assert_eq!(
             error,

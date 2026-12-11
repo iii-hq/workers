@@ -75,11 +75,11 @@
             "type": "array"
           },
           "exit_node_enabled": {
-            "description": "Whether it is an enabled exit node others can use.",
+            "description": "Whether it serves as an exit node now: it advertises the default routes and they are enabled.",
             "type": "boolean"
           },
           "expires": {
-            "description": "When its key expires (RFC 3339); absent when expiry is disabled.",
+            "description": "When its key expires (RFC 3339); `null` when expiry is disabled.",
             "type": [
               "string",
               "null"

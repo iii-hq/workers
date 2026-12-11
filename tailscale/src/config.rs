@@ -85,8 +85,11 @@ impl Default for ApiConfig {
 impl ApiConfig {
     pub fn validate(&self) -> Result<(), String> {
         validate_api_base_url(&self.base_url)?;
-        if self.tailnet.trim().is_empty() || self.tailnet.contains('/') {
-            return Err("api.tailnet must be `-` or a tailnet name without `/`".to_string());
+        // The tailnet is a path segment of every request: `-`, or a name that is one segment as given.
+        let tailnet_ok = self.tailnet == "-"
+            || crate::api::segment("api.tailnet", &self.tailnet).is_ok_and(|s| s == self.tailnet);
+        if !tailnet_ok {
+            return Err("api.tailnet must be `-` or a tailnet name: letters, digits and `-_.@:`, not `.` or `..`".to_string());
         }
         if self.timeout_ms == 0 {
             return Err("api.timeout_ms must be greater than zero".to_string());
@@ -119,6 +122,9 @@ pub const API_HOST: &str = "api.tailscale.com";
 pub const LOOPBACK_ENV: &str = "III_TAILSCALE_API_LOOPBACK";
 
 pub fn validate_api_base_url(raw: &str) -> Result<(), String> {
+    if raw != raw.trim() {
+        return Err("api.base_url must not have spaces around it".to_string());
+    }
     let url = Url::parse(raw).map_err(|error| format!("api.base_url is not a URL: {error}"))?;
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
         && std::env::var(LOOPBACK_ENV).is_ok_and(|value| value == "1");
