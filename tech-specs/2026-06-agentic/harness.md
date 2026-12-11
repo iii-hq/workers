@@ -437,7 +437,10 @@ shared — see [README § Output contract](README.md#output-contract).
   enforced.
 - `{ type: "json", schema? }` — the result is a JSON value, validated against `schema` when
   supplied. The harness picks a strategy per turn:
-  - **Provider-native** — when `router::models::supports(model, "structured_output")` is true, the
+  - **Provider-native** — when the contract has a `schema` whose every object lists its
+    properties or says `additionalProperties: false` (strict output closes every object, so an open
+    one could only be answered with `{}`), and
+    `router::models::supports(model, "structured_output")` is true, the
     harness passes `response_format: { type: "json", schema }` on
     [`router::chat`](llm-router.md#routerchat) and parses the final assistant text as the result.
   - **`submit_result` fallback** — otherwise the harness injects a synthetic `submit_result`

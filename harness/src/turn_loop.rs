@@ -3549,7 +3549,7 @@ async fn finalize_with_contract(
         }
         crate::contract::OutputStrategy::ProviderNativeJson { schema } => {
             match crate::contract::parse_json_text(&text) {
-                Ok(value) => match crate::contract::validate_json(&value, schema.as_ref()) {
+                Ok(value) => match crate::contract::validate_json(&value, Some(schema)) {
                     Ok(()) => complete_validated(deps, session, record, value).await,
                     Err(msg) => retry_or_giveup(deps, session, record, &msg, json!(text)).await,
                 },
