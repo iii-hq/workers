@@ -120,7 +120,11 @@ async fn objects_round_trip_through_a_worker_bucket() {
     let (_, sent) = provider.calls.lock().unwrap()[0].clone();
     assert_eq!(sent["bucket"], "My Files");
     assert_eq!(sent["content_type"], "text/plain");
-    assert_eq!(sent["max_bytes"], Value::Null);
+    // Optional fields left unset are omitted, never sent as null.
+    assert!(
+        !sent.as_object().unwrap().contains_key("cache_control"),
+        "{sent}"
+    );
 
     let got = get_object::handle(
         &state,
