@@ -177,12 +177,17 @@ fn check_level(
 /// lose group and other write, as other iii programs share `cache/iii`).
 /// With `create`, a missing level is made with 0700; without it, a missing
 /// one is `None`. The cache folder itself only has to be a folder that not
-/// every user can change, unless sticky like `/tmp`.
+/// every user can change, unless sticky like `/tmp`; with `create`, it is
+/// made with 0700 when missing, with any missing folder above it (a fresh
+/// `$XDG_CACHE_HOME`, say).
 pub fn checked_folder(cache: &Path, create: bool) -> Result<Option<PathBuf>, String> {
     let meta = match std::fs::metadata(cache) {
         Ok(meta) => meta,
         Err(error) if error.kind() == ErrorKind::NotFound && create => {
-            make_folder(cache)?;
+            folder_builder()
+                .recursive(true)
+                .create(cache)
+                .map_err(|e| e.to_string())?;
             std::fs::metadata(cache).map_err(|e| e.to_string())?
         }
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -879,6 +884,21 @@ mod tests {
         assert!(!oldest.exists() && !newest.exists());
         assert!(today.exists() && new.exists() && turn.exists() && foreign.exists());
         std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    #[test]
+    fn missing_folders_above_the_cache_are_made() {
+        let base = temp_dir();
+        let cache = base.join("new-cache/acp");
+        let mut folder = Folder::new(Some(cache.clone()));
+        let path = folder.write("a.txt", b"a").unwrap();
+        assert!(path.starts_with(cache.join("iii/acp/uploads")));
+        #[cfg(unix)]
+        assert_eq!(
+            (mode(&base.join("new-cache")), mode(&cache)),
+            (0o700, 0o700)
+        );
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
