@@ -5,6 +5,7 @@ import type {
   ContainerEntry,
   DeclaredContainer,
   EditPatch,
+  PackageVersion,
 } from './compose-api'
 import { validateSettingsDraft } from './settings-validation'
 import {
@@ -132,6 +133,78 @@ const CONNECTION_STATE: Record<WorkerConnectionStatus, string> = {
 export const inPlaceVersion = (
   declared: Pick<DeclaredContainer, 'name' | 'ref' | 'source'>,
 ) => declared.source === 'package' && basename(declared.ref) === declared.name
+
+/** The registry tag a selector follows (`latest`, `next`…); null for an exact version or a range. */
+const channelOf = (selector: string | null) =>
+  selector && /^[a-z][\w.-]*$/i.test(selector) ? selector : null
+
+/** What a selector picks today: the tag it follows, else the registry's `latest`. */
+export function selectedVersion(
+  selector: string | null,
+  versions: readonly PackageVersion[],
+): string | null {
+  const tag = channelOf(selector) ?? 'latest'
+  const found =
+    versions.find((v) => v.tags.includes(tag)) ??
+    (tag === 'latest' ? versions[0] : undefined)
+  return found?.version ?? null
+}
+
+/**
+ * The newer version when what runs is behind what its selector picks today:
+ * an exact pin against `latest`, a channel's locked version against its tag.
+ * The lock keeps a channel on what it resolved until `compose::update`.
+ */
+export function outdatedVersion(
+  declared: Pick<DeclaredContainer, 'version' | 'resolved'>,
+  versions: readonly PackageVersion[],
+): string | null {
+  const { version, resolved } = declared
+  const running = channelOf(version)
+    ? resolved
+    : version && /^\d/.test(version)
+      ? version
+      : null
+  const target = selectedVersion(version, versions)
+  return running && target && running !== target ? target : null
+}
+
+/** Whether what runs (an exact pin, else the lock's version) is what the selector picks today. */
+export function isCurrent(
+  declared: Pick<DeclaredContainer, 'version' | 'resolved'>,
+  versions: readonly PackageVersion[],
+): boolean {
+  const { version, resolved } = declared
+  const running = version && /^\d/.test(version) ? version : resolved
+  return !!running && running === selectedVersion(version, versions)
+}
+
+/**
+ * How the page updates packages to `target`: a channel follower keeps its
+ * selector and resolves again through `compose::update`; exact pins move in
+ * place through `compose::add` (`changes`) when every one can.
+ */
+export function updatePlan(
+  names: readonly string[],
+  packages: readonly DeclaredContainer[],
+  target: (name: string) => string | null,
+): {
+  targets: string[]
+  changes: { ref: string; version: string }[] | null
+} {
+  const chosen = packages.filter((c) => names.includes(c.name))
+  const channel = (name: string) =>
+    channelOf(chosen.find((c) => c.name === name)?.version ?? null)
+  const inPlace =
+    chosen.length === names.length &&
+    chosen.every((c) => inPlaceVersion(c) && !channelOf(c.version))
+  return {
+    targets: names.map((name) => `${name}@${channel(name) ?? target(name)}`),
+    changes: inPlace
+      ? chosen.map((c) => ({ ref: c.ref, version: target(c.name) ?? 'latest' }))
+      : null,
+  }
+}
 
 /**
  * After an add or a remove Compose brings every declared container up, the
