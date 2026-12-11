@@ -812,12 +812,7 @@ impl Turn {
         let pending =
             raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find_map(stops));
         if let Some(event) = pending {
-            self.note(&event);
-            if let TurnEvent::Remove(why) = event {
-                self.stop_live(slot).await;
-                return Err(Failure::Other(why));
-            }
-            return Ok(StopReason::Aborted);
+            return self.stopped_before_prompt(slot, event).await;
         }
         let (earlier, failed): (Option<Rendered>, Option<String>) = match handoff {
             Some(Handoff::Context(r)) => (Some(r), None),
@@ -841,14 +836,28 @@ impl Turn {
             let writes = self.mapper.notice("context", data);
             self.writer.apply(writes).await;
         }
-        let live = slot.as_mut().expect("the turn's process is up");
+        let images = slot
+            .as_ref()
+            .is_some_and(|live| live.values.caps.prompt_image);
         let builder = Prompt {
             host: self.manager.host().as_ref(),
             session_id: &self.req.session_id,
             folder: Folder::new(self.manager.options.uploads_cache.clone()),
-            images: live.values.caps.prompt_image,
+            images,
         };
-        let mut prompt = builder.build(&self.req.message).await;
+        // The message's files are fetched one by one: a stop meanwhile ends
+        // the turn before the prompt, as it does before the earlier
+        // messages. Nothing waits between this and the prompt.
+        let built = tokio::select! {
+            biased;
+            Some(event) = next_stop(events) => Err(event),
+            prompt = builder.build(&self.req.message) => Ok(prompt),
+        };
+        let mut prompt = match built {
+            Ok(prompt) => prompt,
+            Err(event) => return self.stopped_before_prompt(slot, event).await,
+        };
+        let live = slot.as_mut().expect("the turn's process is up");
         if let Some(r) = &earlier {
             prompt.insert(0, json!({"type": "text", "text": r.text}));
         }
@@ -991,6 +1000,22 @@ impl Turn {
         Ok(stop_reason(
             answer?.get("stopReason").and_then(Value::as_str),
         ))
+    }
+
+    /// A stop before the prompt went out: the agent never gets it. The
+    /// entry's removal stops the process and fails the turn; any other stop
+    /// ends it aborted.
+    async fn stopped_before_prompt(
+        &mut self,
+        slot: &mut Option<Live>,
+        event: TurnEvent,
+    ) -> Result<StopReason, Failure> {
+        self.note(&event);
+        if let TurnEvent::Remove(why) = event {
+            self.stop_live(slot).await;
+            return Err(Failure::Other(why));
+        }
+        Ok(StopReason::Aborted)
     }
 
     /// The agent closed its output: waits for it to exit, and tells why the

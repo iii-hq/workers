@@ -274,3 +274,30 @@ async fn the_fake_agent_echoes_the_prompt_it_got() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_stop_while_the_files_are_fetched_never_prompts() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    // A hung engine: each fetch would wait out its 30 s.
+    s.host
+        .answer_with("session::get-attachment", |_| Err(support::HANG.into()));
+    let content = json!([{"type": "text", "text": "see"}, file("a_1", "notes.txt")]);
+    s.turn("s1", "t1", message(content)).await.unwrap();
+    support::eventually("the file is being fetched", || async {
+        s.host
+            .calls()
+            .iter()
+            .any(|(id, _)| id == "session::get-attachment")
+    })
+    .await;
+    let payload = json!({"session_id": "s1", "turn_id": "t1", "_caller_worker_id": "w"});
+    let answer = s.host.invoke("acp-fake::harness::cancel", payload).await;
+    assert_eq!(answer.unwrap(), json!({"cancelling": true}));
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "cancelled");
+    assert!(
+        !s.methods().iter().any(|m| m == "session/prompt"),
+        "{:?}",
+        s.methods()
+    );
+}
