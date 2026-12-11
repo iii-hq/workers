@@ -1725,8 +1725,10 @@ A send is refused before anything is written, `harness/rejected` with a
 
 An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`,
-`::answer` or `::release`, `harness::turn::report`, `harness::ask::open`,
-`harness::switch`, `session::set-harness` or `harness::handoff::*`.
+`::answer`, `::release` or `::adopt`, `harness::turn::report`, `harness::ask::open`,
+`harness::switch`, `session::set-harness`, `harness::handoff::*` or
+`ade::conversations::*` (an import that continues a session calls the
+agent's `adopt`).
 
 These internal functions serve the owning worker:
 

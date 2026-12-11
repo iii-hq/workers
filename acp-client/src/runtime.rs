@@ -9,6 +9,7 @@
 //! the boot sweep that settles the turns a stopped worker left.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -88,6 +89,10 @@ pub struct SessionRow {
     /// that opened the agent session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_before: Option<String>,
+    /// The agent session was started outside this worker and no prompt from
+    /// here has reached it yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
 }
 
 impl SessionRow {
@@ -103,6 +108,7 @@ impl SessionRow {
             acp_session_id: None,
             fingerprint: String::new(),
             cwd: String::new(),
+            adopted: false,
             ..self
         }
     }
@@ -188,6 +194,35 @@ pub struct ReleaseRequest {
     pub session_id: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AdoptRequest {
+    pub session_id: String,
+    /// The agent's own id of the session to continue.
+    pub agent_session_id: String,
+    /// The folder the agent session was started in.
+    pub cwd: String,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AdoptResponse {
+    Adopted,
+    Refused {
+        reason: AdoptRefusal,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptRefusal {
+    InvalidId,
+    NoFolder,
+    CannotResume,
+    Started,
+    InUse,
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ReleaseResponse {
@@ -205,6 +240,9 @@ pub enum BusyReason {
 #[derive(Default)]
 pub struct Runs {
     conversations: Mutex<HashMap<String, Arc<Conversation>>>,
+    /// Held by `Manager::adopt` from its check that the chat never ran to its
+    /// write: two imports of one agent session at once would both pass.
+    adopting: tokio::sync::Mutex<()>,
     /// The tasks `<ns>::task` sent, by session id, until their turn ends.
     pub(crate) tasks: Mutex<HashMap<String, Task>>,
     /// What the conversations' background items share.
@@ -295,8 +333,8 @@ pub(crate) struct Live {
     /// Of the entry the process was started with: a built-in gets its row's `iii_cli_env`.
     pub(crate) builtin: bool,
     pub(crate) cwd: String,
-    /// The session was opened new with the iii note's conditions met, and no
-    /// prompt has carried the note yet.
+    /// The session was opened new, or an adopted one was resumed, with the
+    /// iii note's conditions met, and no prompt has carried the note yet.
     pub(crate) note_owed: bool,
     /// The note's conditions held when the process started: a prompt that
     /// carries the earlier messages carries the note too.
@@ -526,6 +564,98 @@ impl Manager {
             save_row(host, &row.released()).await?;
         }
         Ok(ReleaseResponse::Released)
+    }
+
+    /// Before a chat's first turn, names the agent session, started outside
+    /// this worker, that the turn resumes.
+    pub async fn adopt(&self, key: &str, req: AdoptRequest) -> Result<AdoptResponse, String> {
+        let entry = self
+            .entry(key)
+            .await
+            .ok_or_else(|| format!("acp-client has no agent {key}"))?;
+        let name = &entry.name;
+        let refuse = |reason, message: String| Ok(AdoptResponse::Refused { reason, message });
+        let id = &req.agent_session_id;
+        // The agent's adapter joins the id into a file path unchecked.
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+        if id.is_empty() || id.len() > 128 || !id.bytes().all(plain) {
+            return refuse(
+                AdoptRefusal::InvalidId,
+                format!("{id:?} is not a {name} session id."),
+            );
+        }
+        let cwd = &req.cwd;
+        if !Path::new(cwd).is_absolute() || !Path::new(cwd).is_dir() {
+            return refuse(
+                AdoptRefusal::NoFolder,
+                format!("The folder {cwd} that the {name} session was started in is not there."),
+            );
+        }
+        // With nothing cached yet the turn falls back by itself when the agent refuses.
+        if let Some(cache) = self.cache(key).await
+            && !cache.caps.resume
+            && !cache.caps.load_session
+        {
+            return refuse(
+                AdoptRefusal::CannotResume,
+                format!("{name} cannot continue a session it started elsewhere."),
+            );
+        }
+        let _adopting = self.runs.adopting.lock().await;
+        let host = self.host().as_ref();
+        let session_id = &req.session_id;
+        let started = || {
+            refuse(
+                AdoptRefusal::Started,
+                format!("This chat has already run, so it cannot continue a {name} session."),
+            )
+        };
+        // Any row counts: a release clears the session and the turn but keeps the row.
+        let ran = lock(&self.runs.conversations).contains_key(session_id)
+            || load_row(host, session_id).await?.is_some();
+        if ran {
+            return started();
+        }
+        for value in state_list(host, SESSION_SCOPE).await? {
+            // As in the boot sweep: an unreadable row holds no session to protect.
+            let Ok(row) = serde_json::from_value::<SessionRow>(value) else {
+                continue;
+            };
+            if row.session_id == *session_id
+                || row.agent != key
+                || row.acp_session_id.as_ref() != Some(id)
+            {
+                continue;
+            }
+            let chat = host
+                .call(
+                    "session::get",
+                    json!({"session_id": row.session_id}),
+                    10_000,
+                )
+                .await?;
+            if !chat.is_null() {
+                return refuse(
+                    AdoptRefusal::InUse,
+                    format!("Another chat already continues this {name} session."),
+                );
+            }
+        }
+        let row = SessionRow {
+            session_id: session_id.clone(),
+            agent: key.to_string(),
+            fingerprint: entry.fingerprint(),
+            cwd: cwd.clone(),
+            acp_session_id: Some(id.clone()),
+            adopted: true,
+            ..SessionRow::default()
+        };
+        save_row(host, &row).await?;
+        // A turn accepted since the check above may have loaded the row before this save.
+        if lock(&self.runs.conversations).contains_key(session_id) {
+            return started();
+        }
+        Ok(AdoptResponse::Adopted)
     }
 
     /// False when `turn_id` is not running in that session of `key`.

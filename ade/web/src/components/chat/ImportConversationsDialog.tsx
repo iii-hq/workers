@@ -42,10 +42,12 @@ import { Hint } from '@/components/ui/Hint'
 import { SegmentedControl } from '@/components/ui/ModeToggle'
 import { SearchField } from '@/components/ui/SearchField'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
   type ConversationPreview,
   type ConversationSource,
+  continueHarness,
   conversationSources,
   conversationTitle,
   type Discovery,
@@ -61,6 +63,7 @@ import {
   titleFromPrompt,
 } from '@/lib/conversation-import'
 import { errText } from '@/lib/errors'
+import { refreshHarnessCatalog, useHarnessCatalog } from '@/lib/harnesses'
 import { formatElapsed } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
 
@@ -472,7 +475,10 @@ export function HistoryRow({
           {meta.join(' · ')}
         </span>
         {failure ? (
-          <span className="mt-0.5 block truncate font-inter text-body leading-5 text-alert">
+          <span
+            title={failure}
+            className="mt-0.5 block truncate font-inter text-body leading-5 text-alert"
+          >
             {failure}
           </span>
         ) : null}
@@ -658,6 +664,7 @@ export function PreviewPane({
   loading,
   selected,
   busy,
+  continuing,
   onToggle,
   onBack,
 }: {
@@ -668,6 +675,8 @@ export function PreviewPane({
   loading: boolean
   selected?: boolean
   busy?: boolean
+  /** The import continues the agent's session, so the chat runs in the folder it was started in. */
+  continuing?: boolean
   onToggle?: () => void
   onBack?: () => void
 }) {
@@ -688,7 +697,8 @@ export function PreviewPane({
         ? shown
         : null
   const title = conversation ? previewTitle(conversation, preview) : ''
-  const project = projectName(conversation?.cwd)
+  const launchCwd = continuing ? conversation?.launch_cwd : undefined
+  const project = projectName(launchCwd ?? conversation?.cwd)
   return (
     <section
       aria-label="Preview"
@@ -726,7 +736,15 @@ export function PreviewPane({
             ) : null}
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-inter text-body leading-5 text-ink-faint">
-            <Hint label={conversation.cwd ?? 'No project recorded'}>
+            <Hint
+              label={
+                launchCwd
+                  ? `Continues in ${launchCwd}`
+                  : continuing
+                    ? 'This history does not name the folder it started in, so it cannot be continued: turn off Continue to import a copy'
+                    : (conversation.cwd ?? 'No project recorded')
+              }
+            >
               <span className="inline-flex max-w-[16rem] items-center gap-1.5 rounded-md bg-surface px-1.5 py-0.5 text-xs font-medium text-ink-faint">
                 <FolderOpen className="size-4 shrink-0" aria-hidden />
                 <span className="truncate">{project ?? 'No project'}</span>
@@ -919,12 +937,19 @@ export function ImportFooter({
   onImportMore,
   onRetryFailed,
   onOpen,
+  continueIn,
 }: {
   phase: 'browse' | 'importing' | 'done'
   selectedCount: number
   canImport: boolean
   progress: { done: number; total: number; title: string }
   summary: ImportSummary | null
+  /** The agent the source's sessions can continue in; null when they cannot. */
+  continueIn: {
+    name: string
+    checked: boolean
+    onChange: (checked: boolean) => void
+  } | null
   onCancel: () => void
   onImport: () => void
   onImportMore: () => void
@@ -997,10 +1022,23 @@ export function ImportFooter({
   }
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-3 font-inter">
-      <p className="flex min-w-[16rem] flex-1 items-start gap-2 text-body leading-5 text-ink-faint">
-        <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
-        {LEFT_BEHIND}
-      </p>
+      <div className="flex min-w-[16rem] flex-1 flex-col items-start gap-2">
+        {continueIn ? (
+          <Checkbox
+            label={`Continue in ${continueIn.name}`}
+            checked={continueIn.checked}
+            onChange={(event) =>
+              continueIn.onChange(event.currentTarget.checked)
+            }
+          />
+        ) : null}
+        <p className="flex items-start gap-2 text-body leading-5 text-ink-faint">
+          <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+          {continueIn?.checked
+            ? `${continueIn.name} picks each session up with everything it remembers. Close the session in your terminal first, or the two will drift apart.`
+            : LEFT_BEHIND}
+        </p>
+      </div>
       <div className="ml-auto flex shrink-0 items-center gap-2">
         <Button variant="secondary" onClick={onCancel}>
           Cancel
@@ -1046,6 +1084,17 @@ export function ImportConversationsDialog({
   const [progress, setProgress] = useState({ done: 0, total: 0, title: '' })
   const [summary, setSummary] = useState<ImportSummary | null>(null)
   const busy = phase === 'importing'
+  // The dialog stays mounted while closed: read the engine only while it is open.
+  const caps = useChatCapabilities(open)
+  const catalog = useHarnessCatalog(open && caps.harnesses)
+  const agent = continueHarness(source, catalog, caps.adoptHarnesses)
+  const [continueInAgent, setContinueInAgent] = useState(true)
+  const continuing = agent !== null && continueInAgent
+
+  // The catalogue is read once per tab; the person may have signed in since.
+  useEffect(() => {
+    if (open && caps.harnesses) void refreshHarnessCatalog()
+  }, [open, caps.harnesses])
 
   // Search as you type: the server filters, so wait for the typing to settle.
   useEffect(() => {
@@ -1226,7 +1275,11 @@ export function ImportConversationsDialog({
       })
       setStatus((value) => ({ ...value, [id]: 'importing' }))
       try {
-        const result = await importConversation(source, id)
+        const result = await importConversation(
+          source,
+          id,
+          continuing ? agent.id : undefined,
+        )
         imported += 1
         messages += result.total_messages
         commands += result.imported_commands ?? 0
@@ -1250,8 +1303,8 @@ export function ImportConversationsDialog({
     setPhase('browse')
     setSummary(null)
     setStatus({})
-    setFailures({})
-    setSelected(new Set())
+    // Failed rows stay selected, with their sentence: one refused because it cannot continue can go again with the box off.
+    setSelected(new Set(failedIds))
   }
 
   const failedIds = Object.entries(status)
@@ -1510,6 +1563,7 @@ export function ImportConversationsDialog({
                   loading={previewLoading || showSkeleton}
                   selected={openId !== null && selected.has(openId)}
                   busy={busy}
+                  continuing={continuing}
                   onToggle={openId ? () => toggle(openId) : undefined}
                   onBack={() => setStep('list')}
                 />
@@ -1525,6 +1579,15 @@ export function ImportConversationsDialog({
             canImport={selectedIds.length > 0 && !loading && !error}
             progress={progress}
             summary={summary}
+            continueIn={
+              agent
+                ? {
+                    name: agent.name,
+                    checked: continueInAgent,
+                    onChange: setContinueInAgent,
+                  }
+                : null
+            }
             onCancel={() => onOpenChange(false)}
             onImport={() => void importIds(selectedIds)}
             onImportMore={importMore}

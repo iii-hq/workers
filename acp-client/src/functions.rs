@@ -17,7 +17,7 @@ use crate::host::{CallFuture, FunctionDef, Handler};
 use crate::manager::{AgentRow, AgentsList, Manager};
 use crate::permission::AnswerRequest;
 use crate::reconcile::{Wanted, WantedSet};
-use crate::runtime::{CancelRequest, ReleaseRequest, TurnRequest};
+use crate::runtime::{AdoptRequest, CancelRequest, ReleaseRequest, TurnRequest};
 use crate::task::{TaskRequest, TaskResponse};
 
 pub const AGENTS_LIST: &str = "acp-client::agents::list";
@@ -155,6 +155,18 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
                 let request: ReleaseRequest = serde_json::from_value(input)
                     .map_err(|e| format!("Not a release request: {e}"))?;
                 Ok(json!(m.release(request).await?))
+            }),
+        ),
+        wanted(
+            entry,
+            "adopt",
+            // Names no agent, so a rename keeps it registered.
+            "Before a Chat session's first turn, name the session this ACP agent already has, started outside iii, that the turn resumes. Answers refused with a reason when it cannot.".to_string(),
+            serde_json::to_value(schemars::schema_for!(AdoptRequest)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: AdoptRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not an adopt request: {e}"))?;
+                Ok(json!(m.adopt(&key, request).await?))
             }),
         ),
         task(manager, entry),
