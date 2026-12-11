@@ -72,7 +72,8 @@ pub struct AttachRequest {
     /// The chat's title, as the dialog shows it.
     pub title: String,
     /// True when `title` is the session's own, as its agent listed it: the chat keeps it. A title
-    /// the dialog made up gives way to the chat's first message.
+    /// the dialog made up gives way to the session's first message, or to the chat's first
+    /// message when none was copied.
     #[serde(default)]
     pub own_title: bool,
 }
@@ -80,6 +81,8 @@ pub struct AttachRequest {
 #[derive(Serialize, JsonSchema)]
 pub struct AttachResult {
     pub session_id: String,
+    /// The earlier messages adopt wrote into the chat; 0 when none.
+    pub messages: usize,
 }
 
 fn handler_error(error: impl std::fmt::Display) -> Error {
@@ -156,7 +159,7 @@ pub fn register(iii: &Arc<IIIClient>) {
             async move { attach(&client, req).await.map_err(handler_error) }
         })
         .description(
-            "Create an empty ADE conversation that continues an agent's own session, as `<harness>::harness::sessions` lists it.",
+            "Create an ADE conversation that continues an agent's own session, as `<harness>::harness::sessions` lists it, with the earlier messages the agent replays.",
         )
         .metadata(json!({"internal":true})),
     );
@@ -165,12 +168,17 @@ pub fn register(iii: &Arc<IIIClient>) {
 /// Messages per `session::append-many` call.
 const APPEND_BATCH: usize = 200;
 
+/// Every ade call but attach's adopt.
+const CALL_TIMEOUT_MS: u64 = 30_000;
+/// Attach's adopt loads and writes the session's history: up to a minute each, plus margin.
+const ATTACH_ADOPT_TIMEOUT_MS: u64 = 180_000;
+
 async fn rpc(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Value> {
     iii.call(CallRequest {
         function_id: function_id.into(),
         payload,
         action: None,
-        timeout_ms: Some(30_000),
+        timeout_ms: Some(CALL_TIMEOUT_MS),
     })
     .await
     .map_err(Into::into)
@@ -239,31 +247,66 @@ async fn discard(iii: &IIIClient, session_id: &str, error: anyhow::Error) -> any
     }
 }
 
-/// Binds the new chat to the agent's own session. On a refusal or a failed call the chat is
-/// removed and the error is the sentence the person sees.
+/// The adopt call; with `history` adopt also writes the session's earlier messages, which takes longer.
+fn adopt_request(
+    harness: &str,
+    session_id: &str,
+    agent_session_id: &str,
+    cwd: &str,
+    history: bool,
+) -> CallRequest {
+    let mut payload =
+        json!({"session_id": session_id, "agent_session_id": agent_session_id, "cwd": cwd});
+    if history {
+        payload["history"] = json!(true);
+    }
+    CallRequest {
+        function_id: format!("{harness}::harness::adopt"),
+        payload,
+        action: None,
+        timeout_ms: Some(if history {
+            ATTACH_ADOPT_TIMEOUT_MS
+        } else {
+            CALL_TIMEOUT_MS
+        }),
+    }
+}
+
+/// Binds the new chat to the agent's own session and returns adopt's answer. On a refusal or a
+/// failed call the chat is removed and the error is the sentence the person sees.
 async fn adopt_or_discard(
     iii: &IIIClient,
     harness: &str,
     session_id: &str,
     agent_session_id: &str,
     cwd: &str,
-) -> Result<()> {
-    let refusal = match rpc(
-        iii,
-        &format!("{harness}::harness::adopt"),
-        json!({"session_id": session_id, "agent_session_id": agent_session_id, "cwd": cwd}),
-    )
-    .await
+    history: bool,
+) -> Result<Value> {
+    let (answer, refusal) = match iii
+        .call(adopt_request(
+            harness,
+            session_id,
+            agent_session_id,
+            cwd,
+            history,
+        ))
+        .await
     {
-        Ok(answer) => adopt_refusal(&answer).map(anyhow::Error::msg),
-        Err(error) => Some(anyhow!(
-            "Could not ask {harness} to continue the session: {error}"
-        )),
+        Ok(answer) => {
+            let refusal = adopt_refusal(&answer).map(anyhow::Error::msg);
+            (answer, refusal)
+        }
+        Err(error) => (
+            Value::Null,
+            Some(anyhow!(
+                "Could not ask {harness} to continue the session: {error}"
+            )),
+        ),
     };
     if let Some(error) = refusal {
         return Err(discard(iii, session_id, error).await);
     }
-    Ok(())
+    Ok(answer)
 }
 
 async fn import_transcript(
@@ -382,7 +425,8 @@ async fn import_transcript(
         return Err(discard(iii, &session_id, error).await);
     }
     if let Some((harness, folder)) = continue_in.zip(folder) {
-        adopt_or_discard(iii, harness, &session_id, &source.id, folder).await?;
+        // Its messages come from the file, not from the agent.
+        adopt_or_discard(iii, harness, &session_id, &source.id, folder, false).await?;
     }
     Ok(ImportResult {
         session_id,
@@ -394,6 +438,29 @@ async fn import_transcript(
 
 /// acp-client's `MAX_TITLE_CHARS`: the list cuts titles to this many characters.
 const MAX_TITLE_CHARS: usize = 300;
+/// The web's `TITLE_MAX_CHARS`: a title made from a first message is cut to this many characters.
+const DERIVED_TITLE_CHARS: usize = 60;
+
+/// The title a chat with a made-up title takes from the session's first message, as the web's
+/// `deriveTitle` makes it; `None` keeps the chat's title.
+fn renamed_title(req: &AttachRequest, answer: &Value) -> Option<String> {
+    if req.own_title {
+        return None;
+    }
+    let clean = answer["first_message"]
+        .as_str()?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if clean.is_empty() {
+        return None;
+    }
+    if clean.chars().count() <= DERIVED_TITLE_CHARS {
+        return Some(clean);
+    }
+    let cut: String = clean.chars().take(DERIVED_TITLE_CHARS).collect();
+    Some(format!("{}…", cut.trim_end()))
+}
 
 /// The `session::create` request of an attach; a blank title is refused here, before anything exists.
 fn attach_payload(req: &AttachRequest, imported_at: i64) -> Result<Value> {
@@ -408,15 +475,16 @@ fn attach_payload(req: &AttachRequest, imported_at: i64) -> Result<Value> {
         Some((req.harness.as_str(), req.cwd.as_str())),
         imported_at,
     );
-    // The chat is empty, so its first message would rename it: the session's own title stays.
+    // The web renames a chat from its first message only while it holds none of the person's: the session's own title must be marked here.
     if req.own_title {
         payload["metadata"]["title_manual"] = json!(true);
     }
     Ok(payload)
 }
 
-/// An empty chat on the agent, in the session's folder, bound to the agent's own session: its
-/// first message resumes it. Nothing is copied; the agent remembers the earlier messages.
+/// A chat on the agent, in the session's folder, bound to the agent's own session: its first
+/// message resumes it. It opens with the earlier messages the agent replays, which adopt writes;
+/// empty when the agent replays none.
 async fn attach(iii: &IIIClient, req: AttachRequest) -> Result<AttachResult> {
     let imported_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
     let payload = attach_payload(&req, imported_at)?;
@@ -425,15 +493,30 @@ async fn attach(iii: &IIIClient, req: AttachRequest) -> Result<AttachResult> {
         .as_str()
         .context("Created session ID is missing")?
         .to_owned();
-    adopt_or_discard(
+    let answer = adopt_or_discard(
         iii,
         &req.harness,
         &session_id,
         &req.agent_session_id,
         &req.cwd,
+        true,
     )
     .await?;
-    Ok(AttachResult { session_id })
+    if let Some(title) = renamed_title(&req, &answer) {
+        let patch = json!({"session_id": session_id, "title": title});
+        if let Err(error) = rpc(iii, "session::patch-meta", patch).await {
+            tracing::warn!(
+                %session_id,
+                %error,
+                "could not name the continued chat from its first message"
+            );
+        }
+    }
+    let messages = answer["messages"].as_u64().unwrap_or(0) as usize;
+    Ok(AttachResult {
+        session_id,
+        messages,
+    })
 }
 
 #[cfg(test)]
@@ -613,6 +696,48 @@ mod tests {
     }
 
     #[test]
+    fn an_attach_asks_adopt_for_the_history_and_waits_longer() {
+        let call = adopt_request("acp-opencode", "chat-1", "ses_1", "/work/app", true);
+        assert_eq!(call.function_id, "acp-opencode::harness::adopt");
+        assert_eq!(
+            call.payload,
+            json!({"session_id": "chat-1", "agent_session_id": "ses_1", "cwd": "/work/app", "history": true})
+        );
+        assert_eq!(call.timeout_ms, Some(180_000));
+        let call = adopt_request("acp-claude", "chat-2", "ses_2", "/work/app", false);
+        assert_eq!(
+            call.payload,
+            json!({"session_id": "chat-2", "agent_session_id": "ses_2", "cwd": "/work/app"})
+        );
+        assert_eq!(call.timeout_ms, Some(30_000));
+    }
+
+    #[test]
+    fn a_made_up_title_gives_way_to_the_sessions_first_message() {
+        let made_up = AttachRequest {
+            own_title: false,
+            ..attach_request("app · Dec 10")
+        };
+        let answer = json!({"status": "adopted", "history": "loaded", "messages": 6, "first_message": "Fix   the\nparser"});
+        assert_eq!(
+            renamed_title(&made_up, &answer).as_deref(),
+            Some("Fix the parser")
+        );
+        assert_eq!(renamed_title(&attach_request("Fix login"), &answer), None); // a session's own title stays
+        let long = json!({"first_message": format!("{}tail", "word ".repeat(20))});
+        assert_eq!(
+            renamed_title(&made_up, &long),
+            Some(format!("{}…", "word ".repeat(12).trim_end()))
+        );
+        for none in [
+            json!({"status": "adopted", "history": "none", "messages": 0}),
+            json!({"first_message": " \n "}),
+        ] {
+            assert_eq!(renamed_title(&made_up, &none), None);
+        }
+    }
+
+    #[test]
     fn an_attached_chat_runs_on_its_agent_in_the_session_folder() {
         assert_eq!(
             attach_payload(&attach_request("  Fix login "), 7).unwrap(),
@@ -749,6 +874,24 @@ mod tests {
                 Ok::<_, Error>(json!({"deleted":true}))
             }),
         );
+        let stored = sessions.clone();
+        let patches = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let patched = patches.clone();
+        iii.register_function(
+            "session::patch-meta",
+            RegisterFunction::new(move |mut request: Value| {
+                if request["title"] == "Break the rename" {
+                    return Err(Error::Handler("patch failed".into()));
+                }
+                request.as_object_mut().unwrap().remove("_caller_worker_id");
+                let mut stored = stored.lock().unwrap();
+                stored
+                    .get_mut(request["session_id"].as_str().unwrap())
+                    .unwrap()["title"] = request["title"].clone();
+                patched.lock().unwrap().push(request);
+                Ok(json!({}))
+            }),
+        );
         let adopt_answer = Arc::new(Mutex::new(json!({"status":"adopted"})));
         let adopt_requests = Arc::new(Mutex::new(Vec::<Value>::new()));
         let (answer, requests) = (adopt_answer.clone(), adopt_requests.clone());
@@ -882,8 +1025,11 @@ mod tests {
         assert_eq!(deleted.lock().unwrap().last(), Some(&refused));
         assert_eq!(sessions.lock().unwrap().len(), 4);
 
-        // An attach creates an empty chat on the agent, in the session's folder, and binds it.
-        *adopt_answer.lock().unwrap() = json!({"status":"adopted"});
+        // An attach creates a chat on the agent, in the session's folder, and binds it.
+        *adopt_answer.lock().unwrap() = json!({
+            "status": "adopted", "history": "loaded", "messages": 6,
+            "first_message": "Fix the parser"
+        });
         let attach_to = |harness: &str| AttachRequest {
             harness: harness.into(),
             agent_session_id: "ses_1".into(),
@@ -907,6 +1053,9 @@ mod tests {
         );
         assert_eq!(sessions.lock().unwrap().len(), before);
         let attached = attach(&iii, attach_to("acp-claude")).await.unwrap();
+        assert_eq!(attached.messages, 6);
+        // The session's own title stays.
+        assert!(patches.lock().unwrap().is_empty());
         {
             let stored = sessions.lock().unwrap();
             let chat = &stored[&attached.session_id];
@@ -922,9 +1071,35 @@ mod tests {
                 "session_id": attached.session_id,
                 "agent_session_id": "ses_1",
                 "cwd": "/work/app",
+                "history": true,
             }))
         );
         assert_eq!(sessions.lock().unwrap().len(), 5);
+
+        // A made-up title gives way to the session's first message.
+        let made_up = || AttachRequest {
+            title: "app · Dec 10".into(),
+            own_title: false,
+            ..attach_to("acp-claude")
+        };
+        let named = attach(&iii, made_up()).await.unwrap();
+        assert_eq!(
+            sessions.lock().unwrap()[&named.session_id]["title"],
+            "Fix the parser"
+        );
+        assert_eq!(
+            patches.lock().unwrap().last(),
+            Some(&json!({"session_id": named.session_id, "title": "Fix the parser"}))
+        );
+
+        // A failed rename is only logged: the chat keeps its made-up title.
+        adopt_answer.lock().unwrap()["first_message"] = json!("Break the rename");
+        let kept = attach(&iii, made_up()).await.unwrap();
+        assert_eq!(kept.messages, 6);
+        assert_eq!(
+            sessions.lock().unwrap()[&kept.session_id]["title"],
+            "app · Dec 10"
+        );
 
         // The same session again: adopt's sentence, and the second chat is removed.
         *adopt_answer.lock().unwrap() = json!({
@@ -945,7 +1120,7 @@ mod tests {
             .to_owned();
         assert_ne!(refused, attached.session_id);
         assert_eq!(deleted.lock().unwrap().last(), Some(&refused));
-        assert_eq!(sessions.lock().unwrap().len(), 5);
+        assert_eq!(sessions.lock().unwrap().len(), 7);
 
         // A harness with no worker behind it leaves no chat either.
         let error = attach(&iii, attach_to("acp-nothing"))
@@ -957,7 +1132,7 @@ mod tests {
                 .to_string()
                 .starts_with("Could not ask acp-nothing to continue the session:")
         );
-        assert_eq!(sessions.lock().unwrap().len(), 5);
+        assert_eq!(sessions.lock().unwrap().len(), 7);
         iii.shutdown_async().await;
     }
 }
