@@ -2379,6 +2379,25 @@ workers:
         outputs:
         - dist
     publish: true
+  ui-runtime:
+    source:
+      path: ui-runtime
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: ui-runtime
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      - armv7-unknown-linux-gnueabihf
+      windows_exception: the vendored QuickJS and the app's iiiui C build with pthreads (the watchdog thread); the MSVC runners are not set up for them yet
+    publish: true
   system:
     source:
       path: system
