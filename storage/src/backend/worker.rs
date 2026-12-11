@@ -202,8 +202,9 @@ struct Failure {
 #[derive(Debug, Deserialize)]
 struct ErrorReply {
     code: String,
+    /// `null` is no message (a Python provider's `None`).
     #[serde(default)]
-    message: String,
+    message: Option<String>,
     #[serde(default)]
     size: Option<u64>,
     /// `OBJECT_TOO_LARGE`: the service's own limit, when lower than the cap
@@ -220,15 +221,22 @@ const COPY_UNSUPPORTED: &str = "COPY_UNSUPPORTED";
 /// raise. The codes are the ones `storage::*` itself answers with; any other
 /// code is a `PROVIDER_ERROR` carrying it as `inner_code`.
 fn provider_failure(function_id: &str, error: &Value, context: Failure) -> BackendError {
-    let error: ErrorReply = match serde_json::from_value(error.clone()) {
+    let error: ErrorReply = match serde_path_to_error::deserialize(error.clone()) {
         Ok(error) => error,
-        Err(_) => {
+        Err(failure) => {
+            let path = failure.path().to_string();
+            let reason = crate::config::sanitize_serde_error(&failure.inner().to_string());
             return invalid_reply(
                 function_id,
-                "`error` must be an object with a `code`".into(),
+                if path.is_empty() || path == "." {
+                    format!("`error`: {reason}")
+                } else {
+                    format!("`error.{path}`: {reason}")
+                },
             );
         }
     };
+    let message = error.message.unwrap_or_default();
     // A provider's own limit only ever lowers the cap storage holds the call
     // to; where storage holds it to none, only the provider's own counts.
     let cap = match (context.cap, error.cap) {
@@ -237,7 +245,7 @@ fn provider_failure(function_id: &str, error: &Value, context: Failure) -> Backe
     };
     match (error.code.as_str(), error.size) {
         ("OBJECT_NOT_FOUND", _) => BackendError::NotFound,
-        ("PROVIDER_AUTH_FAILED", _) => BackendError::AuthFailed(error.message),
+        ("PROVIDER_AUTH_FAILED", _) => BackendError::AuthFailed(message),
         // Too large is only true of a size past the cap: a caller that
         // trims to the cap must then succeed.
         // It must also be the size of what was asked: the body a write sent,
@@ -261,7 +269,7 @@ fn provider_failure(function_id: &str, error: &Value, context: Failure) -> Backe
         }
         _ => BackendError::Provider {
             inner_code: Some(error.code),
-            message: error.message,
+            message,
         },
     }
 }
@@ -1336,6 +1344,32 @@ mod tests {
         assert!(
             matches!(err, BackendError::ObjectTooLarge { .. }),
             "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_without_a_message_is_still_read() {
+        // `message: null` (a Python provider's `None`) is no message.
+        let caller = Canned::new(Ok(
+            json!({ "error": { "code": "OBJECT_NOT_FOUND", "message": null } }),
+        ));
+        let deleted = backend(caller)
+            .delete(DeleteReq {
+                key: "k".into(),
+                version_id: None,
+            })
+            .await
+            .unwrap();
+        assert!(!deleted.deleted);
+        // A malformed one names the field, not the value.
+        let caller = Canned::new(Ok(
+            json!({ "error": { "code": "X", "size": "secret-ish" } }),
+        ));
+        let err = backend(caller).get(get("k")).await.unwrap_err();
+        let text = format!("{err:?}");
+        assert!(
+            text.contains("`error.size`") && !text.contains("secret-ish"),
+            "{text}"
         );
     }
 
