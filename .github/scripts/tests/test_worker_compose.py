@@ -268,6 +268,7 @@ def test_every_rust_worker_ships_windows_or_justifies_its_absence():
         "tmux",  # Drives the host's tmux server; tmux has no Windows build.
         "provider-antigravity",  # Drives the Antigravity CLI (agy), which ships for macOS and Linux only.
         "system",  # Reads Linux's /proc and /sys or macOS's IOKit; no Windows reader.
+        "ui-runtime",  # The app's QuickJS and iiiui C, vendored, build with pthreads (the watchdog thread).
         # New workers, never published for Windows: llama.cpp from source.
         "judge-semif",
         "judge-decider",

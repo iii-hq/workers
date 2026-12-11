@@ -27,24 +27,40 @@ fn validate_function(function_id: &str) -> Result<(), String> {
     if function_id == "state::claim-namespace"
         || function_id == "engine::observers::dispose"
         || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
-        // Another harness's turn controls and the calls its worker makes back:
-        // a guest must not drive an agent that runs with its own permissions.
-        || ["::harness::turn", "::harness::cancel", "::harness::answer"]
+        // Another harness's turn controls, release, the adoption of a session
+        // and the list of its agent's sessions, the calls its worker makes
+        // back, the switch, the write behind it and the hand-off text: a
+        // guest must not drive an agent that runs with its own permissions,
+        // or move a chat.
+        || [
+            "::harness::turn",
+            "::harness::cancel",
+            "::harness::answer",
+            "::harness::release",
+            "::harness::adopt",
+            "::harness::sessions",
+        ]
             .iter()
             .any(|suffix| function_id.ends_with(suffix))
         || function_id == "harness::turn::report"
         || function_id == "harness::ask::open"
         // A card answer reaches `<ns>::harness::answer` one hop later.
         || function_id == "harness::ask::answer"
+        || function_id == "harness::switch"
+        || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"
         || [
             "harness::state::",
+            "harness::handoff::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // An import with `continue_in`, and an attach, make the ADE call
+            // `<ns>::harness::adopt` one hop later.
+            "ade::conversations::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))

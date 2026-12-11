@@ -52,6 +52,11 @@ pub struct ConversationSummary {
     pub source: Source,
     pub title: String,
     pub cwd: Option<String>,
+    /// The folder a continued chat runs in. Claude Code: the folder the session was started
+    /// in, which its history is filed under. Codex: the folder of the thread's latest settings,
+    /// as `codex resume` picks it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_cwd: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     /// User and assistant turns that carry text: what the import calls messages.
@@ -120,6 +125,8 @@ pub struct Transcript {
     pub conversation: ConversationSummary,
     pub messages: Vec<ExternalMessage>,
     pub warnings: Vec<String>,
+    /// Claude Code only: the folders its rows name, each once, in order.
+    pub(super) folders: Vec<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -314,10 +321,13 @@ fn records(mut reader: impl BufRead, mut visit: impl FnMut(Value) -> Result<()>)
 fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Result<Transcript> {
     let mut messages = Vec::new();
     let mut cwd = None;
+    let mut launch_cwd = None;
+    let mut folders = Vec::new();
     let mut title = None;
     let incomplete = match source {
         Source::Codex => {
             let mut has_meta = false;
+            let mut settings_cwd = None;
             let mut provider = None;
             let mut model = None;
             let mut seen = HashSet::new();
@@ -388,6 +398,12 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                             text(payload, "type") != Some("thread_rolled_back"),
                             "Rewound Codex histories are not supported in this import"
                         );
+                        if text(payload, "type") == Some("thread_settings_applied")
+                            && text(payload, "thread_id") == Some(id)
+                            && let Some(folder) = text(&payload["thread_settings"], "cwd")
+                        {
+                            settings_cwd = Some(folder.to_owned());
+                        }
                         if text(payload, "type") != Some("item_completed") {
                             return Ok(());
                         }
@@ -453,6 +469,7 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                 Ok(())
             })?;
             ensure!(has_meta, "Codex session metadata is missing");
+            launch_cwd = settings_cwd.or_else(|| cwd.clone());
             ensure!(
                 messages.iter().any(ExternalMessage::is_turn),
                 "No supported Codex messages found; completed item events are required"
@@ -469,6 +486,9 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                     return Ok(());
                 }
                 if let Some(value) = text(&row, "cwd") {
+                    if !folders.iter().any(|folder| folder == value) {
+                        folders.push(value.to_owned());
+                    }
                     cwd = Some(value.to_owned());
                 }
                 match text(&row, "type") {
@@ -654,6 +674,7 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
             source,
             title,
             cwd,
+            launch_cwd,
             created_at: first.timestamp,
             updated_at: modified_at.max(last.timestamp),
             message_count,
@@ -661,6 +682,7 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
         },
         messages,
         warnings,
+        folders,
     })
 }
 
@@ -885,12 +907,42 @@ fn read_file(source: Source, root: &Path, path: &Path) -> Result<Transcript> {
     let metadata = file.metadata()?;
     let modified_at = metadata.modified()?.duration_since(UNIX_EPOCH)?.as_millis() as i64;
     // Snapshot the observed length so a live source cannot extend this read indefinitely.
-    parse(
+    let mut transcript = parse(
         source,
         id,
         BufReader::new(file.take(metadata.len())),
         modified_at,
-    )
+    )?;
+    if source == Source::ClaudeCode {
+        let project = path.parent().and_then(Path::file_name);
+        transcript.conversation.launch_cwd = transcript
+            .folders
+            .iter()
+            .find(|folder| {
+                claude_project_dir(folder)
+                    .as_deref()
+                    .map(std::ffi::OsStr::new)
+                    == project
+            })
+            .cloned();
+    }
+    Ok(transcript)
+}
+
+/// The name Claude Code files a folder's histories under: every UTF-16 unit
+/// that is not an ASCII letter or digit becomes '-'. `None` past 200 units,
+/// where Claude Code cuts the name and appends a hash this does not compute.
+fn claude_project_dir(cwd: &str) -> Option<String> {
+    let units: Vec<u16> = cwd.encode_utf16().collect();
+    (units.len() <= 200).then(|| {
+        units
+            .iter()
+            .map(|&unit| match char::from_u32(unit.into()) {
+                Some(c) if c.is_ascii_alphanumeric() => c,
+                _ => '-',
+            })
+            .collect()
+    })
 }
 
 pub fn discover(source: Source, query: Option<&str>, cursor: Option<&str>) -> Result<Catalog> {
@@ -1441,5 +1493,125 @@ mod tests {
             assert_eq!(files(Source::ClaudeCode, &root).unwrap().len(), 27);
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn claude_project_dir_replaces_every_other_character() {
+        assert_eq!(
+            claude_project_dir("/home/me/my.app_v2").as_deref(),
+            Some("-home-me-my-app-v2")
+        );
+        assert_eq!(claude_project_dir("/a/😀").as_deref(), Some("-a---"));
+        assert!(claude_project_dir(&format!("/{}", "x".repeat(199))).is_some());
+        assert!(claude_project_dir(&format!("/{}", "x".repeat(200))).is_none());
+    }
+
+    /// A history whose session moved from `/work/app` into `/work/app/sub`,
+    /// filed under `<root>/projects/<project>/`.
+    fn moved_history(project: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ade-history-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("projects").join(project);
+        fs::create_dir_all(&dir).unwrap();
+        let mut first = claude("u1", None, "user", json!("start here"));
+        first["cwd"] = json!("/work/app");
+        let mut second = claude("a1", Some("u1"), "assistant", json!("moved"));
+        second["cwd"] = json!("/work/app/sub");
+        fs::write(dir.join(format!("{ID}.jsonl")), jsonl(vec![first, second])).unwrap();
+        root
+    }
+
+    #[test]
+    fn the_launch_folder_is_the_one_the_history_is_filed_under() {
+        let root = moved_history("-work-app");
+        let transcript = read_at(Source::ClaudeCode, &root, ID).unwrap();
+        assert_eq!(
+            transcript.conversation.launch_cwd.as_deref(),
+            Some("/work/app")
+        );
+        assert_eq!(
+            transcript.conversation.cwd.as_deref(),
+            Some("/work/app/sub")
+        );
+        let catalog = discover_at(Source::ClaudeCode, &root, None, None).unwrap();
+        assert_eq!(
+            catalog.conversations[0].launch_cwd.as_deref(),
+            Some("/work/app")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn no_launch_folder_when_no_row_names_the_project_directory() {
+        let root = moved_history("project");
+        let transcript = read_at(Source::ClaudeCode, &root, ID).unwrap();
+        assert_eq!(transcript.conversation.launch_cwd, None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    const OTHER: &str = "0198ff66-9317-7000-8000-000000000002";
+    fn settings(thread: Option<&str>, cwd: &str) -> Value {
+        let mut payload = json!({"type":"thread_settings_applied","thread_settings":{"cwd":cwd}});
+        if let Some(thread) = thread {
+            payload["thread_id"] = json!(thread);
+        }
+        json!({"type":"event_msg","payload":payload})
+    }
+    fn codex_user() -> Value {
+        json!({"type":"event_msg","payload":{"type":"item_completed","completed_at_ms":1000,"item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"hello"},{"type":"image","image_url":"private"}]}}})
+    }
+    fn codex_agent() -> Value {
+        json!({"type":"event_msg","payload":{"type":"item_completed","completed_at_ms":2000,"item":{"type":"AgentMessage","id":"a1","content":[{"type":"Text","text":"hello back"}]}}})
+    }
+
+    #[test]
+    fn codex_continues_in_the_folder_of_its_latest_own_settings() {
+        let bytes = jsonl(vec![
+            json!({"type":"session_meta","payload":{"id":ID,"cwd":"/work/app","model_provider":"openai"}}),
+            settings(Some(ID), "/work/app"),
+            codex_user(),
+            settings(Some(ID), "/work/app/sub"),
+            codex_agent(),
+        ]);
+        let result = parse(Source::Codex, ID, bytes.as_slice(), 3000).unwrap();
+        assert_eq!(
+            result.conversation.launch_cwd.as_deref(),
+            Some("/work/app/sub")
+        );
+        assert_eq!(result.conversation.cwd.as_deref(), Some("/work/app"));
+    }
+
+    #[test]
+    fn codex_ignores_settings_it_does_not_own() {
+        let bytes = jsonl(vec![
+            json!({"type":"session_meta","payload":{"id":ID,"cwd":"/project","model_provider":"openai"}}),
+            settings(Some(OTHER), "/elsewhere"),
+            settings(None, "/unowned"),
+            codex_user(),
+            codex_agent(),
+        ]);
+        let result = parse(Source::Codex, ID, bytes.as_slice(), 3000).unwrap();
+        assert_eq!(result.conversation.launch_cwd.as_deref(), Some("/project"));
+    }
+
+    #[test]
+    fn codex_without_settings_continues_in_its_first_folder() {
+        let bytes = jsonl(vec![
+            json!({"type":"session_meta","payload":{"id":ID,"cwd":"/project","model_provider":"openai"}}),
+            codex_user(),
+            codex_agent(),
+        ]);
+        let result = parse(Source::Codex, ID, bytes.as_slice(), 3000).unwrap();
+        assert_eq!(result.conversation.launch_cwd.as_deref(), Some("/project"));
+    }
+
+    #[test]
+    fn codex_without_any_folder_has_none_to_continue_in() {
+        let bytes = jsonl(vec![
+            json!({"type":"session_meta","payload":{"id":ID,"model_provider":"openai"}}),
+            codex_user(),
+            codex_agent(),
+        ]);
+        let result = parse(Source::Codex, ID, bytes.as_slice(), 3000).unwrap();
+        assert_eq!(result.conversation.launch_cwd, None);
     }
 }

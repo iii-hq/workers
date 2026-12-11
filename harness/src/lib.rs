@@ -40,6 +40,7 @@ pub mod filesystem_grants;
 pub mod filesystem_scope;
 pub mod folders;
 pub mod functions;
+pub mod handoff;
 pub mod hooks;
 pub mod ids;
 pub mod inflight;

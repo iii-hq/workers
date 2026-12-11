@@ -260,8 +260,9 @@ refuse in the `harness` entry, whose keys it checks strictly: rolling back
 keeps booting, since an older harness never reads `harness-chat`. Keys left
 out keep their default; a key this harness cannot read is logged and left at
 its default, and unknown keys are ignored. It hot-reloads like the `harness`
-entry. A pre-release build kept both keys in the `harness` entry: the harness
-copies them into `harness-chat` and drops them from `harness` at boot.
+entry. A pre-release build kept `default_model` and `folder_preload` in the
+`harness` entry: the harness copies them into `harness-chat` and drops them
+from `harness` at boot.
 
 ```yaml
 default_model:                   # the model new conversations start with on this engine (harness::chat-settings::set changes it); absent: none
@@ -276,6 +277,7 @@ folder_preload:                  # contracts a conversation in a folder starts w
   - coder::list-folder
   - shell::exec
   - web::fetch
+handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
 ```
 
 ## Anonymous usage reporting
@@ -1224,8 +1226,9 @@ when every call says `work_remains: false` (a waiting user message still
 goes to the model; under a `submit_result` contract the step never ends
 there); otherwise the model is asked again as after any call. If that next
 step ends with no text (or the step cap ends the turn), the earlier reply is
-the turn's result; a next step that is only descriptions with no text goes
-on like any call step (the reply stays kept for an empty end). A user
+the turn's result; a next step that is only descriptions with no text, or
+one cut at the output limit before any call or text, goes on like any call
+step (the reply stays kept for an empty end). A user
 message read after that reply drops it.
 
 **Titles.** When a root conversation's first turn completes (not failed or
@@ -1625,7 +1628,8 @@ answers the harnesses a conversation can run in:
       "id": "iii", "name": "iii", "worker": "harness", "state": "ready",
       "description": "Built in: any model, this engine’s functions, profiles",
       "capabilities": { "model": true, "effort": true, "profiles": true,
-                        "attachments": true, "compact": true, "stop": true }
+                        "attachments": true, "compact": true, "stop": true,
+                        "switch_from": false, "switch_to": false }
     }
   ]
 }
@@ -1639,9 +1643,11 @@ functions claim one id, the one in the namespace the id names
 (`acp-opencode::harness::describe` for `acp-opencode`) is listed, else the
 first; the other is left out and logged. `state` is `ready`, `sign_in`, `install` or `soon` (an unknown state
 reads as `soon`); only `ready` can start a conversation. `capabilities` lists
-the composer controls the harness supports: `model` (the model picker),
-`effort`, `profiles`, `attachments`, `compact` and `stop`. A control it does
-not name is one it does not support. The others come ready first, then
+what the harness supports: the composer controls `model` (the model picker),
+`effort`, `profiles`, `attachments`, `compact` and `stop`, and `switch_from`
+and `switch_to`, whether a chat can leave or enter it with `harness::switch`
+(iii sets neither yet). A capability it does not name is one it does not
+support. The others come ready first, then
 `sign_in`, `install` and `soon`, each by name.
 
 The model list belongs to the harness. `harness::harnesses::models { harness? }`
@@ -1712,15 +1718,21 @@ A send is refused before anything is written, `harness/rejected` with a
   `<namespace>::harness::turn` is not registered or its worker is gone.
 - `harness_mismatch` `{ session_id, harness, requested }`: the request names
   another harness than the session's (its `harness`, else its
-  `metadata.agent`).
+  `metadata.agent`). Its message says the chat's harness can be switched
+  from the harness selector (`harness::switch`), or, for an iii chat, to
+  start a new chat.
 - `unsupported_by_harness` `{ harness, what }`: `harness::retry` or
   `harness::compact` (`/compact`) on a session another harness runs.
 
 An iii agent cannot send to a session another harness runs
-(`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`
-or `::answer`, `harness::turn::report` or `harness::ask::open`.
+(`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`,
+`::answer`, `::release`, `::adopt` or `::sessions` (the list of every session
+that agent has), `harness::turn::report`, `harness::ask::open`,
+`harness::switch`, `session::set-harness`, `harness::handoff::*` or
+`ade::conversations::*` (an import that continues a session, and an attach,
+call the agent's `adopt`).
 
-Two internal functions serve the owning worker:
+These internal functions serve the owning worker:
 
 - `harness::turn::report { session_id, turn_id, kind, status?, reason?,
   result_error?, error_kind?, context? }`: `progress` keeps the context
@@ -1731,9 +1743,66 @@ Two internal functions serve the owning worker:
 - `harness::ask::open { session_id, turn_id, question_id, request }`: opens a
   question card for the running turn. Its answer goes to
   `<namespace>::harness::answer`, never into a new turn.
+- `harness::handoff::render { session_id, before_entry_id }`: the
+  conversation before `before_entry_id` as text, for an agent session that
+  starts on a chat with history. Answers `{ text, omitted: { count,
+  from_entry_id, to_entry_id } | null }`, or `null` when nothing comes
+  before it; `count` is rendered items, the ids are entry ids. It keeps
+  messages, notifications, replies and calls with their harness, card
+  answers, notices (not acp-client's `no_resume` and `context_deferred`),
+  errors and harness switches; it drops thinking, images and progress. Long
+  items keep their head and tail; the items up to the person's first
+  message and the newest that fit `handoff_budget_bytes` (`harness-chat`)
+  are kept. It fails only when the transcript cannot be read.
 
-An answer's harness is its session's: the assistant message's `agent` names
-the agent worker that produced it, and is absent on this worker's turns.
+An answer's harness is the one that wrote it: the assistant message's
+`agent` names the agent worker that produced it, and is absent on this
+worker's turns. After a switch, a chat holds replies of both harnesses.
+
+### Switching a chat's harness
+
+`harness::switch { session_id, harness }` (internal) answers
+`{ session_id, from, to }`. Phase 1 moves a chat only from a harness that
+advertises `switch_from` (or one no longer listed) to one that advertises
+`switch_to`; iii, legacy, read-only and sub-agent chats are refused.
+
+Before the session lock, refused with `{ session_id, to }`:
+
+- `target_unavailable`: the target is unknown, not ready, or its worker is
+  not running.
+- `target_cannot_switch`: the target is iii, or does not advertise
+  `switch_to`.
+
+Under the lock, `switch_refused { reason, session_id, from, to }`:
+
+- `same_harness`: the chat already runs in the target.
+- `not_switchable`: an iii, legacy, read-only or sub-agent chat.
+- `source_cannot_switch`: the chat's harness does not advertise
+  `switch_from`.
+- `turn_running`: a turn is running.
+- `queued_messages`: messages wait in the queue.
+- `open_card`: a question card is open.
+- `armed_wake`: an observer, wake or child report can still fire; the
+  first three are named.
+- `subagent_working`: a sub-agent of the chat is still working.
+- `agent_busy`: the old agent's worker answered busy.
+- `release_failed`: the release call failed or timed out. The old agent
+  may already have ended its agent session for the chat; the chat is still
+  in the old harness, and the switch can be tried again.
+
+Other failures are not refusals and carry no `extra`:
+`harness/invalid_request` (no such chat, or it is being deleted),
+`harness/dependency` (session-manager does not register
+`session::set-harness`, or that call failed) and `harness/state` (the
+harness could not clear its record of the chat's last turn). A client shows
+their text as is.
+
+Then, in order: `<namespace>::harness::release` (15 s; skipped for a
+harness not listed whose worker registers no release), forget the turn
+record, `session::set-harness` with
+`unset: ["model","thinking_level","speed"]`, the `harness_switch { from, to }`
+custom entry. A crash between steps leaves a chat that still sends. Callers
+give the call a timeout above the 15 s release (the ADE uses 60 s).
 
 ## Observable functions
 

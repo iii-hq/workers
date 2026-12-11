@@ -172,7 +172,7 @@ pub struct StatusChangedEvent {
     pub timestamp: i64,
 }
 
-/// `session::on-meta-updated`: title/description/metadata changed.
+/// `session::on-meta-updated`: title/description/metadata or harness changed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MetaUpdatedEvent {
     pub session_id: String,
@@ -180,6 +180,12 @@ pub struct MetaUpdatedEvent {
     pub description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<JsonMap>,
+    /// The session's stored harness after this write, on every meta write;
+    /// absent when none is recorded (reads as `metadata.agent`, then `iii`)
+    /// and from an older session-manager, so a reader keeps the harness it
+    /// holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     pub timestamp: i64,
 }
 
@@ -390,7 +396,7 @@ pub fn register_event_functions(iii: &IIIClient) {
     register_event_function::<MetaUpdatedEvent>(
         iii,
         ON_META_UPDATED_FN,
-        "A session's title/description/metadata changed. Observe it with filters on \
+        "A session's title/description/metadata or harness changed. Observe it with filters on \
          input.session_id and input.session_metadata.<key>.",
     );
     register_event_function::<SessionDeletedEvent>(

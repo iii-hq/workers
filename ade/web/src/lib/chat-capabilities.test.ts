@@ -67,6 +67,8 @@ describe('chat capabilities (spec §0.2)', () => {
       harnesses: false,
       harnessModels: false,
       acpBackground: false,
+      adoptHarnesses: [],
+      sessionHarnesses: [],
     })
   })
 
@@ -97,7 +99,34 @@ describe('chat capabilities (spec §0.2)', () => {
       harnesses: false,
       harnessModels: false,
       acpBackground: false,
+      adoptHarnesses: [],
+      sessionHarnesses: [],
     })
+  })
+
+  it('lists the harnesses that can continue a session', () => {
+    const caps = capabilitiesFromCatalog({
+      functions: [
+        { function_id: 'acp-x::harness::adopt' },
+        { function_id: 'acp-claude::harness::adopt' },
+        { function_id: 'acp-claude::harness::describe' },
+      ],
+    })
+    expect(caps.adoptHarnesses).toEqual(['acp-claude', 'acp-x'])
+    expect(capabilitiesFromCatalog(engineList()).adoptHarnesses).toEqual([])
+  })
+
+  it('lists the harnesses whose agents list their own sessions', () => {
+    const caps = capabilitiesFromCatalog({
+      functions: [
+        { function_id: 'acp-opencode::harness::sessions' },
+        { function_id: 'acp-claude::harness::sessions' },
+        { function_id: 'acp-claude::harness::adopt' },
+      ],
+    })
+    expect(caps.sessionHarnesses).toEqual(['acp-claude', 'acp-opencode'])
+    expect(caps.adoptHarnesses).toEqual(['acp-claude'])
+    expect(capabilitiesFromCatalog(engineList()).sessionHarnesses).toEqual([])
   })
 
   it('reads harness::projects::list alone as the old folder catalogue, not projects', () => {

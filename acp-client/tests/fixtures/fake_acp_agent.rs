@@ -3,14 +3,22 @@
 //!
 //! At each start it reads the JSON script named by `FAKE_ACP_SCRIPT` (none:
 //! `{}`), appends its whole environment, as one JSON object line, to
-//! `FAKE_ACP_ENV`, and appends every frame it receives, as one JSON line, to
-//! `FAKE_ACP_LOG`. Every key of the script is optional:
+//! `FAKE_ACP_ENV`, and its working folder, as one JSON string line, to
+//! `cwd.jsonl` in the same folder, and appends every frame it receives, as one
+//! JSON line, to `FAKE_ACP_LOG`. Every key of the script is optional:
 //!
 //! - `stderr`: lines written to stderr at start.
 //! - `exit_on_start`: exit with this code right after `stderr`.
 //! - `answers`: `{"<method>": {"result": ..} | {"error": ..} | {"hang": true}
 //!   | {"exit": <code>}}` replaces the default answer of that request; `hang`
-//!   never answers, `exit` exits with that code without answering.
+//!   never answers, `exit` exits with that code without answering. A list of
+//!   them serves one per request of that method in this process, and the last
+//!   repeats.
+//! - `ask_before`: `{"<method>": <permission>}`: before it answers that
+//!   request, the agent sends `<permission>` as a prompt's `permission` is sent
+//!   and waits for its answer, on a thread of its own. It does not apply to
+//!   `session/prompt` unless `answers` scripts that method: an unscripted
+//!   prompt uses `prompts[i].permission`.
 //! - `before` / `after`: `{"<method>": [<update>]}` sent before / after the
 //!   answer of that request (replay on `session/load`; `usage_update` after
 //!   `session/new`). `session/prompt` has its own `updates` instead.
@@ -43,6 +51,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -62,6 +71,8 @@ struct Agent {
     /// signals. Signalled before the thread stalls too, so a cancel that
     /// arrives early is not lost.
     cancels: Mutex<Vec<(Value, Sender<()>)>>,
+    /// How many requests of each method this process answered from a list of answers.
+    calls: Mutex<HashMap<String, usize>>,
 }
 
 fn main() {
@@ -77,6 +88,14 @@ fn main() {
             .map(|(k, v)| (k, Value::String(v)))
             .collect();
         append(&path, &Value::Object(env));
+        // Beside the environment, not in it: that line is the environment alone.
+        append(
+            Path::new(&path)
+                .with_file_name("cwd.jsonl")
+                .to_str()
+                .unwrap(),
+            &json!(std::env::current_dir().expect("a working folder")),
+        );
     }
     for line in script["stderr"].as_array().into_iter().flatten() {
         eprintln!("{}", line.as_str().unwrap_or_default());
@@ -92,6 +111,7 @@ fn main() {
         permissions: AtomicUsize::new(0),
         permission_answers: Mutex::new(HashMap::new()),
         cancels: Mutex::new(Vec::new()),
+        calls: Mutex::new(HashMap::new()),
     });
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -179,6 +199,17 @@ impl Agent {
                 let (agent, id) = (self.clone(), id.clone());
                 std::thread::spawn(move || agent.prompt(&id, &params, &cancelled));
             }
+            (Some(method), Some(id)) if self.script["ask_before"].get(method).is_some() => {
+                let (agent, id, method) = (self.clone(), id.clone(), method.to_string());
+                // Its own thread: the answer `ask` waits for arrives on this one.
+                std::thread::spawn(move || {
+                    agent.ask(
+                        &params["sessionId"],
+                        &agent.script["ask_before"][method.as_str()],
+                    );
+                    agent.request(&id, &method, &params);
+                });
+            }
             (Some(method), Some(id)) => self.request(id, method, &params),
             // Other notifications are only logged.
             _ => {}
@@ -191,7 +222,17 @@ impl Agent {
             &self.script["before"][method],
             Duration::ZERO,
         );
-        let answer = match self.script["answers"].get(method) {
+        let scripted = match self.script["answers"].get(method) {
+            Some(Value::Array(list)) => {
+                let mut calls = self.calls.lock().unwrap();
+                let n = calls.entry(method.to_string()).or_default();
+                let entry = list.get(*n).or(list.last());
+                *n += 1;
+                entry
+            }
+            other => other,
+        };
+        let answer = match scripted {
             Some(scripted) if scripted["hang"] == json!(true) => return,
             Some(scripted) if scripted.get("exit").is_some() => {
                 std::process::exit(scripted["exit"].as_i64().unwrap_or(1) as i32)

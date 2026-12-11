@@ -147,6 +147,7 @@ rules:
   - '!session::ensure'
   - '!session::set-meta'
   - '!session::patch-meta'
+  - '!session::set-harness'
   - '!session::set-draft'
   - '!session::set-status'
   - '!session::delete'
@@ -242,6 +243,12 @@ rules:
   - '!harness::function::call'
   - '!harness::function::resolve'
   - '!harness::stop'
+  # Moving a chat to another harness is the person's call from the harness
+  # selector; the hand-off text is read by the worker that opens the new
+  # agent session. The old agent's <namespace>::harness::release is denied
+  # by '!acp-*::harness::*' above.
+  - '!harness::switch'
+  - '!harness::handoff::*'
   - '!harness::on-config-change'
   - '!harness::sweep-pending'
   - '!harness::on-session-deleted'
@@ -618,6 +625,16 @@ rules:
   - system::interfaces
   - system::disks
   - system::sensors
+  # ui-runtime: the iii app's plumbing. It opens, feeds, renews and closes the
+  # VMs that draw workers' native UIs on a device; on-vm-event and fence are
+  # the worker's own (private: only it calls them). None is for agents.
+  - '!ui-runtime::open'
+  - '!ui-runtime::post'
+  - '!ui-runtime::renew'
+  - '!ui-runtime::close'
+  - '!ui-runtime::gc'
+  - '!ui-runtime::on-vm-event'
+  - '!ui-runtime::fence'
   # tailscale: read-only status/configuration are safe; share publishes the
   # Console on a new listener and stop tears a route down, so both stay
   # approval-gated. Config-reload callback and Console asset are bus-internal.

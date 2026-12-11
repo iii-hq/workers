@@ -31,10 +31,13 @@ parameters / arrive in events; channel names are never stored (resolve via
 
 ## Secrets
 
-Config reads expand `${VAR}` against the live process env on every read, so token
-fields default to env indirection (`${SLACK_BOT_TOKEN}`) with the real secret in
-the engine env; a raw paste in the console also works. Token values are never
-logged, including on rotation.
+Config reads expand `${VAR}` against the live engine environment (falling back
+to a raw read expanded against the worker's own process environment when the
+engine lacks the variable), and blank credential fields (`bot_token`,
+`user_token`, `app_token`, `signing_secret`) fall back to `SLACK_BOT_TOKEN`,
+`SLACK_USER_TOKEN`, `SLACK_APP_TOKEN`, and `SLACK_SIGNING_SECRET` in the
+worker's process environment. Explicit non-empty values in configuration always
+take precedence. Token values are never logged, including on rotation.
 
 ## Bridge enablement and reload
 

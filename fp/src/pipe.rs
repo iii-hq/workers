@@ -535,6 +535,8 @@ fn forbidden_unprefixed_step(
         || function_id.ends_with("::ui-content")
         // A worker's native-app bundle, for the iii app (`<ns>::native-ui`).
         || function_id.ends_with("::native-ui")
+        // The VMs that draw workers' native UIs for the iii app, run on the engine.
+        || function_id.starts_with("ui-runtime::")
         || matches!(
             function_id,
             "stories::ui-file"
@@ -1663,6 +1665,8 @@ mod tests {
             ("shell::ui-state::set", "console UI"),
             ("kanban::ui-content", "console UI"),
             ("system::native-ui", "console UI"),
+            ("ui-runtime::post", "console UI"),
+            ("ui-runtime::fence", "console UI"),
             ("stories::ui-file", "console UI"),
             ("browser::pick::start", "console UI"),
             ("computer::frame", "console UI"),

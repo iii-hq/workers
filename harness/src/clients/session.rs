@@ -21,6 +21,9 @@ pub struct LoadedEntry {
     pub message: Option<AgentMessage>,
     #[serde(default)]
     pub custom: Option<LoadedCustom>,
+    /// The writer-supplied origin: absent on a person's message, `notification: true` on a wake or child report, `{turn_id}` on an agent worker's own writes.
+    #[serde(default)]
+    pub origin: Option<Value>,
 }
 
 /// How much of each message [`SessionClient::messages_from`] asks for.
@@ -52,6 +55,9 @@ pub struct SessionLink {
     pub parent_turn_id: Option<String>,
     /// The child's session status as listed (`working`, `done`, …).
     pub status: Option<String>,
+    /// `metadata.read_only` is true: an agent's own sub-agent, which its
+    /// worker answers for.
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -172,6 +178,9 @@ pub struct SessionSummary {
 /// The root sessions [`SessionClient::root_summaries`] reads: session-manager's
 /// largest page.
 pub const ROOT_PAGE: u64 = 500;
+
+/// Stores a session's harness ([`SessionClient::set_harness`]).
+pub const SET_HARNESS_FN: &str = "session::set-harness";
 
 impl SessionSummary {
     /// A top-level metadata string, when set and non-empty.
@@ -627,6 +636,7 @@ impl SessionClient {
                         .and_then(Value::as_str)
                         .map(str::to_string),
                     status: meta.status,
+                    read_only: metadata.get("read_only").and_then(Value::as_bool) == Some(true),
                 });
             }
 
@@ -715,6 +725,21 @@ impl SessionClient {
             payload["reason"] = json!(r);
         }
         self.call("session::set-status", payload).await.map(|_| ())
+    }
+
+    /// Store the harness a session runs in, dropping the `unset` metadata keys.
+    pub async fn set_harness(
+        &self,
+        session_id: &str,
+        harness: &str,
+        unset: &[&str],
+    ) -> Result<(), HarnessError> {
+        self.call(
+            SET_HARNESS_FN,
+            json!({"session_id": session_id, "harness": harness, "unset": unset}),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Append a message entry (idempotent on `entry_id`). Returns the entry id.
@@ -858,19 +883,30 @@ impl SessionClient {
         session_id: &str,
         include_custom: bool,
     ) -> Result<Vec<LoadedEntry>, HarnessError> {
-        const PAGE_LIMIT: u64 = 500;
+        self.read_path(session_id, include_custom, false).await
+    }
+
+    /// The whole active path for the hand-off, every page, with the custom
+    /// entries of [`crate::handoff::KEPT_CUSTOM_TYPES`] and without image
+    /// bytes where session-manager can leave them out.
+    pub async fn messages_without_images(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
+        self.read_path(session_id, true, true).await
+    }
+
+    async fn read_path(
+        &self,
+        session_id: &str,
+        include_custom: bool,
+        handoff: bool,
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
         let mut out: Vec<LoadedEntry> = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = BTreeSet::new();
         loop {
-            let mut payload = json!({
-                "session_id": session_id,
-                "include_custom": include_custom,
-                "limit": PAGE_LIMIT,
-            });
-            if let Some(c) = &cursor {
-                payload["cursor"] = json!(c);
-            }
+            let payload = path_page_payload(session_id, include_custom, handoff, cursor.as_deref());
             let resp = self.call("session::messages", payload).await?;
             let arr = resp
                 .get("messages")
@@ -1051,6 +1087,31 @@ fn init_payload(
     }
     if let Some(k) = kind {
         payload["kind"] = json!(k);
+    }
+    payload
+}
+
+/// One `session::messages` page request of [`SessionClient::messages`] and
+/// [`SessionClient::messages_without_images`].
+fn path_page_payload(
+    session_id: &str,
+    include_custom: bool,
+    handoff: bool,
+    cursor: Option<&str>,
+) -> Value {
+    let mut payload = json!({
+        "session_id": session_id,
+        "include_custom": include_custom,
+        "limit": 500,
+    });
+    if handoff {
+        // Only images with an `attachment_id` come back without data; a
+        // session-manager that predates `custom_types` returns every kind.
+        payload["include_image_data"] = json!(false);
+        payload["custom_types"] = json!(crate::handoff::KEPT_CUSTOM_TYPES);
+    }
+    if let Some(value) = cursor {
+        payload["cursor"] = json!(value);
     }
     payload
 }
@@ -1259,6 +1320,22 @@ mod tests {
         assert!(full.get("content").is_none());
         assert!(full.get("custom_types").is_none());
         assert_eq!(full["cursor"], "c_1");
+    }
+
+    // Prevents: the handoff read pulling every image's bytes or every compaction
+    // record, or missing the notice, error and harness_switch entries it renders.
+    #[test]
+    fn the_handoff_read_asks_for_kept_custom_entries_without_image_bytes() {
+        assert_eq!(
+            path_page_payload("s_1", true, true, Some("c_1")),
+            json!({"session_id": "s_1", "include_custom": true, "include_image_data": false,
+                "custom_types": ["notice", "error", "harness_switch"], "limit": 500, "cursor": "c_1"})
+        );
+        // `messages` keeps sending what it sends today.
+        assert_eq!(
+            path_page_payload("s_1", false, false, None),
+            json!({"session_id": "s_1", "include_custom": false, "limit": 500})
+        );
     }
 
     #[test]

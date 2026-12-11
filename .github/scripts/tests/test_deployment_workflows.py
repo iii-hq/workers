@@ -331,13 +331,19 @@ def test_build_manifest_is_attested_and_only_written_after_every_upload_succeeds
     assert "if" not in manifest
     assert "always()" not in str(manifest)
     steps = manifest["steps"]
-    attest = next(step for step in steps if str(step.get("uses", "")).startswith("actions/attest-build-provenance@"))
-    assert attest["with"] == {"subject-path": "manifest.json"}
+    attest, again = [step for step in steps if str(step.get("uses", "")).startswith("actions/attest-build-provenance@")]
+    assert attest["with"] == again["with"] == {"subject-path": "manifest.json"}
+    assert attest["uses"] == again["uses"]
+    # Only the first try may fail softly; the retry runs only after it failed
+    # and its own failure fails the job, so no manifest goes out unattested.
+    assert attest["continue-on-error"] is True and attest["id"] == "attest"
+    assert again["if"] == "steps.attest.outcome == 'failure'"
+    assert "continue-on-error" not in again
     upload = next(step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@"))
     assert upload["with"]["name"] == "build-manifest"
     assert upload["with"]["path"] == "manifest.json"
     assert upload["with"]["if-no-files-found"] == "error"
     assert upload["with"]["retention-days"] == 90
-    assert steps.index(attest) < steps.index(upload)
+    assert steps.index(attest) < steps.index(again) < steps.index(upload)
     for name in ("resolve", "assemble", "upload"):
         assert "always()" not in str(workflow["jobs"][name]), name

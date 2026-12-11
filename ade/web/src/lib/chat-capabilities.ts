@@ -20,6 +20,8 @@
  * | `harnesses`      | `harness::harnesses::list`  | no Harness chip, marks or Settings section; every chat is iii's (chat harnesses M2) |
  * | `harnessModels`  | `harness::harnesses::models` | the model picker reads `llm-router` directly (chat harnesses D15) |
  * | `acpBackground`  | `acp-client::background::list` (and `read`, `stop`, `on-changed`) | no background tray, chips or monitor cards in an `acp-<key>` chat (acp-agents §3, §4) |
+ * | `adoptHarnesses` | `<harness>::harness::adopt` | an import is never offered to continue in the agent |
+ * | `sessionHarnesses` | `<harness>::harness::sessions` | the import dialog lists no agent's own sessions |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
  * has `harness::retry`, `tmux::accounts::credential` and `session::patch-meta`
@@ -76,12 +78,16 @@ export interface ChatCapabilities {
    * sees them.
    */
   acpBackground: boolean
+  /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
+  adoptHarnesses: string[]
+  /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
+  sessionHarnesses: string[]
 }
 
 /** The flags named by one function; `claudeAccounts` is three of them, `acpBackground` needs `ACP_BACKGROUND_FUNCTIONS` too. */
 type FunctionCapability = Exclude<
   keyof ChatCapabilities,
-  'loaded' | 'claudeAccounts'
+  'loaded' | 'claudeAccounts' | 'adoptHarnesses' | 'sessionHarnesses'
 >
 
 export const CAPABILITY_FUNCTIONS = {
@@ -126,6 +132,19 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   harnesses: false,
   harnessModels: false,
   acpBackground: false,
+  adoptHarnesses: [],
+  sessionHarnesses: [],
+}
+
+const ADOPT_SUFFIX = '::harness::adopt'
+const SESSIONS_SUFFIX = '::harness::sessions'
+
+/** The harnesses with a function `<harness><suffix>` in the catalogue, sorted. */
+function harnessesWith(ids: Set<string>, suffix: string): string[] {
+  return [...ids]
+    .filter((id) => id.endsWith(suffix))
+    .map((id) => id.slice(0, -suffix.length))
+    .sort()
 }
 
 const WATCH_FN = 'ade::chat-capabilities-watch'
@@ -145,9 +164,12 @@ function emit(): void {
 }
 
 function same(a: ChatCapabilities, b: ChatCapabilities): boolean {
-  return (Object.keys(a) as (keyof ChatCapabilities)[]).every(
-    (key) => a[key] === b[key],
-  )
+  return (Object.keys(a) as (keyof ChatCapabilities)[]).every((key) => {
+    const [x, y] = [a[key], b[key]]
+    // A fresh catalogue read builds a new list: compare its ids, not the array.
+    if (Array.isArray(x) && Array.isArray(y)) return x.join() === y.join()
+    return x === y
+  })
 }
 
 function set(next: ChatCapabilities): void {
@@ -186,6 +208,8 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     harnesses: ids.has(CAPABILITY_FUNCTIONS.harnesses),
     harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
     acpBackground: ACP_BACKGROUND_FUNCTIONS.every((id) => ids.has(id)),
+    adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
+    sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
   }
 }
 

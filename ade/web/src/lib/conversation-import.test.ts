@@ -1,15 +1,26 @@
 import { describe, expect, it, vi } from 'vitest'
+import {
+  ALL_HARNESS_CAPABILITIES,
+  type HarnessCatalog,
+  type HarnessState,
+} from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import {
+  attachSession,
+  continueHarness,
   conversationTitle,
   discoverConversations,
   discoveryNotices,
   fallbackTitle,
   importConversation,
+  listAgentSessions,
+  listedHarnesses,
   previewConversation,
   previewNotices,
   projectName,
   promptText,
+  searchSessions,
+  sessionConversation,
   titleFromPrompt,
 } from './conversation-import'
 
@@ -32,6 +43,66 @@ it('uses read discovery/preview functions and imports only explicitly selected i
     ['ade::conversations::preview', { source: 'claude-code', id: 'history-1' }],
     ['ade::conversations::import', { source: 'claude-code', id: 'history-1' }],
   ])
+})
+
+it('asks the import to continue in the agent only when told to', async () => {
+  const call = vi.fn().mockResolvedValue({})
+  vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  await importConversation('claude-code', 'a', 'acp-claude')
+  await importConversation('claude-code', 'a')
+  expect(call.mock.calls).toEqual([
+    [
+      'ade::conversations::import',
+      { source: 'claude-code', id: 'a', continue_in: 'acp-claude' },
+    ],
+    ['ade::conversations::import', { source: 'claude-code', id: 'a' }],
+  ])
+})
+
+it("offers to continue only in the source's own ready harness that has adopt", () => {
+  const catalog = (state: 'ready' | 'sign_in'): HarnessCatalog => ({
+    default: 'iii',
+    harnesses: [
+      {
+        id: 'acp-claude',
+        name: 'Claude Code',
+        description: '',
+        worker: 'acp-client',
+        state,
+        capabilities: ALL_HARNESS_CAPABILITIES,
+      },
+      {
+        id: 'acp-codex',
+        name: 'Codex',
+        description: '',
+        worker: 'acp-client',
+        state,
+        capabilities: ALL_HARNESS_CAPABILITIES,
+      },
+    ],
+  })
+  expect(
+    continueHarness('claude-code', catalog('ready'), ['acp-claude'])?.id,
+  ).toBe('acp-claude')
+  // An older acp-client without adopt.
+  expect(continueHarness('claude-code', catalog('ready'), [])).toBeNull()
+  expect(
+    continueHarness('claude-code', catalog('sign_in'), ['acp-claude']),
+  ).toBeNull()
+  expect(
+    continueHarness('claude-code', { default: 'iii', harnesses: [] }, [
+      'acp-claude',
+    ]),
+  ).toBeNull()
+  expect(
+    continueHarness('codex', catalog('ready'), ['acp-claude', 'acp-codex'])?.id,
+  ).toBe('acp-codex')
+  // Adopt on the other agent only.
+  expect(continueHarness('codex', catalog('ready'), ['acp-claude'])).toBeNull()
+  expect(continueHarness('codex', catalog('sign_in'), ['acp-codex'])).toBeNull()
+  expect(
+    continueHarness('claude-code', catalog('ready'), ['acp-codex']),
+  ).toBeNull()
 })
 
 it('keeps separate server IDs when importing the same source twice', async () => {
@@ -198,4 +269,149 @@ describe('notices', () => {
       }),
     ).toEqual({ truncated: true, problems: [] })
   })
+})
+
+const session = {
+  agent_session_id: 'ses_1',
+  cwd: '/work/app',
+  title: 'Fix the parser',
+  updated_at: '2026-12-10T09:00:00Z',
+}
+
+it('asks an agent for its sessions, for one folder when given, and says a failed call as failed', async () => {
+  const answer = { status: 'ok', sessions: [session], truncated: false }
+  const call = vi.fn().mockResolvedValue(answer)
+  vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  expect(await listAgentSessions('acp-opencode')).toEqual(answer)
+  await listAgentSessions('acp-opencode', '/work/app')
+  expect(call.mock.calls).toEqual([
+    ['acp-opencode::harness::sessions', {}],
+    ['acp-opencode::harness::sessions', { cwd: '/work/app' }],
+  ])
+  call.mockRejectedValueOnce(new Error('Invocation timeout after 300000ms'))
+  expect(await listAgentSessions('acp-opencode')).toEqual({
+    status: 'failed',
+    message: 'Invocation timeout after 300000ms',
+  })
+})
+
+it('says an answer in no shape it knows as failed', async () => {
+  const call = vi.fn()
+  vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  for (const answer of [
+    { status: 'later', message: 'Soon.' },
+    { sessions: [session], truncated: false },
+    { status: 'ok', truncated: false },
+    { status: 'sign_in' },
+    null,
+  ]) {
+    call.mockResolvedValueOnce(answer)
+    expect(await listAgentSessions('acp-opencode')).toEqual({
+      status: 'failed',
+      message: 'The agent answered with a session list the ADE cannot read.',
+    })
+  }
+})
+
+it('attaches a listed session to a new chat on its agent, with the title it is shown by', async () => {
+  const call = vi.fn().mockResolvedValue({ session_id: 'chat-1' })
+  vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  expect(
+    await attachSession('acp-opencode', session, 'Fix the parser'),
+  ).toEqual({
+    session_id: 'chat-1',
+  })
+  expect(call.mock.calls).toEqual([
+    [
+      'ade::conversations::attach',
+      {
+        harness: 'acp-opencode',
+        agent_session_id: 'ses_1',
+        cwd: '/work/app',
+        title: 'Fix the parser',
+        own_title: true,
+      },
+    ],
+  ])
+  // A session the agent gave no title: the dialog made one up, and says so.
+  await attachSession(
+    'acp-opencode',
+    { ...session, title: null },
+    'app · Dec 10',
+  )
+  expect(call.mock.calls[1][1]).toMatchObject({
+    title: 'app · Dec 10',
+    own_title: false,
+  })
+})
+
+it('offers as listed sources the ready and signed-out agents that list, apart from the file sources', () => {
+  const entry = (id: string, state: HarnessState = 'ready') => ({
+    id,
+    name: id,
+    description: '',
+    worker: 'acp-client',
+    state,
+    capabilities: ALL_HARNESS_CAPABILITIES,
+  })
+  const catalog: HarnessCatalog = {
+    default: 'iii',
+    harnesses: [
+      entry('iii'),
+      entry('acp-claude'),
+      entry('acp-codex'),
+      entry('acp-opencode'),
+      entry('acp-grok', 'sign_in'),
+      entry('acp-kimi', 'install'),
+      entry('acp-gemini'),
+    ],
+  }
+  expect(
+    listedHarnesses(catalog, [
+      'acp-claude',
+      'acp-codex',
+      'acp-grok',
+      'acp-kimi',
+      'acp-opencode',
+    ]).map((h) => h.id),
+  ).toEqual(['acp-opencode', 'acp-grok'])
+  expect(listedHarnesses(catalog, [])).toEqual([])
+})
+
+it('shows a listed session as a row: its title, else its folder and day', () => {
+  const row = sessionConversation(session)
+  expect(row).toEqual({
+    id: 'ses_1',
+    title: 'Fix the parser',
+    cwd: '/work/app',
+    created_at: Date.parse('2026-12-10T09:00:00Z'),
+    updated_at: Date.parse('2026-12-10T09:00:00Z'),
+  })
+  expect(
+    conversationTitle(sessionConversation({ ...session, title: null })),
+  ).toBe('app · Dec 10')
+  const bare = sessionConversation({
+    ...session,
+    title: null,
+    updated_at: null,
+  })
+  expect(Number.isNaN(bare.updated_at)).toBe(true)
+  expect(conversationTitle(bare)).toBe('app')
+})
+
+it('searches listed sessions by title and folder, ignoring case', () => {
+  const other = {
+    ...session,
+    agent_session_id: 'ses_2',
+    cwd: '/work/site',
+    title: null,
+  }
+  expect(searchSessions([session, other], ' PARSER ')).toEqual([session])
+  expect(searchSessions([session, other], 'site')).toEqual([other])
+  expect(searchSessions([session, other], '')).toEqual([session, other])
+})
+
+it('searches a folder under home as the row shows it', () => {
+  const home = { ...session, cwd: '/home/u/work/app' }
+  expect(searchSessions([home, session], '~/work')).toEqual([home])
 })

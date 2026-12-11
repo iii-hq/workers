@@ -47,6 +47,11 @@ pub fn spawn_entry_id() -> String {
     format!("e_spawn_{}", short_uuid())
 }
 
+/// The marker entry of a harness switch (`e_switch_<uuid>`).
+pub fn switch_entry_id() -> String {
+    format!("e_switch_{}", short_uuid())
+}
+
 /// The assistant message of a generate step: `e_<turn_id>_<step>_assistant`.
 /// A resumed step streams into this same entry rather than appending a second.
 pub fn assistant_entry_id(turn_id: &str, step: u64) -> String {
@@ -114,6 +119,12 @@ pub fn validation_nudge_entry_id(turn_id: &str, attempt: u32) -> String {
 /// retry loops remain idempotent when they occur in the same turn.
 pub fn transient_resume_nudge_entry_id(turn_id: &str, attempt: u32) -> String {
     format!("e_{turn_id}_transient_resume_{attempt}")
+}
+
+/// The note after step `step`'s reply was cut at the output limit before any
+/// call or text: `e_<turn_id>_<step>_length_cut`.
+pub fn length_cut_entry_id(turn_id: &str, step: u64) -> String {
+    format!("e_{turn_id}_{step}_length_cut")
 }
 
 /// User-visible lifecycle entries for one transient recovery attempt.

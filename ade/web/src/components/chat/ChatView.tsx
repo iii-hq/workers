@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   Folder,
+  Info,
   PanelRight,
   PanelRightClose,
   TriangleAlert,
@@ -144,6 +145,7 @@ import {
   ALL_HARNESS_CAPABILITIES,
   DEFAULT_HARNESS_ID,
   harnessEntry,
+  harnessSwitchBlock,
   refreshHarnessCatalog,
   useHarnessCatalog,
 } from '@/lib/harnesses'
@@ -276,7 +278,7 @@ import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
-import { MessageList } from './MessageList'
+import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
 import { QuestionNotice } from './QuestionNotice'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
@@ -302,6 +304,7 @@ import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
+import { useHarnessSwitch } from './use-harness-switch'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -448,6 +451,9 @@ const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
   ),
 }
 
+/** The picker's list while another harness's list is being read. */
+const NO_MODELS: ModelOption[] = []
+
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
   conversation,
@@ -581,11 +587,20 @@ export function ChatView({
     harness: harnessId,
     viaHarness: true,
   })
+  // Right after a switch the source still holds the earlier agent's list:
+  // offering it would send that agent's model to this one. A list never read
+  // (null) is not another agent's: the hook's own loading state stands.
+  const ownListStale =
+    ownModelList &&
+    ownModels.listHarness !== null &&
+    ownModels.listHarness !== harnessId
   const modelOptions = ownModelList
-    ? ownModels.modelOptions
+    ? ownListStale
+      ? NO_MODELS
+      : ownModels.modelOptions
     : contextModelOptions
   const catalogLoading = ownModelList
-    ? ownModels.catalogLoading
+    ? ownListStale || ownModels.catalogLoading
     : contextCatalogLoading
   // A draft on another harness starts on that harness's model: the last one
   // picked when it is in this list, else the harness's default, else its first.
@@ -611,13 +626,30 @@ export function ChatView({
       harnessId,
     ],
   )
-  const draftNeedsModel =
-    conversation.draft === true && !conversation.model && !side
+  // Discovered sessions (sub-agents, turns other clients sent) carry no
+  // client-side model choice: the latest reply's model stands in, and its
+  // provider decides the Claude Code surfaces (the chip, the limit card and
+  // Details' account row read the same `chatProvider`).
+  const effectiveModel = useMemo(
+    () => effectiveModelOf(conversation, modelOptions),
+    [conversation, modelOptions],
+  )
+  // A chat on another harness with no model of its own (a switched chat, an
+  // imported or discovered one) gets that harness's starting model; a chat
+  // whose own agent named one keeps it, so the transcript must be read first.
+  const needsStartingModel =
+    !side &&
+    !readOnly &&
+    !conversation.model &&
+    (conversation.draft === true ||
+      (conversation.hydrated !== false &&
+        harnessId !== DEFAULT_HARNESS_ID &&
+        !effectiveModel))
   useEffect(() => {
-    if (!draftNeedsModel || !ownStartingModel) return
+    if (!needsStartingModel || !ownStartingModel) return
     conversationsCtx?.setHarness(conversation.id, harnessId, ownStartingModel)
   }, [
-    draftNeedsModel,
+    needsStartingModel,
     ownStartingModel,
     conversationsCtx,
     conversation.id,
@@ -625,8 +657,16 @@ export function ChatView({
   ])
   // Each answer's footer reads "<harness> · <model>" (D7, D13).
   const replyHarness = useMemo<ReplyHarness | null>(
-    () => (harnessUi ? { name: harness.name, modelOptions } : null),
-    [harnessUi, harness.name, modelOptions],
+    () =>
+      harnessUi
+        ? {
+            id: harnessId,
+            name: harness.name,
+            modelOptions,
+            catalog: harnessCatalog,
+          }
+        : null,
+    [harnessUi, harnessId, harness.name, modelOptions, harnessCatalog],
   )
   const harnessSendRef = useRef<{ harness?: string; compact: boolean }>({
     compact: true,
@@ -1430,14 +1470,6 @@ export function ChatView({
     [queuedDrafts, pendingQueueIds],
   )
 
-  // Discovered sessions (sub-agents, turns other clients sent) carry no
-  // client-side model choice: the latest reply's model stands in, and its
-  // provider decides the Claude Code surfaces (the chip, the limit card and
-  // Details' account row read the same `chatProvider`).
-  const effectiveModel = useMemo(
-    () => effectiveModelOf(conversation, modelOptions),
-    [conversation, modelOptions],
-  )
   const chatProvider = useMemo(
     () =>
       effectiveProvider(conversation, {
@@ -1602,10 +1634,21 @@ export function ChatView({
       )
     },
   })
+  const harnessSwitch = useHarnessSwitch({
+    backend,
+    sessionId: conversation.id,
+    catalog: harnessCatalog,
+    onSwitched: (to) => conversationsCtx?.setHarness(conversation.id, to),
+    onNotice: (text) => {
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
+      announcer.announceAssertive(text)
+    },
+  })
   // Synchronous send guard covers the check, confirmation and compaction.
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
-  // only (see `executionBlocked`), plus a model switch in flight.
-  submitBlockedRef.current = executionBlocked || modelSwitch.pending
+  // only (see `executionBlocked`), plus a model or harness switch in flight.
+  submitBlockedRef.current =
+    executionBlocked || modelSwitch.pending || harnessSwitch.pending
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -1667,9 +1710,11 @@ export function ChatView({
    * generate step, once the transcript is ready and again each time a turn
    * ends; the estimate inside ContextUsage only stands in before the first
    * generate. Kept across a turn so the bar does not fall back to the
-   * estimate mid-stream. */
+   * estimate mid-stream. Keyed on the harness too: after a switch the new
+   * agent has no turn yet, so the old agent's report must not stand. */
   const [contextReport, setContextReport] = useState<{
     id: string
+    harness: string | undefined
     report: ContextUsageReport
   } | null>(null)
   useEffect(() => {
@@ -1685,7 +1730,11 @@ export function ChatView({
     void contextUsage(conversation.id)
       .then((report) => {
         if (alive && report !== null)
-          setContextReport({ id: conversation.id, report })
+          setContextReport({
+            id: conversation.id,
+            harness: conversation.harness,
+            report,
+          })
       })
       .catch(() => {})
     return () => {
@@ -1696,10 +1745,14 @@ export function ChatView({
     conversation.id,
     conversation.draft,
     conversation.hydrated,
+    conversation.harness,
     streamingIndicator,
   ])
   const reportedContext =
-    contextReport?.id === conversation.id ? contextReport.report : undefined
+    contextReport?.id === conversation.id &&
+    contextReport.harness === conversation.harness
+      ? contextReport.report
+      : undefined
   /* Auto-compact (chat-projects phase 3, D164): the setting chain as the
    * engine resolves it (conversation, project, global; a side chat follows
    * its conversation, read from the engine when it isn't loaded here),
@@ -3027,6 +3080,13 @@ export function ChatView({
               break
             }
             case 'stop-reason': {
+              // The chat moved to another harness: its notice replaces the failure card.
+              if (event.code === 'harness_mismatch') {
+                // Nothing was stored: the text goes back so it can be sent again.
+                restoreDraft(payload)
+                void harnessSwitch.followMove(event.message ?? '')
+                break
+              }
               // The reader stopped this turn themselves: the composer already
               // said so by returning to Send, and a card restating it under
               // the partial reply is noise.
@@ -3159,6 +3219,7 @@ export function ChatView({
       markQuoteSent,
       sideLocked,
       sideLockedModel,
+      harnessSwitch.followMove,
     ],
   )
 
@@ -4006,8 +4067,39 @@ export function ChatView({
     (conversation.started !== true &&
       !conversation.parentId &&
       !conversation.spawnedBy)
+  // A chat bound to a session from its agent's own list (`ade::conversations::attach`): the agent holds the earlier messages.
+  const continuedEmpty =
+    !side &&
+    imported &&
+    conversation.sessionMetadata?.external_source === conversation.harness &&
+    shownMessages.length === 0 &&
+    conversation.hydrated !== false &&
+    !transcriptLoadFailed &&
+    !isThinking &&
+    // The line stands in for the welcome only: a missing, stopped or failing harness keeps its recovery screen.
+    resolveEmptyState(
+      conversationsCtx,
+      density,
+      undefined,
+      undefined,
+      ownModelList,
+    ).variant === 'ready'
+  const continuedName = harnessEntry(
+    harnessCatalog,
+    conversation.harness ?? '',
+  ).name
+  const continuedLine = (
+    <p
+      data-continued-session
+      className="flex items-start gap-2 font-inter text-body leading-5 text-ink-faint"
+    >
+      <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+      {`This chat continues “${conversation.title}” in ${continuedName}. ${continuedName} remembers the earlier messages; they are not shown here.`}
+    </p>
+  )
   const welcome =
     !side &&
+    !continuedEmpty &&
     !readOnly &&
     freshChat &&
     !transcriptLoadFailed &&
@@ -4017,7 +4109,7 @@ export function ChatView({
     conversation.hydrated !== false &&
     !harnessBlocked &&
     (!conversationsCtx || modelOptions.length > 0 || !harnessControls.model)
-  // Fixed once the conversation has a message (D5), as the profile is.
+  // The profile, and a draft's harness, are fixed once the conversation has a message (D5); a started chat's harness moves only through harness::switch.
   const selectionLocked =
     streamingIndicator ||
     harnessBlocked ||
@@ -4025,25 +4117,45 @@ export function ChatView({
       (sessionHydrating ||
         conversation.started === true ||
         conversation.messages.length > 0))
+  const draftHarness = conversation.draft === true
   const harnessPicker =
     harnessUi && conversationsCtx ? (
       <HarnessPicker
         catalog={harnessCatalog}
         value={harnessId}
-        locked={selectionLocked || conversation.draft !== true}
-        disabled={readOnly}
-        onOpen={() => void refreshHarnessCatalog()}
-        onChange={(next) =>
-          conversationsCtx.setHarness(
-            conversation.id,
-            next,
-            // iii starts where a new chat does; another harness's list is
-            // read once it is picked, and the person chooses from it.
-            next === DEFAULT_HARNESS_ID
-              ? conversationsCtx.newChatModel()
-              : null,
-          )
+        locked={draftHarness && selectionLocked}
+        disabled={readOnly || harnessSwitch.pending}
+        // Idle reads isStreaming and serverWorking, not streamingIndicator,
+        // which turns false at Stop while the harness still runs the turn.
+        switchBlock={
+          draftHarness
+            ? undefined
+            : (entry) =>
+                harnessSwitchBlock(
+                  harnessCatalog,
+                  {
+                    harness: conversation.harness,
+                    legacyHarness: conversation.legacyHarness,
+                    parentId: conversation.parentId,
+                    idle: !isStreaming && !serverWorking,
+                  },
+                  entry,
+                )
         }
+        onOpen={() => void refreshHarnessCatalog()}
+        onChange={(next) => {
+          if (draftHarness)
+            conversationsCtx.setHarness(
+              conversation.id,
+              next,
+              // iii starts where a new chat does; another harness's list is
+              // read once it is picked, and the person chooses from it.
+              next === DEFAULT_HARNESS_ID
+                ? conversationsCtx.newChatModel()
+                : null,
+            )
+          else void harnessSwitch.request(harnessEntry(harnessCatalog, next))
+        }}
       />
     ) : undefined
   // Profiles and kits hold only on iii (D2): a harness without them has no
@@ -4395,7 +4507,9 @@ export function ChatView({
                           header={
                             side && shownMessages.length === 0
                               ? side.empty
-                              : undefined
+                              : continuedEmpty
+                                ? continuedLine
+                                : undefined
                           }
                           agentName={conversation.agentProfile?.name}
                           sessionId={conversation.id}
@@ -4463,6 +4577,7 @@ export function ChatView({
         </ChatFileNavigation>
         <LiveRegion announcement={announcer.announcement} />
         {modelSwitch.dialog}
+        {harnessSwitch.dialog}
         {readOnly ? (
           <footer className={footerPad}>
             <div className="mx-auto max-w-[760px]">
@@ -4645,6 +4760,7 @@ export function ChatView({
                 modelPickerOpenRequest={modelPickerOpenRequest}
                 modelLocked={
                   modelSwitch.pending ||
+                  harnessSwitch.pending ||
                   (!importedAwaitingSetup && (modelLocked || sessionHydrating))
                 }
                 functionEntries={functionEntries}
@@ -4719,7 +4835,9 @@ export function ChatView({
                 isStreaming={streamingIndicator}
                 queueWhileStreaming={!!backend.queueMessage}
                 blocked={harnessBlocked}
-                submitBlocked={submitBlocked || modelSwitch.pending}
+                submitBlocked={
+                  submitBlocked || modelSwitch.pending || harnessSwitch.pending
+                }
                 // An Enter while the transcript still loads (a side chat
                 // just opened) waits for it instead of doing nothing.
                 holdSubmit={sessionHydrating}

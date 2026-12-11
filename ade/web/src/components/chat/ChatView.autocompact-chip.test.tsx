@@ -272,6 +272,27 @@ it("reads the running turn's snapshot, and the resolution once it ends", async (
   expect(chip()?.textContent).toBe('Auto-compact 200k')
 })
 
+it('reads the context again when the chat moves to another harness', async () => {
+  // The switch forgets the old agent's turn: the new one has no report yet.
+  const contextUsage = vi
+    .fn<() => Promise<ContextUsageReport | null>>()
+    .mockResolvedValueOnce(ONE_MILLION)
+    .mockResolvedValueOnce(null)
+  backend = {
+    ...backendFor(ONE_MILLION),
+    contextUsage,
+  } as unknown as ChatBackend
+  const meter = () =>
+    host.querySelector('[aria-label^="context:"]')?.getAttribute('aria-label')
+  await open({ ...chat, harness: 'codex' }, ONE_MILLION)
+  expect(meter()).toContain('142,000 tokens of 916,000')
+  await open({ ...chat, harness: 'claude-code' }, ONE_MILLION)
+  expect(contextUsage).toHaveBeenCalledTimes(2)
+  // The estimate stands in, not the old agent's report.
+  expect(meter()).toContain('context: approximately')
+  expect(meter()).not.toContain('916,000')
+})
+
 // Opened as a chat of its own (not beside its conversation), a side chat
 // has the header: the chip and the meter follow its conversation.
 describe("a side chat whose conversation isn't loaded here", () => {
