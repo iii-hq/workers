@@ -111,6 +111,7 @@ own. `III_SECRETS_KEY` is reserved and cannot be stored.
 |---|---|---|
 | Encrypted values | `<data_dir>/vault.json`, default `data/secrets/vault.json` in the project | `data/` is gitignored by the project template; even if copied, every value is XChaCha20-Poly1305 ciphertext |
 | Master key | `III_SECRETS_KEY` (base64, 32 bytes) when set; otherwise `${XDG_CONFIG_HOME:-~/.config}/iii/secrets/<vault_id>.key` | It never lives in the project. A `key_file` inside the project directory is refused |
+| Values another worker keeps | That worker's own store, when `backend` names one ([Worker backends](#worker-backends)); the vault keeps the record, not the value | The record holds the worker's name and its id for the value, nothing more |
 | Env store values | The configured `env_file` (default `<III_COMPOSE_DIR>/.env`), else this worker's environment | `.env` is gitignored by the project template. It is plain text: the vault records only who may read each variable |
 | References and settings | `./config/<entry>.yaml` | Paths and `secret://` / `env://` references only |
 
@@ -185,8 +186,9 @@ atomically and left owner-only (`0600`).
 `SECRET_FORBIDDEN`. For `env://NAME`, a variable shared with nobody (or not
 with the caller) is `SECRET_FORBIDDEN`, and one that is shared but not set is
 `SECRET_NOT_FOUND`. Other codes are `INVALID_REQUEST`, `SOURCE_NOT_FOUND`
-(import), `KEY_UNAVAILABLE`, `KEY_MISMATCH`, `VAULT_ERROR`, `DECRYPT_FAILED` and
-`CALLER_LOOKUP_FAILED`. No error message contains a value. Schemas are
+(import), `KEY_UNAVAILABLE`, `KEY_MISMATCH`, `VAULT_ERROR`, `DECRYPT_FAILED`,
+`CALLER_LOOKUP_FAILED`, and with a worker backend `SECRET_BACKEND_UNAVAILABLE`,
+`BACKEND_AUTH_FAILED` and `BACKEND_ERROR`. No error message contains a value. Schemas are
 available through `iii call <function> --help`.
 
 Every function above except `secrets::on-changed` is registered with
@@ -331,6 +333,10 @@ Other workers can adopt the same pattern, for example `judge-typesafe` with
 data_dir: data/secrets   # vault folder; relative paths resolve against the project
 key_file: null           # master key file; absolute or ~/, outside the project
 env_file: .env           # the env file env:// references read and the console writes
+# backend:               # where new vault secrets keep their values; absent: vault.json
+#   provider: worker
+#   worker: vault-keeper # serves vault-keeper::secrets::put, get, delete
+#   timeout_ms: 8000     # per forwarded call, 1000 to 9000 (a compare-and-set's whole budget)
 ```
 
 Every Compose namespace has its own `secrets` entry (`<namespace>-secrets`),
@@ -360,9 +366,126 @@ file's values. Keep every env file out of Git (the project template ignores
 and removes it from its own environment, so shells started by `secrets::detect`
 do not inherit it.
 
+## Worker backends
+
+With `backend: {provider: worker, worker: <name>}`, a new vault secret's value
+is kept by that worker instead of in `vault.json`: a password manager, a cloud
+secret manager, anything a worker can reach. `secrets` keeps the record (name,
+`consumers`, `hint`, `fingerprint`, last resolver), so `secret://NAME`, every
+`secrets::*` function, the consumer check, `secrets::on-changed` and the
+Console's key forms work as before. `get` and `list` show the worker as
+`backend`, and never call it.
+
+- **A secret stays where it was created.** Changing `backend` applies to secrets
+  created from then on; a rotation (`set`, `compare-and-set`, `import`) writes
+  to the worker that already holds the value.
+- **A write never overwrites a live item.** Every value, a rotated one
+  included, goes to a new item. The record moves to it only once the vault
+  has saved it; until then the old item stays live, so a write that fails,
+  or that the worker finishes after `timeout_ms`, can leave only an item no
+  record points at, never change the value a secret resolves to.
+- **The vault file.** A worker-held record has empty `nonce` and `ciphertext`
+  and a `backend: {worker, reference}`; the master key still fingerprints every
+  value. While any record is worker-held the file is written as version 2,
+  which an older `secrets` refuses rather than loading it and dropping those
+  records' `backend` on its next write. Without one it stays version 1, byte
+  for byte as before.
+- **Dropping items.** Removing a secret drops its record first; a rotation
+  saves the record that points at the new item first. Then the old item is
+  dropped, in the background after the commit, not ordered against the reply:
+  the reply and `secrets::on-changed` wait for no worker. Before it is
+  dropped, the vault's directory is synced, so the saved record survives a
+  crash; when that sync fails, the old item is left in the backend and logged
+  (name, worker, code) instead. Windows cannot sync a directory, so there
+  every item a rotation replaces or a delete removes is left in the backend's
+  own store, and logged, for you to remove there. When the vault cannot save
+  a record, the new item is dropped instead and the old one kept, and the
+  caller gets the vault's error. A worker that cannot drop an item is logged
+  (name, worker, code), and the secret is gone, or rotated, either way.
+- **No worker is called while the vault lock is held.** A write (`set`,
+  `import`, `compare-and-set`) reads the record under the lock, releases it,
+  asks the worker, then takes the lock again to commit, so a slow worker
+  delays only the calls for its own secrets. `set` and `import` apply to the
+  record as it is by then: of two writes of a secret, the last to commit
+  wins, and one that races a delete creates the secret again.
+  `compare-and-set` commits only if the record still points at the item it
+  compared and the caller is still a consumer; otherwise it answers
+  `swapped: false`, so of concurrent swaps one wins. When the vault no longer
+  keeps the value with the worker it asked by the time it commits (a reload
+  changed the vault or `backend`, or the secret was made elsewhere
+  meanwhile), a write starts over, three tries in all, a `compare-and-set`
+  only within its budget; then it answers `SECRET_BACKEND_UNAVAILABLE`. An
+  item written for a write that does not commit is dropped in the
+  background, unless a record points at it. A value the vault keeps is
+  sealed and committed under one lock, as before.
+
+A backend serves three functions, each registered `observable: false` with
+`III_DISABLE_TRACE_PAYLOADS=1` on its process, and answers only the worker
+named `secrets` in its namespace (by the engine-stamped caller, as `resolve`
+checks a consumer). A `reference` is never reused for another item, even after its item is
+dropped: `secrets` reads without its lock, and a reused id could answer with
+another secret's value. A `put` that answers with a reference the vault
+already uses is refused (`BACKEND_ERROR`, `INVALID_REPLY_REFERENCE`) and
+nothing is saved. `timeout_ms` (1000 to 9000, default 8000) bounds each call
+forwarded to the backend; the vault lock is only ever held for local work.
+For `compare-and-set` it is the whole budget: its waits for the lock, the
+read it compares against and the write share one `timeout_ms`, counted from
+when the request comes in, so looking up the calling worker counts too, and
+each is given only what is left. Until the record is read, the wait for the
+lock is bounded by the configured worker's `timeout_ms`, or with none
+configured by the default, 8000, while the vault holds a value a worker
+keeps (or has not been read yet). When the time runs out, or less is
+left than the write needs, the call answers `SECRET_BACKEND_UNAVAILABLE`
+without starting the write. What a write needs is a guess: as long as the
+read took, or for a create, with nothing to read, half of `timeout_ms`,
+1000 ms at most either way. A write that times out all the same may still
+be finished by the backend, and leaves an item no record points at, which
+only the backend's own store lists. Local work, such as saving the vault
+after the write, is not counted, and looking up the caller gives up after
+5000 ms on its own, so with the cap of 9000 a compare-and-set answers a
+caller that waits 10 seconds, such as `provider-openai-codex`'s credential
+store, in time unless the disk stalls.
+A backend takes its own credentials at startup.
+
+| Function | Request | Reply |
+|---|---|---|
+| `<worker>::secrets::put` | `{name, value}`; always creates an item, never writes over one | `{reference}`, its own id for the new item |
+| `<worker>::secrets::get` | `{name, reference}` | `{value}`; refuses a `reference` whose item is not `name`'s |
+| `<worker>::secrets::delete` | `{name, reference}` | `{deleted}`, a boolean; `false` for an item already gone |
+
+A failure is the reply `{"error": {"code", "message"}}`. `BACKEND_AUTH_FAILED`
+passes through as itself; any other code becomes `BACKEND_ERROR`. Its
+`inner_code` is the backend's code only for `SECRET_NOT_FOUND` (the record
+exists, or is being made, so a missing item is the backend's to have lost),
+`CALL_FAILED` and `TIMEOUT`; any other code, thrown or replied, is
+`UNRECOGNIZED`. A reply without the field the table names, or a `put` that
+answers with a reference the vault already uses, is `secrets`' own
+`INVALID_REPLY_REFERENCE`, `INVALID_REPLY_VALUE` or `INVALID_REPLY_DELETED`,
+which a backend cannot send. No other code, and no
+`message`, is ever passed on, since either could quote a value. A function no
+worker serves, or a call that times out, is `SECRET_BACKEND_UNAVAILABLE`,
+checked on every call, so the secret is usable again as soon as the worker
+registers.
+
 ## Limits
 
 This first version is a local protected store, not a hardware-backed vault.
+
+- With a worker backend, no `secrets::*` call holds the vault lock while a
+  worker answers: writes and resolves ask it without the lock, and dropping
+  an item (a delete, a replaced item) runs in the background after the
+  commit. A secret kept by a worker other than the one `backend` names now is
+  called with the default `timeout_ms`, 8000. `compare-and-set` compares
+  against the value the backend returns, so an edit made in the backend's own
+  store between that read and the write is not detected. There is no move
+  of an existing secret between backends yet.
+- Items no record points at can be left in a backend's own store: one a
+  write created after `secrets` stopped waiting for it (`timeout_ms`), one
+  whose drop failed or was cut short by a restart, and one created for a
+  write the vault could not save whose drop failed too, and on Windows every
+  item a rotation or delete replaced. `secrets` never reads
+  them, and does not find or remove them later; clean them up in the
+  backend's own store.
 
 - The env store is as protected as `.env` is: plain text, readable by your
   user account. Its grants decide who may resolve a variable over the engine,
