@@ -620,9 +620,10 @@ fn agent_call_forbidden(function_id: &str) -> bool {
 }
 
 /// `<ns>::harness::turn|cancel|answer|release|adopt|sessions`: what this
-/// harness, the import for `adopt`, or the ADE's import dialog for `sessions`
-/// calls in the worker that runs a foreign conversation. This harness's own
-/// `harness::turn` has no namespace before it, so it never matches.
+/// harness or the import (`adopt`) calls in the worker that runs a foreign
+/// conversation, and what the ADE's import dialog calls in another harness's
+/// worker (`sessions`, which lists that agent's own sessions). This harness's
+/// own `harness::turn` has no namespace before it, so it never matches.
 fn is_foreign_harness_control(function_id: &str) -> bool {
     use crate::functions::harnesses::{
         ADOPT_SUFFIX, ANSWER_SUFFIX, CANCEL_SUFFIX, RELEASE_SUFFIX, SESSIONS_SUFFIX, TURN_SUFFIX,
