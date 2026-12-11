@@ -57,6 +57,7 @@ pub fn declaration() -> ProviderDeclaration {
         context_overflow_hint: None,
         credential_optional: None,
         locality: None,
+        supports_tool_choice: Some(true),
         // No static slice: GET /v1/models is the source of truth, and a
         // refresh fires right after registration (see declare_and_refresh),
         // so the catalog fills from the API within seconds of boot.

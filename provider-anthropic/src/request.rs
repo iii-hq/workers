@@ -8,10 +8,10 @@ use crate::wire::cache::{
 };
 use crate::wire::format::output_format;
 use crate::wire::messages::to_wire_messages;
-use crate::wire::tools::functions_to_wire;
+use crate::wire::tools::{functions_to_wire, tool_choice_to_wire};
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
-use llm_router::types::router::{PromptSection, ResponseFormat};
+use llm_router::types::router::{PromptSection, ResponseFormat, ToolChoice};
 use serde_json::{Value, json};
 
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -30,6 +30,10 @@ pub struct BodyArgs {
     pub system_sections: Option<Vec<PromptSection>>,
     pub messages: Vec<AgentMessage>,
     pub tools: Vec<AgentFunction>,
+    /// The caller's choice; `refuse_unforceable` has already refused a forced
+    /// call this model cannot take. Sent only with a non-empty `tools`, since
+    /// Anthropic refuses it without.
+    pub tool_choice: Option<ToolChoice>,
     pub thinking: Option<ThinkingConfig>,
     /// `output_config.effort` for the adaptive-thinking generation.
     pub effort: Option<String>,
@@ -95,6 +99,11 @@ pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Value {
         messages_ttl(ttl, args.messages_cache_ttl),
     );
     apply_tools_cache_control(&mut wire_tools, args.cache_enabled, ttl);
+    let tool_choice = args
+        .tool_choice
+        .as_ref()
+        .filter(|_| !wire_tools.is_empty())
+        .map(tool_choice_to_wire);
 
     let mut body = json!({
         "model": args.model,
@@ -103,6 +112,9 @@ pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Value {
         "tools": wire_tools,
         "stream": true,
     });
+    if let Some(tool_choice) = tool_choice {
+        body["tool_choice"] = tool_choice;
+    }
     let system = match args.system_sections.as_deref() {
         Some(sections) if !sections.is_empty() => {
             build_system_blocks(sections, args.cache_enabled, ttl)
@@ -201,6 +213,7 @@ mod tests {
                 timestamp: 1,
             })],
             tools: vec![],
+            tool_choice: None,
             thinking: None,
             effort: None,
             response_format: None,
@@ -273,6 +286,37 @@ mod tests {
         a.system_prompt = "be brief".into();
         a.cache_enabled = false;
         assert_eq!(build_body(&a, &mut Vec::new())["system"], "be brief");
+    }
+
+    fn tool(name: &str) -> AgentFunction {
+        AgentFunction {
+            name: name.into(),
+            description: "d".into(),
+            parameters: json!({ "type": "object" }),
+            label: None,
+            execution_mode: None,
+        }
+    }
+
+    #[test]
+    fn tool_choice_rides_only_with_tools() {
+        // absent: the body is what it was before
+        let mut a = args();
+        a.tools = vec![tool("todo::add")];
+        assert!(build_body(&a, &mut vec![]).get("tool_choice").is_none());
+
+        a.tool_choice = Some(ToolChoice::function("todo::add"));
+        let body = build_body(&a, &mut vec![]);
+        assert_eq!(
+            body["tool_choice"],
+            json!({ "type": "tool", "name": "todo__add" })
+        );
+        assert_eq!(body["tools"][0]["name"], body["tool_choice"]["name"]);
+
+        // Anthropic refuses tool_choice without tools: none/auto stay off the wire
+        let mut a = args();
+        a.tool_choice = Some(ToolChoice::NONE);
+        assert!(build_body(&a, &mut vec![]).get("tool_choice").is_none());
     }
 
     #[test]

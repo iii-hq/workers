@@ -18,7 +18,7 @@ use llm_router::provider_scaffold::tiktoken_count::{
 };
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
-use llm_router::types::router::ResponseFormat;
+use llm_router::types::router::{ResponseFormat, ToolChoice};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,6 +49,10 @@ pub struct CountTokensRequest {
     /// billed prompt.
     #[serde(default)]
     pub response_format: Option<ResponseFormat>,
+    /// The turn's tool choice, sent to the metering route as the stream
+    /// sends it.
+    #[serde(default)]
+    pub tool_choice: Option<ToolChoice>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -98,6 +102,7 @@ fn build_count_body(req: &CountTokensRequest) -> Value {
             system_prompt: req.system_prompt.clone().unwrap_or_default(),
             messages: req.messages.clone(),
             tools: req.tools.clone().unwrap_or_default(),
+            tool_choice: req.tool_choice.clone(),
             reasoning_effort: None,
             response_format: req.response_format.clone(),
             prompt_cache_key: None,
@@ -257,6 +262,7 @@ mod tests {
             tools: None,
             messages,
             response_format: None,
+            tool_choice: None,
         }
     }
 
@@ -367,11 +373,16 @@ mod tests {
             execution_mode: None,
         }]);
         req.response_format = Some(schema_format());
+        req.tool_choice = Some(ToolChoice::function("agent::call"));
         let body = build_count_body(&req);
         assert_eq!(body["model"], "gpt-5-nano");
         assert_eq!(body["input"][0]["role"], "system");
         assert_eq!(body["input"][1]["content"][1]["type"], "input_image");
         assert_eq!(body["tools"][0]["name"], "agent__call");
+        assert_eq!(
+            body["tool_choice"],
+            json!({ "type": "function", "name": "agent__call" })
+        );
         assert_eq!(body["text"]["format"]["type"], "json_schema");
         for absent in [
             "stream",

@@ -20,6 +20,12 @@
   to write as `{text}` messages. The reply, once the sound ends, is
   `router::transcribe`'s. `provider-elevenlabs` serves it; a provider without
   the function answers `router/no_speech_provider`.
+- **Tool choice on `router::chat`, `router::complete` and `router::count_tokens`.**
+  Use `tool_choice` to let the model choose (`"auto"`), forbid tools (`"none"`),
+  require a tool (`"required"`) or name one (`{"function_id": "todo::add"}`).
+  Anthropic, OpenAI and xAI declare support. Providers that build a
+  `ProviderDeclaration` field by field add `supports_tool_choice: None`
+  until they implement the mapping.
 - **`router::speak` always reports a duration it can measure.** When a
   provider leaves out `duration_secs`, the router reads it from the returned
   audio's container headers for PCM or float WAV, single-track Ogg Opus
@@ -58,6 +64,11 @@
   the new optional `provider::<id>::check`; a provider without it is
   `supported: false`. It spends nothing unless `spend: true` asks to settle an
   `unknown` with the smallest real request.
+
+### Changed
+
+- Like chat and complete, `router::count_tokens` now reports malformed
+  requests as `router/invalid_request` instead of `invocation_failed`.
 
 ## 1.7.0
 

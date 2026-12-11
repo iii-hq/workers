@@ -8,6 +8,7 @@ use crate::sse::synthetic_error_event;
 use crate::thinking::{build_thinking_config, prefix_mismatch, requested};
 use crate::upstream::{UpstreamArgs, spawn_upstream};
 use crate::wire::cache::{cache_enabled, cache_ttl, messages_cache_ttl};
+use crate::wire::tools::refuse_unforceable;
 use crate::{router_client, state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
@@ -46,6 +47,7 @@ pub fn make_stream(
                 .as_ref()
                 .map(|rid| aborts.register(rid));
             crate::wire::format::refuse_unsendable(input.response_format.as_ref())?;
+            refuse_unforceable(input.tool_choice.as_ref(), &input.model)?;
             let sink = open_sink(&iii, &input.writer_ref).await?;
             run_stream_call(&iii, http, &cache, abort_reg.as_ref(), input, sink.as_ref()).await;
             sink.close();
@@ -152,6 +154,8 @@ async fn run_stream_call(
             None
         }
     };
+    // Refused before the sink opened when this model cannot take a forced call.
+    let tool_choice = input.tool_choice.clone();
 
     // Defense in depth: never POST an empty messages array — Anthropic rejects
     // it with a 400 ("messages: at least one message is required"). Surface a
@@ -178,6 +182,7 @@ async fn run_stream_call(
             system_sections: input.system_sections,
             messages: input.messages,
             tools: input.tools.unwrap_or_default(),
+            tool_choice,
             thinking: thinking_build.config,
             effort: thinking_build.effort,
             response_format: input.response_format,
@@ -347,6 +352,31 @@ mod tests {
                 Err(Error::Remote { code, .. }) => assert_eq!(code, "provider/invalid_request"),
                 other => panic!("{format}: expected provider/invalid_request, got {other:?}"),
             }
+        }
+    }
+
+    /// A forced call on a model that cannot take one is refused by the stream
+    /// function itself, before its sink opens or anything is sent.
+    #[tokio::test]
+    async fn a_forced_call_on_a_refusing_model_is_refused_before_the_sink_opens() {
+        let iii = iii_sdk::register_worker("ws://127.0.0.1:0", iii_sdk::InitOptions::default());
+        let stream = make_stream(
+            iii,
+            reqwest::Client::new(),
+            ScaffoldCache::new(),
+            StreamAborts::new(),
+        );
+        let input: ProviderStreamInput = serde_json::from_value(json!({
+            "writer_ref": { "channel_id": "c", "access_key": "k", "direction": "write" },
+            "model": "claude-sonnet-5-5",
+            "messages": [],
+            "tools": [{ "name": "todo::add", "description": "d", "parameters": { "type": "object" } }],
+            "tool_choice": { "function_id": "todo::add" },
+        }))
+        .unwrap();
+        match stream(input).await {
+            Err(Error::Remote { code, .. }) => assert_eq!(code, "provider/invalid_request"),
+            other => panic!("expected provider/invalid_request, got {other:?}"),
         }
     }
 

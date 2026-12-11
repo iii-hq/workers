@@ -867,6 +867,7 @@ pub fn declaration(models: &[AgentModel]) -> ProviderDeclaration {
         credential_optional: Some(true),
         // Signed in to an account service, whatever `api_url` says.
         locality: Some(ProviderLocality::Remote),
+        supports_tool_choice: None,
     }
 }
 

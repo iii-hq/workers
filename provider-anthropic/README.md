@@ -157,6 +157,21 @@ is not retried, see Notes) or a 400/403 about the speed is retried once
 without `speed`, with a warning; the log line carries Anthropic's reason.
 Any other model runs at standard speed with a warning.
 
+## Tool choice
+
+The router's `tool_choice` becomes the Messages API's: `auto` is
+`{type: "auto"}`, `none` is `{type: "none"}`, `required` is `{type: "any"}`
+and `{function_id}` is `{type: "tool", name}` with the function's encoded
+tool name. It is sent only with tools, and `count_tokens` sends it too,
+since a forced call lengthens the tool-use preamble Anthropic bills.
+Opus 5.5, Sonnet 5.5, and Fable and Mythos 5.1 and 5.2 refuse a forced call
+(`any`, `tool`) whatever the thinking setting, so there `required` or a
+named function is refused as `provider/invalid_request` naming the model,
+before any request: sending `auto` would drop the forced call in silence.
+For other models the provider sends the requested choice. If the upstream
+API rejects that choice for the model or thinking setting, the caller
+receives the upstream error.
+
 ## Notes
 
 - **Token counting:** `provider::anthropic::count_tokens` (behind

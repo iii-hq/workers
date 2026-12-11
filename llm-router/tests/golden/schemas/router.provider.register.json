@@ -676,6 +676,13 @@
           "null"
         ]
       },
+      "supports_tool_choice": {
+        "description": "`true` when the provider maps `tool_choice` onto its upstream request. For a provider that does not declare it, the router refuses a `tool_choice` other than `auto` before dispatch, so a forced or forbidden call is never dropped in silence; `none` on a turn with no tools changes nothing and passes, except to a provider that runs tools of its own (Cursor or xAI).",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "supports_voice_listing": {
         "description": "`true` when the provider serves `provider::<id>::voices`, so `router::voices::list` asks it. Absent means it is not asked unless a caller names it.",
         "type": [

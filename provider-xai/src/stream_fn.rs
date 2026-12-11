@@ -24,7 +24,9 @@ use llm_router::provider_scaffold::cache::derive_affinity_id;
 use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
-use llm_router::types::router::{PromptCacheIntent, ProviderStreamInput, ProviderStreamOutput};
+use llm_router::types::router::{
+    PromptCacheIntent, ProviderStreamInput, ProviderStreamOutput, ToolChoice,
+};
 use tokio::sync::{mpsc, watch};
 
 /// Body cache key for the Responses path: the shared profile surface when the
@@ -67,8 +69,9 @@ pub fn make_stream(
                 .resolution_key
                 .as_ref()
                 .map(|rid| aborts.register(rid));
-            let sink = open_sink(&iii, &input.writer_ref).await?;
             let wc = { cell.read().await.clone() };
+            refuse_unappliable_tool_choice(&wc, &input)?;
+            let sink = open_sink(&iii, &input.writer_ref).await?;
             run_stream_call(
                 &iii,
                 http,
@@ -106,6 +109,62 @@ pub(crate) fn uses_responses_agent_tools(
     has_client_functions: bool,
 ) -> bool {
     config.tools_enabled && !config.tool_sources.is_empty() && !has_client_functions
+}
+
+/// A `tool_choice` the Agent Tools path cannot apply is refused before the
+/// sink opens or anything is sent. The path is taken only without client
+/// functions, so `auto` changes nothing there; any other choice would have
+/// to steer the server-side tools, which the Responses request cannot do,
+/// and sending the turn anyway would let a `none` turn use them.
+fn refuse_unappliable_tool_choice(
+    wc: &crate::config::WorkerConfig,
+    input: &ProviderStreamInput,
+) -> Result<(), Error> {
+    let has_client_functions = input.tools.as_ref().is_some_and(|tools| !tools.is_empty());
+    refuse_unappliable_choice(wc, has_client_functions, input.tool_choice.as_ref())
+}
+
+/// [`refuse_unappliable_tool_choice`] for any request, the token count's too:
+/// a count of a turn the stream would refuse is refused the same way.
+pub(crate) fn refuse_unappliable_choice(
+    wc: &crate::config::WorkerConfig,
+    has_client_functions: bool,
+    choice: Option<&ToolChoice>,
+) -> Result<(), Error> {
+    let forced_or_forbidden = choice.is_some_and(|choice| *choice != ToolChoice::AUTO);
+    if forced_or_forbidden && uses_responses_agent_tools(wc, has_client_functions) {
+        return Err(crate::errors::invalid_request(
+            "tool_choice cannot be applied on the xAI Agent Tools path (server-side tools with no client functions): send tool_choice auto, or turn the worker's Agent Tools off",
+        ));
+    }
+    Ok(())
+}
+
+/// Report-and-continue: the Responses path carries server-side tools, but
+/// not the Chat Completions per-request controls.
+fn agent_tools_warnings(input: &ProviderStreamInput) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if input.response_format.is_some() {
+        warnings.push("response_format is not applied on the xAI Agent Tools path".to_string());
+    }
+    if input.thinking_level.is_some() {
+        warnings.push("thinking_level is not applied on the xAI Agent Tools path".to_string());
+    }
+    if matches!(
+        decide_speed(
+            input.provider_options.as_ref(),
+            &input.model,
+            None,
+            |speed| speed == FAST
+        ),
+        SpeedDecision::Route(_)
+    ) {
+        warnings.push(
+            "fast mode is not applied on the xAI Agent Tools path; ran at standard speed"
+                .to_string(),
+        );
+    }
+    warnings
 }
 
 async fn run_stream_call(
@@ -176,24 +235,7 @@ async fn run_stream_call(
     // Agent Tools are a server-tool-only path. Client function calls retain
     // Chat Completions so their tool definitions are forwarded intact.
     if uses_responses_agent_tools(wc, has_client_functions) {
-        // Report-and-continue: the Responses path carries server-side tools,
-        // but not the Chat Completions per-request controls.
-        if input.response_format.is_some() {
-            warnings.push("response_format is not applied on the xAI Agent Tools path".to_string());
-        }
-        if input.thinking_level.is_some() {
-            warnings.push("thinking_level is not applied on the xAI Agent Tools path".to_string());
-        }
-        if matches!(
-            decide_speed(input.provider_options.as_ref(), &model, None, |speed| speed
-                == FAST),
-            SpeedDecision::Route(_)
-        ) {
-            warnings.push(
-                "fast mode is not applied on the xAI Agent Tools path; ran at standard speed"
-                    .to_string(),
-            );
-        }
+        warnings.extend(agent_tools_warnings(&input));
         let system_prompt = input.system_prompt.clone().unwrap_or_default();
         let tool_types: Vec<String> = wc
             .tool_sources
@@ -284,6 +326,7 @@ async fn run_stream_call(
         system_prompt: input.system_prompt.unwrap_or_default(),
         messages: input.messages,
         tools: input.tools.unwrap_or_default(),
+        tool_choice: input.tool_choice,
         reasoning_effort,
         response_format: input.response_format,
         service_tier: fast.as_ref().map(|_| PRIORITY_TIER),
@@ -335,6 +378,83 @@ mod tests {
             Some("session-uuid")
         );
         assert_eq!(resolve_prompt_cache_key(None, None), None);
+    }
+
+    /// A `tool_choice` other than `auto` on the Agent Tools path is refused by
+    /// the stream function itself, before its sink opens or anything is sent;
+    /// off that path, or with `auto`, the turn goes on.
+    #[tokio::test]
+    async fn the_agent_tools_path_refuses_a_tool_choice_before_the_sink_opens() {
+        let input = |extra: serde_json::Value| -> ProviderStreamInput {
+            let mut input = serde_json::json!({
+                "writer_ref": { "channel_id": "c", "access_key": "k", "direction": "write" },
+                "model": "grok-4",
+                "messages": [],
+            });
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(input).unwrap()
+        };
+        let agent_tools = WorkerConfig {
+            tools_enabled: true,
+            tool_sources: vec![ToolSource::XSearch],
+        };
+        let iii = iii_sdk::register_worker("ws://127.0.0.1:0", iii_sdk::InitOptions::default());
+        let stream = make_stream(
+            iii,
+            reqwest::Client::new(),
+            std::sync::Arc::new(tokio::sync::RwLock::new(std::sync::Arc::new(
+                agent_tools.clone(),
+            ))),
+            ScaffoldCache::new(),
+            StreamAborts::new(),
+        );
+        // Bounded: without the refusal the stream would go on to open its sink
+        // against an engine that is not there.
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stream(input(serde_json::json!({ "tool_choice": "none" }))),
+        )
+        .await
+        .expect("refused before the sink opens, not left waiting");
+        match answer {
+            Err(Error::Remote { code, message, .. }) => {
+                assert_eq!(code, "provider/invalid_request");
+                assert!(message.contains("tool_choice"), "{message}");
+            }
+            other => panic!("expected provider/invalid_request, got {other:?}"),
+        }
+
+        let refused = |config: &WorkerConfig, extra| {
+            refuse_unappliable_tool_choice(config, &input(extra)).is_err()
+        };
+        assert!(refused(
+            &agent_tools,
+            serde_json::json!({ "tool_choice": "none" })
+        ));
+        assert!(!refused(&agent_tools, serde_json::json!({})));
+        assert!(!refused(
+            &agent_tools,
+            serde_json::json!({ "tool_choice": "auto" })
+        ));
+        // With client functions the turn takes Chat Completions, which applies it.
+        assert!(!refused(
+            &agent_tools,
+            serde_json::json!({
+                "tool_choice": "none",
+                "tools": [{ "name": "todo::add", "description": "d", "parameters": { "type": "object" } }],
+            })
+        ));
+        let chat_only = WorkerConfig {
+            tools_enabled: false,
+            tool_sources: vec![],
+        };
+        assert!(!refused(
+            &chat_only,
+            serde_json::json!({ "tool_choice": "none" })
+        ));
     }
 
     #[test]

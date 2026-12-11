@@ -1105,6 +1105,38 @@
         ],
         "type": "string"
       },
+      "ToolChoice": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ToolChoiceMode"
+          },
+          {
+            "$ref": "#/definitions/ToolChoiceFunction"
+          }
+        ],
+        "description": "Whether the model may, must or must not call one of the turn's `tools`: `\"auto\"` (it decides, the default), `\"none\"` (no call), `\"required\"` (at least one call) or `{\"function_id\": \"<id>\"}` (a call to that function, one of `tools`). Providers map it onto their own wire field."
+      },
+      "ToolChoiceFunction": {
+        "additionalProperties": false,
+        "properties": {
+          "function_id": {
+            "description": "The iii function id, as it appears in `tools[].name`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_id"
+        ],
+        "type": "object"
+      },
+      "ToolChoiceMode": {
+        "enum": [
+          "auto",
+          "none",
+          "required"
+        ],
+        "type": "string"
+      },
       "TransportSupport": {
         "description": "One input kind over one transport, as the vendor documents it.",
         "properties": {
@@ -1327,6 +1359,17 @@
             "type": "null"
           }
         ]
+      },
+      "tool_choice": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ToolChoice"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The caller's tool choice, verbatim; the router has checked it against `tools`. Absent leaves the choice to the model."
       },
       "tools": {
         "items": {

@@ -62,6 +62,7 @@ pub fn declaration() -> ProviderDeclaration {
         credential_optional: None,
         // Signed in to an account service, whatever `api_url` says.
         locality: Some(ProviderLocality::Remote),
+        supports_tool_choice: None,
         models: None,
         // Self-reported; availability mapping only, never authorization.
         worker_id: Some("provider-claude-code".into()),

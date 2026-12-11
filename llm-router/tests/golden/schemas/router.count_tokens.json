@@ -1,5 +1,5 @@
 {
-  "description": "Count prompt tokens for {model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?} through the resolved provider's provider::<id>::count_tokens surface; never runs the model and costs nothing.",
+  "description": "Count prompt tokens for {model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?, tool_choice?} through the resolved provider's provider::<id>::count_tokens surface; never runs the model and costs nothing.",
   "function_id": "router::count_tokens",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -560,6 +560,38 @@
         ],
         "type": "string"
       },
+      "ToolChoice": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ToolChoiceMode"
+          },
+          {
+            "$ref": "#/definitions/ToolChoiceFunction"
+          }
+        ],
+        "description": "Whether the model may, must or must not call one of the turn's `tools`: `\"auto\"` (it decides, the default), `\"none\"` (no call), `\"required\"` (at least one call) or `{\"function_id\": \"<id>\"}` (a call to that function, one of `tools`). Providers map it onto their own wire field."
+      },
+      "ToolChoiceFunction": {
+        "additionalProperties": false,
+        "properties": {
+          "function_id": {
+            "description": "The iii function id, as it appears in `tools[].name`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_id"
+        ],
+        "type": "object"
+      },
+      "ToolChoiceMode": {
+        "enum": [
+          "auto",
+          "none",
+          "required"
+        ],
+        "type": "string"
+      },
       "Usage": {
         "properties": {
           "cache_read": {
@@ -717,6 +749,18 @@
         ],
         "default": null,
         "description": "The turn's `router::chat` thinking level (optional). Providers whose prompt template depends on it (a reasoning-effort line, a chat vs thinking transition) count the prompt that level renders."
+      },
+      "tool_choice": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ToolChoice"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The turn's `router::chat` tool choice (optional), for providers whose billed prompt depends on it (Anthropic's tool-use preamble is longer for a forced call). Checked against `tools` as `router::chat` does."
       },
       "tools": {
         "default": null,
