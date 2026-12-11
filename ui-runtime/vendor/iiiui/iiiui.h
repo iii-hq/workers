@@ -44,8 +44,8 @@ extern "C" {
  * and a cache of as many object keys (8 bytes a slot: 1 MiB). Past IIIUI_BIN_V1_MAX_INTERNED distinct strings in one
  * message the encoder writes each further string as a new one (0x05), which the format allows (a reader enters it in
  * its table all the same); only references are saved. The table's hash is keyed per VM with a random key, so a
- * script can't craft strings that collide, and the encoder checks the deadline every 4096 values (holes and left-out
- * members count) and before the host gets the message. */
+ * script can't craft strings that collide, and the encoder checks the deadline every 4096 values (holes count, and
+ * an object's members as they are gathered) and before the host gets the message. */
 #define IIIUI_BIN_V1_MAGIC 0xB1
 #define IIIUI_BIN_V1_MAX_DEPTH 64
 #define IIIUI_BIN_V1_MAX_INTERNED 65536

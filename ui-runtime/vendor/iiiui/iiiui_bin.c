@@ -26,8 +26,8 @@
  * table and the key cache are per message, capped at IIIUI_BIN_V1_MAX_INTERNED entries (iiiui.h has the bound). They
  * are outside the VM's memory limit; the arrays that gather an object's members are inside it. The table hashes with
  * SipHash-1-3 under the VM's random key, so a script can't make its strings collide, and the encoder checks the
- * deadline every 4096 values (a hole or a member left out counts as one): a long message is interrupted like a long
- * script, and __host_send checks it again before the host gets the message.
+ * deadline every 4096 values (a hole counts as one, and an object's member as it is gathered): a long message is
+ * interrupted like a long script, and __host_send checks it again before the host gets the message.
  */
 #include <math.h>
 #include <stdlib.h>
@@ -354,7 +354,7 @@ static int apply_to_json(enc *e, JSValue *v) {
 static int put_value(enc *e, JSValueConst v, int depth);
 
 /* Counts a visited value, and every DEADLINE_EVERY looks at the deadline: a long message is interrupted like a long
- * script. A hole or a member left out counts too: reading it is work, and it may write nothing (a member) or 1 byte. */
+ * script. A hole or a member being gathered counts too: reading it is work, and it may write 1 byte or nothing. */
 static int tick(enc *e) {
     if (++e->ticks % DEADLINE_EVERY == 0 && iiiui_deadline_passed(e->vm)) {
         iiiui_throw_interrupted(e->ctx);
@@ -412,6 +412,12 @@ static int put_object(enc *e, JSValueConst v, int depth) {
     uint32_t kept = 0;
     int rc = 0;
     for (uint32_t i = 0; i < len; i++) {
+        /* Every member counts as it is gathered, kept or left out: reading it is work (its toJSON lookup may walk a
+         * long prototype chain), and a kept one is counted again when it is written. */
+        if (tick(e)) {
+            rc = -1;
+            break;
+        }
         JSValue x = JS_GetProperty(ctx, v, tab[i].atom);
         if (JS_IsException(x) || apply_to_json(e, &x)) {
             JS_FreeValue(ctx, x);
@@ -420,10 +426,6 @@ static int put_object(enc *e, JSValueConst v, int depth) {
         }
         if (skipped(ctx, x)) {
             JS_FreeValue(ctx, x);
-            if (tick(e)) {
-                rc = -1;
-                break;
-            }
             continue;
         }
         vals[kept] = x;

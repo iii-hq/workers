@@ -147,6 +147,7 @@ typedef struct {
     uint32_t hash_size;
     int hash_bits;
     REString **hash_table;
+    size_t visits; /* iiiui local patch: the chain nodes re_string_find2 walked (re_string_poll) */
 } REStringList;
 
 static uint32_t re_string_hash(int len, const uint32_t *buf)
@@ -166,6 +167,7 @@ static void re_string_list_init(REParseState *s1, REStringList *s)
     s->hash_size = 0;
     s->hash_bits = 0;
     s->hash_table = NULL;
+    s->visits = 0; /* iiiui local patch */
 }
 
 static void re_string_list_free(REStringList *s)
@@ -234,6 +236,7 @@ static int re_string_find2(REStringList *s, int len, const uint32_t *buf,
     if (s->n_strings != 0) {
         h = h0 >> (32 - s->hash_bits);
         for(p = s->hash_table[h]; p != NULL; p = p->next) {
+            s->visits++; /* iiiui local patch */
             if (p->hash == h0 && p->len == len &&
                 !memcmp(p->buf, buf, len * sizeof(buf[0]))) {
                 return 1;
@@ -301,8 +304,20 @@ static int re_string_add(REStringList *s, int len, const uint32_t *buf)
     return 0;
 }
 
+/* iiiui local patch: re_string_hash is linear, so a pattern can give many strings one hash (in each pair of code
+   points, (0x400, 0x600) and (0x401, 0x4f9) add the same): every add or lookup then walks one long chain, O(n^2) in
+   all (16384 strings of a \q{} took seconds). Each loop of adds or lookups polls with the nodes walked as its cost. */
+static int re_parse_poll(REParseState *s, size_t cost);
+
+static int re_string_poll(REParseState *s, REStringList *walked)
+{
+    size_t cost = walked->visits * 16;
+    walked->visits = 0;
+    return re_parse_poll(s, cost);
+}
+
 /* a = a op b */
-static int re_string_list_op(REStringList *a, REStringList *b, int op)
+static int re_string_list_op(REParseState *s, REStringList *a, REStringList *b, int op) /* iiiui local patch: s */
 {
     int i, ret;
     REString *p, **pp;
@@ -315,6 +330,8 @@ static int re_string_list_op(REStringList *a, REStringList *b, int op)
         if (b->n_strings != 0) {
             for(i = 0; i < b->hash_size; i++) {
                 for(p = b->hash_table[i]; p != NULL; p = p->next) {
+                    if (re_string_poll(s, a)) /* iiiui local patch */
+                        return -1;
                     if (re_string_find2(a, p->len, p->buf, p->hash, TRUE) < 0)
                         return -1;
                 }
@@ -329,6 +346,8 @@ static int re_string_list_op(REStringList *a, REStringList *b, int op)
                 p = *pp;
                 if (p == NULL)
                     break;
+                if (re_string_poll(s, b)) /* iiiui local patch */
+                    return -1;
                 ret = re_string_find2(b, p->len, p->buf, p->hash, FALSE);
                 if (op == CR_OP_SUB)
                     ret = !ret;
@@ -378,7 +397,8 @@ static int re_string_list_canonicalize(REParseState *s1,
                 for(j = 0; j < p->len; j++) {
                     p->buf[j] = lre_canonicalize(p->buf[j], is_unicode);
                 }
-                if (re_string_add(s, p->len, p->buf)) {
+                if (re_string_poll(s1, s) || /* iiiui local patch */
+                    re_string_add(s, p->len, p->buf)) {
                     re_string_list_free(a);
                     return -1;
                 }
@@ -1041,6 +1061,8 @@ static int parse_class_string_disjunction(REParseState *s, REStringList *cr,
                 goto fail;
             }
         }
+        if (re_string_poll(s, cr)) /* iiiui local patch */
+            goto fail;
         if (re_string_add(cr, str.size / 4, (uint32_t *)str.buf)) {
             re_parse_out_of_memory(s);
             goto fail;
@@ -1503,7 +1525,7 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
             class_atom:
                 if (c1 >= CLASS_RANGE_BASE) {
                 class_union:
-                    ret = re_string_list_op(cr, cr1, CR_OP_UNION);
+                    ret = re_string_list_op(s, cr, cr1, CR_OP_UNION);
                     re_string_list_free(cr1);
                     if (ret)
                         goto memory_error;
@@ -1530,7 +1552,7 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                         goto fail;
                     if (re_parse_class_set_operand(s, cr1, &p))
                         goto fail;
-                    ret = re_string_list_op(cr, cr1, CR_OP_INTER);
+                    ret = re_string_list_op(s, cr, cr1, CR_OP_INTER);
                     re_string_list_free(cr1);
                     if (ret)
                         goto memory_error;
@@ -1551,7 +1573,7 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                         goto fail;
                     if (re_parse_class_set_operand(s, cr1, &p))
                         goto fail;
-                    ret = re_string_list_op(cr, cr1, CR_OP_SUB);
+                    ret = re_string_list_op(s, cr, cr1, CR_OP_SUB);
                     re_string_list_free(cr1);
                     if (ret)
                         goto memory_error;
