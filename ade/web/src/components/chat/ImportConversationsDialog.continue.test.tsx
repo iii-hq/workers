@@ -509,7 +509,7 @@ it('keeps a refused session selected, with its sentence, after Import more', asy
     )!,
   )
   await click(button('Continue in OpenCode'))
-  expect(document.body.textContent).toContain('Nothing imported · 1 failed')
+  expect(document.body.textContent).toContain('Nothing continued · 1 failed')
   await click(button('Import more'))
   expect(button('Continue in OpenCode').hasAttribute('disabled')).toBe(false)
   expect(document.body.textContent).toContain(
@@ -692,6 +692,21 @@ it('gives focus back to the folder field after Retry', async () => {
   await click(button('Retry'))
   expect(sessionCalls()).toEqual([{}, {}])
   expect(document.activeElement).toBe(folderInput())
+})
+
+it('says what clearing the folder does when a folder lists nothing', async () => {
+  withAgents((payload) => ({
+    status: 'ok',
+    sessions: (payload as { cwd?: string }).cwd ? [] : [listed],
+    truncated: false,
+  }))
+  await openDialog()
+  await pickSource('OpenCode')
+  await typeInto(folderInput(), '/work/other')
+  await pressEnter(folderInput())
+  expect(document.body.textContent).toContain(
+    'Check the folder, or clear it and press Enter to list the sessions OpenCode shows without one.',
+  )
 })
 
 it('forgets the picked agent when the dialog closes', async () => {

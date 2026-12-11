@@ -10,6 +10,7 @@ import {
   DiscoveryFailed,
   HistoryRow,
   ImportFooter,
+  type ImportSummary,
   mergePages,
   PreviewPane,
   previewCounts,
@@ -653,12 +654,47 @@ describe('footer', () => {
         {...handlers}
       />,
     )
-    expect(html).toContain('>Continue in OpenCode<')
+    expect(html).toContain('>Continue 2 in OpenCode<')
     expect(html).not.toContain('aria-checked')
     expect(html).toContain(
       'Each chat opens empty, and OpenCode picks the session up',
     )
     expect(html).not.toContain('stay behind')
+  })
+
+  it('speaks of continuing through a listed run, from the button to the summary', () => {
+    const footer = (
+      phase: 'browse' | 'importing' | 'done',
+      summary: ImportSummary | null = null,
+    ) =>
+      renderToStaticMarkup(
+        <ImportFooter
+          phase={phase}
+          selectedCount={1}
+          canImport
+          progress={{ done: 0, total: 2, title: 'Fix the parser' }}
+          summary={summary}
+          continueIn={null}
+          listedIn="OpenCode"
+          {...handlers}
+        />,
+      )
+    const outcome = (imported: number, failed: number) => ({
+      imported,
+      messages: 0,
+      commands: 0,
+      failed,
+      lastSessionId: imported ? 'chat-1' : null,
+    })
+    expect(footer('browse')).toContain('>Continue in OpenCode<')
+    expect(footer('importing')).toContain('Continuing 1 of 2')
+    expect(footer('done', outcome(2, 0))).toContain('Continued 2 chats')
+    expect(footer('done', outcome(1, 1))).toContain(
+      'Continued 1 chat · 1 failed',
+    )
+    expect(footer('done', outcome(0, 1))).toContain(
+      'Nothing continued · 1 failed',
+    )
   })
 })
 

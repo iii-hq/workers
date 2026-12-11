@@ -114,14 +114,18 @@ function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`
 }
 
-export function summaryText(value: ImportSummary): string {
+/** `verb` is `Continued` for a listed run: its chats are bound to the agent's sessions, not copies. */
+export function summaryText(
+  value: ImportSummary,
+  verb: 'Imported' | 'Continued' = 'Imported',
+): string {
   const failures = value.failed === 0 ? '' : ` · ${value.failed} failed`
-  if (value.imported === 0) return `Nothing imported${failures}`
+  if (value.imported === 0) return `Nothing ${verb.toLowerCase()}${failures}`
   const commands =
     value.commands === 0 ? '' : ` · ${plural(value.commands, 'command')}`
   const messages =
     value.messages === 0 ? '' : ` · ${plural(value.messages, 'message')}`
-  return `Imported ${plural(value.imported, 'chat')}${messages}${commands}${failures}`
+  return `${verb} ${plural(value.imported, 'chat')}${messages}${commands}${failures}`
 }
 
 /** "2h ago" for a source timestamp, in the sidebar's own elapsed copy. */
@@ -1035,8 +1039,8 @@ export function ImportFooter({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-baseline gap-2 text-sm">
             <span className="shrink-0 font-medium text-ink tabular-nums">
-              Importing {Math.min(progress.done + 1, progress.total)} of{' '}
-              {progress.total}
+              {listedIn ? 'Continuing' : 'Importing'}{' '}
+              {Math.min(progress.done + 1, progress.total)} of {progress.total}
             </span>
             <span className="truncate text-body text-ink-faint">
               {progress.title}
@@ -1072,7 +1076,7 @@ export function ImportFooter({
               aria-hidden
             />
           )}
-          {summaryText(summary)}
+          {summaryText(summary, listedIn ? 'Continued' : 'Imported')}
         </p>
         <div className="flex shrink-0 items-center gap-2">
           <Button variant="secondary" onClick={onImportMore}>
@@ -1116,7 +1120,9 @@ export function ImportFooter({
         </Button>
         <Button disabled={!canImport} onClick={onImport}>
           {listedIn
-            ? `Continue in ${listedIn}`
+            ? selectedCount > 1
+              ? `Continue ${selectedCount} in ${listedIn}`
+              : `Continue in ${listedIn}`
             : selectedCount === 0
               ? 'Import'
               : `Import ${plural(selectedCount, 'chat')}`}
@@ -1629,7 +1635,7 @@ export function ImportConversationsDialog({
                 }
               >
                 {folder
-                  ? 'Check the folder, or clear it and press Enter to list every folder.'
+                  ? `Check the folder, or clear it and press Enter to list the sessions ${listedAgent.name} shows without one.`
                   : "Some agents list only one folder's sessions. Type its path above and press Enter."}
               </Placeholder>
             ) : (
