@@ -897,7 +897,8 @@ source's, an unset cache control is dropped. A missing source is
 Returns `{ url, fields, expires_at }`. Add every returned field to a
 `multipart/form-data` body before the `file` part. Native local storage streams
 the file to disk and can enforce optional `max_size_bytes` without buffering.
-Other providers currently return `PRESIGN_UNSUPPORTED`; use a signed PUT there.
+Other providers currently return `PRESIGN_UNSUPPORTED`; use a signed PUT there
+(a worker bucket has no signed URLs: write it through `storage::putObject`).
 
 ### `storage::presignUrl` — GET-only response-override params
 
