@@ -70,6 +70,10 @@ jobs:
       native_ui_docs: ${{ steps.bucket.outputs.native_ui_docs }}
       ade_web: ${{ steps.bucket.outputs.ade_web }}
       any: ${{ steps.bucket.outputs.any }}
+      fx: ${{ steps.fx.outputs.fx }}
+      fx_targets: ${{ steps.fx.outputs.fx_targets }}
+      fx_relink: ${{ steps.fx.outputs.fx_relink }}
+      fx_jail: ${{ steps.fx.outputs.fx_jail }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -101,6 +105,29 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/scripts/discover_changed_workers.py --base "$BASE"
+
+      # iii fx: the workers whose interface.json the change can make stale.
+      - name: fx targets
+        id: fx
+        env:
+          BASE: ${{ steps.base.outputs.ref }}
+        run: python3 -I .github/scripts/fx_targets.py --base "$BASE"
+
+  # ──────────────────────────────────────────────────────────────
+  # iii fx: fx::check verify=true on each worker that the change can make
+  # stale, and on its callers (fx_targets.py). A stale interface.json fails;
+  # the job summary has the grade of each function, the ERRORs and the diff.
+  # ──────────────────────────────────────────────────────────────
+  fx-check:
+    needs: discover
+    if: needs.discover.outputs.fx == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_fx-check.yml
+    with:
+      targets: ${{ needs.discover.outputs.fx_targets }}
+      relink: ${{ needs.discover.outputs.fx_relink }}
+      jail: ${{ needs.discover.outputs.fx_jail }}
 
   # ──────────────────────────────────────────────────────────────
   # PR gates: README present, package version monotonic, catalog entry valid.

@@ -241,7 +241,8 @@ def test_harness_integration_downloads_latest_rc_engine_without_building_it() ->
 def test_other_engine_installers_use_the_observe_v2_release() -> None:
     covered = set()
     for path in sorted(WORKFLOWS.glob("*.yml")):
-        if path.name == "_harness-integration.yml":
+        # The fx check pins the iii alpha of fx::check (test_fx_check.py).
+        if path.name in ("_harness-integration.yml", "_fx-check.yml"):
             continue
         doc = workflow(path.name)
         for job_name, job in doc.get("jobs", {}).items():
