@@ -191,6 +191,10 @@ export class Runner {
           return html("postMessage('worker-ran')", {}, 'application/javascript')
         case '/idn':
           return html('<html><body><a href="http://xn--mnchen-3ya.example/">m</a></body></html>')
+        case '/robots.txt':
+          return html('User-agent: *\nDisallow: /private\n', {}, 'text/plain; charset=utf-8')
+        case '/robots-home':
+          return html('<html><body><a href="/private">p</a> <a href="/leaf">l</a></body></html>')
         default:
           break
       }

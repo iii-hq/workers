@@ -20,7 +20,7 @@ use crate::scrapling::page::{self, PageData};
 use crate::scrapling::raw_browser::{RawBrowser, RawBrowserOptions};
 use crate::scrapling::sessions::{Registry, parse_type, uses_compat_only_options};
 use crate::session::Sessions;
-use crate::ssrf::SsrfPolicy;
+use crate::ssrf::{SsrfPolicy, check_target, parse_target};
 
 pub struct Ctx {
     pub http: Registry,
@@ -358,6 +358,27 @@ pub async fn op_session_list(ctx: &Ctx, payload: &Value) -> Result<Value, String
     Ok(ctx.http.list(payload.get("type")))
 }
 
+/// Per-attempt timeout of a robots.txt read; the safe engine caps the call at 3x.
+const ROBOTS_TIMEOUT_SECS: u64 = 10;
+
+/// One origin's robots.txt for `crawl::run`. Always the safe engine, so the
+/// request is checked and pinned in both security modes. A host the egress
+/// policy refuses gets no rules (`Ok(None)`), so its pages keep their own
+/// error item.
+async fn fetch_robots(
+    url: String,
+    opts: &HttpOptions,
+    policy: &SsrfPolicy,
+) -> Result<Option<PageData>, String> {
+    let Ok(target) = parse_target(&url) else {
+        return Ok(None);
+    };
+    if check_target(&target, policy).await.is_err() {
+        return Ok(None);
+    }
+    fetch::fetch_page(&url, opts, policy).await.map(Some)
+}
+
 pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     let cfg = ctx.config.load_full();
     let opts = CrawlOpts::from_payload_for_mode(
@@ -372,6 +393,10 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     let http = opts.fetcher == "http";
     let policy = ctx.policy();
     let mode = ctx.config.load().scrapling.security_mode;
+    let robots_opts = HttpOptions::from_payload_for_mode(
+        &json!({"timeout": ROBOTS_TIMEOUT_SECS}),
+        HttpMode::Safe,
+    )?;
     let outcome = crawl::run(
         &opts,
         payload,
@@ -400,7 +425,7 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
                 }
             }
         },
-        |_| std::future::ready(Ok(None)),
+        |robots_url| fetch_robots(robots_url, &robots_opts, &policy),
         // The feed stores the item and hands back the call of
         // browser::on-crawl-item; the crawl awaits it before it goes on, so
         // a slow consumer slows the crawl.
@@ -832,5 +857,38 @@ mod tests {
                 "{content}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_robots_gives_no_rules_for_a_refused_host_and_an_error_for_a_dead_one() {
+        let opts = HttpOptions::from_payload_for_mode(
+            &json!({"timeout": ROBOTS_TIMEOUT_SECS}),
+            HttpMode::Safe,
+        )
+        .unwrap();
+        let refused = SsrfPolicy {
+            allow_loopback: false,
+        };
+        for url in [
+            "http://127.0.0.1:9/robots.txt",
+            "http://169.254.169.254/robots.txt",
+            "http://10.0.0.1/robots.txt",
+        ] {
+            assert!(
+                matches!(fetch_robots(url.into(), &opts, &refused).await, Ok(None)),
+                "{url}"
+            );
+        }
+
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let allowed = SsrfPolicy {
+            allow_loopback: true,
+        };
+        let dead = format!("http://127.0.0.1:{port}/robots.txt");
+        assert!(fetch_robots(dead, &opts, &allowed).await.is_err());
     }
 }

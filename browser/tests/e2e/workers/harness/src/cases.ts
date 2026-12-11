@@ -587,6 +587,21 @@ export const CASES: TestCase[] = [
     },
   },
   {
+    name: 'crawl: robots.txt disallow is skipped and listed; ignore_robots crawls it',
+    async run({ call, origin }) {
+      // The origin's /robots.txt disallows /private for every agent; /robots-home links /private and /leaf.
+      const request = { url: `${origin}/robots-home`, fetcher: 'http', max_depth: 1, concurrency: 1 }
+      const obeyed = await call('browser::crawl', request)
+      expectEqual(obeyed.stats, { crawled: 2, items: 2, errors: 0, stopped: 'done' }, 'robots crawl stats')
+      expectEqual(obeyed.robots_skipped, [`${origin}/private`], 'robots_skipped')
+      expect(!('warnings' in obeyed), `unexpected warnings: ${JSON.stringify(obeyed.warnings)}`)
+
+      const ignored = await call('browser::crawl', { ...request, ignore_robots: true })
+      expectEqual(ignored.stats.crawled, 3, 'ignore_robots crawls the disallowed page')
+      expect(!('robots_skipped' in ignored), `unexpected robots_skipped: ${JSON.stringify(ignored.robots_skipped)}`)
+    },
+  },
+  {
     name: 'session: dynamic and stealthy browser backends fetch and close',
     async run({ call, origin }) {
       for (const type of ['dynamic', 'stealthy'] as const) {

@@ -478,7 +478,7 @@ async fn a_slow_consumer_slows_the_crawl() {
     let result = call(
         &client,
         "browser::crawl",
-        json!({"url": site, "crawl_id": "slow-1", "max_depth": 1, "concurrency": 1}),
+        json!({"url": site, "crawl_id": "slow-1", "max_depth": 1, "concurrency": 1, "ignore_robots": true}),
     )
     .await
     .expect("crawl");
