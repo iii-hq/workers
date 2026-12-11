@@ -19,7 +19,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::Engine;
 use serde_json::{Value, json};
@@ -32,6 +32,8 @@ pub const MAX_IMAGE_BYTES: u64 = 11 * 1024 * 1024;
 const PUT_ATTACHMENT: &str = "session::put-attachment";
 /// Up to 11 MB of base64 goes in one call.
 const PUT_TIMEOUT_MS: u64 = 30_000;
+const DELETE_ATTACHMENT: &str = "session::delete-attachment";
+const DELETE_TIMEOUT_MS: u64 = 10_000;
 
 /// The picture types the apps draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,12 +298,23 @@ struct Picture {
     data: String,
 }
 
-/// One turn's pictures, parked in its session.
+/// One turn's pictures, parked in its session. A clone shares the count and
+/// the list of what was parked, so an update can be prepared apart from
+/// the turn and dropped half-way.
+#[derive(Clone)]
 pub struct Pictures {
     host: Arc<dyn Host>,
     session_id: String,
-    count: u32,
+    parked: Arc<Mutex<Parked>>,
     max_bytes: u64,
+}
+
+#[derive(Default)]
+struct Parked {
+    /// The pictures named so far, `image-<n>`.
+    count: u32,
+    /// The attachment ids session-manager gave, in order.
+    ids: Vec<String>,
 }
 
 impl Pictures {
@@ -309,8 +322,34 @@ impl Pictures {
         Pictures {
             host,
             session_id: session_id.to_string(),
-            count: 0,
+            parked: Arc::default(),
             max_bytes: MAX_IMAGE_BYTES,
+        }
+    }
+
+    fn parked(&self) -> MutexGuard<'_, Parked> {
+        self.parked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The attachment ids parked so far, in order.
+    pub fn ids(&self) -> Vec<String> {
+        self.parked().ids.clone()
+    }
+
+    /// Deletes the parked pictures `ids` (`session::delete-attachment`):
+    /// ones no write of the turn holds, as a tool's snapshot a later one
+    /// replaced, or a picture whose update was dropped. session-manager
+    /// refuses one a transcript entry points at, so a held one stays.
+    pub async fn delete(&self, ids: &[String]) {
+        for id in ids {
+            let payload = json!({"session_id": self.session_id, "attachment_id": id});
+            if let Err(error) = self
+                .host
+                .call(DELETE_ATTACHMENT, payload, DELETE_TIMEOUT_MS)
+                .await
+            {
+                tracing::warn!(session_id = %self.session_id, attachment_id = %id, %error, "could not delete an unused picture");
+            }
         }
     }
 
@@ -462,8 +501,12 @@ impl Pictures {
     /// Parks the picture as `image-<n>.<ext>`; without an id (an engine
     /// that can't store files, say) the block keeps its bytes alone.
     async fn park(&mut self, picture: Picture) -> Shown {
-        self.count += 1;
-        let name = format!("image-{}.{}", self.count, picture.kind.extension());
+        let n = {
+            let mut parked = self.parked();
+            parked.count += 1;
+            parked.count
+        };
+        let name = format!("image-{n}.{}", picture.kind.extension());
         let mime = picture.kind.mime();
         let payload = json!({
             "session_id": self.session_id,
@@ -478,7 +521,10 @@ impl Pictures {
         let mut block = json!({"type": "image", "mime": mime, "data": picture.data});
         match parked {
             Ok(answer) => match answer.pointer("/attachment/attachment_id") {
-                Some(id @ Value::String(_)) => block["attachment_id"] = id.clone(),
+                Some(Value::String(id)) => {
+                    self.parked().ids.push(id.clone());
+                    block["attachment_id"] = json!(id);
+                }
                 _ => {
                     tracing::warn!(session_id = %self.session_id, "session::put-attachment answered no attachment id");
                 }

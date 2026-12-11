@@ -336,3 +336,31 @@ async fn a_picture_sent_between_turns_is_the_not_shown_line() {
     .await;
     assert!(parked(&s.host).is_empty());
 }
+
+/// The `session::delete-attachment` ids so far.
+fn deleted(host: &FakeHost) -> Vec<String> {
+    host.calls()
+        .into_iter()
+        .filter(|(id, _)| id == "session::delete-attachment")
+        .map(|(_, payload)| payload["attachment_id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_tool_snapshot_a_later_one_replaced_is_deleted_at_the_turns_end() {
+    let picture = || json!({"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": b64(PNG)}});
+    let updates = json!([
+        {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Screenshot", "kind": "other", "status": "pending"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress", "content": [picture()]},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "content": [picture()]},
+    ]);
+    let s = turn(json!({"prompts": [{"updates": updates}]})).await;
+    let entries = s.host.transcript("s1");
+    let result = entries.iter().find(|e| e["id"] == "e_t1_c1").unwrap();
+    assert_eq!(result["message"]["content"][0]["attachment_id"], "a_2");
+    support::eventually("the replaced picture is deleted", || async {
+        !deleted(&s.host).is_empty()
+    })
+    .await;
+    assert_eq!(deleted(&s.host), ["a_1"]);
+}

@@ -1413,6 +1413,7 @@ impl Turn {
             self.writer.apply(notice).await;
         }
         self.writer.flush().await;
+        self.delete_unused_pictures();
         let (session_id, turn_id) = (&self.req.session_id, &self.req.turn_id);
         Report::completed(
             session_id,
@@ -1422,6 +1423,24 @@ impl Turn {
             error_kind,
             self.context,
         )
+    }
+
+    /// The pictures parked this turn that no write holds go, in the
+    /// background so the report doesn't wait: a tool's snapshot a later one
+    /// replaced, a call that ended without its result. Each was never
+    /// written, so nothing can point at it.
+    fn delete_unused_pictures(&self) {
+        let unused: Vec<String> = self
+            .pictures
+            .ids()
+            .into_iter()
+            .filter(|id| !self.mapper.wrote_picture(id))
+            .collect();
+        if unused.is_empty() {
+            return;
+        }
+        let pictures = self.pictures.clone();
+        tokio::spawn(async move { pictures.delete(&unused).await });
     }
 
     /// A lost row write costs only the boot sweep's view of this turn. A

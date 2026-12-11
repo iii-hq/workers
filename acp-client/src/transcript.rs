@@ -2,7 +2,7 @@
 //! expects, in the order they must land: a call, then its result, then what
 //! the agent says next.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -138,6 +138,8 @@ pub struct Mapper {
     /// a message or a call that holds them can still be written: their
     /// blocks go without them until then (see [`Mapper::picture`]).
     images: HashMap<String, String>,
+    /// The attachment ids of the pictures written in a message or a result.
+    written: HashSet<String>,
 }
 
 impl Mapper {
@@ -152,6 +154,7 @@ impl Mapper {
             held: Vec::new(),
             last_text: String::new(),
             images: HashMap::new(),
+            written: HashSet::new(),
         }
     }
 
@@ -247,6 +250,13 @@ impl Mapper {
     /// pictures are written where they came.
     pub fn update_prepared(&mut self, update: &Value) -> Vec<Write> {
         self.apply(update, true)
+    }
+
+    /// A write of this mapper holds the parked picture `id`: one that none
+    /// holds (a tool's snapshot a later one replaced, a call that ended
+    /// without its result) can be deleted.
+    pub fn wrote_picture(&self, id: &str) -> bool {
+        self.written.contains(id)
     }
 
     /// `update` is a `tool_call` or `tool_call_update` of a call that has
@@ -372,6 +382,9 @@ impl Mapper {
             let line = not_shown(block["mime"].as_str().unwrap_or("image"));
             out.extend(self.chunk(&json!({"content": {"text": line}}), "text"));
             return out;
+        }
+        if let Some(id) = block["attachment_id"].as_str() {
+            self.written.insert(id.to_string());
         }
         out.push(self.edit(|m| m.blocks.push(block)));
         out
@@ -577,6 +590,8 @@ impl Mapper {
         content.extend(images);
         let content = self.filled(&content);
         self.release(&content);
+        let ids = content.iter().filter_map(|b| b["attachment_id"].as_str());
+        self.written.extend(ids.map(str::to_string));
         content
     }
 
