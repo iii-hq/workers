@@ -2617,11 +2617,6 @@ impl Manager {
         auth::redirect_uri_with(self.opts.public_url.as_deref(), port)
     }
 
-    /// Whether `III_MCP_CLIENT_PUBLIC_URL` is set, so browsers come back to it.
-    pub fn has_public_url(&self) -> bool {
-        self.opts.public_url.is_some()
-    }
-
     /// How long the callback route waits for a connection.
     pub fn callback_wait(&self) -> Duration {
         self.opts.timings.callback_wait

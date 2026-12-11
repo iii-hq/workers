@@ -81,20 +81,19 @@ pub unsafe fn disable_trace_payloads() {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_public_callback_switch_is_on_only_for_on() {
-        use super::public_callback_allowed;
-        assert!(public_callback_allowed(Some(" ON ")));
-        for off in [None, Some(""), Some("true"), Some("1"), Some("off")] {
-            assert!(!public_callback_allowed(off), "{off:?}");
-        }
-    }
-
     use super::*;
     use tracing_subscriber::EnvFilter;
 
     const CAPS: &str =
         "rmcp=info,reqwest=info,hyper=info,h2=info,tungstenite=info,tokio_tungstenite=info";
+
+    #[test]
+    fn the_public_callback_switch_is_on_only_for_on() {
+        assert!(public_callback_allowed(Some(" ON ")));
+        for off in [None, Some(""), Some("true"), Some("1"), Some("off")] {
+            assert!(!public_callback_allowed(off), "{off:?}");
+        }
+    }
 
     #[test]
     fn log_directives_cap_the_noisy_crates() {

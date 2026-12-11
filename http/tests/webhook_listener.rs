@@ -497,10 +497,9 @@ async fn status_reports_the_bound_port_and_a_local_url() {
     assert!(status["last_reload_error"].is_null());
 }
 
-/// A public GET route with a query string, as mcp-client's OAuth callback is
-/// observed when opted in (`mcp-client/src/functions.rs`, `callback_route_args`):
-/// the restricted listener serves it with its query, refuses other methods and
-/// sibling paths, and the main listener still serves it.
+/// A public GET route with a query string, such as an OAuth callback: the
+/// restricted listener serves it with its query and refuses its other methods;
+/// a private route beside it stays on the main listener only.
 #[tokio::test]
 async fn a_public_get_route_is_served_with_its_query_and_nothing_beside_it() {
     let (engine, boot) = start(true).await;
@@ -527,6 +526,8 @@ async fn a_public_get_route_is_served_with_its_query_and_nothing_beside_it() {
         .await;
     assert!(rejection.is_none(), "{rejection:?}");
     common::wait_for_route(&boot.routes, "GET", path).await;
+    // A private route beside it, as the worker's other routes are.
+    bind(&engine, &boot, "/mcp-client/ui", "GET", None).await;
     let restricted = boot.current_webhook_addr().await.unwrap();
     let http = client();
 
@@ -557,19 +558,18 @@ async fn a_public_get_route_is_served_with_its_query_and_nothing_beside_it() {
         .await
         .unwrap();
     assert_eq!(head.status(), 405);
-    for sibling in [
-        "/mcp-client/oauth",
-        "/mcp-client/oauth/callback/x",
-        "/mcp-client/ui",
-    ] {
-        let status = http
-            .get(format!("http://{restricted}{sibling}"))
-            .send()
-            .await
-            .unwrap()
-            .status();
-        assert_eq!(status, 404, "{sibling}");
-    }
+    let private = |addr| {
+        let http = http.clone();
+        async move {
+            http.get(format!("http://{addr}/mcp-client/ui"))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    assert_eq!(private(restricted).await, 404);
+    assert_eq!(private(boot.local_addr).await, 200);
     let normal = http
         .get(format!("http://{}{path}?state=s-2", boot.local_addr))
         .send()

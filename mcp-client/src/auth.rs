@@ -53,11 +53,6 @@ pub fn redirect_uri_with(public: Option<&str>, port: Option<u16>) -> String {
     }
 }
 
-/// The redirect URI of a sign-in without a public URL.
-pub fn redirect_uri(port: Option<u16>) -> String {
-    redirect_uri_with(None, port)
-}
-
 /// The `state` pair of a callback address; `None` without one.
 pub fn state_of(callback_url: &str) -> Option<String> {
     let url = url::Url::parse(callback_url).ok()?;
@@ -386,10 +381,10 @@ mod tests {
     #[test]
     fn redirect_uri_uses_the_http_port_or_3111() {
         assert_eq!(
-            redirect_uri(Some(8080)),
+            redirect_uri_with(None, Some(8080)),
             "http://127.0.0.1:8080/mcp-client/oauth/callback"
         );
-        assert_eq!(redirect_uri(None), CB);
+        assert_eq!(redirect_uri_with(None, None), CB);
     }
 
     #[test]
