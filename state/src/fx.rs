@@ -1,4 +1,4 @@
-//! iii fx: what `state` touches outside of its own process.
+//! iii fx: what `state` touches outside its own process.
 //!
 //! A function names these types on the line of each operation, as
 //! `.fx::<Write<Entry>>()`. The effect is `state:Entry` whatever the adapter:
