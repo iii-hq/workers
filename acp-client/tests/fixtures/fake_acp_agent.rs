@@ -456,7 +456,7 @@ fn expand(update: &Value) -> Vec<Value> {
         let path = blob["path"].as_str().unwrap_or_default();
         let uri = blob["uri"]
             .as_str()
-            .map_or_else(|| format!("file://{path}"), str::to_string);
+            .map_or_else(|| file_uri(path), str::to_string);
         let resource = json!({"uri": uri, "mimeType": mime, "blob": data});
         return vec![with_session(chunk(
             json!({"type": "resource", "resource": resource}),
@@ -579,4 +579,13 @@ fn echo(prompt: &Value) -> String {
         out.push_str(&format!("\nImage block {}: {mime}, {bytes} bytes\n", i + 1));
     }
     out
+}
+
+/// `path`'s `file://` URI: `file:///tmp/x.png`, on Windows `file:///C:/x.png`.
+fn file_uri(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    match path.starts_with('/') {
+        true => format!("file://{path}"),
+        false => format!("file:///{path}"),
+    }
 }

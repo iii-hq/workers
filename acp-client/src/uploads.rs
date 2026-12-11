@@ -777,8 +777,29 @@ mod tests {
     }
 
     fn age(path: &Path, by: Duration) {
-        let file = std::fs::File::open(path).unwrap();
-        file.set_modified(SystemTime::now() - by).unwrap();
+        times_handle(path)
+            .set_modified(SystemTime::now() - by)
+            .unwrap();
+    }
+
+    /// A handle that can set `path`'s times, a folder's included.
+    #[cfg(unix)]
+    fn times_handle(path: &Path) -> std::fs::File {
+        std::fs::File::open(path).unwrap()
+    }
+
+    /// Windows opens a folder only with backup semantics, and setting its
+    /// times needs the right to write its attributes.
+    #[cfg(windows)]
+    fn times_handle(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap()
     }
 
     fn upload(dir: &Path, folder: &str, size: usize, older: Duration) -> PathBuf {

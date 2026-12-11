@@ -127,7 +127,6 @@ async fn resources_links_and_the_cap() {
     let mut bytes = PNG.to_vec();
     bytes.resize(MAX_IMAGE_BYTES as usize + 1, 0);
     std::fs::write(&big, &bytes).unwrap();
-    let file_uri = |path: &std::path::Path| format!("file://{}", path.display());
     let updates = json!([
         {"resource_blob": {"path": png}},
         {"resource_link": {"uri": file_uri(&png), "name": "shot.png"}},
@@ -178,7 +177,7 @@ async fn a_local_file_is_shown_only_when_its_own_bytes_are_a_picture() {
         let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
     }
-    let uri = |path: &std::path::Path| format!("file://{}", path.display());
+    let uri = file_uri;
     let host = FakeHost::new();
     parks(&host);
     let mut pictures = Pictures::new(host.clone(), "s1");
@@ -464,4 +463,13 @@ async fn the_fake_agent_reads_a_shorthands_file_when_it_sends_the_update() {
     let put = parked(&s.host);
     assert_eq!(put.len(), 1);
     assert_eq!(put[0]["data"], b64(PNG));
+}
+
+/// `path`'s `file://` URI: `file:///tmp/x.png`, on Windows `file:///C:/x.png`.
+fn file_uri(path: &std::path::Path) -> String {
+    let path = path.display().to_string().replace('\\', "/");
+    match path.starts_with('/') {
+        true => format!("file://{path}"),
+        false => format!("file:///{path}"),
+    }
 }
