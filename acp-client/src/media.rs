@@ -212,10 +212,17 @@ fn file_name(uri: &str) -> Option<String> {
 
 /// Blanks the base64 a tool's raw output carries: a string equal to one of
 /// `known` (the call's pictures), a `data:image/…;base64,` URL, and the
-/// `data` of an object that says it is an image (`type` `image` or
-/// `base64`, or an image MIME type under `mimeType`, `mime_type`,
-/// `media_type` or `mime`). Each becomes `"<image>"`.
+/// `data` of an object that says it is an image (`type` `image`, an image
+/// MIME type under `mimeType`, `mime_type`, `media_type` or `mime`, or
+/// `type` `base64` with no MIME type, right under an `image` object, as an
+/// Anthropic image's `source`). Each becomes `"<image>"`; the base64 of
+/// anything else (a PDF `document`, say) stays.
 pub fn blank_images(value: &mut Value, known: &[&str]) {
+    blank(value, known, false);
+}
+
+/// [`blank_images`]; `in_image`: `value` is a field of an `image` object.
+fn blank(value: &mut Value, known: &[&str], in_image: bool) {
     match value {
         Value::String(s) => {
             let data_url = s.starts_with("data:image/") && s.contains(";base64,");
@@ -223,26 +230,23 @@ pub fn blank_images(value: &mut Value, known: &[&str]) {
                 *s = "<image>".into();
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|v| blank_images(v, known)),
+        Value::Array(items) => items.iter_mut().for_each(|v| blank(v, known, false)),
         Value::Object(map) => {
-            let typed = matches!(
-                map.get("type").and_then(Value::as_str),
-                Some("image" | "base64")
-            );
-            let image_mime = ["mimeType", "mime_type", "media_type", "mime"]
+            let kind = map.get("type").and_then(Value::as_str);
+            let mimes: Vec<&str> = ["mimeType", "mime_type", "media_type", "mime"]
                 .iter()
-                .any(|k| {
-                    map.get(*k)
-                        .and_then(Value::as_str)
-                        .is_some_and(|m| m.starts_with("image/"))
-                });
-            if (typed || image_mime)
+                .filter_map(|k| map.get(*k).and_then(Value::as_str))
+                .collect();
+            let image_mime = mimes.iter().any(|m| m.starts_with("image/"));
+            let image_source = kind == Some("base64") && in_image && mimes.is_empty();
+            let image = kind == Some("image");
+            if (image || image_mime || image_source)
                 && let Some(Value::String(data)) = map.get_mut("data")
                 && !data.is_empty()
             {
                 *data = "<image>".into();
             }
-            map.values_mut().for_each(|v| blank_images(v, known));
+            map.values_mut().for_each(|v| blank(v, known, image));
         }
         _ => {}
     }
@@ -580,6 +584,7 @@ mod tests {
             "data:image/png;base64,CCCC",
             "KNOWN",
             {"type": "text", "data": "not an image"},
+            {"type": "image", "source": {"type": "base64", "data": "DDDD"}},
         ]);
         blank_images(&mut raw, &["KNOWN"]);
         assert_eq!(
@@ -591,7 +596,19 @@ mod tests {
                 "<image>",
                 "<image>",
                 {"type": "text", "data": "not an image"},
+                {"type": "image", "source": {"type": "base64", "data": "<image>"}},
             ])
         );
+    }
+
+    #[test]
+    fn base64_that_is_not_a_picture_stays() {
+        let document = json!({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjc="}});
+        let bare = json!({"type": "base64", "data": "JVBERi0xLjc="});
+        for value in [document, bare] {
+            let mut raw = value.clone();
+            blank_images(&mut raw, &[]);
+            assert_eq!(raw, value);
+        }
     }
 }
