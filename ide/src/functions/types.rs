@@ -195,9 +195,11 @@ pub struct ExecResponse {
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
     /// True when the command exited while a process it left running still
-    /// held its output. Each stream is then read until it has been quiet for
-    /// about a second, or until timeout_ms if it keeps writing, and the call
-    /// returns when both reads have stopped. A stream holds what was written
+    /// held its output. Each stream is then read until it closes, has been
+    /// quiet for about a second, or is still being written at timeout_ms (and
+    /// for at least a second after the exit, so a command that exits just
+    /// before timeout_ms is read up to a second past it). The call returns
+    /// when both reads have stopped. A stream holds what was written
     /// to it until its own read stopped: one that went quiet first misses
     /// what came later, and later output of that process is not captured. A
     /// process that must stay up belongs in shell::exec_bg.
