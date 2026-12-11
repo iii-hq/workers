@@ -6,8 +6,9 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use acp_client::probe::TEMP_PREFIX;
 use acp_client::sessions::SessionsRequest;
-use acp_client::sessions::{MAX_PAGES, MAX_ROWS};
+use acp_client::sessions::{LIST_BUDGET, MAX_PAGES, MAX_ROWS};
 use serde_json::{Value, json};
 use support::{Started, boot, eventually, fast_run};
 
@@ -266,12 +267,12 @@ async fn an_agent_that_never_answers_fails_at_the_budget_and_is_stopped() {
     let s = boot(listing(json!({"hang": true})), json!({}), fast_run()).await;
     let started = Instant::now();
     let answer = sessions(&s, json!({})).await;
-    assert_eq!(answer["status"], "failed");
-    let message = answer["message"].as_str().unwrap();
-    assert!(
-        message.starts_with("session/list got no answer in"),
-        "{message}"
+    // The budget, not the time that was left of it.
+    let message = format!(
+        "session/list got no answer within the {} s the list may take",
+        LIST_BUDGET.as_secs()
     );
+    assert_eq!(answer, json!({"status": "failed", "message": message}));
     // The test budget is 2 s (support::options), the stop grace 300 ms.
     let elapsed = started.elapsed();
     assert!(
@@ -316,16 +317,24 @@ async fn an_error_answer_fails_with_the_agents_text() {
 #[tokio::test]
 async fn two_lists_at_once_run_two_processes() {
     let tmp = tempfile::tempdir().unwrap();
-    let s = boot(
-        listing(page(&[row("ses_1", tmp.path())], None)),
-        json!({}),
-        fast_run(),
-    )
-    .await;
+    let s = boot(listing(json!({"hang": true})), json!({}), fast_run()).await;
     let starts = s.agent.envs().len();
-    let (a, b) = tokio::join!(sessions(&s, json!({})), sessions(&s, json!({})));
-    assert_eq!(a["status"], "ok");
-    assert_eq!(a, b);
+    let host = s.host.clone();
+    let first = tokio::spawn(async move { host.invoke(SESSIONS, json!({})).await.unwrap() });
+    eventually("the first list asks its agent", || async {
+        lists(&s).len() == 1
+    })
+    .await;
+    // Read by the second process only: the first one hangs on.
+    s.agent
+        .rewrite(listing(page(&[row("ses_1", tmp.path())], None)));
+    let second = sessions(&s, json!({})).await;
+    assert_eq!(
+        second,
+        json!({"status": "ok", "sessions": [listed("ses_1", tmp.path())], "truncated": false})
+    );
+    assert!(!first.is_finished(), "the second list waited for the first");
+    assert_eq!(first.await.unwrap()["status"], "failed");
     assert_eq!(s.agent.envs().len(), starts + 2);
 }
 
@@ -495,4 +504,165 @@ async fn an_error_on_a_later_page_fails_the_list() {
         sessions(&s, json!({})).await,
         json!({"status": "failed", "message": "session/list failed: page gone"})
     );
+}
+
+#[tokio::test]
+async fn an_answer_without_a_sessions_list_fails() {
+    let s = boot(listing(json!({"result": {}})), json!({}), fast_run()).await;
+    let failed =
+        json!({"status": "failed", "message": "session/list answered without a sessions list"});
+    assert_eq!(sessions(&s, json!({})).await, failed);
+    s.agent
+        .rewrite(listing(json!({"result": {"sessions": {"ses_1": {}}}})));
+    assert_eq!(sessions(&s, json!({})).await, failed);
+}
+
+#[tokio::test]
+async fn a_cursor_that_is_not_a_string_ends_the_list_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut first = page(&[row("ses_1", tmp.path())], None);
+    first["result"]["nextCursor"] = json!(7);
+    let s = boot(listing(first), json!({}), fast_run()).await;
+    assert_eq!(
+        sessions(&s, json!({})).await,
+        json!({"status": "ok", "sessions": [listed("ses_1", tmp.path())], "truncated": true})
+    );
+    assert_eq!(lists(&s).len(), 1);
+}
+
+#[tokio::test]
+async fn a_null_or_empty_cursor_is_the_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = boot(listing(page(&[], None)), json!({}), fast_run()).await;
+    for end in [json!(null), json!("")] {
+        let mut last = page(&[row("ses_1", tmp.path())], None);
+        last["result"]["next_cursor"] = end;
+        s.agent.rewrite(listing(last));
+        assert_eq!(
+            sessions(&s, json!({})).await,
+            json!({"status": "ok", "sessions": [listed("ses_1", tmp.path())], "truncated": false})
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_folder_whose_real_path_is_not_utf8_fails_and_starts_nothing() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join(std::ffi::OsStr::from_bytes(b"real-\xff"));
+    let link = tmp.path().join("link");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let s = boot(listing(page(&[], None)), json!({}), fast_run()).await;
+    let starts = s.agent.envs().len();
+    let link = link.to_str().unwrap();
+    let message = format!("{link} is not the absolute path of a folder on this machine.");
+    assert_eq!(
+        sessions(&s, json!({"cwd": link})).await,
+        json!({"status": "failed", "message": message})
+    );
+    assert_eq!(s.agent.envs().len(), starts);
+}
+
+#[tokio::test]
+async fn a_session_in_acp_clients_own_temporary_folder_is_not_listed() {
+    let own = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .tempdir_in(std::env::temp_dir())
+        .unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let rows = [row("ses_probe", own.path()), row("ses_1", other.path())];
+    let s = boot(listing(page(&rows, None)), json!({}), fast_run()).await;
+    assert_eq!(
+        sessions(&s, json!({})).await,
+        json!({"status": "ok", "sessions": [listed("ses_1", other.path())], "truncated": false})
+    );
+    // The probe and the list without cwd both start the agent in such a folder.
+    let cwds = s.agent.cwds();
+    for cwd in [&cwds[0], cwds.last().unwrap()] {
+        let name = cwd.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with(TEMP_PREFIX), "{cwd:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_only_loads_lists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = json!({"result": {"protocolVersion": 1, "agentCapabilities": {
+        "loadSession": true, "sessionCapabilities": {"list": {}}}}});
+    let mut script = listing(page(&[row("ses_1", tmp.path())], None));
+    script["answers"]["initialize"] = init;
+    let s = boot(script, json!({}), fast_run()).await;
+    assert_eq!(
+        sessions(&s, json!({})).await,
+        json!({"status": "ok", "sessions": [listed("ses_1", tmp.path())], "truncated": false})
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_only_resumes_lists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = json!({"result": {"protocolVersion": 1, "agentCapabilities": {
+        "sessionCapabilities": {"list": {}, "resume": {}}}}});
+    let mut script = listing(page(&[row("ses_1", tmp.path())], None));
+    script["answers"]["initialize"] = init;
+    let s = boot(script, json!({}), fast_run()).await;
+    assert_eq!(
+        sessions(&s, json!({})).await,
+        json!({"status": "ok", "sessions": [listed("ses_1", tmp.path())], "truncated": false})
+    );
+}
+
+#[tokio::test]
+async fn an_initialize_that_never_answers_fails_at_the_budget_and_is_stopped() {
+    let s = boot(listing(page(&[], None)), json!({}), fast_run()).await;
+    s.agent
+        .rewrite(json!({"answers": {"initialize": {"hang": true}}}));
+    let started = Instant::now();
+    let answer = sessions(&s, json!({})).await;
+    let message = format!(
+        "initialize got no answer within the {} s the list may take",
+        LIST_BUDGET.as_secs()
+    );
+    assert_eq!(answer, json!({"status": "failed", "message": message}));
+    // The test budget is 2 s (support::options), the stop grace 300 ms.
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(3),
+        "took {elapsed:?}"
+    );
+    #[cfg(target_os = "linux")]
+    assert!(
+        !support::agent_running(&s.agent),
+        "the list left its agent running"
+    );
+}
+
+#[tokio::test]
+async fn an_initialize_that_asks_for_sign_in_answers_sign_in() {
+    let s = boot(listing(page(&[], None)), json!({}), fast_run()).await;
+    let error = json!({"error": {"code": -32000, "message": "Authentication required"}});
+    s.agent.rewrite(json!({"answers": {"initialize": error}}));
+    assert_eq!(
+        sessions(&s, json!({})).await,
+        json!({"status": "sign_in", "message": "Run `fake login` in the terminal"})
+    );
+    assert!(lists(&s).is_empty());
+}
+
+#[tokio::test]
+async fn exactly_20_pages_ending_without_a_cursor_are_not_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages: Vec<Value> = (0..MAX_PAGES)
+        .map(|i| {
+            let next = (i + 1 < MAX_PAGES).then(|| format!("c{}", i + 1));
+            page(&[row(&format!("ses_{i}"), tmp.path())], next.as_deref())
+        })
+        .collect();
+    let s = boot(listing(json!(pages)), json!({}), fast_run()).await;
+    let answer = sessions(&s, json!({})).await;
+    assert_eq!(answer["truncated"], false);
+    assert_eq!(answer["sessions"].as_array().unwrap().len(), MAX_PAGES);
+    assert_eq!(lists(&s).len(), MAX_PAGES);
 }

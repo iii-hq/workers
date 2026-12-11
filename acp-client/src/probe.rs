@@ -19,6 +19,9 @@ use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::Inbound;
 
 pub(crate) const MAX_DETAIL_CHARS: usize = 200;
+/// The name prefix of the empty temporary folders the probe and a list
+/// without `cwd` start the agent in; the list skips the sessions there.
+pub const TEMP_PREFIX: &str = "iii-acp-client-";
 
 pub struct ProbeTimings {
     pub initialize: Duration,
@@ -80,7 +83,7 @@ pub async fn probe(
     timings: &ProbeTimings,
 ) -> AgentCache {
     let mut cache = AgentCache::new(&entry.fingerprint());
-    let (status, detail) = match tempfile::tempdir() {
+    let (status, detail) = match temp_folder() {
         Ok(tmp) => {
             run(
                 entry,
@@ -150,6 +153,11 @@ async fn run(
     };
     agent.stop(timings.stop_grace).await;
     result
+}
+
+/// An empty temporary folder named with `TEMP_PREFIX`.
+pub(crate) fn temp_folder() -> std::io::Result<tempfile::TempDir> {
+    tempfile::Builder::new().prefix(TEMP_PREFIX).tempdir()
 }
 
 /// `error` with the agent's last stderr line after it; an agent that closed
@@ -264,12 +272,17 @@ pub(crate) async fn call(
         Ok(Ok(result)) => Ok(result),
         Ok(Err(e)) if e.is_auth_required() => Err(Failure::SignIn),
         Ok(Err(e)) => Err(Failure::Other(format!("{method} failed: {e}"))),
-        Err(_) => {
-            let mut error = format!("{method} got no answer in {}s", limit.as_secs_f32());
-            if agent.rpc.dropped_frames() > 0 {
-                error.push_str("; the agent wrote output that is not ACP");
-            }
-            Err(Failure::Other(error))
-        }
+        Err(_) => Err(no_answer(
+            agent,
+            format!("{method} got no answer in {}s", limit.as_secs_f32()),
+        )),
     }
+}
+
+/// A timeout's `error`, saying when the agent wrote output that is not ACP.
+pub(crate) fn no_answer(agent: &AgentProcess, mut error: String) -> Failure {
+    if agent.rpc.dropped_frames() > 0 {
+        error.push_str("; the agent wrote output that is not ACP");
+    }
+    Failure::Other(error)
 }

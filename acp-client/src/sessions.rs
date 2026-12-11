@@ -5,7 +5,7 @@
 //! state.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -17,7 +17,10 @@ use tokio::time::Instant;
 use crate::builtin::{iii_cli_env, missing_adapter};
 use crate::cache::{AgentCache, field};
 use crate::manager::Manager;
-use crate::probe::{Failure, MAX_DETAIL_CHARS, call, initialize_params, refuse, with_stderr};
+use crate::probe::{
+    Failure, MAX_DETAIL_CHARS, TEMP_PREFIX, call, initialize_params, no_answer, refuse,
+    temp_folder, with_stderr,
+};
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::Inbound;
 use crate::runtime::{cannot_resume, is_folder, is_session_id};
@@ -81,7 +84,8 @@ impl Manager {
             .entry(key)
             .await
             .ok_or_else(|| format!("acp-client has no agent {key}"))?;
-        let asked: Option<PathBuf> = match &req.cwd {
+        // A `String`: it is sent to the agent as JSON.
+        let asked: Option<String> = match &req.cwd {
             Some(cwd) => {
                 let no_folder = || {
                     failed(format!(
@@ -91,9 +95,9 @@ impl Manager {
                 if !is_folder(cwd) {
                     return Ok(no_folder());
                 }
-                match std::fs::canonicalize(cwd) {
-                    Ok(real) => Some(real),
-                    Err(_) => return Ok(no_folder()),
+                match std::fs::canonicalize(cwd).map(|real| real.into_os_string().into_string()) {
+                    Ok(Ok(real)) => Some(real),
+                    _ => return Ok(no_folder()),
                 }
             }
             None => None,
@@ -105,8 +109,8 @@ impl Manager {
         // Lives to the end of the call, after the stop.
         let tmp;
         let cwd = match &asked {
-            Some(asked) => asked.as_path(),
-            None => match tempfile::tempdir() {
+            Some(asked) => Path::new(asked),
+            None => match temp_folder() {
                 Ok(dir) => {
                     tmp = dir;
                     tmp.path()
@@ -161,7 +165,7 @@ impl Manager {
     }
 }
 
-/// `probe::call` with the time left, refusing what the agent asks
+/// `probe::call` until the deadline, refusing what the agent asks
 /// meanwhile, as the probe's close does.
 async fn ask(
     agent: &AgentProcess,
@@ -170,16 +174,17 @@ async fn ask(
     params: Value,
     deadline: Instant,
 ) -> Result<Value, Failure> {
-    let call = call(
-        agent,
-        method,
-        params,
-        deadline.saturating_duration_since(Instant::now()),
-    );
-    tokio::pin!(call);
+    // The deadline below ends it, so a timeout names the budget.
+    let call = call(agent, method, params, Duration::MAX);
+    let late = tokio::time::sleep_until(deadline);
+    tokio::pin!(call, late);
     loop {
         tokio::select! {
             answer = &mut call => break answer,
+            () = &mut late => {
+                let budget = LIST_BUDGET.as_secs();
+                break Err(no_answer(agent, format!("{method} got no answer within the {budget} s the list may take")));
+            }
             Some(message) = inbound.recv() => refuse(agent, message),
         }
     }
@@ -189,7 +194,7 @@ async fn talk(
     agent: &AgentProcess,
     inbound: &mut UnboundedReceiver<Inbound>,
     name: &str,
-    cwd: Option<&Path>,
+    cwd: Option<&str>,
     deadline: Instant,
     cache: &mut AgentCache,
 ) -> Result<SessionsResponse, Failure> {
@@ -208,6 +213,7 @@ async fn talk(
     let mut sessions: Vec<ListedSession> = Vec::new();
     let (mut ids, mut sent) = (HashSet::new(), HashSet::new());
     let (mut cursor, mut pages, mut dropped) = (None::<String>, 0, 0);
+    let temp_root = std::fs::canonicalize(std::env::temp_dir()).ok();
     let truncated = loop {
         let mut params = json!({});
         if let Some(cwd) = cwd {
@@ -222,12 +228,16 @@ async fn talk(
             Err(Failure::Other(_)) if pages > 1 && Instant::now() >= deadline => break true,
             Err(e) => return Err(e),
         };
-        let rows = result["sessions"].as_array().map_or(&[][..], Vec::as_slice);
+        let Some(rows) = result["sessions"].as_array() else {
+            return Err(Failure::Other(
+                "session/list answered without a sessions list".into(),
+            ));
+        };
         for row in rows {
             if sessions.len() > MAX_ROWS {
                 break;
             }
-            match kept(row, cwd) {
+            match kept(row, cwd, temp_root.as_deref()) {
                 Some(listed) if ids.insert(listed.agent_session_id.clone()) => {
                     sessions.push(listed)
                 }
@@ -238,10 +248,13 @@ async fn talk(
             sessions.truncate(MAX_ROWS);
             break true;
         }
-        let next = field(&result, "nextCursor", "next_cursor")
-            .and_then(Value::as_str)
-            .filter(|next| !next.is_empty());
-        let Some(next) = next else { break false };
+        let next = match field(&result, "nextCursor", "next_cursor") {
+            None => break false,
+            Some(Value::String(next)) if next.is_empty() => break false,
+            Some(Value::String(next)) => next,
+            // A cursor it cannot follow: more pages may be there.
+            Some(_) => break true,
+        };
         if sessions.len() == MAX_ROWS || pages == MAX_PAGES || !sent.insert(next.to_string()) {
             break true;
         }
@@ -255,9 +268,10 @@ async fn talk(
     })
 }
 
-/// The row as listed, when it passes adopt's id and folder rules and, with
-/// an asked folder, ran in that same folder by its real path.
-fn kept(row: &Value, cwd: Option<&Path>) -> Option<ListedSession> {
+/// The row as listed, when it passes adopt's id and folder rules, is not in
+/// a temporary folder of acp-client's own (`temp_root` is the real temporary
+/// folder) and, with an asked folder, ran in that same folder by its real path.
+fn kept(row: &Value, cwd: Option<&str>, temp_root: Option<&Path>) -> Option<ListedSession> {
     let id = field(row, "sessionId", "session_id")?.as_str()?;
     if !is_session_id(id) {
         return None;
@@ -266,16 +280,22 @@ fn kept(row: &Value, cwd: Option<&Path>) -> Option<ListedSession> {
     if !is_folder(row_cwd) {
         return None;
     }
-    if let Some(asked) = cwd
-        && std::fs::canonicalize(row_cwd).ok().as_deref() != Some(asked)
-    {
+    let real = std::fs::canonicalize(row_cwd).ok()?;
+    let name = real.file_name().and_then(|name| name.to_str());
+    if real.parent() == temp_root && name.is_some_and(|name| name.starts_with(TEMP_PREFIX)) {
         return None;
     }
-    let text = |camel, snake| field(row, camel, snake).and_then(Value::as_str);
+    if cwd.is_some_and(|asked| real != Path::new(asked)) {
+        return None;
+    }
     Some(ListedSession {
         agent_session_id: id.to_string(),
         cwd: row_cwd.to_string(),
-        title: text("title", "title").map(|t| t.chars().take(MAX_TITLE_CHARS).collect()),
-        updated_at: text("updatedAt", "updated_at").map(str::to_string),
+        title: row["title"]
+            .as_str()
+            .map(|t| t.chars().take(MAX_TITLE_CHARS).collect()),
+        updated_at: field(row, "updatedAt", "updated_at")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
