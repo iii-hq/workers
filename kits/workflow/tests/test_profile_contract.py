@@ -1802,9 +1802,10 @@ class ProfileContractTests(unittest.TestCase):
         # A board request during a pending run loads the program, whose wake rule calls every run but its own stale.
         opening = self.annex.split("\n---\n", 1)[1].split("\n\n# Workflow\n\n", 1)[0]
         self.assertIn("A run you started before this text joined your prompt (your `waiting on <run_id>` line) is yours "
-                      "and never stale, whatever `active` holds: on its `[notification] workflow <run_id>` or its "
-                      "`wf <run_id> deadline` wake, load `workflow-wake` with `directory::agents::get`, read the run as "
-                      "that module says (it removes the timer), and report its result.", opening)
+                      "and never stale, whatever `active` holds: on a wake that names it (its `[notification] workflow "
+                      "<run_id>`, its `wf <run_id> deadline`, or a `wake expired unfired` or `wake removed` with that "
+                      "run in its args), load `workflow-wake` with `directory::agents::get`, do as that module says (it "
+                      "reads the run and removes the timer), and report the run's result.", opening)
 
     def test_no_wake_is_left_armed_at_the_report(self):
         # A timer left armed after the final report keeps an unattended session waiting until it times out.
