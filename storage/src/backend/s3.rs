@@ -107,6 +107,11 @@ impl S3Backend {
         })
     }
 
+    /// R2 implements no SHA-256 checksum on multipart parts.
+    fn r2(&self) -> bool {
+        self.provider_tag == "r2"
+    }
+
     /// A ranged GET. The total size comes from `Content-Range`; a range
     /// that starts at (or past) the end answers 416, and a HEAD then tells
     /// an empty read at the end from an offset past it.
@@ -472,8 +477,8 @@ impl Backend for S3Backend {
             .key(&req.key)
             .content_type(&req.content_type)
             .set_metadata(Some(req.metadata.clone()))
-            .checksum_algorithm(ChecksumAlgorithm::Sha256)
-            .checksum_type(ChecksumType::Composite)
+            .set_checksum_algorithm((!self.r2()).then_some(ChecksumAlgorithm::Sha256))
+            .set_checksum_type((!self.r2()).then_some(ChecksumType::Composite))
             .send()
             .await
             .map_err(map_s3_error)?;
@@ -492,18 +497,36 @@ impl Backend for S3Backend {
         let cfg = PresigningConfig::expires_in(Duration::from_secs(req.expires_in_seconds))
             .map_err(|e| multipart_invalid(&e.to_string()))?;
         let size = i64::try_from(req.size).map_err(|_| multipart_invalid("invalid size"))?;
-        let signed = self
+        let part = self
             .client
             .upload_part()
             .bucket(&self.bucket)
             .key(&req.key)
             .upload_id(&req.upload_id)
             .part_number(req.part_number as i32)
-            .content_length(size)
-            .checksum_sha256(&req.checksum_sha256)
-            .presigned(cfg)
-            .await
-            .map_err(map_s3_error)?;
+            .content_length(size);
+        let signed = if self.r2() {
+            // R2 answers 501 to x-amz-checksum-sha256 on UploadPart. It does
+            // check the bytes against a signed SigV4 payload hash.
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let digest = STANDARD
+                .decode(&req.checksum_sha256)
+                .map(hex::encode)
+                .map_err(|_| multipart_invalid("invalid checksum"))?;
+            part.customize()
+                .mutate_request(move |request| {
+                    request
+                        .headers_mut()
+                        .insert("x-amz-content-sha256", digest.clone());
+                })
+                .presigned(cfg)
+                .await
+        } else {
+            part.checksum_sha256(&req.checksum_sha256)
+                .presigned(cfg)
+                .await
+        }
+        .map_err(map_s3_error)?;
         let mut headers = HashMap::new();
         for (name, value) in signed.headers() {
             if !name.eq_ignore_ascii_case("host") && !name.eq_ignore_ascii_case("content-length") {
@@ -578,7 +601,7 @@ impl Backend for S3Backend {
                 CompletedPart::builder()
                     .part_number(p.part_number as i32)
                     .e_tag(&p.etag)
-                    .checksum_sha256(&p.checksum_sha256)
+                    .set_checksum_sha256((!self.r2()).then(|| p.checksum_sha256.clone()))
                     .build()
             })
             .collect();
@@ -597,6 +620,17 @@ impl Backend for S3Backend {
             .send()
             .await
             .map_err(map_s3_error)?;
+        let etag = r
+            .e_tag()
+            .ok_or_else(|| multipart_invalid("missing completion ETag"))?
+            .to_string();
+        if self.r2() {
+            return Ok(crate::handlers::multipart::CompleteResp {
+                etag,
+                checksum_sha256: None,
+                checksum_type: None,
+            });
+        }
         let checksum = r
             .checksum_sha256()
             .ok_or_else(|| multipart_invalid("missing completion checksum"))?;
@@ -606,12 +640,9 @@ impl Backend for S3Backend {
             Some(req.parts.len()),
         )?;
         Ok(crate::handlers::multipart::CompleteResp {
-            etag: r
-                .e_tag()
-                .ok_or_else(|| multipart_invalid("missing completion ETag"))?
-                .into(),
-            checksum_sha256: checksum.into(),
-            checksum_type: "COMPOSITE".into(),
+            etag,
+            checksum_sha256: Some(checksum.into()),
+            checksum_type: Some("COMPOSITE".into()),
         })
     }
     async fn multipart_abort(
@@ -1191,6 +1222,49 @@ mod tests {
             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         );
         assert!(wire["parts"][1].get("checksum_sha256").is_none());
+    }
+
+    #[tokio::test]
+    async fn multipart_presign_binds_the_part_with_the_header_the_provider_enforces() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let checksum = STANDARD.encode([0xab; 32]);
+        let req = crate::handlers::multipart::PresignReq {
+            bucket: "alias".into(),
+            key: "key".into(),
+            upload_id: "id".into(),
+            part_number: 1,
+            size: 5,
+            checksum_sha256: checksum.clone(),
+            expires_in_seconds: 60,
+        };
+        let s3 = S3Backend::build(
+            S3BackendOpts {
+                region: "us-east-1",
+                credentials: Some(S3StaticCreds {
+                    access_key_id: "test".into(),
+                    secret_access_key: "test".into(),
+                    session_token: None,
+                }),
+                endpoint_url: None,
+                force_path_style: false,
+                provider_tag: "s3",
+                fast_fail: true,
+            },
+            "bucket".into(),
+        )
+        .await
+        .unwrap();
+        for (backend, header, value) in [
+            (s3, "x-amz-checksum-sha256", checksum),
+            // R2 answers 501 to that header on UploadPart.
+            (r2("key").await, "x-amz-content-sha256", "ab".repeat(32)),
+        ] {
+            let signed = backend.multipart_presign(&req).await.unwrap();
+            assert_eq!(signed.headers, HashMap::from([(header.into(), value)]));
+            let url = url::Url::parse(&signed.url).unwrap();
+            let bound = url.query_pairs().find(|(k, _)| k == "X-Amz-SignedHeaders");
+            assert_eq!(bound.unwrap().1, format!("content-length;host;{header}"));
+        }
     }
 
     #[tokio::test]

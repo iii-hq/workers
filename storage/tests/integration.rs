@@ -548,11 +548,9 @@ async fn multipart_controls_contract() {
         "unexpected completion error: {error}"
     );
     let completed = completed.unwrap();
-    assert_eq!(completed.checksum_type, "COMPOSITE");
+    assert_eq!(completed.checksum_type.as_deref(), Some("COMPOSITE"));
     assert_eq!(head.metadata.unwrap().get("token").unwrap(), "example");
-    assert_eq!(
-        head.checksum_sha256.as_deref(),
-        Some(completed.checksum_sha256.as_str())
-    );
+    assert!(head.checksum_sha256.is_some());
+    assert_eq!(head.checksum_sha256, completed.checksum_sha256);
     assert_eq!(head.checksum_type.as_deref(), Some("COMPOSITE"));
 }
