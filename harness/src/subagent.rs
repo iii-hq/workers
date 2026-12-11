@@ -1599,6 +1599,7 @@ mod tests {
             transient_resumes: 0,
             transient_resumes_total: 0,
             length_cuts: 0,
+            native_json_refused: false,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,

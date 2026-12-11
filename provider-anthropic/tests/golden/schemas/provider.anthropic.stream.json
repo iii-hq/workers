@@ -1,5 +1,5 @@
 {
-  "description": "Stream an Anthropic chat completion: resolve credentials, call the upstream Messages API, and relay AssistantMessageEvent frames to writer_ref.",
+  "description": "Stream an Anthropic chat completion: resolve credentials, call the upstream Messages API (a response_format schema as structured outputs), and relay AssistantMessageEvent frames to writer_ref.",
   "function_id": "provider::anthropic::stream",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

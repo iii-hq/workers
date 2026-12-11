@@ -4517,12 +4517,209 @@ async fn step_one_under_json(deps: Deps) -> Result<TurnStepResult, HarnessError>
         .await
         .unwrap()
         .unwrap();
+    // Native JSON needs a schema; a schema-less contract always goes through submit_result.
+    record.options.output = crate::types::OutputContract::Json {
+        schema: Some(json!({
+            "type": "object",
+            "properties": { "answer": { "type": "integer" } },
+        })),
+    };
+    record.options.provider = Some("fake".into());
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one(deps).await
+}
+
+async fn step_one_under_schema_less_json(deps: Deps) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
     record.options.output = crate::types::OutputContract::Json { schema: None };
     record.options.provider = Some("fake".into());
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
         .await
         .unwrap();
     step_one(deps).await
+}
+
+/// What a JSON turn's generation asked `router::chat` for: its
+/// `response_format`, and whether `submit_result` was among its tools.
+fn json_mechanisms(calls: &[(String, Value)]) -> (Value, bool) {
+    let chat = calls
+        .iter()
+        .find(|(function, _)| function == "router::chat")
+        .map(|(_, data)| data.clone())
+        .expect("a generation");
+    let submit = chat["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|tool| tool["name"] == crate::policy::SUBMIT_RESULT_NAME);
+    (chat["response_format"].clone(), submit)
+}
+
+/// On a model that supports structured output, a JSON turn reaches the
+/// router with exactly one way to return JSON: native output only with a
+/// schema, `submit_result` without one. A schema-less `response_format`
+/// would reach a provider with no schema-less JSON mode (Anthropic) and come
+/// back as plain text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_json_turn_reaches_the_router_with_exactly_one_json_mechanism() {
+    let native_model = json!({"router::models::supports": {"supported": true}});
+
+    let (_, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(true, Some(false))),
+        native_model.clone(),
+        step_one_under_schema_less_json,
+    )
+    .await;
+    let (format, submit) = json_mechanisms(&calls);
+    assert!(format.is_null(), "no schema-less response_format: {format}");
+    assert!(submit, "submit_result offered");
+
+    let (_, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(true, Some(false))),
+        native_model,
+        step_one_under_json,
+    )
+    .await;
+    let (format, submit) = json_mechanisms(&calls);
+    assert_eq!(
+        format,
+        json!({"type": "json", "schema": {
+            "type": "object",
+            "properties": { "answer": { "type": "integer" } },
+        }})
+    );
+    assert!(!submit, "no submit_result beside native output");
+}
+
+/// A contract Anthropic's structured outputs refuse: `oneOf` is not in its
+/// subset, and closing every object does not change that.
+fn one_of_contract() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "answer": { "oneOf": [{ "type": "integer" }, { "type": "string" }] }
+        },
+        "required": ["answer"],
+    })
+}
+
+/// Step 1 of a JSON turn under [`one_of_contract`]; `refused` says whether
+/// its provider already refused the native schema.
+async fn step_one_under_one_of(deps: Deps, refused: bool) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    record.options.output = crate::types::OutputContract::Json {
+        schema: Some(one_of_contract()),
+    };
+    record.options.provider = Some("fake".into());
+    record.native_json_refused = refused;
+    // One step allowed: the refused attempt must not use it up.
+    record.options.max_turns = 1;
+    record.turn_count = 0;
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one(deps).await
+}
+
+/// A provider that refuses the native schema before producing anything (as
+/// Anthropic refuses `oneOf` with a 400) gets the step again, once, under
+/// `submit_result`; a refusal under `submit_result` fails the turn as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_native_schema_is_asked_again_once_with_submit_result() {
+    let native_model = json!({"router::models::supports": {"supported": true}});
+    // The router answers a provider's own permanent error with this code.
+    let rejected = json!({
+        "router::models::supports": {"supported": true},
+        "router::chat": {"ok": false, "model": "fake", "provider": "fake",
+            "error": {"code": "router/provider_rejected", "kind": "permanent",
+                "message": "Provider \"fake\" rejected this request."}},
+    });
+    let refused = json!({"role": "assistant", "stop_reason": "error",
+        "error_kind": "permanent",
+        "error_message": "output_config.format.schema: Schema type 'oneOf' is not supported",
+        "model": "fake", "provider": "fake", "timestamp": 2, "content": []});
+
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(refused.clone()),
+        rejected.clone(),
+        |deps: Deps| step_one_under_one_of(deps, false),
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(turn["native_json_refused"], true, "{turn}");
+    assert_eq!(
+        turn["turn_count"], 0,
+        "the refused attempt is not a step: {turn}"
+    );
+    assert!(turn["failure"].is_null(), "{turn}");
+    let (format, submit) = json_mechanisms(&calls);
+    assert_eq!(
+        format,
+        json!({"type": "json", "schema": one_of_contract()}),
+        "the first ask was native"
+    );
+    assert!(!submit, "no submit_result beside native output");
+
+    let submitted = json!({"role": "assistant", "stop_reason": "function_call",
+        "model": "fake", "provider": "fake", "timestamp": 3,
+        "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
+        "content": [{"type": "function_call", "id": "call_submit",
+            "function_id": "submit_result", "arguments": {"answer": 42}}]});
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(submitted),
+        native_model,
+        |deps: Deps| step_one_under_one_of(deps, true),
+    )
+    .await;
+    let (format, submit) = json_mechanisms(&calls);
+    assert!(
+        format.is_null(),
+        "no response_format after the refusal: {format}"
+    );
+    assert!(submit, "submit_result offered instead");
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], json!({"answer": 42}), "{turn}");
+
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(refused.clone()),
+        rejected.clone(),
+        |deps: Deps| step_one_under_one_of(deps, true),
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Failed, "{turn}");
+
+    // Only a native JSON step is asked again: a turn that never used native
+    // output fails on the same refusal, as before.
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(refused),
+        rejected,
+        step_one_under_schema_less_json,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Failed, "{turn}");
+    assert!(turn["native_json_refused"].is_null(), "{turn}");
 }
 
 /// Provider-native JSON parses this step's text; under the submit_result
