@@ -307,11 +307,40 @@ pub fn candidate_ports(port: u16, up_to: u16) -> std::ops::RangeInclusive<u16> {
     }
 }
 
-/// Bind `host` on the first free port from `port` up to `up_to`, in order.
+/// Ports the normal listener never falls back onto: the webhook listener's
+/// default (3112) and the ADE's (3113). A `port` set to one of them
+/// explicitly is still honoured; only the fallback skips them.
+pub const RESERVED_FALLBACK_PORTS: [u16; 2] = [3112, 3113];
+
+/// What the normal listener's fallback must skip for `cfg`: the reserved
+/// ports plus the configured webhook listener's port.
+pub fn fallback_skips(cfg: &RestApiConfig) -> Vec<u16> {
+    let mut skip = RESERVED_FALLBACK_PORTS.to_vec();
+    if let Some(webhook) = &cfg.webhook_listener {
+        skip.push(webhook.port);
+    }
+    skip
+}
+
+/// Bind `host` on the first free port from `port` up to `up_to`, in order,
+/// never falling back onto a port in `skip` (the requested `port` itself is
+/// always tried). A bracketed IPv6 host (`[::1]`) binds its bare literal.
 /// Returns the last bind error when every candidate is taken.
-pub async fn bind_in_range(host: &str, port: u16, up_to: u16) -> std::io::Result<TcpListener> {
+pub async fn bind_in_range(
+    host: &str,
+    port: u16,
+    up_to: u16,
+    skip: &[u16],
+) -> std::io::Result<TcpListener> {
+    let host = host
+        .strip_prefix('[')
+        .and_then(|bare| bare.strip_suffix(']'))
+        .unwrap_or(host);
     let mut last_error = None;
     for candidate in candidate_ports(port, up_to) {
+        if candidate != port && skip.contains(&candidate) {
+            continue;
+        }
         match TcpListener::bind((host, candidate)).await {
             Ok(listener) => {
                 if candidate != port {
@@ -357,7 +386,13 @@ pub async fn serve(
 ) -> anyhow::Result<ServerHandle> {
     let snapshot: Arc<RestApiConfig> = config.read().await.clone();
 
-    let listener = bind_in_range(&snapshot.host, snapshot.port, snapshot.port_up_to).await?;
+    let listener = bind_in_range(
+        &snapshot.host,
+        snapshot.port,
+        snapshot.port_up_to,
+        &fallback_skips(&snapshot),
+    )
+    .await?;
     let local_addr = listener.local_addr()?;
 
     // Bind both before spawning either: a failed webhook bind must not leak
@@ -486,8 +521,47 @@ mod port_range_tests {
             .unwrap();
         let port = taken.local_addr().unwrap().port();
         let up_to = port.saturating_add(20);
-        let listener = bind_in_range("127.0.0.1", port, up_to).await.unwrap();
+        let listener = bind_in_range("127.0.0.1", port, up_to, &[]).await.unwrap();
         let bound = listener.local_addr().unwrap().port();
         assert!(bound > port && bound <= up_to);
+    }
+
+    #[tokio::test]
+    async fn the_fallback_skips_reserved_ports_but_honours_a_requested_one() {
+        let taken = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let up_to = port.saturating_add(3);
+        let skip = [port + 1, port + 2];
+        let listener = bind_in_range("127.0.0.1", port, up_to, &skip).await;
+        // Only port + 3 may be chosen (when free).
+        if let Ok(listener) = listener {
+            assert_eq!(listener.local_addr().unwrap().port(), port + 3);
+        }
+        drop(taken);
+        // The requested port is tried even when it is in `skip`.
+        let listener = bind_in_range("127.0.0.1", port, port, &[port])
+            .await
+            .unwrap();
+        assert_eq!(listener.local_addr().unwrap().port(), port);
+    }
+
+    #[tokio::test]
+    async fn a_bracketed_ipv6_host_binds_its_bare_literal() {
+        if tokio::net::TcpListener::bind(("::1", 0)).await.is_err() {
+            return; // no IPv6 loopback on this host
+        }
+        let listener = bind_in_range("[::1]", 0, 0, &[]).await.unwrap();
+        assert!(listener.local_addr().unwrap().is_ipv6());
+    }
+
+    #[test]
+    fn fallback_skips_reserved_ports_and_the_webhook_port() {
+        let mut cfg = crate::config::RestApiConfig::default();
+        assert_eq!(super::fallback_skips(&cfg), vec![3112, 3113]);
+        cfg.webhook_listener = Some(crate::config::WebhookListenerConfig::default());
+        let webhook_port = cfg.webhook_listener.as_ref().unwrap().port;
+        assert!(super::fallback_skips(&cfg).contains(&webhook_port));
     }
 }

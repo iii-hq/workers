@@ -573,6 +573,7 @@ async fn rebind(
     new_port: u16,
 ) -> anyhow::Result<()> {
     let listener = server::bind_listener_in_range(new_port).await?;
+    let bound_port = listener.local_addr().map(|addr| addr.port()).ok();
     let new_control = server::spawn_server(listener, state.clone());
 
     let old = {
@@ -582,7 +583,12 @@ async fn rebind(
             anyhow::bail!("ADE server is already shut down");
         }
 
+        // The snapshot keeps the requested port for configuration
+        // comparisons; status reads the bound one.
         *port.write().await = new_port;
+        if let Some(bound) = bound_port {
+            server::record_bound_port(bound);
+        }
         current.replace(new_control)
     };
 

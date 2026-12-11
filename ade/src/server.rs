@@ -277,6 +277,7 @@ pub async fn start(http_port: u16, state: AppState) -> anyhow::Result<ServerHand
     let local_addr = listener
         .local_addr()
         .with_context(|| "reading bound listener local_addr")?;
+    record_bound_port(local_addr.port());
     let control = spawn_server(listener, state);
     Ok(ServerHandle {
         local_addr,
@@ -306,6 +307,24 @@ pub fn bind_host() -> std::net::IpAddr {
 /// (`http_port_up_to`). Set at boot and on configuration changes.
 static PORT_UP_TO: std::sync::atomic::AtomicU16 =
     std::sync::atomic::AtomicU16::new(DEFAULT_HTTP_PORT_UP_TO);
+
+/// The port the live listener is actually bound to (it differs from the
+/// configured `http_port` after a fallback, or for an ephemeral port 0).
+/// `0` until the first listener binds.
+static BOUND_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+/// Record the port the live listener is bound to.
+pub fn record_bound_port(port: u16) {
+    BOUND_PORT.store(port, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The port the live listener is bound to, once one has bound.
+pub fn bound_port() -> Option<u16> {
+    match BOUND_PORT.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        port => Some(port),
+    }
+}
 
 /// Default upper bound of the port fallback range.
 pub const DEFAULT_HTTP_PORT_UP_TO: u16 = 3999;
