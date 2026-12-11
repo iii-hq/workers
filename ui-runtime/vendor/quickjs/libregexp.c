@@ -2141,6 +2141,10 @@ static int re_parse_term(REParseState *s, BOOL is_backward_dir)
                 if (n == 0) {
                     /* no capture name parsed before, try to look
                        after (inefficient, but hopefully not common */
+                    /* iiiui local patch: the scan reads the whole pattern, charged before it runs: a \k<name> with
+                       no such group in a pattern with none (Annex B: the letter k) scanned it uncharged */
+                    if (re_parse_poll(s, (size_t)(s->buf_end - s->buf_start)))
+                        return -1;
                     n = re_parse_captures(s, &dummy_res, s->u.tmp_buf, FALSE);
                     if (n == 0) {
                         if (s->is_unicode || re_has_named_captures(s))
@@ -2149,8 +2153,8 @@ static int re_parse_term(REParseState *s, BOOL is_backward_dir)
                             goto parse_class_atom;
                     }
                     is_forward = TRUE;
-                    /* iiiui local patch: each forward reference scans the pattern twice (re_parse_captures) */
-                    if (re_parse_poll(s, 2 * (size_t)(s->buf_end - s->buf_start)))
+                    /* iiiui local patch: a forward reference scans it again below, to emit the group indexes */
+                    if (re_parse_poll(s, (size_t)(s->buf_end - s->buf_start)))
                         return -1;
                 }
                 last_atom_start = s->byte_code.size;

@@ -253,6 +253,13 @@ static JSValue js_console(JSContext *ctx, JSValueConst this_val, int argc, JSVal
             return JS_EXCEPTION;
         }
     }
+    /* Past the deadline nothing is logged: a conversion that an async function's promise saved from the interrupt (P4)
+     * came back with the line. As __host_send's array path. */
+    if (iiiui_deadline_passed(vm)) {
+        free(l);
+        iiiui_throw_interrupted(ctx);
+        return JS_EXCEPTION;
+    }
     iiiui_fix_surrogates((uint8_t *)l->buf, l->n);
     vm->log(vm->host_opaque, (iiiui_log_level)magic, (const uint8_t *)l->buf, l->n);
     free(l);

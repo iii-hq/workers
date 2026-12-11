@@ -97,8 +97,8 @@ typedef int (*iiiui_host_fn)(void *opaque, const uint8_t *data, size_t len, iiiu
  * "Name: message" and its stack; another object or an array as JSON.stringify writes it, or String(x) when that
  * throws; anything else as String(x), a symbol as "Symbol(description)"; an argument whose conversion throws as
  * "<unprintable>"), at most 16 KiB (longer lines end in "…"). The watchdog's interrupt or out of memory while
- * converting leaves console.* as it leaves any call. Called on the VM's thread; utf8 is valid only during the call.
- * opaque is the config's host_opaque.
+ * converting leaves console.* as it leaves any call, and past the deadline nothing is logged. Called on the VM's
+ * thread; utf8 is valid only during the call. opaque is the config's host_opaque.
  */
 typedef void (*iiiui_log_fn)(void *opaque, iiiui_log_level level, const uint8_t *utf8, size_t len);
 

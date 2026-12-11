@@ -188,18 +188,27 @@ void iiiui_throw_interrupted(JSContext *ctx) {
     JS_SetUncatchableException(ctx, 1);
 }
 
+/* The watchdog stopped the script: the conversion leaves with the interrupt pending, uncatchable. The conversion met it
+ * itself, or an async function it called took it as its promise's rejection (P4) and the conversion went on to return
+ * or to throw something catchable: thrown again, in place of what is pending. */
+static int rethrow_interrupt(iiiui_vm *vm) {
+    JS_FreeValue(vm->ctx, JS_GetException(vm->ctx));
+    iiiui_throw_interrupted(vm->ctx);
+    return 1;
+}
+
 int iiiui_conversion_fatal(iiiui_vm *vm) {
     JSContext *ctx = vm->ctx;
-    /* The interrupt stays pending, untouched, so it stays uncatchable. */
-    if (vm->interrupted) return 1;
+    if (vm->interrupted) return rethrow_interrupt(vm);
     JSValue exc = JS_GetException(ctx);
     int oom = JS_IsNull(exc);
     if (!oom && JS_IsObject(exc) && JS_IsError(ctx, exc)) {
         JSValue m = JS_GetPropertyStr(ctx, exc, "message");
-        if (JS_IsException(m) && vm->interrupted) {
-            /* The message getter met the watchdog: its interrupt stays pending, as above. */
+        if (vm->interrupted) {
+            /* The message getter met the watchdog, threw or not. */
+            JS_FreeValue(ctx, m);
             JS_FreeValue(ctx, exc);
-            return 1;
+            return rethrow_interrupt(vm);
         }
         const char *s = JS_IsString(m) ? JS_ToCString(ctx, m) : NULL;
         if (JS_IsException(m) || (JS_IsString(m) && !s)) {

@@ -10723,6 +10723,11 @@ int JS_DefinePropertyValue(JSContext *ctx, JSValueConst this_obj,
                            JSAtom prop, JSValue val, int flags)
 {
     int ret;
+    /* iiiui local patch: a value that couldn't be made (out of memory: an error's message in JS_ThrowError2, its stack
+       in build_backtrace) is JS_EXCEPTION, and it was stored as the property's value: reading it raised an exception
+       with none pending */
+    if (unlikely(JS_IsException(val)))
+        return -1;
     ret = JS_DefineProperty(ctx, this_obj, prop, val, JS_UNDEFINED, JS_UNDEFINED,
                             flags | JS_PROP_HAS_VALUE | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_WRITABLE | JS_PROP_HAS_ENUMERABLE);
     JS_FreeValue(ctx, val);
@@ -38225,6 +38230,10 @@ static int JS_WriteObjectAtoms(BCWriterState *s)
         JS_WriteString(s, p);
     }
     /* XXX: should check for OOM in above phase */
+    /* iiiui local patch: it does. A failed write left the atoms short, or none at all when the buffer's first
+       allocation failed, and the image came back as if written. */
+    if (dbuf_error(&s->dbuf))
+        goto fail;
 
     /* move the atoms at the start */
     /* XXX: could just append dbuf1 data, but it uses more memory if
@@ -38239,6 +38248,7 @@ static int JS_WriteObjectAtoms(BCWriterState *s)
     s->dbuf = dbuf1;
     return 0;
  fail:
+    JS_ThrowOutOfMemory(s->ctx); /* iiiui local patch: a DynBuf throws nothing, and NULL came back with no exception */
     dbuf_free(&dbuf1);
     return -1;
 }
@@ -38263,6 +38273,11 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
 
     if (JS_WriteObjectRec(s, obj))
         goto fail;
+    /* iiiui local patch: past a write that failed (out of memory) the writes that still fit went on, after a hole */
+    if (dbuf_error(&s->dbuf)) {
+        JS_ThrowOutOfMemory(ctx);
+        goto fail;
+    }
     if (JS_WriteObjectAtoms(s))
         goto fail;
     js_object_list_end(ctx, &s->object_list);
