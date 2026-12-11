@@ -123,14 +123,6 @@ export function mixedContent(pageProtocol: string, url: string): boolean {
 export const INLINE_CAP = 10 * 1024 * 1024
 export const RELAY_CHUNK = 2 * 1024 * 1024
 
-/** The ranged reads that cover `size` bytes. An empty object is one read of nothing. */
-export function chunkPlan(size: number, chunk = RELAY_CHUNK): Array<{ offset: number; length: number }> {
-  if (size <= 0) return [{ offset: 0, length: 0 }]
-  const out: Array<{ offset: number; length: number }> = []
-  for (let offset = 0; offset < size; offset += chunk) out.push({ offset, length: Math.min(chunk, size - offset) })
-  return out
-}
-
 export function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(b64)
   const bytes = new Uint8Array(binary.length)
@@ -184,8 +176,11 @@ export async function readThroughWorker(
   const parts: Uint8Array<ArrayBuffer>[] = []
   let contentType = options.contentType
   let done = 0
-  for (const { offset, length } of chunkPlan(size, options.chunk)) {
+  let chunk = options.chunk ?? RELAY_CHUNK
+  let offset = 0
+  do {
     if (options.signal?.aborted) throw new RelayError('Cancelled.')
+    const length = size > 0 ? Math.min(chunk, size - offset) : 0
     let response: GetObjectResponse
     try {
       response = await host.iii.call<GetObjectResponse>(
@@ -195,7 +190,17 @@ export async function readThroughWorker(
       )
     } catch (error) {
       // The worker's error may carry no `message` (`{"code":…,"size":…,"cap":…}`).
-      if (innerError(error)?.code === 'OBJECT_TOO_LARGE') throw new RelayError(RELAY_TOO_OLD)
+      const inner = innerError(error)
+      if (inner?.code === 'OBJECT_TOO_LARGE') {
+        // A worker bucket's serving worker may take less per call than the
+        // range asked for: read on in the size it names.
+        const cap = typeof inner.cap === 'number' ? Math.floor(inner.cap) : 0
+        if (size > 0 && cap > 0 && cap < length) {
+          chunk = cap
+          continue
+        }
+        throw new RelayError(RELAY_TOO_OLD)
+      }
       throw error
     }
     const bytes = decodeBase64(response.body_base64 ?? '')
@@ -209,7 +214,8 @@ export async function readThroughWorker(
     done += bytes.length
     options.onProgress?.(done, size)
     if (bytes.length === 0 && length > 0) break
-  }
+    offset += length
+  } while (offset < size)
   return new Blob(parts, { type: contentType ?? 'application/octet-stream' })
 }
 
