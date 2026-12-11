@@ -458,9 +458,13 @@ process. Compat mode supports request proxies, remote `cdp_url`, and
 stays on the seed domain by default (`www.` folded), strips URL fragments when
 deduping, and stops at `max_pages` (20) or `max_depth` (2). Subdomains of the
 seed and of `allowed_domains` entries are followed too unless
-`include_subdomains: false`; `same_domain: false` follows links to any host. The
-RPC response carries `stats` and only a ≤10-item sample; `crawl: { id,
-items_function, function_id, retained, dropped_events }` says where the rest is:
+`include_subdomains: false`; `same_domain: false` follows links to any host.
+`include_paths` and `exclude_paths` are regexes searched in each link's
+percent-encoded path (no query); exclude wins, and start URLs and redirect
+targets are not filtered. `include_paths: ["^/docs(/|$)"]` keeps a crawl under
+`/docs`. The RPC response carries `stats` and only a ≤10-item sample; `crawl:
+{ id, items_function, function_id, retained, dropped_events }` says where the
+rest is:
 
 - **All items, after the call:** `browser::crawl::items { crawl_id, after?,
   limit? }` pages through every retained item in crawl order (`seq` 1..n,

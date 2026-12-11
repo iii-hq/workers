@@ -561,6 +561,14 @@ fn crawl_request() -> Value {
             "include_subdomains",
             json!({"type": "boolean", "description": "also follow subdomains of those sites and of allowed_domains (default true); false keeps only the same host, www. ignored"}),
         ),
+        (
+            "include_paths",
+            json!({"type": "array", "items": {"type": "string"}, "description": "regexes searched in each link's URL path (percent-encoded, no query); when set, only matching links are followed. ^/docs(/|$) keeps a crawl under /docs. Start URLs are always fetched"}),
+        ),
+        (
+            "exclude_paths",
+            json!({"type": "array", "items": {"type": "string"}, "description": "regexes searched in each link's URL path; a matching link is never followed, even if include_paths matches"}),
+        ),
         ("max_pages", json!({"type": "integer"})),
         ("max_depth", json!({"type": "integer"})),
         ("concurrency", json!({"type": "integer"})),
