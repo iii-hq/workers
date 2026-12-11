@@ -418,7 +418,8 @@ def test_the_fx_check_runs_vm_on_x86_and_jail_on_arm64_with_the_alpha() -> None:
     assert "sudo target/aarch64-unknown-linux-musl/release/iii-jail install" in jail_steps
     assert "--sandbox jail" in jail_steps
     for steps in (vm_steps, jail_steps):
-        assert "III_FX_SANDBOX_ADAPTER=$PWD/target/debug/sandbox-libkrun" in steps
+        assert "III_FX_SANDBOX_ADAPTER=$PWD/target/release/sandbox-libkrun" in steps
+        assert "cargo build --locked --release" in steps
         assert "https://install.iii.dev/iii/main/install.sh" in steps
     # The inputs reach the shell through the env, never as source.
     assert "${{ inputs." not in vm_steps + jail_steps

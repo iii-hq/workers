@@ -76,21 +76,22 @@ jobs:
         with:
           toolchain: 1.97.1
 
-      # The build of the KVM job of sandbox-libkrun: its cache.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: inputs.targets != '[]'
         with:
-          shared-key: worker-sandbox-libkrun-vm-linux
+          shared-key: fx-check-sandbox-libkrun-x86
           save-if: ${{ github.event_name == 'push' }}
           workspaces: sandbox-libkrun -> target
 
+      # A release build: a debug adapter can take more than the 60 s idle
+      # limit of the check's engine to unpack an image, and the engine drops it.
       - name: Build the sandbox adapter
         if: inputs.targets != '[]'
         working-directory: sandbox-libkrun
         run: |
           BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-init.sh
-          cargo build --locked --features embed-init,embed-libkrunfw
-          echo "III_FX_SANDBOX_ADAPTER=$PWD/target/debug/sandbox-libkrun" >> "$GITHUB_ENV"
+          cargo build --locked --release --features embed-init,embed-libkrunfw
+          echo "III_FX_SANDBOX_ADAPTER=$PWD/target/release/sandbox-libkrun" >> "$GITHUB_ENV"
 
       - name: Install iii ${{ env.III_RELEASE_TAG }}
         env:
@@ -141,19 +142,19 @@ jobs:
         with:
           toolchain: 1.97.1
 
-      # The build of the jail job of sandbox-libkrun: its cache.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          shared-key: worker-sandbox-libkrun-jail-arm
+          shared-key: fx-check-sandbox-libkrun-arm
           save-if: ${{ github.event_name == 'push' }}
           workspaces: sandbox-libkrun -> target
 
+      # A release build, as in fx-check.
       - name: Build the sandbox adapter and the jail launcher
         working-directory: sandbox-libkrun
         run: |
           BUILD_TARGET=aarch64-unknown-linux-gnu scripts/build-init.sh
-          cargo build --locked --features embed-init
-          echo "III_FX_SANDBOX_ADAPTER=$PWD/target/debug/sandbox-libkrun" >> "$GITHUB_ENV"
+          cargo build --locked --release --features embed-init
+          echo "III_FX_SANDBOX_ADAPTER=$PWD/target/release/sandbox-libkrun" >> "$GITHUB_ENV"
 
       # Ubuntu 24.04 restricts unprivileged user namespaces: the root step that
       # FX_NO_SANDBOX names installs the launcher with its AppArmor profile.
