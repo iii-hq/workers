@@ -48,7 +48,7 @@ pub struct BucketSummary {
     /// Why the bucket has no backend (its calls answer `BUCKET_UNAVAILABLE`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// `config` | `secrets` | `auth` | `endpoint`.
+    /// `config` | `secrets` | `auth`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_stage: Option<Stage>,
     /// Why the bucket's notifications source is not running (the bucket

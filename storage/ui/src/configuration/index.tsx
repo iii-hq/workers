@@ -653,7 +653,7 @@ function BucketEditor({
               provider === 'local'
                 ? 'Optional override of its folder under the data directory’s buckets/. Empty uses the worker bucket name.'
                 : provider === 'worker'
-                  ? 'Sent to the serving worker as `bucket`; that worker decides what it names. Empty uses the worker bucket name.'
+                  ? 'Sent to the serving worker, which decides what it names. Empty uses the worker bucket name.'
                   : 'Optional override. Empty uses the worker bucket name.'
             }
             error={fieldError(errors, 'buckets', name, 'bucket')}

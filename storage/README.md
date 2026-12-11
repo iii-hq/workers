@@ -495,7 +495,9 @@ the service's own limit, when it is lower than `max_bytes` or a body
 `OBJECT_TOO_LARGE` / `INVALID_RANGE` without `size`, reaches the caller as
 `PROVIDER_ERROR` with that code as `inner_code` (`RATE_LIMITED`,
 `QUOTA_EXCEEDED`). `deleteObject` answering `OBJECT_NOT_FOUND` is
-`{ deleted: false }`. Failures travel in the reply
+`{ deleted: false }`. From `copyObject`, `OBJECT_NOT_FOUND` means the source
+object is missing and is reported against the source; a destination the
+worker cannot write to is another code. Failures travel in the reply
 because SDKs differ in how a thrown error's code reaches the caller (the Node
 SDK sends every thrown error as `invocation_failed`); a reply reads the same
 from every language. A thrown error is `PROVIDER_ERROR` with the engine's code
@@ -768,7 +770,8 @@ or secrets. Removing the last bucket is allowed.
 Builds a throwaway client (one attempt, no retries) with every reference
 resolved fresh — never from the cache — and lists one object at the root.
 Failures are data, not errors: `stage` is `config` (the entry), `secrets` (a
-reference did not resolve), `endpoint` (DNS, connect, TLS, timeout), `auth`
+reference did not resolve), `endpoint` (DNS, connect, TLS, timeout; for a
+worker bucket, no worker serves its functions), `auth`
 (rejected keys or signature, no credentials at all), `bucket` (NoSuchBucket,
 with `bucket_missing: true`; another region) or `list` (anything else).
 `timeout_ms` defaults to 10000 (max 30000). Without `bucket` it tests the
@@ -963,6 +966,7 @@ cargo test --lib                # unit tests (config, manifest, handlers, object
 cargo test --test schemas       # schema regression for every `storage::*` RPC
 cargo test --test manifest      # `--manifest` subprocess contract
 cargo test --test integration   # spec §9 pattern A: spawns engine + worker
+cargo test --test worker_bucket # worker buckets through an in-memory provider
 ```
 
 `tests/integration.rs` self-skips when the `iii` engine is not available on
