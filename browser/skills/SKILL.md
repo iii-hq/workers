@@ -198,6 +198,9 @@ a second call to parse what you fetched. Each takes a single `url` or a bulk
   events (`seq` gaps, `dropped_events`) are read back with
   `browser::crawl::items`.
   `stream_name` is deprecated and ignored (a `warnings` entry says so).
+  It obeys each site's robots.txt (`User-agent: *`, `Crawl-delay`): skipped
+  URLs come back in `robots_skipped`, and an unreachable robots.txt skips its
+  whole origin. Pass `ignore_robots: true` only when the user asks for it.
 
 Safe mode refuses private, loopback and cloud-metadata addresses on every one
 of these connections (including redirects and crawl hops). To scrape a local

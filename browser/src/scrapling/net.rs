@@ -425,14 +425,15 @@ fn crawl_stats(outcome: &CrawlOutcome) -> Value {
 
 /// The `browser::crawl` response. `stats`, the `items` sample and the
 /// deprecated `stream` echo keep their pre-migration shape and values;
-/// `crawl` says where the full set lives, `warnings` flags deprecated input.
+/// `crawl` says where the full set lives, `robots_skipped` lists what
+/// robots.txt kept out, `warnings` flags deprecated input, then the crawl's own.
 pub(crate) fn crawl_result(
     outcome: &CrawlOutcome,
     opts: &CrawlOpts,
     group_id: Value,
     crawl_id: &str,
     summary: FeedSummary,
-    warnings: Vec<String>,
+    mut warnings: Vec<String>,
 ) -> Value {
     let mut out = json!({
         "stats": crawl_stats(outcome),
@@ -446,6 +447,10 @@ pub(crate) fn crawl_result(
             "dropped_events": summary.dropped_events,
         },
     });
+    if !outcome.robots_skipped.is_empty() {
+        out["robots_skipped"] = json!(outcome.robots_skipped);
+    }
+    warnings.extend_from_slice(&outcome.warnings);
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
     }
@@ -618,6 +623,59 @@ mod tests {
         );
         assert_eq!(out["crawl"]["id"], "3");
         assert_eq!(out["warnings"], json!([crawl_feed::STREAM_NAME_WARNING]));
+    }
+
+    #[test]
+    fn crawl_result_lists_robots_skipped_and_appends_robots_warnings() {
+        let payload = json!({"url": "https://e.com/", "stream_name": "legacy"});
+        let opts = CrawlOpts::from_payload(&payload, 4).unwrap();
+        let outcome = CrawlOutcome {
+            robots_skipped: vec!["https://e.com/private".into()],
+            warnings: vec![
+                "robots.txt skipped 101 URLs; robots_skipped lists the first 100".into(),
+            ],
+            ..outcome()
+        };
+        let warnings = crawl_feed::deprecated_input_warnings(&payload, crawl::json_truthy);
+        let summary = FeedSummary {
+            retained: 2,
+            dropped_events: 0,
+        };
+        let out = crawl_result(&outcome, &opts, json!("g1"), "g1", summary, warnings);
+        let keys: Vec<&str> = out
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "stats",
+                "items",
+                "stream",
+                "crawl",
+                "robots_skipped",
+                "warnings"
+            ]
+        );
+        assert_eq!(out["robots_skipped"], json!(["https://e.com/private"]));
+        assert!(
+            out["warnings"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("stream_name is deprecated"),
+            "deprecated-input warning first: {}",
+            out["warnings"]
+        );
+        assert_eq!(
+            out["warnings"][1],
+            "robots.txt skipped 101 URLs; robots_skipped lists the first 100"
+        );
+        assert_eq!(
+            out["stats"],
+            pre_migration_result(&outcome, &opts, json!("g1"))["stats"]
+        );
     }
 
     #[test]
