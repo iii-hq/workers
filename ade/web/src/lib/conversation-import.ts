@@ -17,7 +17,7 @@ export type ExternalConversation = {
   message_count?: number
   /** Tool calls with a recorded result. Older workers leave it out. */
   command_count?: number
-  /** The folder a continued chat runs in: where the source session was started. */
+  /** The folder a continued chat runs in. Claude Code: where the session was started. Codex: the folder of the thread's latest settings. */
   launch_cwd?: string
 }
 export type Discovery = {
@@ -286,9 +286,10 @@ export async function previewConversation(
     { source, id },
   )
 }
-// shortcut: the built-in agent's id only; an entry under another key is not offered. Read it from the catalogue when a harness can say which histories it continues.
+// shortcut: the built-in agents' ids only; an entry under another key is not offered. Read it from the catalogue when a harness can say which histories it continues.
 const SOURCE_HARNESS: Partial<Record<ConversationSource, string>> = {
   'claude-code': 'acp-claude',
+  codex: 'acp-codex',
 }
 
 /** The harness that can continue a source's sessions, when it is ready and its worker has adopt. */

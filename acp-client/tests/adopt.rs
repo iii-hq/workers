@@ -104,6 +104,10 @@ async fn a_folder_that_is_not_there_is_refused() {
         unreachable!()
     };
     assert!(message.contains(&missing), "{message}");
+    assert_eq!(
+        message,
+        format!("The folder {missing} that the Fake session ran in is not there.")
+    );
     assert_eq!(s.host.state_value(SESSION_SCOPE, "s1"), None);
 }
 
@@ -468,6 +472,164 @@ async fn a_refused_resume_starts_a_new_session_with_the_earlier_messages() {
     let row = row(&s);
     assert_eq!(row["acp_session_id"], "fake-1");
     assert!(row.get("adopted").is_none(), "{row}");
+}
+
+#[tokio::test]
+async fn a_session_open_in_another_client_fails_the_turn_and_stays_adopted() {
+    let sentence = "This session is in use by another client. Close it there, then try again.";
+    let refused = json!({
+        "code": -32600,
+        "message": format!("Invalid request: {sentence}"),
+        "data": {"reason": "thread_active_writer", "threadId": "fake-7", "details": "thread fake-7 already has an active writer"},
+    });
+    let script = json!({"answers": {"session/resume": {"error": refused}}});
+    let s = boot(script, json!({}), fast_run()).await;
+    adopt(&s, "s1", "fake-7", &folder(&s)).await;
+    let mark = s.log().len();
+    let report = run_turn(&s, "t1", json!({})).await;
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["reason"], sentence);
+    assert_eq!(methods_since(&s, mark), ["initialize", "session/resume"]);
+    // The next message starts a new agent process and tries again.
+    let mark = s.log().len();
+    assert_eq!(run_turn(&s, "t2", json!({})).await["status"], "failed");
+    assert_eq!(methods_since(&s, mark), ["initialize", "session/resume"]);
+    let entries = s.host.transcript("s1");
+    assert!(
+        entries.iter().all(|e| e["id"] != "e_t1_no_resume"),
+        "{entries:?}"
+    );
+    let error = entries.iter().find(|e| e["id"] == "e_t1_1_assistant");
+    let reply = error.expect("t1's error")["message"]["content"].to_string();
+    assert!(reply.contains(sentence), "{reply}");
+    assert!(
+        entries
+            .iter()
+            .all(|e| !e.to_string().contains("Invalid request")),
+        "{entries:?}"
+    );
+    let row = row(&s);
+    assert_eq!(row["acp_session_id"], "fake-7");
+    assert_eq!(row["adopted"], true);
+}
+
+#[tokio::test]
+async fn an_in_use_refusal_with_no_sentence_still_keeps_the_session() {
+    let refused = json!({
+        "code": -32600,
+        "message": "",
+        "data": {"reason": "thread_active_writer", "threadId": "fake-7", "details": "thread fake-7 already has an active writer"},
+    });
+    let script = json!({"answers": {"session/resume": {"error": refused}}});
+    let s = boot(script, json!({}), fast_run()).await;
+    adopt(&s, "s1", "fake-7", &folder(&s)).await;
+    let mark = s.log().len();
+    let report = run_turn(&s, "t1", json!({})).await;
+    assert_eq!(report["status"], "failed");
+    assert_eq!(methods_since(&s, mark), ["initialize", "session/resume"]);
+    let reason = report["reason"].as_str().unwrap_or_default();
+    assert!(!reason.trim().is_empty(), "{report}");
+    let row = row(&s);
+    assert_eq!(row["acp_session_id"], "fake-7");
+    assert_eq!(row["adopted"], true);
+}
+
+#[tokio::test]
+async fn an_in_use_refusal_with_the_sign_in_code_is_still_in_use() {
+    let sentence = "This session is in use by another client. Close it there, then try again.";
+    let refused = json!({
+        "code": -32000,
+        "message": sentence,
+        "data": {"reason": "thread_active_writer"},
+    });
+    let script = json!({"answers": {"session/resume": {"error": refused}}});
+    let s = boot(script, json!({}), fast_run()).await;
+    adopt(&s, "s1", "fake-7", &folder(&s)).await;
+    let report = run_turn(&s, "t1", json!({})).await;
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["reason"], sentence);
+    let row = row(&s);
+    assert_eq!(row["acp_session_id"], "fake-7");
+    assert_eq!(row["adopted"], true);
+}
+
+#[tokio::test]
+async fn a_load_refused_as_in_use_fails_the_turn_too() {
+    let sentence = "This session is in use by another client. Close it there, then try again.";
+    let refused = json!({
+        "code": -32600,
+        "message": format!("Invalid request: {sentence}"),
+        "data": {"reason": "thread_active_writer", "threadId": "fake-7", "details": "thread fake-7 already has an active writer"},
+    });
+    let initialize =
+        json!({"result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}});
+    let script = json!({"answers": {"initialize": initialize, "session/load": {"error": refused}}});
+    let s = boot(script, json!({}), fast_run()).await;
+    adopt(&s, "s1", "fake-7", &folder(&s)).await;
+    let mark = s.log().len();
+    let report = run_turn(&s, "t1", json!({})).await;
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["reason"], sentence);
+    assert_eq!(methods_since(&s, mark), ["initialize", "session/load"]);
+    let row = row(&s);
+    assert_eq!(row["acp_session_id"], "fake-7");
+    assert_eq!(row["adopted"], true);
+}
+
+#[tokio::test]
+async fn a_chat_that_already_ran_keeps_its_session_when_the_resume_is_in_use() {
+    let sentence = "This session is in use by another client. Close it there, then try again.";
+    let refused = json!({
+        "code": -32600,
+        "message": format!("Invalid request: {sentence}"),
+        "data": {"reason": "thread_active_writer", "threadId": "fake-1", "details": "thread fake-1 already has an active writer"},
+    });
+    let script = json!({
+        "answers": {"session/resume": {"error": refused}},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), idle(300)).await;
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    assert_eq!(row(&s)["acp_session_id"], "fake-1");
+    idle_stopped(&s).await;
+    let mark = s.log().len();
+    let report = run_turn(&s, "t2", json!({})).await;
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["reason"], sentence);
+    let methods = methods_since(&s, mark);
+    assert!(!methods.iter().any(|m| m == "session/new"), "{methods:?}");
+    assert_eq!(row(&s)["acp_session_id"], "fake-1");
+}
+
+#[tokio::test]
+async fn a_refusal_with_no_in_use_reason_still_starts_a_new_session() {
+    // What Codex's adapter answers a v1 client for an archived thread.
+    let refused = json!({
+        "code": -32603,
+        "message": "Internal error",
+        "data": {"details": "session fake-7 is archived. Run `codex unarchive fake-7` to unarchive it first."},
+    });
+    let script = json!({
+        "answers": {"session/resume": {"error": refused}},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    s.host.answer(
+        "harness::handoff::render",
+        json!({"text": "EARLIER", "omitted": null}),
+    );
+    adopt(&s, "s1", "fake-7", &folder(&s)).await;
+    let mark = s.log().len();
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    assert_eq!(
+        methods_since(&s, mark),
+        [
+            "initialize",
+            "session/resume",
+            "session/new",
+            "session/prompt"
+        ]
+    );
 }
 
 #[tokio::test]

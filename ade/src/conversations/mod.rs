@@ -3,7 +3,7 @@ pub mod source;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use iii_sdk::CallRequest;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
@@ -32,7 +32,7 @@ pub struct ImportRequest {
     pub id: String,
     /// The harness of the agent that wrote this history: the new chat
     /// continues that agent's own session instead of starting a fresh one.
-    /// Claude Code histories only.
+    /// Codex and Claude Code histories; the history must name its folder (`launch_cwd`).
     #[serde(default)]
     pub continue_in: Option<String>,
 }
@@ -150,9 +150,6 @@ fn continue_folder<'a>(
     if continue_in.is_none() {
         return Ok(None);
     }
-    if source.source != Source::ClaudeCode {
-        bail!("Only a Claude Code history can continue in its own agent.");
-    }
     source.launch_cwd.as_deref().map(Some).context(
         "This history does not say which folder its session was started in, so it cannot be continued. Import it without continuing.",
     )
@@ -174,7 +171,7 @@ fn create_payload(
         },
     });
     if let Some(harness) = continue_in {
-        // The agent resumes its session from the folder it was started in, not the last one used.
+        // The chat runs in the folder the agent resumes its session from (`launch_cwd`), not the history's `cwd`.
         payload["harness"] = json!(harness);
         payload["metadata"]["fs_scope"] = json!({"root": source.launch_cwd});
     }
@@ -401,12 +398,28 @@ mod tests {
     }
 
     #[test]
-    fn a_codex_history_cannot_continue() {
-        let source = summary(Source::Codex, Some("/work/app"), Some("/work/app"));
+    fn a_codex_history_continues_in_its_folder() {
+        let source = summary(Source::Codex, Some("/work/app"), Some("/work/app/sub"));
+        assert_eq!(
+            continue_folder(&source, Some("acp-codex")).unwrap(),
+            Some("/work/app/sub")
+        );
+        let payload = create_payload(&source, Some("acp-codex"), 7);
+        assert_eq!(payload["harness"], "acp-codex");
+        assert_eq!(
+            payload["metadata"]["fs_scope"],
+            json!({"root": "/work/app/sub"})
+        );
+        assert_eq!(payload["metadata"]["source_cwd"], "/work/app");
+    }
+
+    #[test]
+    fn a_codex_history_without_a_folder_cannot_continue() {
+        let source = summary(Source::Codex, Some("/work/app"), None);
         let error = continue_folder(&source, Some("acp-codex")).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "Only a Claude Code history can continue in its own agent."
+            "This history does not say which folder its session was started in, so it cannot be continued. Import it without continuing."
         );
     }
 

@@ -166,3 +166,74 @@ it('keeps a failed row selected, with its sentence, after Import more', async ()
     'Claude Code cannot continue this session.',
   )
 })
+
+it('continues a Codex history in Codex', async () => {
+  const codexHistory = {
+    ...history,
+    source: 'codex',
+    launch_cwd: '/work/app',
+  }
+  mocks.call.mockImplementation(async (id) => {
+    if (id === 'ade::conversations::discover')
+      return {
+        source: 'codex',
+        directory: '/home/u/.codex',
+        warnings: [],
+        available: true,
+        conversations: [codexHistory],
+        next_cursor: null,
+      }
+    if (id === 'ade::conversations::preview')
+      return { conversation: codexHistory, messages: [], warnings: [] }
+    if (id === 'ade::conversations::import')
+      return {
+        session_id: 'new',
+        imported_messages: 1,
+        total_messages: 1,
+        imported_commands: 0,
+      }
+    throw new Error(`unexpected ${id}`)
+  })
+  setChatCapabilitiesForTests({
+    harnesses: true,
+    adoptHarnesses: ['acp-codex'],
+  })
+  setHarnessCatalogForTests({
+    default: 'iii',
+    harnesses: [
+      BUILT_IN_HARNESS,
+      {
+        id: 'acp-codex',
+        name: 'Codex',
+        description: '',
+        worker: 'acp-client',
+        state: 'ready',
+        capabilities: ALL_HARNESS_CAPABILITIES,
+      },
+    ],
+  })
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ImportConversationsDialog
+          open
+          onOpenChange={vi.fn()}
+          onImported={vi.fn()}
+        />
+      </TooltipProvider>,
+    ),
+  )
+  await flush()
+  await click(button('Codex'))
+  expect(button('Continue in Codex').textContent?.trim()).toBe(
+    'Continue in Codex',
+  )
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+    'Close the session where it is open first.',
+  )
+  await click(rowBox())
+  await click(button('Import 1 chat'))
+  expect(imports()).toEqual([
+    { source: 'codex', id: history.id, continue_in: 'acp-codex' },
+  ])
+})
