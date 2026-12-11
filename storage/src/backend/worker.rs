@@ -14,7 +14,7 @@ use super::{
     HeadReq, HeadResp, ListReq, ListResp, ObjectSummary, PresignPostReq, PresignPostResp,
     PresignReq, PresignResp, PutReq, PutResp,
 };
-use crate::handlers::INLINE_BODY_CAP;
+use crate::handlers::{INLINE_BODY_CAP, decoded_len};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -277,21 +277,6 @@ fn provider_failure(function_id: &str, error: &Value, context: Failure) -> Backe
             message,
         },
     }
-}
-
-/// How many bytes `encoded` decodes to, from its length and trailing
-/// padding alone: exact for canonical padded base64 (4 characters carry 3
-/// bytes, each `=` one fewer), which is all the decoder accepts. Lets a
-/// reply over the cap be refused without decoding it.
-fn decoded_len(encoded: &str) -> u64 {
-    let padding = encoded
-        .as_bytes()
-        .iter()
-        .rev()
-        .take(2)
-        .take_while(|b| **b == b'=')
-        .count() as u64;
-    (encoded.len() as u64 * 3 / 4).saturating_sub(padding)
 }
 
 fn invalid_reply(function_id: &str, why: String) -> BackendError {
@@ -1089,25 +1074,6 @@ mod tests {
                 cap: 4
             }
         ));
-    }
-
-    #[test]
-    fn the_decoded_length_follows_the_padding() {
-        for body in [
-            &b""[..],
-            b"a",
-            b"ab",
-            b"abc",
-            b"abcd",
-            b"abcde",
-            &[0u8; 1000],
-        ] {
-            assert_eq!(
-                decoded_len(&B64.encode(body)),
-                body.len() as u64,
-                "{body:?}"
-            );
-        }
     }
 
     #[tokio::test]

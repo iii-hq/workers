@@ -42,10 +42,11 @@ pub struct PutResp {
 pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
     validate_key(&req.key).map_err(err_to_str)?;
     let backend = state.backend(&req.bucket).await.map_err(err_to_str)?;
-    // Reject before allocating: a base64 string of length L decodes to at
-    // most (L*3)/4 bytes. If even the upper bound exceeds the cap, refuse
-    // without ever allocating the decode buffer.
-    let max_decoded: u64 = (req.body_base64.len() as u64).saturating_mul(3) / 4;
+    // Reject before allocating: the encoded length and its padding give
+    // the decoded length (exact for valid base64, which is all the decoder
+    // takes). If it exceeds the cap, refuse without ever allocating the
+    // decode buffer.
+    let max_decoded = super::decoded_len(&req.body_base64);
     if max_decoded > INLINE_BODY_CAP {
         return Err(err_to_str(StorageError::BodyTooLarge {
             size: max_decoded,
@@ -57,6 +58,8 @@ pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
             reason: e.to_string(),
         })
     })?;
+    // decoded_len is exact for anything the decoder takes, so this only
+    // holds the invariant should the two ever disagree.
     if bytes.len() as u64 > INLINE_BODY_CAP {
         return Err(err_to_str(StorageError::BodyTooLarge {
             size: bytes.len() as u64,
@@ -266,6 +269,21 @@ mod tests {
             (Some("BODY_TOO_LARGE"), Some(6), Some(4)),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_body_of_exactly_the_cap_is_accepted() {
+        // 10 MiB is not a multiple of 3: its base64 ends in padding, and
+        // `len * 3 / 4` alone counts two bytes more than it holds.
+        let (st, _mock) = state();
+        let body = B64.encode(vec![0u8; INLINE_BODY_CAP as usize]);
+        assert!(body.ends_with('='));
+        super::handle(
+            &st,
+            req(json!({"bucket":"uploads","key":"k","body_base64":body})),
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
