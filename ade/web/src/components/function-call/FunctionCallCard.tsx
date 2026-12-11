@@ -881,6 +881,12 @@ export function FunctionCallCard({
           </CollapsibleCardTrigger>
           <CollapsibleCardContent>
             <div className="chat-tool-row__body">
+              {!running ? (
+                <ResultPictures
+                  output={message.output}
+                  sessionId={message.sessionId}
+                />
+              ) : null}
               <div data-function-renderer-details-slot="" className="p-3">
                 {customTerminal}
               </div>
