@@ -36,8 +36,13 @@ fn main() {
         .flag_if_supported("-Wno-implicit-fallthrough")
         .flag_if_supported("-Wno-missing-field-initializers");
     build.compile("iiiui");
-    // The target's, not the build host's: a build script's own cfg is the host.
-    if std::env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|f| f.split(',').any(|f| f == "unix")) {
+    // The target's, not the build host's: a build script's own cfg is the host. musl's libc holds the maths and the
+    // threads itself, and an -lm there finds the build host's glibc libm.a, which needs glibc's errno.
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    let unix = var("CARGO_CFG_TARGET_FAMILY")
+        .split(',')
+        .any(|f| f == "unix");
+    if unix && var("CARGO_CFG_TARGET_ENV") != "musl" {
         println!("cargo:rustc-link-lib=m");
         println!("cargo:rustc-link-lib=pthread");
     }
