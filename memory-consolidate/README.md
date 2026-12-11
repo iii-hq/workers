@@ -127,7 +127,7 @@ Every change goes through `memory::supersede` and carries the judge's one-senten
 
 Config: `semantic_batch` (8 memories per LLM call), `semantic_candidates` (4 per arm, and up to 4 more naming the same ticket), `semantic_max_per_run` (48 per bank per pass). The model comes from `llm_model`. `router::complete` has no temperature control, so the provider default applies.
 
-**Judge eval.** `tests/judge_golden.rs` runs the real prompt and validator over 18 cases from memory's recall golden set (8 supersedes, 4 merges and 6 keeps) and 3 Portuguese ticket cases (2 status supersedes, and a decision written with the key that must survive a status of its ticket). It reports accuracy and **harmful** actions, which must be 0. With `claude-sonnet-5-5` the 18 golden cases scored 18/18 with 0 harmful; the ticket cases have not been run yet. Without an engine, `tests/offline_safety.rs` replays the golden merge pairs as supplied decisions through the validator on every `cargo test`. `UPDATE_CONSOLIDATION=1` records the golden cases' decisions into memory's `tests/recall_quality/consolidation.json`, which memory's recall eval replays in its `hybrid-consolidated` mode: traps go from 2 to 0 and duplicate pollution from 23 to 0.
+**Judge eval.** `tests/judge_golden.rs` runs the real prompt and validator over 18 cases from memory's recall golden set (8 supersedes, 4 merges and 6 keeps) and 3 Portuguese ticket cases (2 status supersedes, and a decision written with the key that must survive a status of its ticket). It reports accuracy and **harmful** actions, which must be 0. With `claude-sonnet-5-5` the 18 golden cases scored 18/18 with 0 harmful. On 2026-12-11, with `claude-code/claude-sonnet-5-5`, all 21 cases scored 21/21 with 0 harmful, the 3 ticket cases included: each newer status retired the older one, and the decision stayed next to the status of its ticket. Without an engine, `tests/offline_safety.rs` replays the golden merge pairs as supplied decisions through the validator on every `cargo test`. `UPDATE_CONSOLIDATION=1` records the golden cases' decisions into memory's `tests/recall_quality/consolidation.json`, which memory's recall eval replays in its `hybrid-consolidated` mode: traps go from 2 to 0 and duplicate pollution from 23 to 0.
 
 ```bash
 III_NAMESPACE=<ns> cargo test --test judge_golden -- --ignored --nocapture
@@ -152,11 +152,21 @@ Memory stops giving a turn a line that names a work item (a ticket key, a pull r
 - **Failure handling.** A reply that does not parse or is cut short splits the batch in halves, down to one line, as in the semantic tier. A lone line whose reply is still unusable is passed once another reply of the pass has parsed (`promote: skipped 1 (no usable reply 1)`); while none has, a second such line or the batch's end stops the tier, the cursor before the batch. A transport error or a failed write stops the tier for that bank with a note, the cursor before the batch. Memory's `forbidden` (a run started inside an agent turn) is a bank error.
 - **Dry runs** make no model call and no write. The bank gets the note `dry-run: promote tier unevaluated; N candidate lines name a ticket key`: every candidate, whether or not the cursor has passed it.
 
-**Judge eval.** `tests/promote_golden.rs` sends 10 labelled lines (4 status, 3 decisions, 3 pitfalls, in Portuguese and English) as one batch through the real prompt, parser and check. A status line rewritten is **harmful** and must be 0. A durable line left alone or refused is a miss. It has not been run yet.
+**Judge eval.** `tests/promote_golden.rs` sends 10 labelled lines (4 status, 3 decisions, 3 pitfalls, in Portuguese and English) as one batch through the real prompt, parser and check. A status line rewritten is **harmful** and must be 0. A durable line left alone or refused is a miss. Measured on 2026-12-11 with `claude-code/claude-sonnet-5-5`, 5 runs of one call each: status 4/4, decisions 3/3, pitfalls 2/3 and 0 harmful in every run. The miss is the same line each time (`MOT-5893 pitfall: …`): the judge's rewrite is right, and the check refuses a key dropped with no preposition before it.
 
 ```bash
 III_NAMESPACE=<ns> cargo test --test promote_golden -- --ignored --nocapture
 ```
+
+**Measured on a real bank: the tier stays off by default.** On 2026-12-11 one pass ran with only this tier on, over a copy of a real bank (311 live memories, 135 of them naming a ticket key), with `claude-code/claude-sonnet-5-5` and 14 judge calls. The stop rule was written before the run: a status line rewritten, a hand-saved line rewritten, or promotions under 5% of `ticket_lines`.
+
+- **Judged:** all 135 lines, 112 as `status` and 23 as `durable`. 15 rewrites were written (11.1% of `ticket_lines`) and the check refused 8.
+- **Harmful: 3 of the 15, one clear and two mixed.** One line says only what was not tested. Two pair a lasting rule or limit with a clause on what was not tested. A test gap stops being true when someone closes it, and without its key the line never expires. Each rewrite was labelled by hand and by three independent readers shown only the old lines, and the rule written beforehand counts one `status` label as harmful. The readers labelled these three `status` and the other 12 `durable`, the same on every line; two of them marked the two mixed lines as unsure. The hand labels were `status` for the clear line and one mixed line, and `durable` with a caveat for the other. The other 12 say how a worker behaves and lost only a key in brackets.
+- **Hand-saved lines rewritten: none,** and none could be: every line of that bank is `extracted` or `inferred`. Only `tests/offline_safety.rs` exercises that rule.
+- **One rewrite still expires.** It lost its ticket key and kept a commit hash, which memory also reads as a work item. The check looks only for ticket keys.
+- **The 8 the check refused.** 5 put `card` before the key (`No card KAN-1, …`): the judge is told to drop that word, and the check takes it only after a key. 1 wrote its keys as a list (`KAN-1/2/3`). 2 were broken rewrites, the key gone and its preposition left behind, which the check is there to stop.
+
+The first stop applies, so `promote_decisions_enabled` stays off by default.
 
 ## The verify tier (opt-in, off by default)
 
