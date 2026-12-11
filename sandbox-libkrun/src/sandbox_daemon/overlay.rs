@@ -35,7 +35,7 @@ fn euid() -> u32 {
 /// Create `root` (0700) if missing, and refuse it unless it is a directory of
 /// this user, not a symlink. A lax mode is tightened: only this user can have
 /// made a directory this user owns.
-fn ensure_private_root(root: &Path) -> io::Result<()> {
+pub(crate) fn ensure_private_root(root: &Path) -> io::Result<()> {
     match std::fs::DirBuilder::new().mode(0o700).create(root) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
         _ => {}
@@ -115,8 +115,33 @@ impl OverlayLayout {
     }
 
     pub fn cleanup(&self) -> std::io::Result<()> {
-        let _ = std::fs::remove_dir_all(self.base());
+        let _ = remove_tree(&self.base());
         Ok(())
+    }
+}
+
+/// `remove_dir_all`, then again after making every folder under `path`
+/// writable: a jail's overlay leaves a mode-000 work folder, and its upper
+/// can hold read-only folders, all owned by this user.
+pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            open_up(path);
+            std::fs::remove_dir_all(path)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn open_up(dir: &Path) {
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            // `file_type` does not follow links: only real folders are opened.
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                open_up(&entry.path());
+            }
+        }
     }
 }
 
@@ -149,7 +174,7 @@ pub fn sweep_stale(root: &Path) {
                 == Err(nix::errno::Errno::ESRCH)
         {
             tracing::info!(dir = %dir.display(), owner = pid, "removing a dead adapter's sandbox dir");
-            let _ = std::fs::remove_dir_all(&dir);
+            let _ = remove_tree(&dir);
         }
     }
 }
@@ -157,6 +182,25 @@ pub fn sweep_stale(root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A jail's overlay work folder is mode 000 and its upper can hold
+    /// read-only folders: cleanup still removes the whole sandbox dir.
+    #[test]
+    fn cleanup_removes_closed_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("sb");
+        let closed = base.join("jail/work/work");
+        let read_only = base.join("jail/upper/root/usr/lib");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::create_dir_all(&read_only).unwrap();
+        std::fs::write(read_only.join("f"), "x").unwrap();
+        std::fs::create_dir(closed.join("inner")).unwrap();
+        std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        remove_tree(&base).unwrap();
+        assert!(!base.exists());
+        remove_tree(&base).unwrap();
+    }
 
     #[test]
     fn layout_paths_are_deterministic() {

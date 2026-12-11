@@ -70,6 +70,7 @@ fn req() -> CreateRequest {
         network: None,
         idle_timeout_secs: None,
         env: EnvShape::default(),
+        boundary: None,
     }
 }
 

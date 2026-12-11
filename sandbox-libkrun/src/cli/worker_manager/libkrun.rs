@@ -116,10 +116,11 @@ pub async fn feed_env_stdin(
 /// The binary that answers `__vm-boot`: always the running one, so the VMM,
 /// init and firmware come from one build. Searching `PATH` would let a stray
 /// older copy boot the VM.
-fn vm_boot_program() -> Result<PathBuf, String> {
-    // Test-only: an integration test that drives `WorkerVms` in process runs
-    // in a test binary, which cannot answer `__vm-boot`.
-    #[cfg(feature = "integration-vm")]
+pub(crate) fn vm_boot_program() -> Result<PathBuf, String> {
+    // Test-only: an integration test that drives `WorkerVms` (or a sandbox
+    // launcher) in process runs in a test binary, which cannot answer
+    // `__vm-boot` or `__jail-boot`.
+    #[cfg(any(feature = "integration-vm", feature = "integration-jail"))]
     if let Some(bin) = std::env::var_os("III_TEST_VM_BOOT_BIN") {
         return Ok(bin.into());
     }

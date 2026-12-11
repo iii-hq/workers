@@ -14,6 +14,12 @@ path = "src/lib.rs"
 name = "iii-init"
 path = "src/main.rs"
 
+# The launcher of the jail boundary: the shell dispatcher as PID 1 of Linux
+# namespaces on the host (see src/jail). Built and embedded with iii-init.
+[[bin]]
+name = "iii-jail"
+path = "src/jail_main.rs"
+
 [dependencies]
 nix = { version = "0.31", features = ["mount", "signal", "process", "fs", "term"] }
 libc = "0.2"

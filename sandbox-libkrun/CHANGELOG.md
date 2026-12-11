@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.5.4
+
+Sandbox contract 1.7: boundaries. A sandbox runs in a microVM (`vm`) or, on
+Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
+
+### Added
+
+- **`boundary` on `sandbox::create`.** `vm` or `jail`; omitted, the first that
+  `adapter::info.boundaries` lists. The reply and `sandbox::list` name the
+  boundary of each sandbox. A boundary the host cannot make now is S305
+  (`BoundaryUnavailable`, type `platform`, not retryable).
+- **`adapter::info.boundaries`.** The boundaries this host can make now, the
+  default first: `vm` when `/dev/kvm` opens read-write (always on macOS), and
+  `jail` on Linux when a probe of the launcher can make the namespaces, the
+  overlay and the TAP device. A failed probe is tried again after 10 s.
+- **The jail.** `iii-jail` (a second binary of `iii-init`, embedded with
+  `embed-init` on Linux) makes new user, mount, network, PID, IPC and UTS
+  namespaces with one mapped uid, an overlay root on the image's rootfs cache,
+  fresh `/tmp`, `/run` and `/dev/shm`, a read-only `/dev`, and a TAP device
+  `eth0` whose descriptor goes to the adapter. The launcher closes every
+  descriptor it inherited except its two sockets, so nothing the adapter's
+  parent left open reaches the jail. `iii-init`'s dispatcher runs as PID 1
+  with no capabilities, `no_new_privs`, and not dumpable, so commands cannot
+  open its descriptors through `/proc/1/fd`. `__jail-boot` runs the
+  adapter's smoltcp stack on the TAP (`iii-network`'s new TAP backend) with
+  the VM's policy and events files, and relays the shell socket, so `exec`,
+  `fs::*`, `network::*` and `stop` are unchanged.
+- **The root step.** `sudo <adapter folder>/iii-jail install` copies the
+  launcher to `/usr/local/libexec/iii/iii-jail` and loads the AppArmor profile
+  `iii-jail` for that path (Ubuntu 24.04 and later restrict unprivileged user
+  namespaces). The adapter uses that copy when its bytes equal its own
+  launcher. `iii-jail uninstall` removes both.
+- **Live tests.** `integration-jail` (`tests/sandbox_boundary_live.rs`) runs
+  the jail experiment's checks on either boundary: refused and forwarded
+  flows with their events, file changes that leave the image as it was, the
+  guest env and rights, signals between execs, 19 probes of ways around the
+  stack, 64 MiB each way, and `npm install` with the network open.
+
+### Changed
+
+- The sandbox folder is removed even when a guest left a folder without write
+  permission in it.
+
 ## 0.5.3
 
 Sandbox contract 1.6: host folders in worker VMs. `adapter::info` advertises

@@ -32,6 +32,9 @@ pub enum SandboxErrorCode {
     S218,
     S219,
     S300,
+    /// BoundaryUnavailable: `sandbox::create` asked for a boundary this host
+    /// does not make. Since contract 1.7.
+    S305,
     S400,
     S501,
     S502,
@@ -66,6 +69,7 @@ impl SandboxErrorCode {
             Self::S218 => "S218",
             Self::S219 => "S219",
             Self::S300 => "S300",
+            Self::S305 => "S305",
             Self::S400 => "S400",
             Self::S501 => "S501",
             Self::S502 => "S502",
@@ -105,7 +109,7 @@ impl SandboxErrorCode {
             | Self::S216
             | Self::S217
             | Self::S219 => "filesystem",
-            Self::S300 => "platform",
+            Self::S300 | Self::S305 => "platform",
         }
     }
 
@@ -152,6 +156,11 @@ pub enum SandboxError {
     /// `adapters.rs::classify_dispatcher_spawn_error`.
     #[error("VM boot failed: {0}")]
     BootFailed(String),
+
+    /// S305: the `boundary` of a `sandbox::create` is not one this host
+    /// makes now; the message names the ones it makes.
+    #[error("boundary unavailable: {0}")]
+    BoundaryUnavailable(String),
 
     #[error("resource limit exceeded: {0}")]
     ResourceLimit(String),
@@ -299,6 +308,7 @@ impl SandboxError {
             Self::FsChannelAborted(_) => SandboxErrorCode::S218,
             Self::FsUnsupported => SandboxErrorCode::S219,
             Self::BootFailed(_) => SandboxErrorCode::S300,
+            Self::BoundaryUnavailable(_) => SandboxErrorCode::S305,
             Self::ResourceLimit(_) => SandboxErrorCode::S400,
             Self::SourceRejected(_) => SandboxErrorCode::S501,
             Self::StateBusy { .. } => SandboxErrorCode::S502,
@@ -418,6 +428,14 @@ impl SandboxError {
             Self::BootFailed(_) | Self::ResourceLimit(_) => {
                 (None, Some("platform-level failure; not auto-recoverable"))
             }
+            Self::BoundaryUnavailable(_) => (
+                None,
+                Some(
+                    "pick a boundary that adapter::info lists, or omit `boundary`. When it \
+                     lists none, the host must offer one: read-write /dev/kvm for `vm`, or, on \
+                     Linux, the root step `sudo <adapter folder>/iii-jail install` for `jail`",
+                ),
+            ),
             // S502/S503 carry the live VM so Compose can stop that instance
             // and retry once.
             Self::StateBusy { vm_id, instance } => {
@@ -776,6 +794,22 @@ mod tests {
         let payload = err.to_payload();
         assert_eq!(payload["code"], "S218");
         assert_eq!(payload["retryable"], true);
+    }
+
+    #[test]
+    fn s305_says_what_to_do_when_the_host_offers_no_boundary() {
+        let err = SandboxError::BoundaryUnavailable(
+            "this host cannot make a sandbox; it makes: none".into(),
+        );
+        let payload = err.to_payload();
+        assert_eq!(payload["code"], "S305");
+        let note = payload["fix_note"].as_str().unwrap();
+        assert!(note.contains("omit `boundary`"), "{note}");
+        assert!(note.contains("/dev/kvm"), "{note}");
+        assert!(
+            note.contains("sudo <adapter folder>/iii-jail install"),
+            "{note}"
+        );
     }
 
     #[test]

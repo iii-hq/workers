@@ -73,6 +73,18 @@ async fn async_main() -> anyhow::Result<()> {
                 1
             }
         },
+        // Its own thread, which the launcher's PDEATHSIG is tied to, and
+        // which never returns.
+        #[cfg(target_os = "linux")]
+        Some(Commands::JailBoot(args)) => {
+            let handle = std::thread::Builder::new()
+                .name("sandbox-libkrun-jail-boot".to_string())
+                .spawn(move || sandbox_libkrun::cli::jail_boot::run(&args))
+                .expect("failed to spawn jail-boot thread");
+            let _ = handle.join();
+            eprintln!("error: jail-boot returned without std::process::exit");
+            std::process::exit(1);
+        }
         Some(Commands::VmBoot(args)) => {
             // Run the VM on a dedicated OS thread: `msb_krun`'s virtio-blk
             // Drop impls call `tokio::Runtime::block_on` for async shutdown,

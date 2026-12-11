@@ -72,6 +72,7 @@ fn representative(code_str: &str) -> Option<SandboxError> {
         "S218" => SandboxError::FsChannelAborted("x".into()),
         "S219" => SandboxError::FsUnsupported,
         "S300" => SandboxError::BootFailed("x".into()),
+        "S305" => SandboxError::BoundaryUnavailable("x".into()),
         "S400" => SandboxError::ResourceLimit("x".into()),
         "S501" => SandboxError::SourceRejected("x".into()),
         "S502" => SandboxError::StateBusy {
@@ -186,6 +187,7 @@ fn enforce_exhaustive(c: SandboxErrorCode) -> SandboxErrorCode {
         | SandboxErrorCode::S218
         | SandboxErrorCode::S219
         | SandboxErrorCode::S300
+        | SandboxErrorCode::S305
         | SandboxErrorCode::S400
         | SandboxErrorCode::S501
         | SandboxErrorCode::S502
@@ -219,6 +221,7 @@ const ALL_VARIANTS: &[SandboxErrorCode] = &[
     SandboxErrorCode::S218,
     SandboxErrorCode::S219,
     SandboxErrorCode::S300,
+    SandboxErrorCode::S305,
     SandboxErrorCode::S400,
     SandboxErrorCode::S501,
     SandboxErrorCode::S502,

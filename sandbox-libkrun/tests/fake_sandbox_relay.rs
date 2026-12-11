@@ -110,6 +110,7 @@ async fn end_to_end_create_exec_stop() {
         network: None,
         idle_timeout_secs: None,
         env: EnvShape::default(),
+        boundary: None,
     };
     let create = handle_create(req, &cfg, &h.registry, &*h.launcher, |_| {})
         .await
@@ -165,6 +166,7 @@ async fn exec_beyond_the_concurrency_cap_returns_s003() {
             network: None,
             idle_timeout_secs: None,
             env: EnvShape::default(),
+            boundary: None,
         },
         &cfg,
         &h.registry,
@@ -218,6 +220,7 @@ async fn image_not_allowlisted_returns_s100() {
         network: None,
         idle_timeout_secs: None,
         env: EnvShape::default(),
+        boundary: None,
     };
     let err = handle_create(req, &cfg, &h.registry, &*h.launcher, |_| {})
         .await
@@ -246,6 +249,7 @@ async fn rootfs_missing_no_autoinstall_returns_s101() {
             network: None,
             idle_timeout_secs: None,
             env: EnvShape::default(),
+            boundary: None,
         },
         &cfg,
         &h.registry,
@@ -286,6 +290,7 @@ async fn memory_cap_returns_s400() {
             network: None,
             idle_timeout_secs: None,
             env: EnvShape::default(),
+            boundary: None,
         },
         &cfg,
         &h.registry,
@@ -313,6 +318,7 @@ async fn list_returns_every_sandbox() {
             network: None,
             idle_timeout_secs: None,
             env: EnvShape::default(),
+            boundary: None,
         },
         &cfg,
         &h.registry,
@@ -331,6 +337,7 @@ async fn list_returns_every_sandbox() {
             network: None,
             idle_timeout_secs: None,
             env: EnvShape::default(),
+            boundary: None,
         },
         &cfg,
         &h.registry,

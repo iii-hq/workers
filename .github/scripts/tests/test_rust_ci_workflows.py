@@ -385,6 +385,21 @@ def test_sandbox_libkrun_vm_linux_is_a_required_shaped_kvm_job() -> None:
     assert "sandbox-libkrun-macos" in workflow("ci.yml")["jobs"]
 
 
+def test_the_jail_boundary_runs_live_with_and_without_kvm() -> None:
+    jobs = workflow("ci.yml")["jobs"]
+    arm = jobs["sandbox-libkrun-jail-arm"]
+    assert arm["runs-on"] == "ubuntu-24.04-arm" and "continue-on-error" not in arm
+    steps = str(arm["steps"])
+    for needle in ("BUILD_TARGET=aarch64-unknown-linux-gnu scripts/build-init.sh",
+                   "sudo target/aarch64-unknown-linux-musl/release/iii-jail install",
+                   "--features embed-init,integration-jail", "III_SANDBOX_BOUNDARY"):
+        assert needle in steps
+    assert steps.index("iii-jail install") < steps.index("--test sandbox_boundary_live")
+    vm = str(jobs["sandbox-libkrun-vm-linux"]["steps"])
+    assert "sudo target/x86_64-unknown-linux-musl/release/iii-jail install" in vm
+    assert "for boundary in jail vm" in vm
+
+
 def test_ide_is_tested_on_macos_because_it_ships_darwin_builds() -> None:
     job = workflow("ci.yml")["jobs"]["ide-macos"]
     assert job["runs-on"] == "macos-latest"

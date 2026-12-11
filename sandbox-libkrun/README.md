@@ -47,7 +47,7 @@ when the call returns. The first call pulls the image, so it is slower. `sandbox
 | `create`, `exec`, `stop`, `list`, `catalog::list`, `run` | Sandbox lifecycle and one-call runs |
 | `fs::ls`, `fs::stat`, `fs::mkdir`, `fs::rm`, `fs::chmod`, `fs::mv`, `fs::grep`, `fs::sed`, `fs::write`, `fs::read` | Files inside a live sandbox |
 | `network::set`, `network::events` | The policy of a sandbox's network, and what its guest tried to reach (contract 1.5) |
-| `adapter::info` | Adapter name, version and the sandbox contract version it implements |
+| `adapter::info` | Adapter name, version, the sandbox contract version it implements, and the `boundaries` this host can make (contract 1.7) |
 | `worker::build`, `worker::prepare`, `worker::start`, `worker::status`, `worker::logs`, `worker::stop`, `worker::destroy` | Compose's worker VMs, with host folders as `mounts` (contract 1.6; see below) |
 
 Every id is prefixed with `sandbox-libkrun::`.
@@ -93,9 +93,70 @@ worker VM (sandboxes ignore them):
   the `com.apple.security.hypervisor` and
   `com.apple.security.cs.disable-library-validation` entitlements. An
   unsigned dev build signs itself in place on first run.
-- **Linux, glibc.** The Compose user needs read/write access to `/dev/kvm`.
+- **Linux, glibc.** The Compose user needs read/write access to `/dev/kvm`
+  for VMs. A jail needs no KVM (see [Boundaries](#boundaries)).
 - Any other host gets a clear `UnsupportedPlatform` error from Compose when a
   project needs the adapter.
+
+## Boundaries
+
+A sandbox runs in a boundary. `adapter::info` lists the boundaries that this
+host can make now, the default first; `sandbox::create` takes an optional
+`boundary`, and its reply and `sandbox::list` name the one each sandbox got.
+A boundary the host cannot make is S305 (`BoundaryUnavailable`).
+
+| Boundary | Host | What it is |
+|---|---|---|
+| `vm` | Linux with read-write `/dev/kvm`, macOS on Apple Silicon | A libkrun microVM with its own kernel (the default when the host offers it) |
+| `jail` | Linux | A process tree in new user, mount, network, PID, IPC and UTS namespaces on the host kernel |
+
+A jail serves `exec`, `fs::read`, `fs::write`, `network::set`,
+`network::events` and `stop` as a VM does, through the same guest dispatcher
+(`iii-init`, PID 1 of the jail) and the same network stack: the jail's only
+interface is a TAP device that the adapter's smoltcp stack reads, so the
+network policy and its events are the VM's. Its root is an overlay on the
+image's rootfs cache; `/tmp`, `/run` and `/dev/shm` are fresh tmpfs of
+`memory_mb` each. One uid is mapped (root in the jail, the adapter's user on
+the host), and PID 1 drops every capability and sets `no_new_privs` before the
+first command. `worker::*` runs in VMs only.
+
+On Ubuntu 24.04 and later, AppArmor stops unprivileged user namespaces, so a
+jail needs its launcher installed once as root:
+
+```bash
+sudo <adapter folder>/iii-jail install
+```
+
+This copies the launcher to `/usr/local/libexec/iii/iii-jail` (owned by root)
+and loads an AppArmor profile, `iii-jail`, that allows user namespaces for
+that path only. The adapter writes `iii-jail` beside itself the first time it
+checks for a jail, and uses the installed copy when its bytes are the same;
+after an upgrade, run the step again. `sudo <adapter folder>/iii-jail
+uninstall` removes both. Ubuntu 22.04, Debian and most other distributions
+need no root step.
+
+### Jail limits
+
+A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
+
+- **No memory or CPU limit.** There is no cgroup: `memory_mb` caps the size
+  of `/tmp`, `/run` and `/dev/shm` only, not the memory of the processes, and
+  `cpus` is not enforced.
+- **Shared host kernel.** A kernel bug that an unprivileged user namespace
+  can reach reaches the host.
+- **Nested user namespaces.** A command in a jail can make a new user
+  namespace (there is no seccomp filter), which opens more of the kernel to it.
+- **The adapter writes to its own folder.** It writes `iii-jail` beside its
+  binary, and the root step runs that file. If the adapter cannot write
+  there, and no installed copy of this build exists, `adapter::info` offers
+  no `jail`.
+- **The first check can block.** The first `adapter::info` or `sandbox::create`
+  that checks for a jail runs `iii-jail probe`, which can take up to 10 s. A
+  probe that works is kept until the adapter stops; a probe that fails is run
+  again after 10 s.
+- **Small differences from a VM.** A process can see that it runs as uid 0
+  in a namespace, and a `ping` socket is refused (EACCES) where a VM allows
+  it.
 
 ## Worker VMs
 
@@ -429,6 +490,8 @@ A VM that ran on an adapter before 0.3.1 with `.iii` in its directory keeps the
 bytes of the token on its disk: the boot deletes the copy but does not scrub the
 blocks. Compose keeps the token across `compose::update` and `compose::restart`,
 so stop Compose and run `iii compose --up` after the upgrade, which replaces it.
+
+A jail is a weaker boundary than a VM: see [Jail limits](#jail-limits).
 
 ## Errors
 

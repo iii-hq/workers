@@ -135,6 +135,23 @@ impl SmoltcpNetwork {
         Box::new(self.backend.take().expect("backend already taken"))
     }
 
+    /// Serve a jail's TAP in place of the virtio backend: frames read from
+    /// `tap` go to the stack, and the stack's frames are written to it. The
+    /// backend is used up, as by [`Self::take_backend`]. Call after
+    /// [`Self::start`].
+    #[cfg(target_os = "linux")]
+    pub fn attach_tap(&mut self, tap: std::os::fd::OwnedFd) -> std::io::Result<()> {
+        self.backend
+            .take()
+            .ok_or_else(|| std::io::Error::other("backend already taken"))?;
+        crate::tap::spawn(tap, self.shared.clone())
+    }
+
+    /// The MTU of the guest's interface.
+    pub fn mtu(&self) -> u16 {
+        self.mtu
+    }
+
     /// Guest MAC address for `VmBuilder::net().mac()`.
     pub fn guest_mac(&self) -> [u8; 6] {
         self.guest_mac
