@@ -440,3 +440,28 @@ async fn an_agent_that_ignores_the_stop_is_killed_on_time_while_a_picture_is_par
         json!([{"type": "text", "text": "[image: image/png, not shown]"}])
     );
 }
+
+#[tokio::test]
+async fn the_fake_agent_reads_a_shorthands_file_when_it_sends_the_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("later.png");
+    std::fs::write(&png, b"not yet a picture").unwrap();
+    let updates = json!([msg("first"), {"image": {"path": png}}]);
+    let s = boot(
+        json!({"prompts": [{"updates": updates, "delay_ms": 500}]}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    parks(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    support::eventually("the first text is written", || async {
+        !s.host.transcript("s1").is_empty()
+    })
+    .await;
+    std::fs::write(&png, PNG).unwrap();
+    s.completed("s1", "t1").await;
+    let put = parked(&s.host);
+    assert_eq!(put.len(), 1);
+    assert_eq!(put[0]["data"], b64(PNG));
+}

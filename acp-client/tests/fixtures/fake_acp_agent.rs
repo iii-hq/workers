@@ -175,29 +175,33 @@ impl Agent {
     }
 
     fn updates(&self, session: &Value, updates: &Value, delay: Duration) {
-        let expanded: Vec<Value> = updates
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(expand)
-            .collect();
-        for update in &expanded {
+        for entry in updates.as_array().into_iter().flatten() {
             std::thread::sleep(delay);
-            if update.get("jsonrpc").is_some() {
-                self.send(update.clone());
-                continue;
+            // Expanded now, not up front: a shorthand's file is read when
+            // its update is sent.
+            for (i, update) in expand(entry).into_iter().enumerate() {
+                if i > 0 {
+                    std::thread::sleep(delay);
+                }
+                self.send_update(session, update);
             }
-            let mut update = update.clone();
-            let session = match update.as_object_mut().and_then(|u| u.remove("session")) {
-                Some(other) => other,
-                None => session.clone(),
-            };
-            self.send(json!({
-                "jsonrpc": "2.0",
-                "method": "session/update",
-                "params": {"sessionId": session, "update": update},
-            }));
         }
+    }
+
+    fn send_update(&self, session: &Value, mut update: Value) {
+        if update.get("jsonrpc").is_some() {
+            self.send(update);
+            return;
+        }
+        let session = match update.as_object_mut().and_then(|u| u.remove("session")) {
+            Some(other) => other,
+            None => session.clone(),
+        };
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"sessionId": session, "update": update},
+        }));
     }
 
     fn receive(self: &Arc<Self>, frame: Value) {
