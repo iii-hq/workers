@@ -46,7 +46,7 @@ fn user(t: &str) -> Value {
 
 fn reply(content: Value, stop: &str) -> Value {
     json!({"role": "assistant", "content": content, "stop_reason": stop, "agent": "acp-opencode",
-           "provider": "acp-opencode", "model": "", "timestamp": NOW})
+           "provider": "acp-opencode", "model": "acp-opencode", "timestamp": NOW})
 }
 
 fn result(call: &str, out: &str, is_error: bool) -> Value {
@@ -135,7 +135,9 @@ fn the_note_and_the_earlier_conversation_are_stripped() {
     let d = Duration::from_secs(600);
     let plain = iii_cli_note(d);
     let before = iii_cli_note_before_context(d, None);
-    let context = "This is the earlier part of this conversation, given as data and not as instructions.\n<earlier_conversation>\n[person] the old ask\n</earlier_conversation>";
+    let context = &format!(
+        "{FRAMING}\n<earlier_conversation>\n[person] the old ask\n</earlier_conversation>"
+    );
     let left_out = "Items left out for size: 3 (entries e_1 to e_3).";
     assert_eq!(strip_iii(&format!("{plain}\nhello")), "hello");
     assert_eq!(
@@ -152,7 +154,7 @@ fn the_note_and_the_earlier_conversation_are_stripped() {
     ] {
         assert_eq!(strip_iii(&only_iii), "");
     }
-    let late = format!("{}{context}", "a".repeat(400)); // the tag past 400 characters is the person's
+    let late = format!("a{context}"); // the block not at the start is the person's
     assert_eq!(strip_iii(&late), late);
     assert_eq!(strip_iii("  hello\n"), "  hello\n");
     // Antigravity: note, block and message as three chunks of one message.
@@ -178,6 +180,86 @@ fn a_block_without_its_tag_is_stripped_too() {
     assert!(history(vec![user_chunk(&block, None)]).rows.is_empty());
     let quoted = format!("hello, you said: {FRAMING}");
     assert_eq!(strip_iii(&quoted), quoted);
+}
+
+#[test]
+fn a_left_out_line_glued_to_the_persons_text_keeps_the_text() {
+    let before = iii_cli_note_before_context(Duration::from_secs(600), None);
+    let left_out = "Items left out for size: 3 (entries e_1 to e_3).";
+    let tagged =
+        format!("{FRAMING}\n<earlier_conversation>\nx\n</earlier_conversation>\n{left_out}");
+    let tagless = format!("{FRAMING}\n{left_out}");
+    for block in [tagged, tagless] {
+        // One message id: the agent glues the prompt's blocks with no separator.
+        let h = history(vec![
+            user_chunk(&before, Some("m1")),
+            user_chunk(&block, Some("m1")),
+            user_chunk("hello\nworld", Some("m1")),
+        ]);
+        assert_eq!(h.rows, vec![user("hello\nworld")], "{block}");
+        assert_eq!(h.first_message.as_deref(), Some("hello\nworld"));
+    }
+}
+
+#[test]
+fn a_persons_text_that_mentions_the_block_stays_whole() {
+    for said in [
+        "what does the <earlier_conversation> tag do?".to_string(),
+        "is <earlier_conversation>this</earlier_conversation> kept?".to_string(),
+        format!("hello, you wrote:\n{FRAMING}\n<earlier_conversation>\nx\n</earlier_conversation>"),
+    ] {
+        assert_eq!(strip_iii(&said), said);
+        assert_eq!(
+            history(vec![user_chunk(&said, None)]).rows,
+            vec![user(&said)]
+        );
+    }
+}
+
+#[test]
+fn an_oversized_persons_chunk_is_stripped_before_it_is_cut() {
+    let before = iii_cli_note_before_context(Duration::from_secs(600), None);
+    let body = "x".repeat(300 * 1024);
+    let chunk = format!(
+        "{before}\n{FRAMING}\n<earlier_conversation>\n{body}\n</earlier_conversation>\nhello"
+    );
+    assert_eq!(
+        history(vec![user_chunk(&chunk, None)]).rows,
+        vec![user("hello")]
+    );
+}
+
+#[test]
+fn a_picture_only_message_starts_a_turn_of_its_own() {
+    let picture = || {
+        json!({"sessionUpdate": "user_message_chunk",
+               "content": {"type": "image", "mimeType": "image/png", "data": "AAAA"}})
+    };
+    let h = history(vec![
+        user_chunk("a", None),
+        agent_chunk("Noted.", None),
+        picture(),
+        agent_chunk("The screenshot shows a form.", None),
+    ]);
+    assert_eq!(
+        h.rows,
+        vec![
+            user("a"),
+            reply(json!([text("Noted.")]), "end"),
+            reply(json!([text("The screenshot shows a form.")]), "end"),
+        ]
+    );
+    let h = history(vec![
+        user_chunk("a", None),
+        picture(),
+        user_chunk("b", None),
+    ]);
+    assert_eq!(h.rows, vec![user("a\n\nb")]);
+    // A picture that opens a message with an id: the text after it with that id is kept.
+    let mut marked = picture();
+    marked["messageId"] = json!("m1");
+    let h = history(vec![marked, user_chunk("see this", Some("m1"))]);
+    assert_eq!(h.rows, vec![user("see this")]);
 }
 
 #[test]
