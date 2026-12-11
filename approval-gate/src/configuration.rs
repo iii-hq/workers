@@ -158,6 +158,14 @@ async fn get_config_value(iii: &IIIClient) -> Result<Value, String> {
     })
 }
 
+/// Whether a value is stored for this instance's entry (not a missing
+/// entry, nor a null one). A failure to read propagates.
+pub async fn config_is_stored(iii: &IIIClient) -> Result<bool, String> {
+    Ok(try_get_config_value(iii)
+        .await?
+        .is_some_and(|value| !value.is_null()))
+}
+
 /// Returns `Ok(None)` only for a missing entry. A missing service
 /// (`function_not_found`) must propagate rather than authorize seeding.
 async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> {

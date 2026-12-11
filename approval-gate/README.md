@@ -65,10 +65,13 @@ cargo build
 
 The authoritative config lives in the engine's `configuration` worker (no
 committed `config.yaml`); pass `--config <file>.yaml` only to seed the entry on
-its very first registration. A seed that fails to load is skipped with a
-warning and boot goes on with the stored entry, unless it names `never`,
-`always_ask` or `policy`: then boot fails, so a typo cannot start a gate
-without the floor or the policy the file asks for. A key counts as one of
+its very first registration. A seed that fails to load (it cannot be read,
+parsed or validated) is skipped with a warning when an entry is already
+stored, as on a restart, and boot goes on with that entry. On a first boot,
+with nothing stored, boot fails instead: registering would seed the
+built-in defaults, not what the file was for. A seed that names `never`,
+`always_ask` or `policy` and fails to load stops boot in either case, so a
+typo cannot start a gate without the floor or the policy the file asks for. A key counts as one of
 these when, lowercased and stripped of `-` and `_`, it is `never`,
 `alwaysask` or `policy` (`always-ask`, `alwaysAsk` and `Never` count, so a
 misspelt floor still stops boot); any other misspelling, such as `nevr`, is

@@ -1,8 +1,11 @@
-//! A `--config` seed that fails to parse or validate warns and boot goes
-//! on with the stored configuration entry, as it always has. One that sets
-//! `never`, `always_ask` or `policy` (in any case, with or without `-` and
-//! `_`, and anywhere in a file that is not YAML) aborts boot instead:
-//! skipping it would boot a gate without the floor or the policy it names.
+//! A `--config` seed that sets `never`, `always_ask` or `policy` (in any
+//! case, with or without `-` and `_`, and anywhere in a file that is not
+//! YAML) and fails to load aborts boot before it connects: skipping it would
+//! boot a gate without the floor or the policy it names. Any other seed that
+//! fails to load (unreadable, unparsable, invalid) warns; once connected,
+//! boot goes on only when a configuration entry is already stored (a
+//! restart), and aborts on a first boot, which would otherwise seed the
+//! built-in defaults.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -148,9 +151,126 @@ fn a_bad_seed_without_a_floor_or_policy_only_warns() {
         assert!(
             warns(
                 &dir.file(name, yaml),
-                "failed to load seed config; relying on the stored configuration entry",
+                "failed to load seed config; booting only if a configuration entry is already stored",
             ),
             "{name}: no warning"
+        );
+    }
+}
+
+/// Runs the binary against `url`, with `--config` when given, until it is
+/// ready (`Ok(log)`) or exits (`Err(output)`), within 20 s. Kills it if it
+/// is still running.
+fn boot_against(url: &str, seed: Option<&Path>) -> Result<String, String> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_approval-gate"));
+    if let Some(seed) = seed {
+        command.arg("--config").arg(seed);
+    }
+    let mut child = command
+        .args(["--url", url])
+        .env("NO_COLOR", "1")
+        .env("RUST_LOG", "info")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start approval-gate");
+    let log = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(log).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut lines = String::new();
+    let mut ready = false;
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left.min(Duration::from_millis(50))) {
+            Ok(line) => {
+                ready |= line.contains("approval-gate ready");
+                lines.push_str(&line);
+                lines.push('\n');
+                if ready {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if child.try_wait().unwrap().is_some() {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let _ = child.kill();
+    let output = child.wait_with_output().unwrap();
+    drop(rx);
+    let _ = reader.join();
+    if ready {
+        Ok(lines)
+    } else {
+        Err(format!(
+            "{lines}{}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
+/// The seeds that fail to load without naming a floor or a policy: a path
+/// that cannot be read, and a file that does not validate.
+fn failing_seeds(dir: &SeedDir) -> [PathBuf; 2] {
+    [
+        dir.0.join("missing.yaml"),
+        dir.file("mode.yaml", "default_mode: 42\n"),
+    ]
+}
+
+/// On a first boot nothing is stored, so registering would seed the built-in
+/// defaults instead of the floor or policy the file was for: boot aborts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_seed_that_fails_to_load_aborts_a_first_boot() {
+    let dir = SeedDir::new("first-boot");
+    for seed in failing_seeds(&dir) {
+        let Some(engine) = approval_gate::testkit::require_engine().await else {
+            return;
+        };
+        let url = engine.url.clone();
+        let result = tokio::task::spawn_blocking(move || boot_against(&url, Some(&seed)))
+            .await
+            .unwrap();
+        let Err(output) = result else {
+            panic!("booted on the built-in defaults with a seed that did not load");
+        };
+        assert!(
+            output.contains("no approval-gate configuration entry is stored yet"),
+            "{output}"
+        );
+    }
+}
+
+/// On a restart the stored entry is authoritative: a seed that fails to load
+/// is skipped with a warning, and the gate boots on what is stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_seed_that_fails_to_load_keeps_the_stored_entry_on_a_restart() {
+    let dir = SeedDir::new("restart");
+    for seed in failing_seeds(&dir) {
+        let Some(engine) = approval_gate::testkit::require_engine().await else {
+            return;
+        };
+        let url = engine.url.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            boot_against(&url, None).expect("a first boot without --config stores the defaults");
+            boot_against(&url, Some(&seed))
+        })
+        .await
+        .unwrap();
+        let log =
+            result.unwrap_or_else(|output| panic!("did not boot on the stored entry: {output}"));
+        assert!(
+            log.contains("seed config skipped; the stored configuration entry stays"),
+            "{log}"
         );
     }
 }

@@ -103,12 +103,26 @@ impl PolicyRequest {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug)]
 enum ReplyDecision {
     Allow,
     Deny,
     NeedsApproval,
+}
+
+/// What a `decision` must be, as a diagnostic says it.
+const DECISIONS: &str = "expected one of the strings allow, deny, needs_approval";
+
+/// A JSON value's type, for a diagnostic that must not quote the value.
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
 }
 
 /// What the policy step decided.
@@ -165,10 +179,18 @@ pub fn parse_reply(reply: Value, default_rule_id: &str) -> PolicyVerdict {
             error: "the reply is not an object".into(),
         };
     };
-    // Only a string: serde would also read `{"allow": null}` as `allow`.
+    // Only one of the three strings: serde would also read `{"allow": null}`
+    // as `allow`. The diagnostic, which reaches the log, names what was
+    // expected and the JSON type that came, never the value: a policy's
+    // reply may carry what it was asked about.
     let decision = match fields.get("decision").map(|d| match d {
-        Value::String(_) => ReplyDecision::deserialize(d).map_err(|e| e.to_string()),
-        other => Err(format!("expected a string, got {other}")),
+        Value::String(name) => match name.as_str() {
+            "allow" => Ok(ReplyDecision::Allow),
+            "deny" => Ok(ReplyDecision::Deny),
+            "needs_approval" => Ok(ReplyDecision::NeedsApproval),
+            _ => Err(format!("{DECISIONS}, got another string")),
+        },
+        other => Err(format!("{DECISIONS}, got {}", json_type(other))),
     }) {
         Some(Ok(decision)) => decision,
         Some(Err(e)) => {
@@ -269,6 +291,25 @@ mod tests {
             ended.load(Ordering::SeqCst),
             "the call ran on to its own deadline"
         );
+    }
+
+    /// A malformed `decision` holds, and its diagnostic, which reaches the
+    /// warning log, never repeats what the policy sent.
+    #[test]
+    fn an_unreadable_decision_is_never_quoted_in_the_diagnostic() {
+        const MARKER: &str = "MARKER-7f3a-secret";
+        for reply in [
+            json!({ "decision": MARKER }),
+            json!({ "decision": { MARKER: null } }),
+            json!({ "decision": [MARKER] }),
+            json!({ "decision": { "allow": MARKER } }),
+        ] {
+            let PolicyVerdict::Unparseable { error } = parse_reply(reply.clone(), "p") else {
+                panic!("{reply} did not hold");
+            };
+            assert!(!error.contains(MARKER), "{error}");
+            assert!(error.contains("allow, deny, needs_approval"), "{error}");
+        }
     }
 
     /// `consult` waits exactly `timeout_ms` for a client that never answers.

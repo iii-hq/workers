@@ -3,13 +3,16 @@
 //! Boot sequence:
 //!   1. Parse CLI. An optional `--config` YAML file is only a SEED for the
 //!      first registration; the authoritative config lives in the
-//!      `configuration` worker. A seed that does not parse or validate is
-//!      skipped with a warning unless it names `never`,
-//!      `always_ask` or `policy` (`config::seed_names_floor_or_policy`):
-//!      then it aborts boot before anything connects, since seeding the
-//!      defaults instead would boot without the floor or policy it names.
+//!      `configuration` worker. A seed that cannot be read, parsed or
+//!      validated aborts boot before anything connects when it names
+//!      `never`, `always_ask` or `policy` (`config::seed_names_floor_or_policy`);
+//!      any other is decided once connected (step 3).
 //!   2. Connect to the local iii engine over WebSocket.
-//!   3. Register the config schema (+ seed) with the `configuration` worker
+//!   3. A `--config` seed that did not load: with an entry already stored
+//!      (a restart) it is skipped with a warning; with none stored (a first
+//!      boot), or none readable, boot aborts, since registering would seed
+//!      the built-in defaults, not the operator's floor or policy.
+//!      Register the config schema (+ seed) with the `configuration` worker
 //!      and fetch the authoritative, env-expanded value. `configuration`
 //!      is a required boot dependency: a failed register/fetch aborts
 //!      startup — the gate must run on a known, authoritative policy
@@ -72,11 +75,24 @@ fn worker_metadata() -> WorkerMetadata {
     }
 }
 
+/// What `--config` gave the first registration.
+enum Seed {
+    /// No `--config`.
+    None,
+    Loaded(config::WorkerConfig),
+    /// A seed that could not be read, parsed or validated, and that names no
+    /// floor or policy: whether boot goes on depends on what is stored.
+    Failed {
+        path: String,
+        error: String,
+    },
+}
+
 /// Load the `--config` seed. A seed that fails to read, parse or validate
-/// warns and yields `None`, unless it names `never`, `always_ask` or
-/// `policy` in any spelling `config::seed_names_floor_or_policy` accepts:
-/// then the error aborts boot.
-fn load_seed(path: &str) -> Result<Option<config::WorkerConfig>> {
+/// is `Seed::Failed`, unless it names `never`, `always_ask` or `policy` in
+/// any spelling `config::seed_names_floor_or_policy` accepts: then the error
+/// aborts boot.
+fn load_seed(path: &str) -> Result<Seed> {
     let parsed = std::fs::read_to_string(path)
         .map_err(|e| (format!("read {path}: {e}"), false))
         .and_then(|raw| {
@@ -86,7 +102,7 @@ fn load_seed(path: &str) -> Result<Option<config::WorkerConfig>> {
     match parsed {
         Ok(seed) => {
             tracing::info!(path = %path, "loaded seed config for initial registration");
-            Ok(Some(seed))
+            Ok(Seed::Loaded(seed))
         }
         Err((error, true)) => Err(anyhow::Error::msg(error)).with_context(|| {
             format!("loading the seed config {path}, which names never, always_ask or policy")
@@ -95,9 +111,12 @@ fn load_seed(path: &str) -> Result<Option<config::WorkerConfig>> {
             tracing::warn!(
                 path = %path,
                 error = %error,
-                "failed to load seed config; relying on the stored configuration entry"
+                "failed to load seed config; booting only if a configuration entry is already stored"
             );
-            Ok(None)
+            Ok(Seed::Failed {
+                path: path.to_string(),
+                error,
+            })
         }
     }
 }
@@ -123,15 +142,14 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // A `--config` file only SEEDS the first registration; a failed parse
-    // WARNS and falls through to None (the authoritative value comes from
-    // the configuration worker). The seed IS env-expanded (`${VAR}`).
-    // Except: a seed that names `never`, `always_ask` or `policy` and fails
-    // to parse or validate aborts boot, as a bad stored value does. Carrying
-    // on would boot a gate without the floor or the policy the file asks for.
+    // A `--config` file only SEEDS the first registration (the
+    // authoritative value comes from the configuration worker). The seed IS
+    // env-expanded (`${VAR}`). A seed that names `never`, `always_ask` or
+    // `policy` and fails to load aborts boot here, as a bad stored value
+    // does; any other seed that fails is decided once connected.
     let seed = match cli.config.as_deref() {
         Some(path) => load_seed(path)?,
-        None => None,
+        None => Seed::None,
     };
 
     let iii = Arc::new(register_worker(
@@ -141,6 +159,29 @@ async fn main() -> Result<()> {
             ..InitOptions::default()
         },
     ));
+
+    // An explicit seed that did not load must not let the first boot seed
+    // the built-in defaults: that is a gate without the floor or policy the
+    // file was for. A stored entry is authoritative on a restart anyway.
+    let seed = match seed {
+        Seed::None => None,
+        Seed::Loaded(seed) => Some(seed),
+        Seed::Failed { path, error } => {
+            let stored = configuration::config_is_stored(&iii)
+                .await
+                .map_err(anyhow::Error::msg)
+                .with_context(|| {
+                    format!("the seed config {path} could not be loaded ({error}), and whether a configuration entry is stored could not be read")
+                })?;
+            if !stored {
+                anyhow::bail!(
+                    "the seed config {path} could not be loaded ({error}), and no approval-gate configuration entry is stored yet: booting would seed the built-in defaults. Fix the file, or start without --config."
+                );
+            }
+            tracing::warn!(path = %path, "seed config skipped; the stored configuration entry stays");
+            None
+        }
+    };
 
     // Register the schema (+ optional seed) and fetch the authoritative,
     // env-expanded config. `configuration` is a required boot dependency.
