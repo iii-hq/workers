@@ -479,8 +479,8 @@ rules that deny agents (or hold for approval) `putObject`, `deleteObject` and
   `next_cursor` is present while more remain; `storage` sends it back as
   `cursor` unchanged and never reads it, so it can be any string (a page
   token, an offset), but never empty and never the `cursor` the page was asked
-  from. When
-  `bucket` names nothing the worker can serve, answer `OBJECT_NOT_FOUND`:
+  from. When `bucket` names nothing the worker can serve, answer
+  `OBJECT_NOT_FOUND`:
   `storage::testBucket` then reports `bucket_missing`.
 - `copyObject` copies inside the worker. `storage` calls it only when both
   buckets name the same worker. Setting any of `content_type`, `cache_control`
@@ -550,9 +550,11 @@ engine's message limit.
 
 ### Not supported
 
-- Objects over 10 MiB cannot be written to a worker bucket: `putObject` is
-  the only way in, and one call carries at most 10 MiB. They can be read in
-  ranges when the serving worker holds them.
+- Through `storage`, a worker bucket takes at most 10 MiB per object:
+  `putObject` carries at most 10 MiB, and so does a copy that goes through
+  `storage`. Only a copy inside the serving worker (`copyObject` within or
+  between its buckets) can be larger, when it supports one. Larger objects the
+  serving worker holds can be read in ranges.
 - `storage::presignUrl` and `storage::presignPost` answer `PRESIGN_UNSUPPORTED`,
   and `storage::listBuckets` reports `direct_downloads: false`: there is no URL
   to sign. Clients read through ranged `storage::getObject`.
