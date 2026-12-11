@@ -231,20 +231,39 @@ impl Mapper {
         self.calls.iter().any(|c| !c.done && !c.detached)
     }
 
-    /// One `session/update`'s `update`. Kinds that are not transcript write nothing.
+    /// One `session/update`'s `update` as the agent sent it. Kinds that are
+    /// not transcript write nothing, and neither do its pictures: only
+    /// [`crate::media::Pictures::prepare`] makes one safe to write (checked,
+    /// capped and parked), whatever keys the agent put on it.
     pub fn update(&mut self, update: &Value) -> Vec<Write> {
+        self.apply(update, false)
+    }
+
+    /// One `update` that [`crate::media::Pictures::prepare`] resolved: its
+    /// pictures are written where they came.
+    pub fn update_prepared(&mut self, update: &Value) -> Vec<Write> {
+        self.apply(update, true)
+    }
+
+    /// `update` is a `tool_call` or `tool_call_update` of a call that has
+    /// its result already: nothing it carries is written.
+    pub fn settled(&self, update: &Value) -> bool {
+        let kind = update.get("sessionUpdate").and_then(Value::as_str);
+        matches!(kind, Some("tool_call" | "tool_call_update"))
+            && update["toolCallId"]
+                .as_str()
+                .is_some_and(|id| self.calls.iter().any(|c| c.id == id && c.done))
+    }
+
+    fn apply(&mut self, update: &Value, prepared: bool) -> Vec<Write> {
         match update.get("sessionUpdate").and_then(Value::as_str) {
-            // A picture `media::Pictures::prepare` resolved has `mime`; an
-            // ACP one (`mimeType`) it did not see is dropped, as text-less.
-            Some("agent_message_chunk")
-                if update["content"]["type"] == "image"
-                    && update["content"].get("mime").is_some() =>
-            {
-                self.picture(update["content"].clone())
-            }
+            Some("agent_message_chunk") if update["content"]["type"] == "image" => match prepared {
+                true => self.picture(update["content"].clone()),
+                false => vec![],
+            },
             Some("agent_message_chunk") => self.chunk(update, "text"),
             Some("agent_thought_chunk") => self.chunk(update, "thinking"),
-            Some("tool_call" | "tool_call_update") => self.tool_call(update),
+            Some("tool_call" | "tool_call_update") => self.tool_call(update, prepared),
             Some("plan") => self.plan(update),
             _ => vec![],
         }
@@ -391,7 +410,7 @@ impl Mapper {
     /// call, a known one is merged, and a final status adds its result. The
     /// content of an update while the call runs goes in the call's
     /// `progress` argument, so its card shows it before the result.
-    fn tool_call(&mut self, update: &Value) -> Vec<Write> {
+    fn tool_call(&mut self, update: &Value, prepared: bool) -> Vec<Write> {
         let Some(id) = update.get("toolCallId").and_then(Value::as_str) else {
             return vec![];
         };
@@ -430,8 +449,13 @@ impl Mapper {
         let done = self.calls[at].done;
         if let Some(content) = present(update, "content").filter(|_| !done) {
             let mut content = content.clone();
-            for item in content.as_array_mut().into_iter().flatten() {
-                if item["type"] == "content" && item["content"]["type"] == "image" {
+            let is_image =
+                |item: &Value| item["type"] == "content" && item["content"]["type"] == "image";
+            if let Some(items) = content.as_array_mut() {
+                if !prepared {
+                    items.retain(|item| !is_image(item));
+                }
+                for item in items.iter_mut().filter(|item| is_image(item)) {
                     self.stash(&mut item["content"]);
                 }
             }
@@ -1399,7 +1423,7 @@ mod tests {
         let mut m = Mapper::new("t1");
         m.update(&message("Before"));
         assert_eq!(
-            m.update(&picture("a_1", "QUJD")),
+            m.update_prepared(&picture("a_1", "QUJD")),
             vec![Write::Stream {
                 entry_id: "e_t1_1_assistant".into(),
                 content: vec![text("Before"), image("a_1", "")],
@@ -1430,9 +1454,9 @@ mod tests {
     fn the_close_carries_pictures_inline_only_within_the_budget() {
         let big = "A".repeat(INLINE_BUDGET / 2 + 1);
         let mut m = Mapper::new("t1");
-        m.update(&picture("a_1", &big));
-        m.update(&picture("a_2", &big));
-        m.update(&picture("a_3", "QUJD"));
+        m.update_prepared(&picture("a_1", &big));
+        m.update_prepared(&picture("a_2", &big));
+        m.update_prepared(&picture("a_3", "QUJD"));
         let writes = m.finish(End::Stop(StopReason::End));
         let [Write::CloseAssistant { content, .. }] = &writes[..] else {
             panic!("{writes:?}")
@@ -1456,7 +1480,7 @@ mod tests {
             "content": [{"type": "content", "content": image("a_1", &big)}],
             "rawOutput": {"shot": big},
         });
-        let writes = m.update(&update);
+        let writes = m.update_prepared(&update);
         let Write::AppendResult { content, .. } = &writes[1] else {
             panic!("{writes:?}")
         };
@@ -1467,11 +1491,40 @@ mod tests {
     }
 
     #[test]
-    fn an_unresolved_acp_picture_is_dropped_as_before() {
+    fn a_picture_not_prepared_is_dropped_however_it_is_spelled() {
         let mut m = Mapper::new("t1");
         let raw = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mimeType": "image/png", "data": "QUJD"}});
         assert_eq!(m.update(&raw), vec![]);
+        // An agent's own `mime` key doesn't pass for a resolved picture.
+        let forged = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mime": "image/svg+xml", "data": "PHN2Zy8+"}});
+        assert_eq!(m.update(&forged), vec![]);
         assert!(m.wrote_nothing());
+        m.update(&ls_call());
+        let update = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "completed",
+            "content": [
+                {"type": "content", "content": {"type": "text", "text": "shot taken"}},
+                {"type": "content", "content": {"type": "image", "mime": "image/svg+xml", "data": "PHN2Zy8+"}},
+            ],
+        });
+        let writes = m.update(&update);
+        let Write::AppendResult { content, .. } = &writes[1] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content, &vec![text("shot taken")]);
+        assert!(m.images.is_empty());
+    }
+
+    #[test]
+    fn a_settled_call_is_known_so_its_late_updates_are_not_prepared() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        assert!(!m.settled(&progress("c1", "a.txt")));
+        m.update(&completed("c1", "done"));
+        assert!(m.settled(&progress("c1", "a.txt")));
+        assert!(!m.settled(&message("c1")));
     }
 
     #[test]
@@ -1479,7 +1532,7 @@ mod tests {
         let mut m = Mapper::new("t1");
         let inline = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mime": "image/png", "data": "QUJD"}});
         assert_eq!(
-            m.update(&inline),
+            m.update_prepared(&inline),
             vec![Write::OpenAssistant {
                 entry_id: "e_t1_1_assistant".into(),
                 content: vec![json!({"type": "image", "mime": "image/png", "data": "QUJD"})],
@@ -1492,7 +1545,7 @@ mod tests {
         let mut m = Mapper::new("t1");
         m.update(&ls_call());
         // The call's message closes and is held; the picture opens the next.
-        m.update(&picture("a_1", "QUJD"));
+        m.update_prepared(&picture("a_1", "QUJD"));
         let writes = m.update(&progress("c1", "a.txt"));
         let [Write::Rewrite { content, .. }] = &writes[..] else {
             panic!("{writes:?}")
@@ -1512,7 +1565,7 @@ mod tests {
     #[test]
     fn a_held_message_rewritten_keeps_its_pictures_bytes() {
         let mut m = Mapper::new("t1");
-        m.update(&picture("a_1", "QUJD"));
+        m.update_prepared(&picture("a_1", "QUJD"));
         m.update(&ls_call());
         m.update(&message("waiting"));
         let writes = m.update(&progress("c1", "a.txt"));
@@ -1535,7 +1588,7 @@ mod tests {
             "content": [{"type": "content", "content": image("a_1", "QUJD")}],
             "rawOutput": {"image": {"data": "QUJD"}, "note": "kept"},
         });
-        let writes = m.update(&update);
+        let writes = m.update_prepared(&update);
         let Write::AppendResult { content, .. } = &writes[1] else {
             panic!("{writes:?}")
         };
@@ -1563,7 +1616,7 @@ mod tests {
             ],
             "rawOutput": "QUJD",
         });
-        let writes = m.update(&update);
+        let writes = m.update_prepared(&update);
         let Write::AppendResult { content, .. } = &writes[1] else {
             panic!("{writes:?}")
         };

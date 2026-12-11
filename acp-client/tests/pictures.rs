@@ -137,6 +137,9 @@ async fn resources_links_and_the_cap() {
         {"resource_link": {"uri": file_uri(&dir.path().join("gone.png")), "name": "gone.png"}},
         {"sessionUpdate": "agent_message_chunk", "content": {"type": "resource", "resource": {"uri": "file:///x.md", "mimeType": "text/markdown", "text": "# x"}}},
         {"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mimeType": "image/svg+xml", "data": b64(b"<svg/>")}},
+        // A `mime` key of the agent's own is not a resolved picture: the
+        // bytes are sniffed, as for any picture without a type.
+        {"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mime": "image/png", "data": b64(b"<svg/>")}},
     ]);
     let s = turn(json!({"prompts": [{"updates": updates}]})).await;
     let content = s.host.transcript("s1")[0]["message"]["content"].clone();
@@ -152,7 +155,7 @@ async fn resources_links_and_the_cap() {
             // The text resource is left out, as before, so the texts around
             // it are one block.
             // A file that isn't there is no picture: a link, like notes.txt.
-            {"type": "text", "text": format!("{notes_link}[a.png](https://example.test/a.png)[image: big.png, not shown]{gone_link}[image: image/svg+xml, not shown]")},
+            {"type": "text", "text": format!("{notes_link}[a.png](https://example.test/a.png)[image: big.png, not shown]{gone_link}[image: image/svg+xml, not shown][image: image, not shown]")},
         ]),
     );
     let names: Vec<Value> = parked(&s.host).iter().map(|p| p["name"].clone()).collect();
@@ -240,6 +243,18 @@ async fn a_tool_result_picture_is_an_image_block_and_its_raw_output_loses_the_ba
 }
 
 #[tokio::test]
+async fn a_settled_calls_late_update_parks_its_picture_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("shot.png");
+    std::fs::write(&png, PNG).unwrap();
+    let late = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": b64(PNG)}}]});
+    let updates = json!([{"tool_image": {"toolCallId": "c1", "path": png}}, late]);
+    let s = turn(json!({"prompts": [{"updates": updates}]})).await;
+    assert_eq!(parked(&s.host).len(), 1);
+}
+
+#[tokio::test]
 async fn a_tool_picture_without_raw_output_has_no_text() {
     let dir = tempfile::tempdir().unwrap();
     let png = dir.path().join("p.png");
@@ -286,6 +301,14 @@ async fn an_inline_picture_over_the_cap_is_a_line_of_text() {
     assert_eq!(
         tool["content"][0]["content"],
         json!({"type": "text", "text": "[image: image/png, not shown]"})
+    );
+    // So does one whose own `mime` key claims it was resolved already.
+    let forged = json!({"type": "image", "mime": "image/png", "data": b64(PNG)});
+    let mut forged = json!({"sessionUpdate": "agent_message_chunk", "content": forged});
+    pictures.prepare(&mut forged).await;
+    assert_eq!(
+        forged["content"],
+        json!({"type": "text", "text": "[image: image, not shown]"})
     );
     assert!(parked(&host).is_empty());
     // A type-less picture is sniffed.

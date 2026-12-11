@@ -11,9 +11,11 @@
 //! the agent gave.
 //!
 //! [`Pictures::prepare`] rewrites an update in place before the mapper reads
-//! it: a resolved picture is an `image` with `mime` (ACP's has `mimeType`),
-//! so the mapper tells the two apart, and an unresolved one is dropped there
-//! as before.
+//! it, every `image` it carries included (whatever keys the agent put on
+//! one): a resolved picture is a block built here, `{type: "image", mime,
+//! data, attachment_id?}`. The mapper writes pictures only from an update
+//! handed to [`Mapper::update_prepared`](crate::transcript::Mapper::update_prepared);
+//! [`Mapper::update`](crate::transcript::Mapper::update) drops them.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -294,10 +296,7 @@ impl Pictures {
                     return;
                 };
                 for item in items {
-                    let raw_image = item["type"] == "content"
-                        && item["content"]["type"] == "image"
-                        && item["content"].get("mime").is_none();
-                    if raw_image {
+                    if item["type"] == "content" && item["content"]["type"] == "image" {
                         let shown = self.image(&item["content"]).await;
                         item["content"] = shown.into_content();
                     }
@@ -311,7 +310,7 @@ impl Pictures {
     /// leaves it as it is (text, or a kind the reply never shows).
     async fn message_content(&mut self, content: &Value) -> Option<Shown> {
         match content.get("type").and_then(Value::as_str)? {
-            "image" if content.get("mime").is_none() => Some(self.image(content).await),
+            "image" => Some(self.image(content).await),
             "resource" => self.resource(&content["resource"]).await,
             "resource_link" => Some(self.link(content).await),
             _ => None,

@@ -1084,9 +1084,15 @@ impl Turn {
             Some("tool_call" | "tool_call_update") if live.between.has_call(&update) => {
                 live.between.update_call(&update).await;
             }
+            // An update of a call that has its result writes nothing: its
+            // pictures aren't parked again.
+            _ if self.mapper.settled(&update) => {
+                let writes = self.mapper.update(&update);
+                self.write(writes).await;
+            }
             _ => {
                 self.pictures.prepare(&mut update).await;
-                let writes = self.mapper.update(&update);
+                let writes = self.mapper.update_prepared(&update);
                 self.write(writes).await;
             }
         }
