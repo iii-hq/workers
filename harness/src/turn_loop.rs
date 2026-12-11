@@ -1092,11 +1092,16 @@ async fn generate_step(
         expose,
     );
     record.native_names = native_names;
-    // `harness::set-description` is offered in every exposure mode, with its
-    // own description, while the policy allows it and the Chat setting
-    // `descriptions.agent_writes` is on (chat-projects §1.2.3).
+    // `harness::set-description` and `harness::todo` are offered in every
+    // exposure mode, with their own descriptions, in place of any registry
+    // copy: set-description while the policy allows it and the Chat setting
+    // `descriptions.agent_writes` is on (chat-projects §1.2.3), the todo tool
+    // to every turn that may call something and does not deny it.
     let set_description = description_tool(&policy, cfg.descriptions.agent_writes);
-    decision_tools.retain(|tool| tool.name != crate::description::SET_DESCRIPTION_ID);
+    let todo = todo_tool(&policy);
+    decision_tools.retain(|tool| {
+        tool.name != crate::description::SET_DESCRIPTION_ID && tool.name != crate::todo::TODO_ID
+    });
     if let (Some(tool), ExposeMode::Native) = (&set_description, expose) {
         decision_tools.push(tool.clone());
         decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1104,8 +1109,12 @@ async fn generate_step(
     if expose == ExposeMode::Native && decision_tools.is_empty() {
         tracing::warn!(
             session_id = %record.session_id,
-            "native exposure matched no registry functions; the model has no tools this turn"
+            "native exposure matched no registry functions; only harness-owned tools are offered this turn"
         );
+    }
+    if let (Some(tool), ExposeMode::Native) = (&todo, expose) {
+        decision_tools.push(tool.clone());
+        decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
     }
     let mut tools = provider_tools(
         expose,
@@ -1113,6 +1122,9 @@ async fn generate_step(
         record.options.response_language.as_ref(),
     );
     if let (Some(tool), ExposeMode::AgentCall) = (set_description, expose) {
+        tools.push(tool);
+    }
+    if let (Some(tool), ExposeMode::AgentCall) = (todo, expose) {
         tools.push(tool);
     }
     if let Some(submit) = strategy.submit_result_tool() {
@@ -5756,13 +5768,16 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
     if p.allow.is_empty() {
         return Some(denied_all.to_string());
     }
+    let compiled = CompiledPolicy::from(Some(p));
     let mut allow: Vec<&str> = p.allow.iter().map(String::as_str).collect();
+    if compiled.permits_own(crate::todo::TODO_ID) {
+        allow.push(crate::todo::TODO_ID);
+    }
     allow.sort_unstable();
     allow.dedup();
     // Denies take precedence, so reserve room for them first.
     let (denied, omitted_denies) = policy_list_preview(&p.deny, POLICY_LIST_BYTES);
     let (shown, omitted_allows) = policy_list_preview(&allow, POLICY_LIST_BYTES - denied.len());
-    let compiled = CompiledPolicy::from(Some(p));
     // The built-in prompt says to observe future work and not to poll; it stays
     // byte-identical across policies (shared cache prefix), so a turn that cannot
     // observe gets the correction here instead.
@@ -6431,6 +6446,14 @@ fn description_tool(
 ) -> Option<crate::types::model::AgentFunction> {
     (agent_writes && policy.allows(crate::description::SET_DESCRIPTION_ID))
         .then(crate::description::tool)
+}
+
+/// The `harness::todo` tool for a turn, or `None` when the turn may call
+/// nothing or a deny glob names it.
+fn todo_tool(policy: &CompiledPolicy) -> Option<crate::types::model::AgentFunction> {
+    policy
+        .permits_own(crate::todo::TODO_ID)
+        .then(crate::todo::tool)
 }
 
 /// The native tool name of `function_id` in a namespace other than its
@@ -8687,8 +8710,19 @@ mod tests {
             ..Default::default()
         };
         let aid = super::policy_aid(Some(&narrowed)).unwrap();
-        assert!(aid.contains("ONLY these functions: state::get, state::set"));
+        assert!(aid.contains("ONLY these functions: harness::todo, state::get, state::set."));
         assert!(aid.contains("Deny-listed on top: state::delete"));
+        // A deny on the list tool keeps it out of the list.
+        let todo_denied = FunctionPolicy {
+            allow: vec!["state::set".into(), "state::get".into()],
+            deny: vec!["harness::todo".into()],
+            ..Default::default()
+        };
+        assert!(
+            super::policy_aid(Some(&todo_denied))
+                .unwrap()
+                .contains("ONLY these functions: state::get, state::set.")
+        );
         assert!(aid.contains("engine::functions::list"));
         assert!(aid.contains("OVERRIDES the general discovery requirement"));
         // A narrowed turn that cannot observe is told the no-poll guidance is void.
@@ -8735,7 +8769,7 @@ mod tests {
         };
 
         let aid = super::policy_aid(Some(&policy)).unwrap();
-        assert!(aid.contains(&format!("ONLY these functions: {expected}.")));
+        assert!(aid.contains(&format!("ONLY these functions: {expected}, harness::todo.")));
     }
 
     #[test]
@@ -8752,7 +8786,7 @@ mod tests {
         let aid = super::policy_aid(Some(&policy)).unwrap();
         let shown = aid.matches("default/a::f").count();
         assert!((1..1000).contains(&shown));
-        assert!(aid.contains(&format!("({} omitted). Deny patterns", 1001 - shown)));
+        assert!(aid.contains(&format!("({} omitted). Deny patterns", 1002 - shown)));
         assert!(aid.contains("[engine::functions::list] (0 omitted)"));
         assert!(
             aid.contains(

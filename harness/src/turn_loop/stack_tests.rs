@@ -3426,7 +3426,10 @@ async fn a_description_beside_the_final_reply_ends_the_turn_on_it() {
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        assert_eq!(names, ["agent_call", "harness::set-description"]);
+        assert_eq!(
+            names,
+            ["agent_call", "harness::set-description", "harness::todo"]
+        );
         let result = description_result(&calls);
         assert_eq!(result["function_id"], "harness::set-description");
         assert_eq!(result["details"]["ok"], true);
@@ -3873,6 +3876,88 @@ async fn an_explicitly_denied_todo_is_refused() {
             results[0]["details"]["error"], "policy_denied",
             "{}",
             results[0]
+        );
+    }
+}
+
+/// The tools a step's `router::chat` request offered, by name, with
+/// `functions` as the turn's policy and the registry holding the harness's
+/// own tools beside `session::get`.
+async fn offered_tools(functions: Value) -> Vec<Value> {
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(text_reply(0.0)["message"].clone()),
+        json!({ "turn_functions": functions }),
+        |deps| {
+            step_one_with_registry(
+                deps,
+                Some(&["harness::set-description", "harness::todo", "session::get"]),
+            )
+        },
+    )
+    .await;
+    result.unwrap_or_else(|e| panic!("{functions}: {e:?} {turn}"));
+    calls
+        .iter()
+        .find(|(function, _)| function == "router::chat")
+        .and_then(|(_, data)| data["tools"].as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn tool_names(tools: &[Value]) -> Vec<&str> {
+    tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect()
+}
+
+/// Every turn that may call something is offered the list tool, once, in
+/// both exposure modes, whether or not its allow list names it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn harness_todo_is_offered_once_to_a_turn_that_may_call_something() {
+    for functions in [
+        json!({"allow": ["*"], "deny": [], "expose": "agent_call"}),
+        json!({"allow": ["session::get"], "deny": [], "expose": "agent_call"}),
+        json!({"allow": ["*"], "deny": [], "expose": "native"}),
+        json!({"allow": ["session::get"], "deny": [], "expose": "native"}),
+    ] {
+        let tools = offered_tools(functions.clone()).await;
+        let todos: Vec<&Value> = tools
+            .iter()
+            .filter(|tool| tool["name"] == crate::todo::TODO_ID)
+            .collect();
+        assert_eq!(todos.len(), 1, "{functions} {tools:?}");
+        assert_eq!(todos[0]["description"], crate::todo::TOOL_DESC);
+        let names = tool_names(&tools);
+        if functions["expose"] == "native" {
+            let mut sorted = names.clone();
+            sorted.sort_unstable();
+            assert_eq!(names, sorted, "{functions}");
+        } else if functions["allow"][0] == "*" {
+            assert_eq!(
+                names,
+                ["agent_call", "harness::set-description", "harness::todo"]
+            );
+        }
+    }
+}
+
+/// A deny naming the tool, a turn that may call nothing, or no policy at all:
+/// the list tool is not offered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn harness_todo_is_absent_under_a_deny_and_for_a_turn_that_may_call_nothing() {
+    let mut cases = vec![Value::Null];
+    for expose in ["agent_call", "native"] {
+        cases.push(json!({"allow": ["*"], "deny": ["harness::todo"], "expose": expose}));
+        cases.push(json!({"allow": ["*"], "deny": ["harness::*"], "expose": expose}));
+        cases.push(json!({"allow": [], "deny": [], "expose": expose}));
+    }
+    for functions in cases {
+        let tools = offered_tools(functions.clone()).await;
+        assert!(
+            !tool_names(&tools).contains(&crate::todo::TODO_ID),
+            "{functions} {tools:?}"
         );
     }
 }
