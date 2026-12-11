@@ -32,7 +32,7 @@ const EXPIRE_DESC: &str =
     "Expire a device's node key now: it is disconnected until it signs in again.";
 const RENAME_DESC: &str =
     "Set a device's machine name (its MagicDNS name). Links using the old name stop resolving.";
-const TAGS_SET_DESC: &str = "Replace a device's tags. Tags change what the access policy lets it reach and what reaches it, and a tagged device no longer belongs to its user: check the policy with policy::preview first.";
+const TAGS_SET_DESC: &str = "Replace a device's tags. Tags change what the access policy lets it reach and what reaches it, and a tagged device no longer belongs to its user: check what the access policy grants the new tags first.";
 const ROUTES_SET_DESC: &str = "Set which of a device's advertised routes are enabled; routes left out are disabled. Leaving out 0.0.0.0/0 and ::/0 stops it serving as an exit node, and devices using it lose their internet until they switch.";
 const KEY_EXPIRY_SET_DESC: &str = "Turn a device's key expiry off (disabled=true) or back on.";
 const IP_SET_DESC: &str = "Set a device's Tailscale IPv4 address. Anything addressing it by the old IP stops reaching it.";
@@ -66,7 +66,7 @@ pub struct Device {
     pub last_seen: Option<String>,
     /// When the device was added (RFC 3339).
     pub created: Option<String>,
-    /// When its key expires (RFC 3339); absent when expiry is disabled.
+    /// When its key expires (RFC 3339); `null` when expiry is disabled.
     pub expires: Option<String>,
     /// Whether key expiry is disabled.
     pub key_expiry_disabled: bool,
@@ -80,7 +80,7 @@ pub struct Device {
     pub enabled_routes: Vec<String>,
     /// Whether it offers to be an exit node.
     pub offers_exit_node: bool,
-    /// Whether it is an enabled exit node others can use.
+    /// Whether it serves as an exit node now: it advertises the default routes and they are enabled.
     pub exit_node_enabled: bool,
 }
 
@@ -125,7 +125,7 @@ impl Device {
             update_available: flag("updateAvailable"),
             blocks_incoming_connections: flag("blocksIncomingConnections"),
             offers_exit_node: is_exit(&advertised_routes),
-            exit_node_enabled: is_exit(&enabled_routes),
+            exit_node_enabled: serves_exit(&advertised_routes, &enabled_routes),
             advertised_routes,
             enabled_routes,
         }
@@ -145,6 +145,13 @@ pub(crate) fn strings(value: &Value, field: &str) -> Vec<String> {
 
 fn is_exit(routes: &[String]) -> bool {
     routes.iter().any(|r| r == "0.0.0.0/0" || r == "::/0")
+}
+
+/// An exit node serves only routes it advertises: an approval alone is not enough.
+fn serves_exit(advertised: &[String], enabled: &[String]) -> bool {
+    enabled
+        .iter()
+        .any(|r| (r == "0.0.0.0/0" || r == "::/0") && advertised.contains(r))
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -337,10 +344,11 @@ pub async fn routes_list(api: &Api, input: DeviceInput) -> Result<RoutesOutput, 
 
 fn routes_output(device: &str, body: &Value) -> RoutesOutput {
     let enabled_routes = strings(body, "enabledRoutes");
+    let advertised_routes = strings(body, "advertisedRoutes");
     RoutesOutput {
         device: device.to_string(),
-        advertised_routes: strings(body, "advertisedRoutes"),
-        exit_node_enabled: is_exit(&enabled_routes),
+        exit_node_enabled: serves_exit(&advertised_routes, &enabled_routes),
+        advertised_routes,
         enabled_routes,
     }
 }

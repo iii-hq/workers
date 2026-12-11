@@ -5,7 +5,7 @@ name = "tailscale"
 version = "0.2.4"
 edition = "2024"
 publish = false
-description = "Tailscale worker for iii — the tailscale CLI as tailscale::* functions (connectivity, peers, exit nodes, preferences, Serve and Funnel publishing, Taildrop, certificates, accounts, updates) and the tailnet admin API (devices, keys, access policy, DNS, users, settings), with an injected Console page"
+description = "Tailscale worker for iii — the tailscale CLI as tailscale::* functions (connectivity, peers, exit nodes, preferences, Serve and Funnel publishing, Taildrop, certificates, accounts, updates) and the tailnet's admin API, with an injected Console page"
 
 [lib]
 name = "tailscale"

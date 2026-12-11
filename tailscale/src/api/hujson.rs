@@ -7,13 +7,13 @@ use serde_json::Value;
 
 /// Parse HuJSON text into a JSON value.
 pub fn parse(text: &str) -> Result<Value, String> {
-    serde_json::from_str(&standardize(text))
+    serde_json::from_str(&standardize(text)?)
         .map_err(|error| format!("invalid_policy: the policy is not valid HuJSON: {error}"))
 }
 
 /// Comments become spaces and trailing commas go, so byte offsets and line
-/// numbers stay where they were.
-pub fn standardize(text: &str) -> String {
+/// numbers stay where they were. A `/*` comment that is never closed is an error.
+pub fn standardize(text: &str) -> Result<String, String> {
     let bytes = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -41,10 +41,14 @@ pub fn standardize(text: &str) -> String {
                     out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
                     i += 1;
                 }
-                if i < bytes.len() {
-                    out.extend_from_slice(b"  ");
-                    i += 2;
+                if i >= bytes.len() {
+                    return Err(
+                        "invalid_policy: the policy is not valid HuJSON: a /* comment is not closed"
+                            .to_string(),
+                    );
                 }
+                out.extend_from_slice(b"  ");
+                i += 2;
             }
             byte => {
                 out.push(byte);
@@ -53,12 +57,16 @@ pub fn standardize(text: &str) -> String {
         }
     }
     drop_trailing_commas(&mut out);
-    String::from_utf8(out).unwrap_or_default()
+    String::from_utf8(out).map_err(|_| "invalid_policy: the policy is not UTF-8".to_string())
 }
 
-/// Replace each `,` whose next non-space byte closes an object or array, outside strings.
+/// Replace each `,` that follows a member or element and whose next non-space byte closes
+/// an object or array, outside strings. A comma with nothing before it (`[,]`) stays, so
+/// the JSON parser refuses it.
 fn drop_trailing_commas(out: &mut [u8]) {
     let mut i = 0;
+    // The last byte that is not whitespace, outside strings (`"` for a string).
+    let mut previous: Option<u8> = None;
     while i < out.len() {
         match out[i] {
             b'"' => {
@@ -67,15 +75,24 @@ fn drop_trailing_commas(out: &mut [u8]) {
                     i += if out[i] == b'\\' { 2 } else { 1 };
                 }
                 i += 1;
+                previous = Some(b'"');
             }
             b',' => {
                 let next = out[i + 1..].iter().find(|b| !b.is_ascii_whitespace());
-                if matches!(next, Some(b'}') | Some(b']')) {
+                let after_value = !matches!(previous, None | Some(b'[') | Some(b'{') | Some(b','));
+                if after_value && matches!(next, Some(b'}') | Some(b']')) {
                     out[i] = b' ';
+                } else {
+                    previous = Some(b',');
                 }
                 i += 1;
             }
-            _ => i += 1,
+            byte => {
+                if !byte.is_ascii_whitespace() {
+                    previous = Some(byte);
+                }
+                i += 1;
+            }
         }
     }
 }
@@ -111,6 +128,28 @@ mod tests {
     #[test]
     fn line_numbers_are_kept() {
         let text = "{\n// c\n\"a\": 1,\n}";
-        assert_eq!(standardize(text).lines().count(), text.lines().count());
+        assert_eq!(
+            standardize(text).unwrap().lines().count(),
+            text.lines().count()
+        );
+    }
+
+    #[test]
+    fn an_unclosed_comment_is_refused() {
+        assert!(parse("{} /*").is_err());
+        assert!(parse("{} /**/").is_ok());
+    }
+
+    #[test]
+    fn a_comma_with_nothing_before_it_stays_invalid() {
+        assert!(parse("[,]").is_err());
+        assert!(parse("{,}").is_err());
+        assert!(parse("[1,,]").is_err());
+        assert_eq!(parse("[1,]").unwrap(), serde_json::json!([1]));
+        assert_eq!(parse(r#"{"a": 1,}"#).unwrap(), serde_json::json!({"a": 1}));
+        assert_eq!(
+            parse(r#"{"a": "x",}"#).unwrap(),
+            serde_json::json!({"a": "x"})
+        );
     }
 }
