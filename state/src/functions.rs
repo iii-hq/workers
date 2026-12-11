@@ -431,7 +431,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                         .set(&input.scope, &input.key, input.value)
                         .await
                         .fx::<Read<Entry>>() // the old value
-                        // proof (b): this write of state::set has no type
+                        .fx::<Write<Entry>>()
                         .map_err(|e| {
                             Error::Handler(format!("SET_ERROR: Failed to set value: {e}"))
                         })?;
