@@ -19,8 +19,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   `embed-init` on Linux) makes new user, mount, network, PID, IPC and UTS
   namespaces with one mapped uid, an overlay root on the image's rootfs cache,
   fresh `/tmp`, `/run` and `/dev/shm`, a read-only `/dev`, and a TAP device
-  `eth0` whose descriptor goes to the adapter. `iii-init`'s dispatcher runs as
-  PID 1 with no capabilities and `no_new_privs`. `__jail-boot` runs the
+  `eth0` whose descriptor goes to the adapter. The launcher closes every
+  descriptor it inherited except its two sockets, so nothing the adapter's
+  parent left open reaches the jail. `iii-init`'s dispatcher runs as PID 1
+  with no capabilities, `no_new_privs`, and not dumpable, so commands cannot
+  open its descriptors through `/proc/1/fd`. `__jail-boot` runs the
   adapter's smoltcp stack on the TAP (`iii-network`'s new TAP backend) with
   the VM's policy and events files, and relays the shell socket, so `exec`,
   `fs::*`, `network::*` and `stop` are unchanged.

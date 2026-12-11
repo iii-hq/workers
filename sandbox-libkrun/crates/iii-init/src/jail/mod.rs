@@ -157,7 +157,11 @@ fn enter_namespaces() -> Res<()> {
 /// Process A. It never returns.
 fn run(args: &RunArgs) -> i32 {
     set_pdeathsig();
-    if let Err(e) = cloexec(args.ctl_fd).and_then(|()| cloexec(args.shell_fd)) {
+    let keep = [0, 1, 2, args.ctl_fd, args.shell_fd];
+    if let Err(e) = sys::close_other_fds(&keep)
+        .and_then(|()| cloexec(args.ctl_fd))
+        .and_then(|()| cloexec(args.shell_fd))
+    {
         die(e)
     }
     if let Err(e) = enter_namespaces() {
@@ -227,6 +231,15 @@ fn init(args: &RunArgs) -> ! {
         _ => {}
     }
     if let Err(e) = drop_capabilities() {
+        die(e)
+    }
+    // Commands run as the same uid: without this they could open PID 1's
+    // descriptors (its socket to the host) through /proc/1/fd.
+    // SAFETY: plain prctl.
+    if let Err(e) = check(
+        unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) },
+        "prctl(PR_SET_DUMPABLE)",
+    ) {
         die(e)
     }
     let _ = send_msg(args.ctl_fd, b"ready");

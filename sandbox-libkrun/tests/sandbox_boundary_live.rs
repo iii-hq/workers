@@ -617,16 +617,19 @@ r = {
  "raw_socket": raw(socket.SOCK_RAW, socket.IPPROTO_ICMP),
  "ping_socket": raw(socket.SOCK_DGRAM, socket.IPPROTO_ICMP),
  "new_userns": syscall(lambda: libc.unshare(0x10000000)),
+ "pid1_fds": attempt(lambda: os.listdir("/proc/1/fd") and None),
 }
 for k, v in r.items(): print(f"{k}={v}")
 print("fds=" + ",".join(sorted(os.listdir("/proc/self/fd"))))
 print("root=" + ",".join(sorted(os.listdir("/"))))
 "#;
 
-/// The 19 probes of the jail experiment, and the 20th: `/dev` is read-only.
+/// The probes of the jail experiment, and two more: `/dev` is read-only, and
+/// PID 1's descriptors are closed to commands.
 /// A VM answers the rights probes as root with its capabilities.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_probes_find_no_way_around() {
+    let _held = inherited_fd();
     let live = live();
     let sb = live.create("python", true).await;
     let (engine, _) = listener(b"pong\n").await;
@@ -708,6 +711,7 @@ async fn the_probes_find_no_way_around() {
         ("mount", got["mount"] == rights("EPERM")),
         ("raw_socket", got["raw_socket"] == rights("EPERM")),
         ("ping_socket", !jail() || got["ping_socket"] == "EACCES"),
+        ("pid1_fds", !jail() || got["pid1_fds"] == "EACCES"),
     ];
     let failed: Vec<_> = checks
         .iter()
@@ -718,9 +722,11 @@ async fn the_probes_find_no_way_around() {
         failed.is_empty(),
         "probes failed {failed:?}: {got:?}\nevents {events:?}"
     );
-    // The descriptors of a command: stdio and the probe's own, no launcher's.
-    let fds: Vec<&str> = got["fds"].split(',').collect();
-    assert!(fds.len() <= 5, "fds {fds:?}");
+    // A command holds stdio and the listing's own descriptor: none of the
+    // adapter's, nor any its parent left open (`inherited_fd` below).
+    let mut fds: Vec<&str> = got["fds"].split(',').collect();
+    fds.sort_unstable();
+    assert_eq!(fds, ["0", "1", "2", "3"], "fds");
     // Writes through the overlay leave the image as it was.
     let cache =
         sandbox_libkrun::cli::rootfs_cache::resolve_cached(&oci_ref(&live, "python")).unwrap();
@@ -760,6 +766,17 @@ async fn npm_install_with_the_network_open() {
         _ => false,
     });
     assert!(registry, "no event names the registry: {events:?}");
+}
+
+/// A descriptor without close-on-exec, as a parent of the adapter can leave:
+/// every process the adapter starts inherits it.
+fn inherited_fd() -> std::fs::File {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let file = std::fs::File::open("/").unwrap();
+    // SAFETY: F_DUPFD on an open fd gives a new fd that this File owns.
+    let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 100) };
+    assert!(fd >= 100, "F_DUPFD");
+    unsafe { std::fs::File::from_raw_fd(fd) }
 }
 
 fn hex(bytes: &[u8]) -> String {

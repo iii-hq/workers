@@ -161,6 +161,49 @@ pub fn cloexec(fd: RawFd) -> Res<()> {
     .map(|_| ())
 }
 
+/// Close every descriptor but `keep`. A parent of the adapter can leave a
+/// descriptor open without close-on-exec, such as a folder of the host,
+/// and nothing of the host may reach the jail through one.
+pub fn close_other_fds(keep: &[RawFd]) -> Res<()> {
+    let mut keep: Vec<u32> = keep
+        .iter()
+        .filter_map(|&fd| u32::try_from(fd).ok())
+        .collect();
+    keep.sort_unstable();
+    keep.dedup();
+    let mut from: u32 = 0;
+    for fd in keep.iter().copied().chain([u32::MAX]) {
+        if fd > from {
+            close_range(from, fd - 1)?;
+        }
+        from = fd.saturating_add(1);
+    }
+    Ok(())
+}
+
+/// `close_range(first, last)`, or a close of each open fd in the range on a
+/// kernel before 5.9.
+fn close_range(first: u32, last: u32) -> Res<()> {
+    // SAFETY: close_range takes plain integers; it closes fds only.
+    let ret = unsafe { libc::syscall(libc::SYS_close_range, first, last, 0u32) };
+    if ret == 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() != Some(libc::ENOSYS) {
+        return Err(fail("close_range", err));
+    }
+    let open: Vec<u32> = std::fs::read_dir("/proc/self/fd")
+        .map_err(|e| fail("read /proc/self/fd", e))?
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .collect();
+    for fd in open.into_iter().filter(|fd| (first..=last).contains(fd)) {
+        // SAFETY: closing an fd number; the listing's own is gone already.
+        unsafe { libc::close(fd as RawFd) };
+    }
+    Ok(())
+}
+
 /// Remove `path` and all under it, making each folder writable first: an
 /// overlay's work folder is mode 000, and a jail can leave read-only folders.
 pub fn remove_tree(path: &std::path::Path) -> io::Result<()> {
@@ -180,4 +223,30 @@ pub fn remove_tree(path: &std::path::Path) -> io::Result<()> {
     }
     open_up(path);
     std::fs::remove_dir_all(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_kept_descriptors_stay_open() {
+        // In a child: the test harness has other threads and fds.
+        // SAFETY: the child makes plain syscalls only, then _exit.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            let open = |fd| unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0;
+            let a = unsafe { libc::open(c"/".as_ptr(), libc::O_RDONLY) };
+            let b = unsafe { libc::fcntl(a, libc::F_DUPFD, 200) };
+            let c = unsafe { libc::fcntl(a, libc::F_DUPFD, 300) };
+            let ok = close_other_fds(&[0, 1, 2, b]).is_ok()
+                && open(b)
+                && !open(a)
+                && !open(c)
+                && open(2);
+            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+        }
+        assert_eq!(wait_for(pid), 0);
+    }
 }
