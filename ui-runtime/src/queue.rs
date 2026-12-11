@@ -24,11 +24,11 @@ pub struct Entry {
     id: u64,
 }
 
-/// What one queued entry counts for [`HostQueue::bytes`]: its text and key, and its share of the queue's own
-/// structures.
+/// What one queued entry counts for [`HostQueue::bytes`]: its text, its key twice (the entry's and the key
+/// index's), and its share of the queue's own structures.
 fn size(text: &str, key: Option<&str>) -> usize {
     const OVERHEAD: usize = 64;
-    text.len() + key.map_or(0, str::len) + OVERHEAD
+    text.len() + 2 * key.map_or(0, str::len) + OVERHEAD
 }
 
 #[derive(Default)]
@@ -78,7 +78,8 @@ impl HostQueue {
         self.len() == 0
     }
 
-    /// What the queued entries hold, in bytes (their texts and keys, and a fixed share each for the queue).
+    /// What the queued entries hold, in bytes (their texts and keys, the key index's copies, and a fixed share each
+    /// for the queue).
     pub fn bytes(&self) -> usize {
         self.lock().bytes
     }
@@ -295,6 +296,31 @@ mod tests {
         q.drain(0, 1, &mut out);
         assert_eq!(q.bytes(), size("[3]", None));
         q.close();
+        assert_eq!(q.bytes(), 0);
+    }
+
+    /// What the queue holds in texts and keys, its key index included.
+    fn held(q: &HostQueue) -> usize {
+        let s = q.lock();
+        s.entries
+            .iter()
+            .map(|e| e.text.len() + e.key.as_ref().map_or(0, String::len))
+            .sum::<usize>()
+            + s.by_key.keys().map(String::len).sum::<usize>()
+    }
+
+    #[test]
+    fn the_count_covers_both_copies_of_a_key() {
+        let q = HostQueue::new(10);
+        let key = "k".repeat(1 << 20);
+        for i in 0..4 {
+            q.post(format!("[{i}]"), Some(format!("{key}{i}")), false);
+        }
+        assert!(q.bytes() >= held(&q), "{} < {}", q.bytes(), held(&q));
+        let mut out = Vec::new();
+        q.drain(0, 2, &mut out);
+        assert!(q.bytes() >= held(&q), "{} < {}", q.bytes(), held(&q));
+        q.drain(0, 10, &mut out);
         assert_eq!(q.bytes(), 0);
     }
 

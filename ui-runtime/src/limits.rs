@@ -71,7 +71,8 @@ pub const MAX_STACK_BYTES: usize = THREAD_STACK_BYTES - STACK_RESERVE_BYTES;
 /// Host→VM entries waiting for the next turn (the catalogue's `limits.maxPendingHostEntries`).
 pub const MAX_PENDING_HOST_ENTRIES: usize = 2000;
 /// What the entries waiting for a VM may hold at most ([`crate::queue::HostQueue::bytes`]), the ones that are
-/// never dropped included: past it the VM fails (`protocol`). The engine's own; the app has no such cap.
+/// never dropped included, and with the runtime's posts held for a missing one: past it the VM fails
+/// (`protocol`). The engine's own; the app has no such cap.
 pub const MAX_PENDING_HOST_BYTES: usize = 64 << 20;
 /// Entries one turn delivers at most; the rest wait for the next turn.
 pub const MAX_ENTRIES_PER_TURN: usize = 256;

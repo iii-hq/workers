@@ -278,11 +278,6 @@ impl WorkerVm {
         }
     }
 
-    /// True when `start` can run without `source` (bytecode for `sha256` is cached).
-    pub fn has_bytecode(&self, sha256: &str) -> bool {
-        self.inner.cache.contains(sha256)
-    }
-
     /// Queues one host→VM entry (a JSON array as text) for the next turn; false when the VM is gone. Past 64 MiB of
     /// entries waiting (the VM fell that far behind) the VM fails with `Protocol`.
     pub fn post(&self, text: String, key: Option<String>, droppable: bool) -> bool {
@@ -301,6 +296,11 @@ impl WorkerVm {
             return false;
         }
         true
+    }
+
+    /// What the entries waiting for the VM's next turns hold ([`HostQueue::bytes`]).
+    pub fn pending_bytes(&self) -> usize {
+        self.inner.queue.bytes()
     }
 
     pub fn gc(&self) {
@@ -451,7 +451,10 @@ impl Runner {
             s.vm = Some(vm.raw());
         }
         let vm = slot.insert(vm);
-        if self.load(vm, code, source.as_deref(), sha256) {
+        let loaded = self.load(vm, code, source.as_deref(), sha256);
+        // Needed only to compile again a cached bytecode the engine refused while loading.
+        drop(source);
+        if loaded {
             self.turns(vm);
         }
     }

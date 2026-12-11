@@ -24,10 +24,12 @@ cp "$native"/iiiui/iiiui.c "$native"/iiiui/iiiui_host.c "$native"/iiiui/iiiui_bi
 cp "$native"/third_party/quickjs/* "$out/quickjs/"
 
 commit=$(git -C "$app" rev-parse HEAD)
-# Dirty when a file copied is not the commit's: changed, staged, untracked or ignored.
+# Dirty when the files copied are not the commit's: one changed, staged, untracked or ignored, or one of the
+# commit's that the copy lacks (deleted: the engine's folder is copied whole; a missing iiiui file stops cp).
 copied=$(cd "$out" && find iiiui quickjs -type f | sed -e 's|^iiiui/|native/iiiui/|' -e 's|^quickjs/|native/third_party/quickjs/|')
-# shellcheck disable=SC2086 # one path per word: the copied names have no spaces
-dirty=$(git -C "$app" status --porcelain --ignored -- $copied)
+committed=$(git -C "$app" ls-tree --name-only HEAD native/third_party/quickjs/)
+# shellcheck disable=SC2086 # one path per word: the names have no spaces
+dirty=$(git -C "$app" status --porcelain --ignored -- $copied $committed)
 [ -z "$dirty" ] || commit="$commit+dirty"
 {
   echo "# app $commit (native/iiiui, native/third_party/quickjs)"

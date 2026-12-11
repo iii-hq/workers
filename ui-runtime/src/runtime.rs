@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
-use crate::limits::VmLimits;
+use crate::limits::{MAX_PENDING_HOST_BYTES, VmLimits};
 use crate::quickjs::Memory;
 use crate::vm::{BytecodeCache, FailureKind, VmFailure, VmListener, WorkerVm};
 
@@ -199,8 +199,26 @@ impl VmListener for Outbox {
 struct InputOrder {
     next: u64,
     held: BTreeMap<u64, Vec<PostEntry>>,
+    /// What the held posts hold ([`post_bytes`]).
+    held_bytes: usize,
     /// Since when the oldest gap has been waited for.
     waiting_since: Option<Instant>,
+}
+
+/// What a held post holds: its entries' texts and keys, and a fixed share each for the map.
+fn post_bytes(entries: &[PostEntry]) -> usize {
+    entries
+        .iter()
+        .map(|e| e.text.len() + e.key.as_ref().map_or(0, String::len) + 64)
+        .sum()
+}
+
+/// Why a post fails the VM.
+enum Overflow {
+    /// Too many posts held after the missing one.
+    Held(u64),
+    /// The input waiting for the VM, held and queued, past [`MAX_PENDING_HOST_BYTES`].
+    Bytes(usize),
 }
 
 pub struct Session {
@@ -335,13 +353,8 @@ impl Runtime {
         // In the map before the thread starts, so a failure while loading finds it to forget.
         self.inner.sessions().insert(vm_id.clone(), session);
         drop(reservation);
-        // The cached bytecode spares the compile; the source is still checked against its hash by the fetch.
-        let source = if vm.has_bytecode(sha256) {
-            None
-        } else {
-            Some(source)
-        };
-        vm.start(source, sha256.to_string(), outbox);
+        // The VM takes the cached bytecode when there is one; the source covers a cache that lost it meanwhile.
+        vm.start(Some(source), sha256.to_string(), outbox);
         tracing::info!(vm_id, ns, "vm opened");
     }
 
@@ -354,6 +367,7 @@ impl Runtime {
     }
 
     /// The host's entries, applied in `seq` order: a duplicate is ignored, one ahead waits for the missing ones.
+    /// The input waiting for the VM, held posts and queued entries together, fails the VM past 64 MiB.
     pub fn post(&self, vm_id: &str, seq: u64, entries: Vec<PostEntry>) -> Result<(), RtError> {
         let s = self.session(vm_id)?;
         s.renew(self.inner.config.lease);
@@ -363,11 +377,21 @@ impl Runtime {
                 return Ok(());
             }
             if seq > input.next {
-                input.held.insert(seq, entries);
-                if input.waiting_since.is_none() {
-                    input.waiting_since = Some(Instant::now());
+                let bytes = post_bytes(&entries);
+                let replaced = input.held.get(&seq).map_or(0, |e| post_bytes(e));
+                let total = input.held_bytes - replaced + bytes + s.vm.pending_bytes();
+                if total > MAX_PENDING_HOST_BYTES {
+                    // Not kept: the VM fails.
+                    Some(Overflow::Bytes(total))
+                } else {
+                    input.held.insert(seq, entries);
+                    input.held_bytes = input.held_bytes - replaced + bytes;
+                    if input.waiting_since.is_none() {
+                        input.waiting_since = Some(Instant::now());
+                    }
+                    (input.held.len() > self.inner.config.hold_max_posts)
+                        .then_some(Overflow::Held(input.next))
                 }
-                (input.held.len() > self.inner.config.hold_max_posts).then_some(input.next)
             } else {
                 s.apply(entries);
                 input.next += 1;
@@ -376,6 +400,7 @@ impl Runtime {
                     let Some(held) = input.held.remove(&next) else {
                         break;
                     };
+                    input.held_bytes -= post_bytes(&held);
                     s.apply(held);
                     input.next += 1;
                 }
@@ -384,18 +409,28 @@ impl Runtime {
                 } else {
                     Some(Instant::now())
                 };
-                None
+                let total = input.held_bytes + s.vm.pending_bytes();
+                (total > MAX_PENDING_HOST_BYTES).then_some(Overflow::Bytes(total))
             }
         };
-        if let Some(missing) = overflow {
-            s.vm.fail(
+        match overflow {
+            Some(Overflow::Held(missing)) => s.vm.fail(
                 FailureKind::Protocol,
                 "Lost part of the app's input to the UI.",
                 Some(format!(
                     "post {missing} never came; more than {} posts held after it",
                     self.inner.config.hold_max_posts
                 )),
-            );
+            ),
+            Some(Overflow::Bytes(total)) => s.vm.fail(
+                FailureKind::Protocol,
+                "The app's input to the UI piled up.",
+                Some(format!(
+                    "{total} bytes of input waiting for the VM (held posts and queued entries), more than \
+                     {MAX_PENDING_HOST_BYTES}"
+                )),
+            ),
+            None => {}
         }
         if s.vm.disposed() {
             return Err(RtError::UnknownVm(vm_id.to_string()));
@@ -515,6 +550,7 @@ pub fn validate_hash(hash: &str) -> Result<(), RtError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quickjs::{Options, QuickJs};
 
     #[derive(Default)]
     struct Events(Mutex<Vec<Value>>);
@@ -553,6 +589,87 @@ mod tests {
             kind: FailureKind::Lease,
             message: "late".into(),
             details: None,
+        }
+    }
+
+    fn entry(text: &str) -> Vec<PostEntry> {
+        vec![PostEntry {
+            text: text.into(),
+            key: Some("k".into()),
+            drop: false,
+        }]
+    }
+
+    #[test]
+    fn held_posts_count_their_bytes_until_they_apply() {
+        let rt = Runtime::new(RuntimeConfig::default(), Arc::new(Events::default()));
+        let s = open(&rt, "vm-1");
+        let held = || s.input.lock().unwrap().held_bytes;
+        rt.post("vm-1", 2, entry("[2]")).unwrap();
+        assert_eq!(held(), post_bytes(&entry("[2]")));
+        // The same post again replaces it.
+        rt.post("vm-1", 2, entry("[2,2]")).unwrap();
+        assert_eq!(held(), post_bytes(&entry("[2,2]")));
+        // 0 applies, 2 still waits for 1.
+        rt.post("vm-1", 0, entry("[0]")).unwrap();
+        assert_eq!(held(), post_bytes(&entry("[2,2]")));
+        rt.post("vm-1", 1, entry("[1]")).unwrap();
+        assert_eq!(held(), 0);
+        rt.close("vm-1");
+    }
+
+    #[test]
+    fn held_posts_past_the_byte_cap_fail_the_vm() {
+        let events = Arc::new(Events::default());
+        let rt = Runtime::new(RuntimeConfig::default(), events.clone());
+        open(&rt, "vm-1");
+        // Two posts of 33 MiB ahead of a missing one: far fewer than the 64 posts held at most.
+        let big = vec![PostEntry {
+            text: format!("[\"{}\"]", "x".repeat(33 << 20)),
+            key: None,
+            drop: false,
+        }];
+        rt.post("vm-1", 1, big.clone()).unwrap();
+        assert_eq!(rt.post("vm-1", 2, big).unwrap_err().code(), "UNKNOWN_VM");
+        let evs = events.0.lock().unwrap().clone();
+        let f = evs.iter().find(|e| e["kind"] == "failure").unwrap();
+        assert_eq!(f["failure"], "protocol");
+        assert_eq!(f["message"], "The app's input to the UI piled up.");
+        assert_eq!(rt.len(), 0);
+    }
+
+    #[test]
+    fn a_cached_bundle_lost_before_the_thread_reads_it_still_loads() {
+        let events = Arc::new(Events::default());
+        let rt = Runtime::new(RuntimeConfig::default(), events.clone());
+        let sha = crate::sha256_hex(READY.as_bytes());
+        let mut compiler = QuickJs::new(Options::default()).unwrap();
+        let code = Arc::new(compiler.compile(READY.as_bytes(), "t.js").unwrap());
+        // Each time: cached when the VM opens, and evicted at once (other VMs' compiles), before or after the
+        // VM's thread looks.
+        for i in 0..50 {
+            rt.inner.cache.put(&sha, code.clone());
+            let id = format!("vm-{i}");
+            let r = rt.reserve(&id).unwrap();
+            rt.start(r, "test", READY.as_bytes().to_vec(), &sha);
+            rt.inner.cache.remove(&sha);
+            let until = Instant::now() + Duration::from_secs(5);
+            let outcome = loop {
+                let found = events
+                    .0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|e| e["vm_id"] == id.as_str() && e["kind"] != "log")
+                    .cloned();
+                if let Some(e) = found {
+                    break e;
+                }
+                assert!(Instant::now() < until, "{id}: no event");
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            assert_eq!(outcome["kind"], "batch", "{outcome}");
+            rt.close(&id);
         }
     }
 
