@@ -78,6 +78,11 @@ pub struct WorkerManifest {
 
     pub license: Option<String>,
 
+    // The worker's source repository, which the Registry's publishing guide
+    // (https://iii.dev/registry/publish) puts in `iii.worker.yaml`. Accepted,
+    // never read.
+    pub repo: Option<String>,
+
     pub config: Option<YamlValue>,
 
     pub language: Option<String>,
@@ -180,6 +185,7 @@ fn shape_problems(doc: &YamlValue) -> Vec<String> {
         "deploy",
         "manifest",
         "license",
+        "repo",
     ] {
         if let Some(v) = present(doc.get(field))
             && v.as_str().is_none()

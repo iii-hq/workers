@@ -275,7 +275,7 @@ pub fn validate_manifest_keys(
         "unknown key(s) in {}: [{}]. Supported fields are: name, description, \
          runtime.base_image, scripts.(setup|install|start), env, dependencies, \
          resources.(cpus|memory), iii_engine_version, plus the registry publish metadata keys \
-         (iii, deploy, manifest, tags, license) which the engine accepts and \
+         (iii, deploy, manifest, tags, license, repo) which the engine accepts and \
          ignores.",
         manifest_path.display(),
         unknown.join(", "),
@@ -821,6 +821,36 @@ resources:
         let m = super::super::worker_manifest::WorkerManifest::from_value(&d).unwrap();
         let unknown = m.unknown_keys();
         assert!(unknown.is_empty(), "got: {unknown:?}");
+    }
+
+    #[test]
+    fn validate_keys_accepts_the_publishing_guide_manifest() {
+        // The manifest the Registry's publishing guide asks a publisher to
+        // write (https://iii.dev/registry/publish), `repo` included, must pass
+        // the key check a local worker gets before build, prepare or start.
+        let d = doc(r#"
+iii: v1
+name: pdf-render
+deploy: bundle
+manifest: package.json
+description: Render HTML and Markdown to PDF.
+license: Apache-2.0
+repo: https://github.com/example/pdf-render
+tags: [pdf, documents]
+scripts:
+  start: node dist/index.js
+"#);
+        assert!(validate_manifest_keys(&d, &dummy_manifest_path()).is_ok());
+        let m = super::super::worker_manifest::WorkerManifest::from_value(&d).unwrap();
+        let unknown = m.unknown_keys();
+        assert!(unknown.is_empty(), "got: {unknown:?}");
+    }
+
+    #[test]
+    fn validate_keys_names_a_non_string_repo() {
+        let d = doc("name: w\nrepo: 123\n");
+        let err = validate_manifest_keys(&d, &dummy_manifest_path()).unwrap_err();
+        assert!(err.contains("`repo` must be a string"), "got: {err}");
     }
 
     #[test]
