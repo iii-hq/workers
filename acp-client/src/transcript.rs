@@ -16,6 +16,10 @@ const TRUNCATED: &str = "\n… [truncated]";
 const NO_RESULT: &str = "The agent did not report a result for this call.";
 const WAITING: &str = "Waiting for the person's answer.";
 const ASK: &str = "harness::ask";
+/// The most picture base64 one written message carries inline: the write
+/// and the `session::on-message-updated` event that follows it each go as
+/// one frame (16 MiB, and Android's socket closes past 16 MiB queued).
+const INLINE_BUDGET: usize = 12 * 1024 * 1024;
 const PLAN: &str = "agent::plan";
 pub const MAX_PLAN_ENTRIES: usize = 50;
 pub const MAX_PLAN_ENTRY_CHARS: usize = 200;
@@ -345,9 +349,17 @@ impl Mapper {
         }
     }
 
-    /// `blocks` with the stashed bytes of their pictures inline again.
+    /// `blocks` with the stashed bytes of their pictures inline again, as
+    /// long as the message's inline base64 stays within [`INLINE_BUDGET`]; a
+    /// picture past it keeps empty `data` and is read by its `attachment_id`.
     fn filled(&self, blocks: &[Value]) -> Vec<Value> {
         let mut blocks = blocks.to_vec();
+        let mut inline: usize = blocks
+            .iter()
+            .filter(|block| block["type"] == "image")
+            .filter_map(|block| block["data"].as_str())
+            .map(str::len)
+            .sum();
         for block in &mut blocks {
             if block["type"] != "image" || block["data"] != "" {
                 continue;
@@ -355,7 +367,10 @@ impl Mapper {
             let data = block["attachment_id"]
                 .as_str()
                 .and_then(|id| self.images.get(id));
-            if let Some(data) = data {
+            if let Some(data) = data
+                && inline + data.len() <= INLINE_BUDGET
+            {
+                inline += data.len();
                 block["data"] = json!(data);
             }
         }
@@ -459,17 +474,22 @@ impl Mapper {
             .filter(|item| item["type"] == "content" && item["content"]["type"] == "image")
             .map(|item| item["content"].clone())
             .collect();
-        let images = self.filled(&images);
-        let known: Vec<&str> = images
-            .iter()
-            .filter_map(|block| block["data"].as_str())
-            .filter(|data| !data.is_empty())
-            .collect();
         let mut raw = call.raw_output.clone();
         if let Some(raw) = &mut raw {
+            let known: Vec<&str> = images
+                .iter()
+                .filter_map(|block| match block["data"].as_str() {
+                    Some(data) if !data.is_empty() => Some(data),
+                    _ => block["attachment_id"]
+                        .as_str()
+                        .and_then(|id| self.images.get(id))
+                        .map(String::as_str),
+                })
+                .collect();
             blank_images(raw, &known);
         }
         let merged = json!({"content": call.content, "rawOutput": raw});
+        let images = self.filled(&images);
         let mut content: Vec<Value> = result_text(&merged, !images.is_empty())
             .map(|t| text(&cap(t)))
             .into_iter()
@@ -1404,6 +1424,46 @@ mod tests {
             }]
         );
         assert!(m.images.is_empty(), "nothing writes them again");
+    }
+
+    #[test]
+    fn the_close_carries_pictures_inline_only_within_the_budget() {
+        let big = "A".repeat(INLINE_BUDGET / 2 + 1);
+        let mut m = Mapper::new("t1");
+        m.update(&picture("a_1", &big));
+        m.update(&picture("a_2", &big));
+        m.update(&picture("a_3", "QUJD"));
+        let writes = m.finish(End::Stop(StopReason::End));
+        let [Write::CloseAssistant { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        // The second big one would pass the budget: a reader fetches it by id.
+        assert_eq!(content[0]["data"].as_str().map(str::len), Some(big.len()));
+        assert_eq!(content[1], image("a_2", ""));
+        assert_eq!(content[2], image("a_3", "QUJD"));
+        assert!(m.images.is_empty());
+    }
+
+    #[test]
+    fn a_tool_picture_past_the_budget_still_leaves_the_raw_output() {
+        let big = "A".repeat(INLINE_BUDGET + 1);
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        let update = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "completed",
+            "content": [{"type": "content", "content": image("a_1", &big)}],
+            "rawOutput": {"shot": big},
+        });
+        let writes = m.update(&update);
+        let Write::AppendResult { content, .. } = &writes[1] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(
+            content,
+            &vec![text(r#"{"shot":"<image>"}"#), image("a_1", "")]
+        );
     }
 
     #[test]
