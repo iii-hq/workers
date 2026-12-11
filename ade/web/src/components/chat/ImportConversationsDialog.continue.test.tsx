@@ -374,6 +374,7 @@ it('lists an agent’s own sessions and continues the chosen one in it', async (
       agent_session_id: 'ses_1',
       cwd: '/work/app',
       title: 'Fix the parser',
+      own_title: true,
     },
   ])
   expect(imports()).toEqual([])
@@ -610,6 +611,7 @@ it('never shows a list that answers after another agent was picked', async () =>
       agent_session_id: 'ses_9',
       cwd: '/work/app',
       title: 'Grok work',
+      own_title: true,
     },
   ])
 })

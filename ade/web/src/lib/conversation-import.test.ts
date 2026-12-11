@@ -329,9 +329,20 @@ it('attaches a listed session to a new chat on its agent, with the title it is s
         agent_session_id: 'ses_1',
         cwd: '/work/app',
         title: 'Fix the parser',
+        own_title: true,
       },
     ],
   ])
+  // A session the agent gave no title: the dialog made one up, and says so.
+  await attachSession(
+    'acp-opencode',
+    { ...session, title: null },
+    'app · Dec 10',
+  )
+  expect(call.mock.calls[1][1]).toMatchObject({
+    title: 'app · Dec 10',
+    own_title: false,
+  })
 })
 
 it('offers as listed sources the ready and signed-out agents that list, apart from the file sources', () => {

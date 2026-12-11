@@ -342,6 +342,29 @@ describe('history row', () => {
     updated_at: 1_800_000_000_000 - 5 * 60 * 60 * 1000,
   }
 
+  it('says a copy is imported and a listed session is continued', () => {
+    const word = (status: 'importing' | 'done', listed: boolean) =>
+      renderToStaticMarkup(
+        <HistoryRow
+          conversation={conversation}
+          listed={listed}
+          selected
+          open={false}
+          status={status}
+          busy
+          now={1_800_000_000_000}
+          onToggle={vi.fn()}
+          onOpen={vi.fn()}
+        />,
+      )
+    expect(word('importing', false)).toContain('Importing')
+    expect(word('done', false)).toContain('Imported')
+    expect(word('importing', true)).toContain('Continuing')
+    expect(word('importing', true)).not.toContain('Importing')
+    expect(word('done', true)).toContain('Continued')
+    expect(word('done', true)).not.toContain('Imported')
+  })
+
   it('marks selection, the open preview, and the import outcome on the row', () => {
     const html = renderToStaticMarkup(
       <HistoryRow
@@ -689,6 +712,7 @@ describe('footer', () => {
     expect(footer('browse')).toContain('>Continue in OpenCode<')
     expect(footer('importing')).toContain('Continuing 1 of 2')
     expect(footer('done', outcome(2, 0))).toContain('Continued 2 chats')
+    expect(footer('done', outcome(2, 0))).toContain('>Open last continued<')
     expect(footer('done', outcome(1, 1))).toContain(
       'Continued 1 chat · 1 failed',
     )

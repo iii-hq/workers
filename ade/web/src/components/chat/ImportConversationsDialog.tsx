@@ -1091,7 +1091,9 @@ export function ImportFooter({
           </Button>
           {summary.lastSessionId ? (
             <Button onClick={onOpen}>
-              {summary.imported > 1 ? 'Open last imported' : 'Open chat'}
+              {summary.imported > 1
+                ? `Open last ${listedIn ? 'continued' : 'imported'}`
+                : 'Open chat'}
             </Button>
           ) : (
             <Button onClick={onRetryFailed}>Retry failed</Button>

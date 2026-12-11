@@ -71,6 +71,10 @@ pub struct AttachRequest {
     pub cwd: String,
     /// The chat's title, as the dialog shows it.
     pub title: String,
+    /// True when `title` is the session's own, as its agent listed it: the chat keeps it. A title
+    /// the dialog made up gives way to the chat's first message.
+    #[serde(default)]
+    pub own_title: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -405,7 +409,9 @@ fn attach_payload(req: &AttachRequest, imported_at: i64) -> Result<Value> {
         imported_at,
     );
     // The chat is empty, so its first message would rename it: the session's own title stays.
-    payload["metadata"]["title_manual"] = json!(true);
+    if req.own_title {
+        payload["metadata"]["title_manual"] = json!(true);
+    }
     Ok(payload)
 }
 
@@ -581,6 +587,7 @@ mod tests {
             agent_session_id: "ses_1".into(),
             cwd: "/work/app".into(),
             title: title.into(),
+            own_title: true,
         }
     }
 
@@ -595,7 +602,8 @@ mod tests {
         assert_eq!(request.agent_session_id, "ses_1");
         assert_eq!(request.cwd, "/work/app");
         assert_eq!(request.title, "Fix login");
-        // Every key is required.
+        assert!(!request.own_title);
+        // Every other key is required.
         assert!(
             serde_json::from_value::<AttachRequest>(
                 json!({"harness":"acp-opencode", "agent_session_id":"ses_1", "cwd":"/work/app"})
@@ -622,6 +630,17 @@ mod tests {
                 },
             })
         );
+    }
+
+    #[test]
+    fn a_chat_with_a_made_up_title_is_named_by_its_first_message() {
+        let request = AttachRequest {
+            own_title: false,
+            ..attach_request("app · Dec 11")
+        };
+        let payload = attach_payload(&request, 7).unwrap();
+        assert_eq!(payload["title"], "app · Dec 11");
+        assert_eq!(payload["metadata"].get("title_manual"), None);
     }
 
     #[test]
@@ -870,6 +889,7 @@ mod tests {
             agent_session_id: "ses_1".into(),
             cwd: "/work/app".into(),
             title: "Fix login".into(),
+            own_title: true,
         };
         // A blank title is refused before anything is created.
         let before = sessions.lock().unwrap().len();

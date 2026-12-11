@@ -410,6 +410,8 @@ export async function attachSession(
       agent_session_id: session.agent_session_id,
       cwd: session.cwd,
       title,
+      // A title the dialog made up gives way to the chat's first message.
+      own_title: titleFromPrompt(session.title ?? '') !== null,
     },
   )
 }
