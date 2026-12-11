@@ -9,6 +9,8 @@ use acp_client::host::{FunctionDef, Handler, Host, Registration};
 use acp_client::runtime::RunTimings;
 use serde_json::{Value, json};
 
+pub mod replays;
+
 /// Polls `check` every 10 ms for 5 s, then panics with `what`. Copied from
 /// `mcp-client/tests/support/mod.rs`.
 pub async fn eventually<F, Fut>(what: &str, check: F)

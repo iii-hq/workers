@@ -898,7 +898,7 @@ fn result_text(update: &Value, pictures: bool) -> Option<String> {
 }
 
 /// A tool call's `content`: its text, and one line per diff.
-fn content_lines(content: &Value) -> Vec<String> {
+pub(crate) fn content_lines(content: &Value) -> Vec<String> {
     content
         .as_array()
         .into_iter()
@@ -911,7 +911,7 @@ fn content_lines(content: &Value) -> Vec<String> {
         .collect()
 }
 
-fn cap(mut text: String) -> String {
+pub(crate) fn cap(mut text: String) -> String {
     if text.len() > MAX_RESULT_BYTES {
         text.truncate(text.floor_char_boundary(MAX_RESULT_BYTES));
         text.push_str(TRUNCATED);

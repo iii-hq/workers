@@ -1,0 +1,335 @@
+//! The earlier messages of a session an agent replays on ACP `session/load`,
+//! turned into the rows `session::append-many` takes, as a live turn writes
+//! them. Limits count serialized JSON bytes: a tool call's input can be a
+//! whole file.
+
+use std::collections::{HashMap, VecDeque};
+
+use serde_json::{Value, json};
+
+use crate::transcript::{End, Mapper, StopReason, Write, cap, content_lines};
+use crate::turn::{NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT};
+
+pub const MAX_UPDATE_BYTES: usize = 256 * 1024;
+pub const MAX_REPLAY_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_ROWS: usize = 2_000;
+pub const BATCH_ROWS: usize = 200;
+pub const BATCH_BYTES: usize = 1024 * 1024;
+pub const FIRST_MESSAGE_CHARS: usize = 300;
+
+/// The earlier conversation iii put in a prompt starts within this many
+/// characters of the note's end.
+const CONTEXT_CHARS: usize = 400;
+
+// Copied from harness/src/handoff.rs, which writes the block iii sends a new agent session.
+const EARLIER_OPEN: &str = "<earlier_conversation>";
+const EARLIER_CLOSE: &str = "</earlier_conversation>";
+const LEFT_OUT: &str = "Items left out for size:";
+
+/// The replayed updates kept so far, newest last, with their sizes.
+#[derive(Debug, Default)]
+pub struct Replay {
+    updates: VecDeque<(Value, usize)>,
+    total: usize,
+    /// Older updates went to stay under `MAX_REPLAY_BYTES`.
+    pub cut: bool,
+}
+
+impl Replay {
+    /// The `params.update` of one `session/update`.
+    pub fn push(&mut self, mut update: Value) {
+        match update.get("sessionUpdate").and_then(Value::as_str) {
+            Some("user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk") => {
+                let text = update.pointer("/content/text").and_then(Value::as_str);
+                if text.is_none_or(str::is_empty) {
+                    return;
+                }
+            }
+            Some("tool_call" | "tool_call_update" | "plan") => {}
+            _ => return,
+        }
+        let mut size = bytes(&update);
+        if size > MAX_UPDATE_BYTES {
+            shrink(&mut update);
+            size = bytes(&update);
+        }
+        self.updates.push_back((update, size));
+        self.total += size;
+        while self.total > MAX_REPLAY_BYTES && self.updates.len() > 1 {
+            let (_, gone) = self.updates.pop_front().expect("more than one is kept");
+            self.total -= gone;
+            self.cut = true;
+        }
+    }
+}
+
+fn bytes(v: &Value) -> usize {
+    v.to_string().len()
+}
+
+/// Cuts an update to what the mapper reads of it, so it draws as a live
+/// turn draws it.
+fn shrink(update: &mut Value) {
+    if let Some(Value::String(t)) = update.pointer_mut("/content/text") {
+        *t = cap(std::mem::take(t));
+    }
+    if let Some(raw) = update.get_mut("rawInput").filter(|v| !v.is_null()) {
+        *raw = json!({"truncated": format!("{} bytes", bytes(raw))});
+    }
+    let lines = update
+        .get("content")
+        .filter(|c| c.is_array())
+        .map(content_lines);
+    if let Some(lines) = &lines {
+        update["content"] = match lines.is_empty() {
+            true => json!([]),
+            false => content_item(cap(lines.join("\n"))),
+        };
+    }
+    let has_line = lines.is_some_and(|l| !l.is_empty());
+    let Some(object) = update.as_object_mut() else {
+        return;
+    };
+    if let Some(raw) = object.remove("rawOutput").filter(|v| !v.is_null())
+        && !has_line
+    {
+        object.insert("content".into(), content_item(cap(raw.to_string())));
+    }
+}
+
+fn content_item(text: String) -> Value {
+    json!([{"type": "content", "content": {"type": "text", "text": text}}])
+}
+
+/// A piece of the person's message without the note and the earlier
+/// conversation iii put before it; `""` when nothing of the person's is left.
+pub fn strip_iii(piece: &str) -> String {
+    let mut rest = piece;
+    let mut cut = false;
+    if let Some(after) = rest.strip_prefix(NOTE_HEAD) {
+        let end = [NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT]
+            .iter()
+            .filter_map(|tail| after.find(tail).map(|i| i + tail.len()))
+            .min();
+        let Some(end) = end else {
+            return String::new();
+        };
+        rest = &after[end..];
+        cut = true;
+    }
+    let trimmed = rest.trim_start();
+    let within = trimmed
+        .char_indices()
+        .nth(CONTEXT_CHARS)
+        .map_or(trimmed.len(), |(i, _)| i);
+    if let Some(open) = trimmed.find(EARLIER_OPEN).filter(|&i| i < within) {
+        let Some(close) = trimmed[open..].find(EARLIER_CLOSE) else {
+            return String::new();
+        };
+        rest = &trimmed[open + close + EARLIER_CLOSE.len()..];
+        cut = true;
+        let after = rest.trim_start();
+        if after.starts_with(LEFT_OUT) {
+            rest = after
+                .split_once('\n')
+                .map_or("", |(_, line_after)| line_after);
+        }
+    }
+    match cut {
+        true => rest.trim_start().to_string(),
+        false => piece.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct History {
+    pub rows: Vec<Value>,
+    /// Older messages went for size.
+    pub cut: bool,
+    /// The person's messages and the agent's text replies.
+    pub messages: usize,
+    pub first_message: Option<String>,
+}
+
+/// The rows of `replay`, as the live turns of `harness` would have written
+/// them, stamped `now_ms`.
+pub fn from_replay(replay: Replay, harness: &str, now_ms: i64) -> History {
+    let mut fold = Fold {
+        rows: Vec::new(),
+        index: HashMap::new(),
+        harness,
+        now_ms,
+    };
+    let mut mapper = Mapper::new("history_0");
+    let mut opened = 0;
+    // The person's open message: its id and its pieces.
+    let mut person: Option<(Option<String>, Vec<String>)> = None;
+    for (update, _) in &replay.updates {
+        match update.get("sessionUpdate").and_then(Value::as_str) {
+            Some("tool_call_update")
+                if !update
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| mapper.has_call(id)) => {}
+            Some("user_message_chunk") => {
+                let id = update.get("messageId").and_then(Value::as_str);
+                let text = update.pointer("/content/text").and_then(Value::as_str);
+                let text = text.unwrap_or_default();
+                match &mut person {
+                    Some((Some(open), pieces)) if Some(open.as_str()) == id => {
+                        if let Some(last) = pieces.last_mut() {
+                            last.push_str(text);
+                        }
+                    }
+                    Some((None, pieces)) if id.is_none() => pieces.push(text.to_string()),
+                    _ => {
+                        fold.person(person.take());
+                        fold.apply(mapper.finish(End::Stop(StopReason::End)));
+                        opened += 1;
+                        mapper = Mapper::new(&format!("history_{opened}"));
+                        person = Some((id.map(str::to_string), vec![text.to_string()]));
+                    }
+                }
+            }
+            _ => {
+                fold.person(person.take());
+                fold.apply(mapper.update(update));
+            }
+        }
+    }
+    fold.person(person.take());
+    fold.apply(mapper.finish(End::Stop(StopReason::End)));
+
+    let mut rows = fold.rows;
+    let mut cut = replay.cut;
+    if rows.len() > MAX_ROWS {
+        rows.drain(..rows.len() - MAX_ROWS);
+        cut = true;
+    }
+    if cut {
+        let first = rows.iter().position(is_user).unwrap_or(rows.len());
+        rows.drain(..first);
+    }
+    let said = |row: &Value| {
+        row["role"] == "assistant"
+            && row["content"].as_array().into_iter().flatten().any(|b| {
+                b["type"] == "text" && b["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+            })
+    };
+    let messages = rows.iter().filter(|r| is_user(r) || said(r)).count();
+    let first_message = rows.iter().find(|r| is_user(r)).map(|r| {
+        let t = r["content"][0]["text"].as_str().unwrap_or_default();
+        t.chars().take(FIRST_MESSAGE_CHARS).collect()
+    });
+    History {
+        rows,
+        cut,
+        messages,
+        first_message,
+    }
+}
+
+fn is_user(row: &Value) -> bool {
+    row["role"] == "user"
+}
+
+/// The mapper's writes folded into rows, by entry id in order of first
+/// appearance.
+struct Fold<'a> {
+    rows: Vec<Value>,
+    index: HashMap<String, usize>,
+    harness: &'a str,
+    now_ms: i64,
+}
+
+impl Fold<'_> {
+    /// Closes the person's message: a row unless nothing of theirs is left.
+    fn person(&mut self, message: Option<(Option<String>, Vec<String>)>) {
+        let Some((_, pieces)) = message else {
+            return;
+        };
+        let pieces: Vec<String> = pieces
+            .iter()
+            .map(|p| strip_iii(p))
+            .filter(|p| !p.trim().is_empty())
+            .collect();
+        if !pieces.is_empty() {
+            let text = pieces.join("\n\n");
+            self.rows.push(json!({"role": "user", "content": [{"type": "text", "text": text}], "timestamp": self.now_ms}));
+        }
+    }
+
+    fn apply(&mut self, writes: Vec<Write>) {
+        for write in writes {
+            match write {
+                Write::OpenAssistant { entry_id, content } => self.push(
+                    entry_id,
+                    json!({"role": "assistant", "content": content, "stop_reason": StopReason::End,
+                           "agent": self.harness, "provider": self.harness, "model": "",
+                           "timestamp": self.now_ms}),
+                ),
+                Write::AppendResult {
+                    entry_id,
+                    call_id,
+                    function_id,
+                    content,
+                    details,
+                    is_error,
+                } => self.push(
+                    entry_id,
+                    json!({"role": "function_result", "function_call_id": call_id,
+                           "function_id": function_id, "content": content, "details": details,
+                           "is_error": is_error, "timestamp": self.now_ms}),
+                ),
+                Write::Stream { entry_id, content } | Write::UpdateResult { entry_id, content } => {
+                    self.set(&entry_id, content, None)
+                }
+                Write::CloseAssistant {
+                    entry_id,
+                    content,
+                    stop_reason,
+                }
+                | Write::Rewrite {
+                    entry_id,
+                    content,
+                    stop_reason,
+                } => self.set(&entry_id, content, Some(stop_reason)),
+                Write::Notice { .. } | Write::User { .. } => {}
+            }
+        }
+    }
+
+    fn push(&mut self, entry_id: String, row: Value) {
+        self.index.insert(entry_id, self.rows.len());
+        self.rows.push(row);
+    }
+
+    fn set(&mut self, entry_id: &str, content: Vec<Value>, stop_reason: Option<StopReason>) {
+        let Some(row) = self.index.get(entry_id).map(|&i| &mut self.rows[i]) else {
+            return;
+        };
+        row["content"] = json!(content);
+        if let Some(stop_reason) = stop_reason {
+            row["stop_reason"] = json!(stop_reason);
+        }
+    }
+}
+
+/// `rows` in consecutive slices of at most `BATCH_ROWS` rows and
+/// `BATCH_BYTES` bytes; a larger row goes alone.
+pub fn batches(rows: &[Value]) -> Vec<&[Value]> {
+    let mut out = Vec::new();
+    let (mut start, mut size) = (0, 0);
+    for (i, row) in rows.iter().enumerate() {
+        let n = bytes(row);
+        if i > start && (i - start == BATCH_ROWS || size + n > BATCH_BYTES) {
+            out.push(&rows[start..i]);
+            (start, size) = (i, 0);
+        }
+        size += n;
+    }
+    if start < rows.len() {
+        out.push(&rows[start..]);
+    }
+    out
+}
