@@ -21,6 +21,7 @@
  * | `harnessModels`  | `harness::harnesses::models` | the model picker reads `llm-router` directly (chat harnesses D15) |
  * | `acpBackground`  | `acp-client::background::list` (and `read`, `stop`, `on-changed`) | no background tray, chips or monitor cards in an `acp-<key>` chat (acp-agents §3, §4) |
  * | `adoptHarnesses` | `<harness>::harness::adopt` | an import is never offered to continue in the agent |
+ * | `sessionHarnesses` | `<harness>::harness::sessions` | the import dialog lists no agent's own sessions |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
  * has `harness::retry`, `tmux::accounts::credential` and `session::patch-meta`
@@ -79,12 +80,14 @@ export interface ChatCapabilities {
   acpBackground: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
   adoptHarnesses: string[]
+  /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
+  sessionHarnesses: string[]
 }
 
 /** The flags named by one function; `claudeAccounts` is three of them, `acpBackground` needs `ACP_BACKGROUND_FUNCTIONS` too. */
 type FunctionCapability = Exclude<
   keyof ChatCapabilities,
-  'loaded' | 'claudeAccounts' | 'adoptHarnesses'
+  'loaded' | 'claudeAccounts' | 'adoptHarnesses' | 'sessionHarnesses'
 >
 
 export const CAPABILITY_FUNCTIONS = {
@@ -130,9 +133,19 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   harnessModels: false,
   acpBackground: false,
   adoptHarnesses: [],
+  sessionHarnesses: [],
 }
 
 const ADOPT_SUFFIX = '::harness::adopt'
+const SESSIONS_SUFFIX = '::harness::sessions'
+
+/** The harnesses with a function `<harness><suffix>` in the catalogue, sorted. */
+function harnessesWith(ids: Set<string>, suffix: string): string[] {
+  return [...ids]
+    .filter((id) => id.endsWith(suffix))
+    .map((id) => id.slice(0, -suffix.length))
+    .sort()
+}
 
 const WATCH_FN = 'ade::chat-capabilities-watch'
 /** Internal functions included: the control plane is internal (D37). */
@@ -195,10 +208,8 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     harnesses: ids.has(CAPABILITY_FUNCTIONS.harnesses),
     harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
     acpBackground: ACP_BACKGROUND_FUNCTIONS.every((id) => ids.has(id)),
-    adoptHarnesses: [...ids]
-      .filter((id) => id.endsWith(ADOPT_SUFFIX))
-      .map((id) => id.slice(0, -ADOPT_SUFFIX.length))
-      .sort(),
+    adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
+    sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
   }
 }
 

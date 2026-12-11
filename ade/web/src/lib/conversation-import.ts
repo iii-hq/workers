@@ -1,3 +1,4 @@
+import { errText } from '@/lib/errors'
 import type { HarnessCatalog, HarnessEntry } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 
@@ -222,7 +223,9 @@ export function fallbackTitle(
 }
 
 /** The title to show for a history, whatever the worker that listed it sent. */
-export function conversationTitle(conversation: ExternalConversation): string {
+export function conversationTitle(
+  conversation: Pick<ExternalConversation, 'title' | 'cwd' | 'created_at'>,
+): string {
   return (
     titleFromPrompt(conversation.title) ??
     fallbackTitle(conversation.cwd, conversation.created_at)
@@ -331,4 +334,97 @@ export async function importConversation(
     }
     throw error
   }
+}
+
+export type AgentSession = {
+  agent_session_id: string
+  cwd: string
+  title: string | null
+  /** The agent's `updatedAt`, unchanged. */
+  updated_at: string | null
+}
+export type AgentSessions =
+  | { status: 'ok'; sessions: AgentSession[]; truncated: boolean }
+  | { status: 'unsupported' | 'sign_in' | 'failed'; message: string }
+
+/**
+ * The agents that list their own sessions, ready or waiting for a sign-in
+ * (picking one shows the sign-in sentence). Claude Code and Codex keep their
+ * file sources.
+ */
+export function listedHarnesses(
+  catalog: HarnessCatalog,
+  sessionHarnesses: readonly string[],
+): HarnessEntry[] {
+  const fileSources = Object.values(SOURCE_HARNESS)
+  return catalog.harnesses.filter(
+    (harness) =>
+      (harness.state === 'ready' || harness.state === 'sign_in') &&
+      sessionHarnesses.includes(harness.id) &&
+      !fileSources.includes(harness.id),
+  )
+}
+
+/**
+ * An agent's own sessions, read by starting the agent for a moment. A call
+ * that fails answers `failed` with its sentence, so the dialog has one way to
+ * show any failure.
+ */
+export async function listAgentSessions(
+  harness: string,
+  cwd?: string,
+): Promise<AgentSessions> {
+  try {
+    return await (await getIiiClient()).call<AgentSessions>(
+      `${harness}::harness::sessions`,
+      cwd ? { cwd } : {},
+    )
+  } catch (error) {
+    return { status: 'failed', message: errText(error) }
+  }
+}
+
+/** Attach a listed session to a new chat on its agent, under the title it is shown by. */
+export async function attachSession(
+  harness: string,
+  session: AgentSession,
+  title: string,
+): Promise<{ session_id: string }> {
+  return (await getIiiClient()).call<{ session_id: string }>(
+    'ade::conversations::attach',
+    {
+      harness,
+      agent_session_id: session.agent_session_id,
+      cwd: session.cwd,
+      title,
+    },
+  )
+}
+
+/** A listed session as a dialog row; a missing or unreadable date stays `NaN` (no date shown). */
+export function sessionConversation(
+  session: AgentSession,
+): Omit<ExternalConversation, 'source'> {
+  const t = Date.parse(session.updated_at ?? '')
+  return {
+    id: session.agent_session_id,
+    title: session.title ?? '',
+    cwd: session.cwd,
+    created_at: t,
+    updated_at: t,
+  }
+}
+
+/** The sessions whose title or folder contains the query, ignoring case. */
+export function searchSessions(
+  sessions: AgentSession[],
+  query: string,
+): AgentSession[] {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return sessions
+  return sessions.filter(
+    (session) =>
+      (session.title ?? '').toLowerCase().includes(needle) ||
+      session.cwd.toLowerCase().includes(needle),
+  )
 }
