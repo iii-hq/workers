@@ -8,6 +8,7 @@
 //! and response shapes, the pure decision and the texts; the turn loop does
 //! the I/O.
 
+use iii_sdk::IIIClient;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -272,6 +273,41 @@ pub fn notice_text(list: &TodoList) -> Option<String> {
         }
     }
     Some(text)
+}
+
+/// Store the session's whole list.
+pub async fn put(
+    iii: &IIIClient,
+    session_id: &str,
+    list: &TodoList,
+    timeout_ms: u64,
+) -> Result<(), HarnessError> {
+    let value = serde_json::to_value(list)
+        .map_err(|e| HarnessError::State(format!("todo list serialize: {e}")))?;
+    crate::state::state_set(iii, SCOPE, session_id, value, timeout_ms).await
+}
+
+/// The session's list (`None` when absent or unparseable: a list from a newer
+/// harness degrades to "no list", never an error).
+pub async fn get(
+    iii: &IIIClient,
+    session_id: &str,
+    timeout_ms: u64,
+) -> Result<Option<TodoList>, HarnessError> {
+    let v = crate::state::state_get(iii, SCOPE, session_id, timeout_ms).await?;
+    if v.is_null() {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value(v).ok())
+}
+
+/// Drop the session's list when the session itself is deleted.
+pub async fn delete(
+    iii: &IIIClient,
+    session_id: &str,
+    timeout_ms: u64,
+) -> Result<(), HarnessError> {
+    crate::state::state_delete(iii, SCOPE, session_id, timeout_ms).await
 }
 
 #[cfg(test)]
