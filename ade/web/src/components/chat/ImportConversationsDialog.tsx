@@ -71,7 +71,11 @@ import {
   titleFromPrompt,
 } from '@/lib/conversation-import'
 import { errText } from '@/lib/errors'
-import { refreshHarnessCatalog, useHarnessCatalog } from '@/lib/harnesses'
+import {
+  type HarnessEntry,
+  refreshHarnessCatalog,
+  useHarnessCatalog,
+} from '@/lib/harnesses'
 import { formatElapsed } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
 
@@ -1133,7 +1137,8 @@ export function ImportConversationsDialog({
 }) {
   const [source, setSource] = useState<ConversationSource>('codex')
   // The listed source picked; null means the file source `source`.
-  const [agentId, setAgentId] = useState<string | null>(null)
+  const [pickedAgent, setPickedAgent] = useState<HarnessEntry | null>(null)
+  const agentId = pickedAgent?.id ?? null
   const [sessions, setSessions] = useState<AgentSessions | null>(null)
   const [folderDraft, setFolderDraft] = useState('')
   const [folder, setFolder] = useState('')
@@ -1162,8 +1167,12 @@ export function ImportConversationsDialog({
   const caps = useChatCapabilities(open)
   const catalog = useHarnessCatalog(open && caps.harnesses)
   const agent = continueHarness(source, catalog, caps.adoptHarnesses)
-  const listed = listedHarnesses(catalog, caps.sessionHarnesses)
-  // An agent that leaves the catalogue drops the dialog back to the file source.
+  const present = listedHarnesses(catalog, caps.sessionHarnesses)
+  // A run keeps its agent on screen, also one that left the catalogue mid-run.
+  const listed =
+    busy && pickedAgent && !present.some((h) => h.id === pickedAgent.id)
+      ? [...present, pickedAgent]
+      : present
   const listedAgent = listed.find((h) => h.id === agentId) ?? null
   const listedAgentId = listedAgent?.id ?? null
   const sourceOptions: SelectOption<string>[] = [
@@ -1172,6 +1181,11 @@ export function ImportConversationsDialog({
   ]
   const [continueInAgent, setContinueInAgent] = useState(true)
   const continuing = agent !== null && continueInAgent
+
+  // An agent that leaves the catalogue drops the dialog back to the file source, but never mid-run; it is not listed again until it is picked again.
+  useEffect(() => {
+    if (agentId !== null && !listedAgent) setPickedAgent(null)
+  }, [agentId, listedAgent])
 
   // The catalogue is read once per tab; the person may have signed in since.
   useEffect(() => {
@@ -1192,11 +1206,11 @@ export function ImportConversationsDialog({
     generation.current += 1
     if (!open) {
       // Closing forgets a picked agent: the next opening starts no agent until one is picked.
-      setAgentId(null)
+      setPickedAgent(null)
       return
     }
-    // Search must never reach the agent; only the listing effect reads it.
-    if (listedAgentId) return
+    // Search must never reach the agent, and the file list never runs behind a picked one.
+    if (agentId !== null) return
     let cancelled = false
     setLoading(true)
     // A new search keeps the current list on screen until the next one lands;
@@ -1227,12 +1241,12 @@ export function ImportConversationsDialog({
     return () => {
       cancelled = true
     }
-  }, [open, source, search, retry, listedAgentId])
+  }, [open, source, search, retry, agentId])
 
   useEffect(() => {
     setPreview(null)
     setPreviewError('')
-    if (!openId || !open || listedAgentId) {
+    if (!openId || !open || agentId !== null) {
       setPreviewLoading(false)
       return
     }
@@ -1251,7 +1265,7 @@ export function ImportConversationsDialog({
     return () => {
       cancelled = true
     }
-  }, [source, openId, open, listedAgentId])
+  }, [source, openId, open, agentId])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly asks the agent again.
   useEffect(() => {
@@ -1309,10 +1323,10 @@ export function ImportConversationsDialog({
     setSessions(null)
     const file = SOURCE_OPTIONS.find((o) => o.value === next)
     if (file) {
-      setAgentId(null)
+      setPickedAgent(null)
       setSource(file.value)
     } else {
-      setAgentId(next)
+      setPickedAgent(listed.find((h) => h.id === next) ?? null)
       // The file list's footer, skipped count and notices all read `discovery`.
       setDiscovery(null)
     }

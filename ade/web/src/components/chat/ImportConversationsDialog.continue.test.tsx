@@ -7,6 +7,7 @@ import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import {
   ALL_HARNESS_CAPABILITIES,
   BUILT_IN_HARNESS,
+  getHarnessCatalog,
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
 
@@ -184,6 +185,13 @@ const folderInput = () => {
   return input
 }
 const row = (id: string) => document.querySelector(`[data-import-row="${id}"]`)
+function selectBox(id: string): HTMLElement {
+  const box = document.querySelector<HTMLElement>(
+    `[data-import-row="${id}"] [aria-label^="Select "]`,
+  )
+  if (!box) throw new Error(`no checkbox for ${id}`)
+  return box
+}
 const retryButtons = () =>
   [...document.querySelectorAll('button')].filter(
     (b) => b.textContent?.trim() === 'Retry',
@@ -507,6 +515,100 @@ it('keeps a refused session selected, with its sentence, after Import more', asy
   expect(document.body.textContent).toContain(
     'Another chat already continues this OpenCode session.',
   )
+})
+
+async function dropAgent(id: string) {
+  const catalog = getHarnessCatalog()
+  await act(async () =>
+    setHarnessCatalogForTests({
+      ...catalog,
+      harnesses: catalog.harnesses.filter((h) => h.id !== id),
+    }),
+  )
+  await flush()
+  return catalog
+}
+
+it('drops an agent that leaves the catalogue, and does not list it again when it comes back', async () => {
+  // No Codex history on this machine: the file source shows its own screen.
+  const files = mocks.call.getMockImplementation()
+  mocks.call.mockImplementation(async (id, payload) =>
+    id === 'ade::conversations::discover'
+      ? {
+          source: 'codex',
+          directory: '/home/u/.codex',
+          warnings: [],
+          available: false,
+          conversations: [],
+          next_cursor: null,
+        }
+      : files?.(id, payload),
+  )
+  withAgents(() => ({ status: 'ok', sessions: [listed], truncated: false }))
+  await openDialog()
+  await pickSource('OpenCode')
+  expect(sessionCalls()).toEqual([{}])
+  const catalog = await dropAgent('acp-opencode')
+  expect(sourceSelect().textContent?.trim()).toBe('Codex')
+  await act(async () => setHarnessCatalogForTests(catalog))
+  await flush()
+  expect(sessionCalls()).toEqual([{}])
+  expect(sourceSelect().textContent?.trim()).toBe('Codex')
+  expect(row('ses_1')).toBeNull()
+})
+
+it('keeps a listed run on screen when its agent leaves the catalogue mid-run', async () => {
+  let finish: (answer: unknown) => void = () => {}
+  withAgents(
+    () => ({ status: 'ok', sessions: [listed], truncated: false }),
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(selectBox('ses_1'))
+  await click(button('Continue in OpenCode'))
+  await dropAgent('acp-opencode')
+  expect(row('ses_1')?.getAttribute('data-status')).toBe('importing')
+  expect(selectBox('ses_1').hasAttribute('data-disabled')).toBe(true) // still busy
+  expect(sourceSelect().textContent?.trim()).toBe('OpenCode')
+  await act(async () => finish({ session_id: 'chat-1' }))
+  await flush()
+  expect(attaches()).toHaveLength(1)
+  // The run is over and the agent is gone: back to the file source.
+  expect(sourceSelect().textContent?.trim()).toBe('Codex')
+})
+
+it('never shows a list that answers after another agent was picked', async () => {
+  let answerOpenCode: (answer: unknown) => void = () => {}
+  const grokRow = { ...listed, agent_session_id: 'ses_9', title: 'Grok work' }
+  withAgents((_payload, id) =>
+    id === 'acp-opencode::harness::sessions'
+      ? new Promise((resolve) => {
+          answerOpenCode = resolve
+        })
+      : { status: 'ok', sessions: [grokRow], truncated: false },
+  )
+  await openDialog()
+  await pickSource('OpenCode')
+  await pickSource('Grok Build')
+  await act(async () =>
+    answerOpenCode({ status: 'ok', sessions: [listed], truncated: false }),
+  )
+  await flush()
+  expect(row('ses_1')).toBeNull()
+  await click(selectBox('ses_9'))
+  await click(button('Continue in Grok Build'))
+  expect(attaches()).toEqual([
+    {
+      harness: 'acp-grok',
+      agent_session_id: 'ses_9',
+      cwd: '/work/app',
+      title: 'Grok work',
+    },
+  ])
 })
 
 it('forgets the picked agent when the dialog closes', async () => {
