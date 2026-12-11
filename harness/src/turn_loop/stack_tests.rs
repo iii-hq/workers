@@ -682,6 +682,97 @@ async fn only_a_step_calling_memory_reads_the_recall_ledger() {
     assert_eq!(turn["recall_sent"], true, "{turn}");
 }
 
+/// A compaction that summarized the `harness::todo` call away tells an open
+/// list back once; the state read happens only when the window lacks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compacted_window_with_an_open_list_gets_it_back_once() {
+    const NOTE: &str = "NOTE: your execution list from harness::todo";
+    let list_reads = |calls: &[(String, Value)]| {
+        calls
+            .iter()
+            .filter(|(f, data)| f == "harness::state::get" && data["scope"] == "harness_todo")
+            .count()
+    };
+    let todo_notices = |calls: &[(String, Value)]| {
+        calls
+            .iter()
+            .filter(|(f, data)| {
+                f == "session::append"
+                    && data["custom"]["custom_type"] == crate::window::MODEL_NOTICE
+                    && data["custom"]["data"]["kind"] == "todo"
+            })
+            .count()
+    };
+    let compacted = json!([
+        {"entry_id": "e_t0_1_assistant", "message": {"role": "assistant",
+            "stop_reason": "function_call", "model": "fake", "provider": "fake", "timestamp": 2,
+            "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
+            "content": [{"type": "function_call", "id": "call_todo",
+                "function_id": "harness::todo", "arguments": {"items": []}}]}},
+        {"entry_id": "e_t0_call_todo", "message": {"role": "function_result",
+            "function_call_id": "call_todo", "function_id": "harness::todo",
+            "content": [{"type": "text", "text": "ok"}], "details": null,
+            "is_error": false, "timestamp": 3}},
+        {"entry_id": "e_t0_2_compaction", "custom": {"custom_type": "compaction",
+            "data": {"summary": "S", "tail_start_entry_id": null}}},
+        {"entry_id": "e_u2", "message": {"role": "user", "timestamp": 4,
+            "content": [{"type": "text", "text": "u2"}]}}
+    ]);
+    // A notice changes the request, so the step re-counts it.
+    let stored_list = |status: &str| {
+        json!({"harness_todo": {"items": [{"label": "A", "status": status}], "updated_at_ms": 1},
+            "context::count-tokens": {"tokens": 12}})
+    };
+    let open = stored_list("in_progress");
+    let run = |stored: Value, hooks: Value| {
+        run_on_fake_engine(
+            json!({}),
+            stored,
+            Some(text_reply(0.25)["message"].clone()),
+            hooks,
+            step_one,
+        )
+    };
+
+    // (a) Nothing stored: never compacted, no read.
+    let (result, calls, _) = run(json!([]), open.clone()).await;
+    result.unwrap();
+    assert_eq!(list_reads(&calls), 0, "{calls:?}");
+    assert_eq!(todo_notices(&calls), 0, "{calls:?}");
+
+    // (b) Compacted with an open list: one read, one notice, sent last.
+    let (result, calls, _) = run(compacted.clone(), open.clone()).await;
+    result.unwrap();
+    assert_eq!(list_reads(&calls), 1, "{calls:?}");
+    assert_eq!(todo_notices(&calls), 1, "{calls:?}");
+    let chat = calls
+        .iter()
+        .find(|(f, _)| f == "router::chat")
+        .map(|(_, data)| data)
+        .expect("the model is asked");
+    let last = chat["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["role"], "user", "{last}");
+    let text = last["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with(NOTE), "{text}");
+
+    // (c) The notice is still in the window: no read, no second notice.
+    let mut told = compacted.clone();
+    told.as_array_mut().unwrap().push(json!(
+        {"entry_id": "e_t0_2_notice_0", "custom": {"custom_type": "model_notice",
+            "data": {"kind": "todo", "text": format!("{NOTE}, kept across the compaction.")}}}
+    ));
+    let (result, calls, _) = run(told, open.clone()).await;
+    result.unwrap();
+    assert_eq!(list_reads(&calls), 0, "{calls:?}");
+    assert_eq!(todo_notices(&calls), 0, "{calls:?}");
+
+    // (d) Every item completed: one read, no notice.
+    let (result, calls, _) = run(compacted, stored_list("completed")).await;
+    result.unwrap();
+    assert_eq!(list_reads(&calls), 1, "{calls:?}");
+    assert_eq!(todo_notices(&calls), 0, "{calls:?}");
+}
+
 /// A stop mid-generation still runs the post_generate hooks: writing the next
 /// phase over its `stopping` ack would show the stop as not taken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3149,6 +3240,9 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
                     if data["scope"] == crate::filesystem_grants::FILESYSTEM_GRANTS_SCOPE =>
                 {
                     hooks[crate::filesystem_grants::FILESYSTEM_GRANTS_SCOPE].clone()
+                }
+                "state::get" | "harness::state::get" if data["scope"] == crate::todo::SCOPE => {
+                    hooks[crate::todo::SCOPE].clone()
                 }
                 "state::set" if data["scope"] == "harness_turn" => {
                     *stored_turn.lock().unwrap() = data["value"].clone();

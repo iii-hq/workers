@@ -1061,12 +1061,31 @@ async fn generate_step(
         &policy,
         &entries,
     );
+    // A compaction that summarized the todo call away: tell the open list once.
+    let todo_notice = if todo_notice_wanted(&anchor, &entries, &window) {
+        match Box::pin(crate::todo::get(
+            &deps.iii,
+            &record.session_id,
+            cfg.session_timeout_ms,
+        ))
+        .await
+        {
+            Ok(list) => list.as_ref().and_then(crate::todo::notice_text),
+            Err(e) => {
+                tracing::warn!(session_id = %record.session_id, error = %e, "todo list read failed; no list notice this step");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let step_notices: Vec<(&'static str, Value)> = [
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
         (crate::file_ledger::FILE_CHANGED, file_changed.clone()),
         (PARALLEL_REQUEST_NOTICE_KIND, parallel_request),
+        (crate::todo::NOTICE_KIND, todo_notice),
     ]
     .into_iter()
     .filter_map(|(kind, notice)| Some((kind, notice_message(notice?))))
@@ -6208,6 +6227,21 @@ fn parallel_request_notice(
     });
     (!sent).then(|| PARALLEL_REQUEST_NOTICE.to_string())
 }
+
+/// Whether this step should tell the stored todo list back: a compaction is in
+/// effect, the log holds a successful `harness::todo` result, and the window
+/// shows neither that call nor an earlier todo notice. Gates the state read.
+fn todo_notice_wanted(
+    anchor: &CompactionAnchor,
+    entries: &[LoadedEntry],
+    window: &crate::window::Window,
+) -> bool {
+    anchor.summary.is_some()
+        && crate::window::log_holds_successful_result(entries, crate::todo::TODO_ID)
+        && !crate::window::holds_successful_call(window, crate::todo::TODO_ID)
+        && crate::window::latest_notice_text(entries, window, crate::todo::NOTICE_KIND).is_none()
+}
+
 const PRELOADED_STALE_NOTICE_KIND: &str = "preloaded-stale";
 const RUNTIME_CONTEXT_NOTICE_KIND: &str = "runtime-context";
 const HOOK_NOTICE_KIND: &str = "hook";
@@ -6973,6 +7007,74 @@ mod tests {
             ),
             CompactionAnchor::default()
         );
+    }
+
+    #[test]
+    fn todo_notice_wanted_only_after_a_compaction_without_the_list_in_the_window() {
+        use super::{LoadedEntry, compaction_anchor, todo_notice_wanted};
+        use serde_json::{Value, json};
+        let entry = |value: Value| -> LoadedEntry { serde_json::from_value(value).unwrap() };
+        let user = |id: &str| {
+            entry(json!({ "entry_id": id, "message": {
+                "role": "user", "content": [{ "type": "text", "text": id }], "timestamp": 1
+            }}))
+        };
+        let call = || {
+            entry(json!({ "entry_id": "a1", "message": {
+                "role": "assistant", "content": [{ "type": "function_call", "id": "c1",
+                    "function_id": "harness::todo", "arguments": { "items": [] } }],
+                "stop_reason": "function_call", "model": "m", "provider": "p", "timestamp": 2
+            }}))
+        };
+        let result = || {
+            entry(json!({ "entry_id": "r1", "message": {
+                "role": "function_result", "function_call_id": "c1", "function_id": "harness::todo",
+                "content": [{ "type": "text", "text": "ok" }], "details": null,
+                "is_error": false, "timestamp": 3
+            }}))
+        };
+        let compaction = |tail: Value| {
+            entry(
+                json!({ "entry_id": "k1", "custom": { "custom_type": "compaction",
+                "data": { "summary": "S", "tail_start_entry_id": tail } } }),
+            )
+        };
+        let notice = || {
+            entry(
+                json!({ "entry_id": "n1", "custom": { "custom_type": "model_notice",
+                "data": { "kind": "todo", "text": "NOTE: your execution list" } } }),
+            )
+        };
+        let wanted = |path: &[LoadedEntry]| {
+            let anchor = compaction_anchor("s", path);
+            let window = crate::window::build("s", path, anchor.window_start, None, None);
+            todo_notice_wanted(&anchor, path, &window)
+        };
+
+        assert!(!wanted(&[user("u1"), call(), result(), user("u2")]));
+        assert!(wanted(&[
+            user("u1"),
+            call(),
+            result(),
+            compaction(Value::Null),
+            user("u2")
+        ]));
+        assert!(!wanted(&[
+            user("u1"),
+            call(),
+            result(),
+            compaction(json!("a1")),
+            user("u2")
+        ]));
+        assert!(!wanted(&[
+            user("u1"),
+            call(),
+            result(),
+            compaction(Value::Null),
+            notice(),
+            user("u2")
+        ]));
+        assert!(!wanted(&[user("u1"), compaction(Value::Null), user("u2")]));
     }
 
     #[test]
