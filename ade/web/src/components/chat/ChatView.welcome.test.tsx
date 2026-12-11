@@ -2,6 +2,12 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/Tooltip'
 import type { ChatBackend } from '@/lib/backend'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import {
+  ALL_HARNESS_CAPABILITIES,
+  BUILT_IN_HARNESS,
+  setHarnessCatalogForTests,
+} from '@/lib/harnesses'
 import type { Conversation } from '@/types/chat'
 import { ChatView } from './ChatView'
 
@@ -118,11 +124,16 @@ describe('a chat that continues a session from its agent’s list', () => {
     ).not.toContain('data-continued-session')
   })
 
-  describe('on a harness that is not ready', () => {
+  describe('with a conversations context', () => {
     afterEach(() => {
       ctx.value = null
+      setChatCapabilitiesForTests(null)
+      setHarnessCatalogForTests(null)
     })
-    const withHarness = (status: { present: boolean; stopped: boolean }) => {
+    const withHarness = (
+      status: { present: boolean; stopped: boolean },
+      extra: { modelOptions?: unknown[]; conversationLoadErrors?: object } = {},
+    ) => {
       ctx.value = {
         conversations: [],
         connectionState: 'connected',
@@ -138,8 +149,59 @@ describe('a chat that continues a session from its agent’s list', () => {
         },
         getDraftText: () => undefined,
         getDraftAttachments: () => undefined,
+        ...extra,
       }
     }
+    const ready = () =>
+      withHarness(
+        { present: true, stopped: false },
+        { modelOptions: [{ id: 'm', label: 'M' }] },
+      )
+
+    it('shows the line on a present, ready harness', () => {
+      ready()
+      expect(render(continued)).toContain('data-continued-session')
+    })
+
+    it('names the agent as the catalogue does', () => {
+      ready()
+      setChatCapabilitiesForTests({ harnesses: true })
+      setHarnessCatalogForTests({
+        default: 'iii',
+        harnesses: [
+          BUILT_IN_HARNESS,
+          {
+            id: 'acp-opencode',
+            name: 'OpenCode',
+            description: '',
+            worker: 'acp-client',
+            state: 'ready',
+            capabilities: ALL_HARNESS_CAPABILITIES,
+          },
+        ],
+      })
+      expect(render(continued)).toContain(
+        'This chat continues “Fix the parser” in OpenCode.',
+      )
+    })
+
+    it('keeps the model setup screen when no model is connected', () => {
+      withHarness({ present: true, stopped: false })
+      const html = render(continued)
+      expect(html).toContain('Set up a model')
+      expect(html).not.toContain('data-continued-session')
+    })
+
+    it('says nothing when the transcript failed to load', () => {
+      withHarness(
+        { present: true, stopped: false },
+        {
+          modelOptions: [{ id: 'm', label: 'M' }],
+          conversationLoadErrors: { c2: 'The transcript read timed out.' },
+        },
+      )
+      expect(render(continued)).not.toContain('data-continued-session')
+    })
 
     it('keeps the install screen when the harness is not there', () => {
       withHarness({ present: false, stopped: false })

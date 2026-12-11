@@ -4074,6 +4074,7 @@ export function ChatView({
     conversation.sessionMetadata?.external_source === conversation.harness &&
     shownMessages.length === 0 &&
     conversation.hydrated !== false &&
+    !transcriptLoadFailed &&
     !isThinking &&
     // The line stands in for the welcome only: a missing, stopped or failing harness keeps its recovery screen.
     resolveEmptyState(
