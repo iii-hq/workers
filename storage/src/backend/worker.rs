@@ -390,16 +390,10 @@ impl Backend for WorkerBackend {
             )
             .await?;
         let function_id = self.function_id("getObject");
-        // Refuse a body that cannot fit the cap before allocating for it.
-        ByteRange::check_cap(0, decoded_len(&reply.body_base64), Some(cap))?;
-        let body = B64
-            .decode(reply.body_base64.as_bytes())
-            .map_err(|_| invalid_reply(&function_id, "`body_base64` is not base64".into()))?;
-        // Hold the provider to exactly what was asked: never more bytes than
-        // the cap, starting at the requested offset, and every byte of the
-        // span. A short or shifted body would be a truncated copy or a
-        // corrupted download.
-        ByteRange::check_cap(0, body.len() as u64, Some(cap))?;
+        // Hold the provider to exactly what was asked: starting at the
+        // requested offset, every byte of the span its `size` implies, and
+        // no more than the cap. A short or shifted body would be a truncated
+        // copy or a corrupted download.
         let offset = req.range.map_or(0, |range| range.offset);
         if reply.offset.is_some_and(|answered| answered != offset) {
             return Err(invalid_reply(
@@ -416,15 +410,24 @@ impl Backend for WorkerBackend {
             })?,
             None => (0, reply.size),
         };
-        if body.len() as u64 != end - start {
-            return Err(invalid_reply(
+        let span = end - start;
+        ByteRange::check_cap(start, end, Some(cap))?;
+        // Before allocating: the encoded length gives the decoded length.
+        let holds = |len: u64| {
+            invalid_reply(
                 &function_id,
-                format!(
-                    "`body_base64` holds {} bytes where the request covers {}",
-                    body.len(),
-                    end - start
-                ),
-            ));
+                format!("`body_base64` holds {len} bytes where the request covers {span}"),
+            )
+        };
+        let encoded = decoded_len(&reply.body_base64);
+        if encoded != span {
+            return Err(holds(encoded));
+        }
+        let body = B64
+            .decode(reply.body_base64.as_bytes())
+            .map_err(|_| invalid_reply(&function_id, "`body_base64` is not base64".into()))?;
+        if body.len() as u64 != span {
+            return Err(holds(body.len() as u64));
         }
         Ok(GetResp {
             body,
@@ -767,6 +770,33 @@ mod tests {
                 "{err:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn more_bytes_than_the_span_is_invalid_not_too_large() {
+        // A ranged read of 4 bytes answered with the whole 11-byte object.
+        let message = invalid(
+            object(b"hello world", 11, Some(0)),
+            GetReq {
+                key: "k".into(),
+                range: Some(ByteRange {
+                    offset: 0,
+                    length: Some(4),
+                }),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(
+            message.contains("holds 11 bytes where the request covers 4"),
+            "{message}"
+        );
+        // An unranged read whose body is longer than the `size` it reports.
+        let message = invalid(object(b"hello world", 5, None), get("k")).await;
+        assert!(
+            message.contains("holds 11 bytes where the request covers 5"),
+            "{message}"
+        );
     }
 
     #[tokio::test]
