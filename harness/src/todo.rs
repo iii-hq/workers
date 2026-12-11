@@ -301,12 +301,19 @@ pub async fn get(
     Ok(serde_json::from_value(v).ok())
 }
 
-/// Drop the session's list when the session itself is deleted.
+/// Clear the session's list (an empty list, or the session's deletion).
 pub async fn delete(
     iii: &IIIClient,
     session_id: &str,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
+    // The delete is a compare-and-set write: an absent key would get a null row.
+    if crate::state::state_get(iii, SCOPE, session_id, timeout_ms)
+        .await?
+        .is_null()
+    {
+        return Ok(());
+    }
     crate::state::state_delete(iii, SCOPE, session_id, timeout_ms).await
 }
 

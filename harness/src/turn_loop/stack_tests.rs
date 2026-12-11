@@ -4056,17 +4056,31 @@ async fn harness_todo_is_absent_under_a_deny_and_for_a_turn_that_may_call_nothin
     }
 }
 
-/// An empty list clears the stored one: the key is written `null`.
+/// An empty list clears a stored one: the key is written `null`. With no
+/// list stored nothing is written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_empty_list_clears_the_key() {
-    let (result, calls, turn) = generate(todo_reply(true, &[])).await;
-    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    let writes = todo_writes(&calls);
-    assert_eq!(writes.len(), 1, "{calls:?}");
-    assert!(writes[0]["value"].is_null(), "{}", writes[0]);
-    let results = todo_results(&calls);
-    assert_eq!(results.len(), 1, "{calls:?}");
-    assert_eq!(results[0]["content"][0]["text"], "List cleared.");
+    let stored = json!({"harness_todo": {"items": [{"label": "A", "status": "in_progress"}],
+        "updated_at_ms": 1}});
+    for (hooks, write_count) in [(stored, 1), (json!({}), 0)] {
+        let (result, calls, turn) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(todo_reply(true, &[])),
+            hooks.clone(),
+            step_one,
+        )
+        .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+        let writes = todo_writes(&calls);
+        assert_eq!(writes.len(), write_count, "{hooks} {calls:?}");
+        if let Some(write) = writes.first() {
+            assert_eq!(write.get("value"), Some(&Value::Null), "{write}");
+        }
+        let results = todo_results(&calls);
+        assert_eq!(results.len(), 1, "{calls:?}");
+        assert_eq!(results[0]["content"][0]["text"], "List cleared.");
+    }
 }
 
 /// A list the decision refuses is never written; the model reads why and the
