@@ -74,6 +74,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
@@ -1726,8 +1727,7 @@ export function ChatContextPanel({
                     <Tooltip>
                       <TooltipTrigger
                         render={
-                          <Pressable
-                            className={uiClasses.treeItemAction}
+                          <TreeItemAction
                             data-tone="alert"
                             aria-label={`Remove ${label}`}
                             disabled={busyObserverId === observer.id}
@@ -1737,7 +1737,7 @@ export function ChatContextPanel({
                             }}
                           >
                             <X aria-hidden />
-                          </Pressable>
+                          </TreeItemAction>
                         }
                       />
                       <TooltipContent side="bottom">Remove</TooltipContent>
@@ -2600,8 +2600,7 @@ function CopyAction({ text, label }: { text: string; label: string }) {
     <Tooltip>
       <TooltipTrigger
         render={
-          <Pressable
-            className={uiClasses.treeItemAction}
+          <TreeItemAction
             aria-label={label}
             onClick={(event) => {
               event.stopPropagation()
@@ -2609,7 +2608,7 @@ function CopyAction({ text, label }: { text: string; label: string }) {
             }}
           >
             <Copy aria-hidden />
-          </Pressable>
+          </TreeItemAction>
         }
       />
       <TooltipContent side="bottom">{label}</TooltipContent>

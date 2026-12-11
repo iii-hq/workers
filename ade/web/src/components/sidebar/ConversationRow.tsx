@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/ChatMenu'
 import { DotMatrix } from '@/components/ui/DotMatrix'
 import { Pressable } from '@/components/ui/Pressable'
+import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import {
@@ -53,15 +54,6 @@ import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import { MarqueeLabel } from './MarqueeLabel'
-
-/* The menu trigger is the one action that survives on touch, so it carries
- the 48px coarse-pointer target the tree recipe is built around. */
-const menuActionClassName = `${uiClasses.treeItemAction} pointer-coarse:min-h-12 pointer-coarse:min-w-12`
-
-/* The pin shortcut is a hover affordance for a pointer; touch reaches Pin
- through the menu, so the shortcut drops off coarse pointers. A pinned
- chat's pin stays on show in the same place, hovered or not. */
-const pinActionClassName = `${uiClasses.treeItemAction} conversation-row__pin`
 
 interface ConversationRowProps {
   conversation: Conversation
@@ -300,8 +292,11 @@ export function ConversationRow({
           <Tooltip>
             <TooltipTrigger
               render={
-                <Pressable
-                  className={pinActionClassName}
+                /* The pin shortcut is a hover affordance for a pointer; touch
+                 reaches Pin through the menu, so the shortcut drops off coarse
+                 pointers. A pinned chat's pin stays on show, hovered or not. */
+                <TreeItemAction
+                  data-row-pin=""
                   data-pointer={pinned ? undefined : 'fine'}
                   data-pinned-mark={pinned ? '' : undefined}
                   aria-label={`${pinned ? 'unpin' : 'pin'} ${conversation.title}`}
@@ -313,7 +308,7 @@ export function ConversationRow({
                   onKeyDown={(e) => e.stopPropagation()}
                 >
                   <Pin aria-hidden />
-                </Pressable>
+                </TreeItemAction>
               }
             />
             <TooltipContent side="bottom">
@@ -342,8 +337,10 @@ export function ConversationRow({
               <Tooltip>
                 <TooltipTrigger
                   render={
+                    /* The menu trigger is the one action that survives on
+                     touch, so it carries the 48px coarse-pointer target. */
                     <DropdownMenuTrigger
-                      className={menuActionClassName}
+                      render={<TreeItemAction touch />}
                       aria-label={`more actions for ${conversation.title}`}
                     >
                       <Ellipsis aria-hidden />

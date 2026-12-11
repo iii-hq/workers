@@ -12,15 +12,24 @@ import { cn } from '@/lib/utils'
 
 export type TableDensity = 'comfortable' | 'compact'
 
-/** The scrolling box around a table: horizontal overflow, nothing else. */
+/**
+ * The scrolling box around a table: horizontal overflow, nothing else.
+ * `framed` draws the card ring on the scroller itself, with a focus ring
+ * for when it is a keyboard stop (chat markdown tables).
+ */
 export const TableViewport = React.forwardRef<
   HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
+  React.HTMLAttributes<HTMLDivElement> & { variant?: 'default' | 'framed' }
+>(({ className, variant = 'default', ...props }, ref) => (
   <div
     ref={ref}
     data-slot="table-container"
-    className={cn('relative w-full overflow-x-auto', className)}
+    className={cn(
+      'relative w-full overflow-x-auto',
+      variant === 'framed' &&
+        'rounded-lg border border-border focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+      className,
+    )}
     {...props}
   />
 ))

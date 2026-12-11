@@ -57,11 +57,6 @@
       "count": 36
     }
   },
-  "src/components/chat/ChatContextPanel.tsx": {
-    "shadcn/require-static-classes": {
-      "count": 2
-    }
-  },
   "src/components/chat/ChatPanel.tsx": {
     "shadcn/no-restyle": {
       "count": 5
@@ -502,11 +497,6 @@
       "count": 11
     }
   },
-  "src/components/sidebar/ConversationRow.tsx": {
-    "shadcn/require-static-classes": {
-      "count": 2
-    }
-  },
   "src/components/sidebar/ConversationSidebar.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 3
@@ -595,9 +585,6 @@
   "src/lib/markdown.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 6
-    },
-    "shadcn/no-restyle": {
-      "count": 16
     }
   },
   "src/lib/syntax.tsx": {

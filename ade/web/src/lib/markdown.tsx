@@ -293,10 +293,12 @@ function FileReferenceButton({
  */
 function StorageLinkButton({
   link,
+  look,
   className,
   children,
 }: {
   link: StorageLink
+  look: 'link' | 'inline-file'
   className?: string
   children: ReactNode
 }) {
@@ -305,7 +307,12 @@ function StorageLinkButton({
   return (
     <>
       <Pressable
-        className={className}
+        className={cn(
+          look === 'link' &&
+            'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+          look === 'inline-file' && 'chat-inline-file-button',
+          className,
+        )}
         title={`open ${storageLinkLabel(link)} in Storage`}
         aria-describedby={error ? id : undefined}
         onClick={(event) => {
@@ -357,14 +364,7 @@ function MarkdownLink({
   const storage = href ? parseStorageLink(href) : null
   if (storage) {
     return (
-      <StorageLinkButton
-        link={storage}
-        className={cn(
-          linkClassName,
-          'cursor-pointer text-left break-words focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
-          className,
-        )}
-      >
+      <StorageLinkButton link={storage} look="link" className={className}>
         {children}
       </StorageLinkButton>
     )
@@ -450,7 +450,7 @@ function InlineCode({
       : null
   if (storage) {
     return (
-      <StorageLinkButton link={storage} className="chat-inline-file-button">
+      <StorageLinkButton link={storage} look="inline-file">
         <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
           {children}
         </code>
@@ -839,7 +839,8 @@ const components: Components = {
      at a bounded width, so one long column cannot crowd out the others. */
   table: ({ className, ...rest }) => (
     <TableViewport
-      className="my-4 rounded-lg border border-border focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      variant="framed"
+      className="my-4"
       // A keyboard stop: Safari focuses no scroll container on its own.
       tabIndex={0}
     >

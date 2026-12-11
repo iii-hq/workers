@@ -196,7 +196,7 @@
 }
 
 /* A pinned chat's pin is on show at rest, in the quiet metadata tone. */
-.conversation-tree .conversation-row__pin[data-pinned-mark] {
+.conversation-tree [data-row-pin][data-pinned-mark] {
   opacity: 1;
 }
 
@@ -229,7 +229,7 @@
       :focus-within,
       [data-menu-open]
     )
-    .conversation-row__pin:not([data-pinned-mark]) {
+    [data-row-pin]:not([data-pinned-mark]) {
     display: none;
   }
 }
