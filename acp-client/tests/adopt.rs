@@ -471,6 +471,67 @@ async fn a_refused_resume_starts_a_new_session_with_the_earlier_messages() {
 }
 
 #[tokio::test]
+async fn a_session_open_in_another_client_fails_the_turn_and_stays_adopted() {
+    let sentence = "This session is in use by another client. Close it there, then try again.";
+    let refused = json!({
+        "code": -32600,
+        "message": format!("Invalid request: {sentence}"),
+        "data": {"reason": "thread_active_writer", "threadId": "fake-7", "details": "thread fake-7 already has an active writer"},
+    });
+    let script = json!({"answers": {"session/resume": {"error": refused}}});
+    let s = boot(script, json!({}), fast_run()).await;
+    adopt(&s, "s1", "fake-7", &folder(&s)).await;
+    let mark = s.log().len();
+    let report = run_turn(&s, "t1", json!({})).await;
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["reason"], sentence);
+    assert_eq!(methods_since(&s, mark), ["initialize", "session/resume"]);
+    // The next message starts a new agent process and tries again.
+    let mark = s.log().len();
+    assert_eq!(run_turn(&s, "t2", json!({})).await["status"], "failed");
+    assert_eq!(methods_since(&s, mark), ["initialize", "session/resume"]);
+    let entries = s.host.transcript("s1");
+    assert!(
+        entries.iter().all(|e| e["id"] != "e_t1_no_resume"),
+        "{entries:?}"
+    );
+    let row = row(&s);
+    assert_eq!(row["acp_session_id"], "fake-7");
+    assert_eq!(row["adopted"], true);
+}
+
+#[tokio::test]
+async fn a_refusal_with_no_in_use_reason_still_starts_a_new_session() {
+    // What Codex's adapter answers a v1 client for an archived thread.
+    let refused = json!({
+        "code": -32603,
+        "message": "Internal error",
+        "data": {"details": "session fake-7 is archived. Run `codex unarchive fake-7` to unarchive it first."},
+    });
+    let script = json!({
+        "answers": {"session/resume": {"error": refused}},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    s.host.answer(
+        "harness::handoff::render",
+        json!({"text": "EARLIER", "omitted": null}),
+    );
+    adopt(&s, "s1", "fake-7", &folder(&s)).await;
+    let mark = s.log().len();
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    assert_eq!(
+        methods_since(&s, mark),
+        [
+            "initialize",
+            "session/resume",
+            "session/new",
+            "session/prompt"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_release_forgets_the_adoption() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     adopt(&s, "s1", "fake-7", &folder(&s)).await;

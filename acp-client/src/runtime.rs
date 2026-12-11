@@ -588,7 +588,7 @@ impl Manager {
         if !Path::new(cwd).is_absolute() || !Path::new(cwd).is_dir() {
             return refuse(
                 AdoptRefusal::NoFolder,
-                format!("The folder {cwd} that the {name} session was started in is not there."),
+                format!("The folder {cwd} that the {name} session ran in is not there."),
             );
         }
         // With nothing cached yet the turn falls back by itself when the agent refuses.

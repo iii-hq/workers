@@ -43,6 +43,22 @@ impl RpcError {
         matches!(self, Self::Remote { code, .. } if *code == Self::AUTH_REQUIRED)
     }
 
+    /// The agent's sentence when another client has the session open;
+    /// `data.reason` is the only stable field.
+    pub fn in_use(&self) -> Option<&str> {
+        match self {
+            Self::Remote {
+                message,
+                data: Some(data),
+                ..
+            } if data["reason"] == "thread_active_writer" => {
+                // The ACP SDK adds this prefix, not the agent.
+                Some(message.strip_prefix("Invalid request: ").unwrap_or(message))
+            }
+            _ => None,
+        }
+    }
+
     /// Reads a JSON-RPC error object; the message rule is `js_string_or`,
     /// copied from `provider-antigravity/src/acp.rs`.
     fn from_object(error: &Map<String, Value>) -> Self {
@@ -389,6 +405,35 @@ mod tests {
             out: agent_out,
         };
         (client, inbound, agent)
+    }
+
+    #[test]
+    fn in_use_reads_the_reason_the_agent_gives() {
+        let error = |message: &str, data: Option<Value>| RpcError::Remote {
+            code: -32600,
+            message: message.into(),
+            data,
+        };
+        let held = json!({"reason": "thread_active_writer", "threadId": "t"});
+        assert_eq!(
+            error("Invalid request: busy", Some(held.clone())).in_use(),
+            Some("busy")
+        );
+        assert_eq!(error("busy", Some(held)).in_use(), Some("busy"));
+        assert_eq!(
+            error("busy", Some(json!({"reason": "archived"}))).in_use(),
+            None
+        );
+        assert_eq!(
+            error("busy", Some(json!({"details": "session t is archived."}))).in_use(),
+            None
+        );
+        assert_eq!(
+            error("busy", Some(json!("thread_active_writer"))).in_use(),
+            None
+        );
+        assert_eq!(error("busy", None).in_use(), None);
+        assert_eq!(RpcError::Closed.in_use(), None);
     }
 
     #[tokio::test]

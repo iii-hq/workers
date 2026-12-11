@@ -92,6 +92,8 @@ enum Failure {
     SignIn,
     /// Text a person reads.
     Other(String),
+    /// Another client has the agent session open: text a person reads.
+    InUse(String),
     /// The agent exited or stalled: the reply ends with `message`, the
     /// report carries the shorter `reason`.
     Agent {
@@ -117,6 +119,8 @@ impl From<RpcError> for Failure {
     fn from(error: RpcError) -> Self {
         if error.is_auth_required() {
             Failure::SignIn
+        } else if let Some(sentence) = error.in_use() {
+            Failure::InUse(sentence.to_string())
         } else {
             Failure::Other(error.to_string())
         }
@@ -579,7 +583,9 @@ impl Turn {
                 }
                 // The agent exited: the session it may still remember is kept.
                 Err(failure) if process.rpc.is_closed() => return Err(failure),
-                Err(failure @ (Failure::SignIn | Failure::Agent { .. })) => return Err(failure),
+                Err(failure @ (Failure::SignIn | Failure::InUse(_) | Failure::Agent { .. })) => {
+                    return Err(failure);
+                }
                 Err(Failure::Other(error)) => {
                     tracing::warn!(session_id = %self.req.session_id, %method, %error, "the agent could not reopen its session");
                 }
@@ -1319,7 +1325,9 @@ impl Turn {
                 let kind = Some(ErrorKind::AuthRequired);
                 (End::Error(text.clone()), Failed, Some(text), kind)
             }
-            Err(Failure::Other(text)) => (End::Error(text.clone()), Failed, Some(text), None),
+            Err(Failure::Other(text) | Failure::InUse(text)) => {
+                (End::Error(text.clone()), Failed, Some(text), None)
+            }
             Err(Failure::Agent {
                 message,
                 reason,
