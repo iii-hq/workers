@@ -497,9 +497,12 @@ pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<Planned
                 });
                 continue;
             }
-            // `harness::set-description` is a tool of its own in every mode:
-            // its arguments (`description` among them) are never a wrapper's.
-            let own_tool = function_id == crate::description::SET_DESCRIPTION_ID;
+            // `harness::set-description` and `harness::todo` are tools of their
+            // own in every mode: their arguments are never a wrapper's.
+            let own_tool = matches!(
+                function_id.as_str(),
+                crate::description::SET_DESCRIPTION_ID | crate::todo::TODO_ID
+            );
             let (target, mut payload, mut namespace) = if !own_tool
                 && (is_agent_call_name(function_id) || expose == ExposeMode::AgentCall)
             {
@@ -1176,6 +1179,26 @@ mod tests {
                 "kanban::ticket::create",
                 json!({ "title": "t", "description": "x" })
             )
+        );
+    }
+
+    #[test]
+    fn a_harness_todo_call_is_never_read_as_an_agent_call_envelope() {
+        let args = json!({ "items": [], "function": "shell::exec", "payload": { "x": 1 } });
+        let msg = assistant_with(vec![ContentBlock::FunctionCall {
+            id: "fc_1".into(),
+            function_id: "harness::todo".into(),
+            arguments: args.clone(),
+        }]);
+        let call = plan_calls(&msg, ExposeMode::AgentCall).remove(0);
+        assert_eq!(
+            (call.function_id.as_str(), call.arguments, call.namespace),
+            ("harness::todo", args, None)
+        );
+        let wrapped = planned(json!({ "function": "harness::todo", "payload": { "items": [] } }));
+        assert_eq!(
+            (wrapped.function_id.as_str(), wrapped.arguments),
+            ("harness::todo", json!({ "items": [] }))
         );
     }
 

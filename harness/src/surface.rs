@@ -118,6 +118,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::agent_extend::ExtendRequest, crate::agent_extend::ExtendResponse>(
             crate::agent_extend::EXTEND_ID,
         ),
+        spec::<crate::todo::TodoRequest, crate::todo::TodoResponse>(crate::todo::TODO_ID),
         spec::<folders::FoldersListRequest, folders::FoldersListResponse>(folders::LIST_ID),
         spec::<folders::FolderUpsertRequest, folders::FolderUpsertResponse>(folders::UPSERT_ID),
         spec::<folders::FolderDeleteRequest, folders::FolderDeleteResponse>(folders::DELETE_ID),

@@ -545,6 +545,7 @@ pub fn is_harness_control(function_id: &str) -> bool {
             | crate::functions::ASK_ID
             | crate::description::SET_DESCRIPTION_ID
             | crate::agent_extend::EXTEND_ID
+            | crate::todo::TODO_ID
             | OBSERVE_ID
             | UNOBSERVE_ID
     )
@@ -3436,6 +3437,11 @@ pub(crate) mod tests {
                 "{id} was refused"
             );
         }
+    }
+
+    #[test]
+    fn todo_is_a_harness_control() {
+        assert!(is_harness_control("harness::todo"));
     }
 
     #[test]
