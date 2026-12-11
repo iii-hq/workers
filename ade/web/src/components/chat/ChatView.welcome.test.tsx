@@ -1,9 +1,16 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/Tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import type { Conversation } from '@/types/chat'
 import { ChatView } from './ChatView'
+
+// No conversations provider unless a test installs one.
+const ctx = vi.hoisted(() => ({ value: null as unknown }))
+vi.mock('@/lib/conversations-context', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useConversationsCtxOptional: () => ctx.value,
+}))
 
 const base: Conversation = {
   id: 'c1',
@@ -109,5 +116,43 @@ describe('a chat that continues a session from its agent’s list', () => {
         },
       }),
     ).not.toContain('data-continued-session')
+  })
+
+  describe('on a harness that is not ready', () => {
+    afterEach(() => {
+      ctx.value = null
+    })
+    const withHarness = (status: { present: boolean; stopped: boolean }) => {
+      ctx.value = {
+        conversations: [],
+        connectionState: 'connected',
+        modelOptions: [],
+        catalogLoading: false,
+        harnessStatus: {
+          ...status,
+          loading: false,
+          installing: false,
+          action: null,
+          error: null,
+          note: null,
+        },
+        getDraftText: () => undefined,
+        getDraftAttachments: () => undefined,
+      }
+    }
+
+    it('keeps the install screen when the harness is not there', () => {
+      withHarness({ present: false, stopped: false })
+      const html = render(continued)
+      expect(html).toContain('Add harness')
+      expect(html).not.toContain('data-continued-session')
+    })
+
+    it('keeps the start screen when the harness is stopped', () => {
+      withHarness({ present: false, stopped: true })
+      const html = render(continued)
+      expect(html).toContain('Start harness')
+      expect(html).not.toContain('data-continued-session')
+    })
   })
 })
