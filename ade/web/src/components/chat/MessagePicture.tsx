@@ -10,7 +10,10 @@
 
 import { Loader2, TriangleAlert } from 'lucide-react'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
-import { imageBlockAttachment } from '@/lib/sessions/entry-mapper'
+import {
+  imageBlockAttachment,
+  isDrawableImage,
+} from '@/lib/sessions/entry-mapper'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
 import { isLazyImage } from './AttachmentChip'
@@ -39,11 +42,15 @@ export function MessagePicture({
   sessionId?: string
   size?: PictureSize
 }) {
-  const lazy = isLazyImage(picture, sessionId)
+  // An agent's picture of another type (an SVG, say) is never drawn, nor
+  // fetched to be.
+  const drawable = isDrawableImage(picture.type)
+  const lazy = drawable && isLazyImage(picture, sessionId)
   const stored = useLazyAttachment(sessionId, picture.attachmentId, lazy)
-  const src =
-    picture.dataUrl ??
-    (stored.state.phase === 'ready' ? stored.state.dataUrl : undefined)
+  const src = !drawable
+    ? undefined
+    : (picture.dataUrl ??
+      (stored.state.phase === 'ready' ? stored.state.dataUrl : undefined))
   const phase = src
     ? 'ready'
     : !lazy || stored.state.phase === 'failed'

@@ -95,6 +95,22 @@ describe('MessagePicture', () => {
     expect(html).toContain('Can&#x27;t load this image')
   })
 
+  it('never draws nor fetches a picture of another type, an SVG say', async () => {
+    const svg = 'data:image/svg+xml;base64,PHN2Zy8+'
+    const call = vi.fn(async () => stored('PHN2Zy8+'))
+    await loadAttachment('s-1', 'a_1', call)
+    for (const picture of [
+      { ...inline, type: 'image/svg+xml', dataUrl: svg },
+      { ...lazy, type: 'image/svg+xml' },
+    ]) {
+      const html = renderToStaticMarkup(
+        <MessagePicture picture={picture} sessionId="s-1" />,
+      )
+      expect(html).toContain('data-message-picture="failed"')
+      expect(html).not.toContain('<img')
+    }
+  })
+
   it('is a picture the viewer opens', () => {
     const image = {
       tagName: 'IMG',

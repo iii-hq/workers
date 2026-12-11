@@ -32,6 +32,7 @@
  * read-backs as the source of truth.
  */
 
+import { SUPPORTED_IMAGE_MIME } from '@/lib/attachments/images'
 import {
   compactionMarkerText,
   markedCompaction,
@@ -608,13 +609,20 @@ function textOf(blocks: ContentBlock[]): string {
   return out
 }
 
+/** The picture types drawn from their bytes: PNG, JPEG, GIF and WebP. */
+export function isDrawableImage(mime: string): boolean {
+  return SUPPORTED_IMAGE_MIME.has(mime.toLowerCase())
+}
+
 /**
  * An `image` block as the attachment it is drawn from, the `index`-th picture
  * of its message. The bytes, when present, are what it is drawn from: an old
  * worker that ignored `include_image_data` lands here and renders as it
  * always did. The id rides along either way: it pairs a user's picture with
  * its `file` reference, and when the bytes were left out it is all the
- * picture has to fetch them by.
+ * picture has to fetch them by. A `data:` url is built only for a type every
+ * browser draws as a plain picture (PNG, JPEG, GIF, WebP): never for an SVG,
+ * whatever the block claims.
  */
 export function imageBlockAttachment(
   block: { mime?: string; data?: string; attachment_id?: string },
@@ -629,7 +637,10 @@ export function imageBlockAttachment(
     // recognises, so report that rather than the encoded length.
     size: Math.floor((block.data?.length ?? 0) * 0.75),
     type: mime,
-    dataUrl: block.data ? `data:${mime};base64,${block.data}` : undefined,
+    dataUrl:
+      block.data && isDrawableImage(mime)
+        ? `data:${mime};base64,${block.data}`
+        : undefined,
     ...(attachmentId ? { attachmentId } : {}),
   }
 }

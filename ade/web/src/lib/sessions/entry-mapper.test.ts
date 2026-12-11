@@ -10,6 +10,7 @@ import {
   applyFcallPatch,
   clearTransientFlags,
   entrySegments,
+  imageBlockAttachment,
   isCallSettled,
   observerFiredSummary,
   prependTranscript,
@@ -1599,6 +1600,17 @@ describe('entrySegments · reply pictures', () => {
     mime: 'image/png',
     data,
     attachment_id: id,
+  })
+
+  it('builds a data: url only for PNG, JPEG, GIF and WebP bytes', () => {
+    expect(
+      imageBlockAttachment({ mime: 'image/WEBP', data: 'AAAA' }, 1).dataUrl,
+    ).toBe('data:image/WEBP;base64,AAAA')
+    for (const mime of ['image/svg+xml', 'text/html', 'image/heic']) {
+      expect(
+        imageBlockAttachment({ mime, data: 'PHN2Zy8+' }, 1).dataUrl,
+      ).toBeUndefined()
+    }
   })
 
   it('puts a picture under the prose it came after, and the text after it in a segment of its own', () => {
