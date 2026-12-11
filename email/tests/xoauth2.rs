@@ -364,6 +364,16 @@ async fn smtp_oauth_without_starttls_is_refused_before_any_credential_is_sent() 
     }
     assert!(auths.all().is_empty(), "the server saw no credentials");
     assert!(delivered.all().is_empty());
+
+    // Refused before connecting at all: a bare listener gets no connection.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let err = smtp_send_configured(port, &oauth(GOOD), "hi")
+        .await
+        .unwrap_err();
+    assert_eq!(code(&Error::from(err)), "E615");
+    let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+    assert!(accepted.is_err(), "no connection was opened");
 }
 
 #[tokio::test]
