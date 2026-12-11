@@ -13,6 +13,8 @@ pub mod observe;
 pub mod proxy;
 pub mod shared;
 pub mod stack;
+#[cfg(target_os = "linux")]
+pub mod tap;
 pub mod udp_relay;
 pub mod wake_pipe;
 
