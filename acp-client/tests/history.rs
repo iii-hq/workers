@@ -6,7 +6,9 @@ mod support;
 
 use std::time::Duration;
 
-use acp_client::history::{History, MAX_UPDATE_BYTES, Replay, batches, from_replay, strip_iii};
+use acp_client::history::{
+    FRAMING, History, MAX_UPDATE_BYTES, Replay, batches, from_replay, strip_iii,
+};
 use acp_client::turn::{
     NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT, iii_cli_note, iii_cli_note_before_context,
 };
@@ -160,6 +162,19 @@ fn the_note_and_the_earlier_conversation_are_stripped() {
         .rows,
         vec![user("hello")]
     );
+}
+
+#[test]
+fn a_block_without_its_tag_is_stripped_too() {
+    // The harness kept nothing of the earlier conversation: framing and the left-out line only.
+    let before = iii_cli_note_before_context(Duration::from_secs(600), None);
+    let block = format!("{FRAMING}\nItems left out for size: 3 (entries e_1 to e_3).");
+    assert_eq!(strip_iii(&format!("{block}\nhello")), "hello");
+    assert_eq!(strip_iii(&format!("{before}\n{block}\nhello")), "hello");
+    assert_eq!(strip_iii(&block), "");
+    assert!(history(vec![user_chunk(&block, None)]).rows.is_empty());
+    let quoted = format!("hello, you said: {FRAMING}");
+    assert_eq!(strip_iii(&quoted), quoted);
 }
 
 #[test]
