@@ -120,7 +120,7 @@ def test_manifest_sync_pushes_the_subject_release_control_skips_and_indexes_it()
     text = body("sync-manifest-versions.yml")
     workflow = yaml.safe_load(text)
     assert workflow[True] == {"release": {"types": ["published"]}, "workflow_dispatch": None}
-    assert workflow["concurrency"]["cancel-in-progress"] is False
+    assert workflow["jobs"]["sync"]["concurrency"]["cancel-in-progress"] is False
     # Release Control's drift (api/src/services/drift.service.ts) matches this
     # subject exactly; without it every sync reads as undeployed source.
     assert "--message 'chore(release): sync package manifests to published versions'" in text
@@ -352,6 +352,22 @@ def test_build_manifest_is_attested_and_only_written_after_every_upload_succeeds
         assert "always()" not in str(workflow["jobs"][name]), name
 
 
+def test_a_release_the_gate_skips_never_enters_the_group_of_the_sync() -> None:
+    workflow = yaml.safe_load(body("sync-manifest-versions.yml"))
+    # The group is on the sync job only: a skipped run cannot replace a pending valid sync.
+    assert "concurrency" not in workflow
+    assert workflow["jobs"]["gate"]["outputs"] == {"skip": "${{ steps.gate.outputs.skip }}"}
+    assert "concurrency" not in workflow["jobs"]["gate"]
+    sync = workflow["jobs"]["sync"]
+    assert sync["needs"] == "gate"
+    assert sync["if"] == "needs.gate.outputs.skip != 'true'"
+    assert sync["concurrency"]["group"] == (
+        "${{ needs.gate.outputs.skip == 'true' && format('sync-manifest-versions-skipped-{0}', github.run_id)"
+        " || 'sync-manifest-versions' }}"
+    )
+    assert all("if" not in step for step in sync["steps"])
+
+
 @pytest.mark.parametrize(
     ("tag", "skips"),
     [
@@ -368,12 +384,10 @@ def test_manifest_sync_writes_nothing_into_main_for_a_release_outside_its_gramma
     tmp_path: Path, tag: str, skips: bool
 ) -> None:
     workflow = yaml.safe_load(body("sync-manifest-versions.yml"))
-    steps = workflow["jobs"]["sync"]["steps"]
-    gate = next(step for step in steps if step.get("id") == "gate")
-    assert steps.index(gate) == 1  # right after the checkout of main
+    checkout, gate = workflow["jobs"]["gate"]["steps"]
+    assert checkout["with"]["ref"] == "main"
+    assert gate["id"] == "gate"
     assert gate["env"] == {"TAG": "${{ github.event.release.tag_name }}"}
-    for later in steps[2:]:
-        assert later["if"] == "steps.gate.outputs.skip != 'true'", later.get("name")
     # main's own scripts decide, as the checkout of main holds them.
     scripts = tmp_path / ".github" / "scripts"
     scripts.mkdir(parents=True)

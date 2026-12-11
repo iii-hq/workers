@@ -12,7 +12,9 @@ name: Sync Manifest Versions
 #
 # A `<worker>/v<version>` release whose version is outside the release grammar
 # of main (a test version `X.Y.Z-fx.N` of a feat/effects commit) writes nothing
-# into main: the job stops after the checkout.
+# into main: the gate job skips the sync job. The sync job, not the workflow,
+# holds the concurrency group, so a skipped release never replaces a pending
+# valid sync in it.
 
 on:
   release:
@@ -21,22 +23,19 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: sync-manifest-versions
-  cancel-in-progress: false
-
 jobs:
-  sync:
+  gate:
     runs-on: ubuntu-latest
     permissions:
-      actions: write
-      contents: write
+      contents: read
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: main
-          # The sync commit is pushed with the job token.
-          persist-credentials: true
+          persist-credentials: false
+          sparse-checkout: .github/scripts
 
       # main's own grammar decides (manifest_version.py of the checkout). Tags
       # of another shape (build-<worker>-<sha>) and dispatches go on.
@@ -51,17 +50,33 @@ jobs:
             echo 'skip=true' >> "$GITHUB_OUTPUT"
           fi
 
+  sync:
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    # A skipped run takes a group of its own, in case a skipped job still
+    # enters its group.
+    concurrency:
+      group: ${{ needs.gate.outputs.skip == 'true' && format('sync-manifest-versions-skipped-{0}', github.run_id) || 'sync-manifest-versions' }}
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: main
+          # The sync commit is pushed with the job token.
+          persist-credentials: true
+
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        if: steps.gate.outputs.skip != 'true'
         with:
           python-version: '3.12'
 
       - name: Install catalog reader
-        if: steps.gate.outputs.skip != 'true'
         run: python -m pip install --disable-pip-version-check --quiet pyyaml
 
       - name: Write published versions and push
-        if: steps.gate.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
