@@ -48,13 +48,9 @@ every IMAP login and every `email::send` calls `auth::get_token` against
 
 - Not a mail server — this is a client. Bring your own SMTP and IMAP
   endpoints.
-- Not an OAuth flow runner — it logs in with an OAuth access token
-  (`XOAUTH2`) that `auth::get_token` hands it, as
-  `{ type: "oauth", username, access_token, expires_at? }`, never sends one
-  past `expires_at`, and asks `auth::get_token` once more when one is refused
-  or about to expire. Obtaining and refreshing the token is the
-  vault's job. Password credentials (`{ type: "api_key", username, password }`)
-  work as before.
+- Not an OAuth flow runner — it logs in (`XOAUTH2`) with the access token
+  `auth::get_token` hands it; obtaining and refreshing that token is the
+  vault's job.
 - Not a polling fallback — IMAP servers without `IDLE` fail fast with
   `E610` so the failure stays visible instead of silently degrading.
 - Not a credential store — every connect re-fetches the secret from
@@ -200,7 +196,7 @@ envelope.
 | `E610` | IMAP server lacks IDLE — refusing to fall back to polling |
 | `E612` | IMAP `UID SEARCH` failed |
 | `E613` | Folder not in account's `imap.folders` config |
-| `E614` | IMAP connect / TLS handshake failed |
+| `E614` | IMAP connect / TLS handshake / greeting failed |
 | `E615` | Plain (non-TLS) IMAP refused, or an OAuth access token over SMTP with `starttls: false` |
 | `E616` | IMAP login failed (an OAuth token from `auth::get_token`: expired or refused, and no fresh token worked) |
 | `E617` | IMAP `SELECT` failed |
