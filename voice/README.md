@@ -242,6 +242,12 @@ This is a model-configuration layout change, not a new microphone/playback mode.
 
 ### Set up Voice with the microphone
 
+> **Browser requirement.** Setup and dictation use the microphone in your
+> browser. Open the Console on the same machine via `http://localhost`, or use
+> HTTPS with a certificate trusted by your device. Plain HTTP to another machine
+> does not provide microphone access. For remote access, see the
+> [ADE configuration guide](../ade/README.md#configuration).
+
 The Voice page opens **Setup** until you finish it. After that it opens
 **Overview**. You can reopen Setup from the first item in the sidebar. Start
 the microphone and speak a full sentence. The worker
