@@ -510,6 +510,25 @@ async fn a_worker_bucket_is_served_by_its_provider_worker() {
     .await
     .expect_err("deleted");
     assert!(gone.contains("OBJECT_NOT_FOUND"), "{gone}");
+    // A worker bucket has no object events: an observer is refused, and
+    // the refusal says why.
+    client.register_function(
+        "integration::worker-bucket-event",
+        RegisterFunction::new_async(|_: Value| async { Ok::<Value, iii_sdk::Error>(Value::Null) }),
+    );
+    let refused = client.observe(
+        Source::function("storage::on-object-created").args(json!({ "bucket": "drive" })),
+        "integration::worker-bucket-event",
+    );
+    let error = timeout(Duration::from_secs(10), refused.ready())
+        .await
+        .expect("the observe is answered")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("CONFIG_ERROR") && error.contains("a worker bucket has no object events"),
+        "{error}"
+    );
     // The provider saw the underlying bucket name in every call.
     assert!(
         provider
