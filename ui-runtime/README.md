@@ -65,9 +65,11 @@ All of them are the app's plumbing; `iii-permissions.yaml` denies them to agents
   descriptor's namespace, and checks the sha256 of the content against `hash`. A mismatch is fetched once more, then
   `BUNDLE_CHANGED`; more than 1 MiB is `BUNDLE_TOO_LARGE`. The bytecode is cached in memory by sha256 (64 bundles).
 - `post` entries are the app's json-v0 host→VM entries (each a JSON array as text), with the queue's coalesce key and
-  droppable flag. `seq` counts the VM's posts from 0: they apply in that order, a duplicate is ignored, and one ahead
-  waits for the missing ones, at most 64 posts or 5 s; then the VM fails with `protocol`. So does a VM whose input
-  waiting, the posts held and the entries queued together, passes 64 MiB (it fell that far behind its input).
+  droppable flag. `seq` counts the VM's posts from 0: they apply in that order, a duplicate is ignored (applied or
+  still held: the first stays), and one ahead waits for the missing ones. The VM fails with `protocol` past 64 posts
+  held, or after 5 s without one applying while some wait (each post that applies starts the 5 s again, even with
+  later ones still held). So does a VM whose input waiting, the posts held and the entries queued together, passes
+  64 MiB (it fell that far behind its input).
 - A VM lives 20 s without `renew` or `post` (the lease), then fails with `lease` and closes.
 - `close` is silent: no event follows it.
 
@@ -88,10 +90,14 @@ worker's connection is down) wait in the worker, 64 MiB at most: past that, a VM
 
 ## The VM
 
-As on the device: a thread of 2 MiB per VM (`iii-vm-<ns>`), the compile in a throwaway VM with eval and the run in
-one without, a heap of 64 MiB and a stack of 1 MiB, 2,000 ms for the load and 250 ms for each step (the watchdog),
-`ready` (bin-v1 entry 23) during the load, a queue of 2,000 entries with 256 a turn (and, here only, 64 MiB at
-most, held posts included), five exceptions in 10 s, a memory sample every 2 s (95 % of the heap is fatal) and 8 MiB a message.
+As on the device: a thread of 2 MiB per VM (`iii-vm-<ns>`), the compile in a throwaway VM with eval (here only, within
+5,000 ms) and the run in one without, a heap of 64 MiB and a stack of 1 MiB, 2,000 ms for the load and 250 ms for
+each step (the watchdog), `ready` (bin-v1 entry 23) during the load, a queue of 2,000 entries with 256 a turn, five
+exceptions in 10 s, a memory sample every 2 s (95 % of the heap is fatal) and 8 MiB a message.
+
+The 2,000 entries are not a bound on the queue: past them the oldest droppable entry goes, but an entry that can't be
+dropped (a response, a mount) is queued all the same. What bounds a VM's input is the engine's own 64 MiB, the queued
+entries and the held posts together.
 
 ## The vendored C
 

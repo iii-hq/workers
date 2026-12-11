@@ -158,6 +158,8 @@ struct Shared {
     gc_requested: bool,
     /// The live VM, for dispose's interrupt from another thread; cleared before the VM is freed.
     vm: Option<RawVm>,
+    /// The throwaway compiler while it compiles, the same way.
+    compiler: Option<RawVm>,
     last_memory: Memory,
 }
 
@@ -192,9 +194,8 @@ impl Inner {
             let mut s = self.lock();
             let first = !s.disposed;
             s.disposed = true;
-            if first && let Some(vm) = s.vm {
-                // SAFETY: s.vm is cleared under this lock before the VM is freed.
-                unsafe { vm.set_deadline(1) };
+            if first {
+                s.interrupt();
             }
             // No thread to end it: `start` won't run one now.
             if first && !s.started {
@@ -218,6 +219,16 @@ impl Inner {
     fn mark_ended(s: &mut Shared, ended: &Condvar) {
         s.ended = true;
         ended.notify_all();
+    }
+}
+
+impl Shared {
+    /// Stops what runs now, the VM's script or the compile, at its next poll.
+    fn interrupt(&self) {
+        for vm in [self.vm, self.compiler].into_iter().flatten() {
+            // SAFETY: each is cleared under this lock before its VM is freed.
+            unsafe { vm.set_deadline(1) };
+        }
     }
 }
 
@@ -337,10 +348,7 @@ impl WorkerVm {
                 false
             } else {
                 s.disposed = true;
-                if let Some(vm) = s.vm {
-                    // SAFETY: s.vm is cleared under this lock before the VM is freed.
-                    unsafe { vm.set_deadline(1) };
-                }
+                s.interrupt();
                 if !s.started {
                     Inner::mark_ended(&mut s, &self.inner.ended);
                 }
@@ -550,8 +558,9 @@ impl Runner {
             );
             return None;
         }
-        // A throwaway VM with eval: the script's VM can't compile. No deadline, as on the device: the engine's
-        // parser never polls it; the bundle's size cap bounds a compile.
+        // A throwaway VM with eval: the script's VM can't compile. Within a budget of its own (here only: a regex
+        // literal can keep the engine's regex compiler busy for seconds, and it polls the deadline), and in
+        // `Shared::compiler` meanwhile, so dispose and a failure stop it too.
         let mut compiler = match QuickJs::new(Options {
             memory_limit: self.inner.limits.heap_bytes,
             max_stack_size: self.inner.limits.stack_bytes,
@@ -567,15 +576,35 @@ impl Runner {
                 return None;
             }
         };
-        let code = match compiler.compile(source, &format!("{}.js", self.inner.name)) {
+        let budget_ms = self.inner.limits.compile_budget_ms;
+        let watched = {
+            let mut s = self.inner.lock();
+            if s.disposed {
+                return None;
+            }
+            s.compiler = Some(compiler.raw());
+            compiler.set_deadline(budget_ms * 1_000_000)
+        };
+        self.warn_unwatched(watched);
+        let compiled = compiler.compile(source, &format!("{}.js", self.inner.name));
+        self.inner.lock().compiler = None;
+        drop(compiler);
+        let code = match compiled {
             Ok(code) => Arc::new(code),
+            Err(e) if e.status == Status::Interrupted => {
+                self.fail(
+                    FailureKind::Watchdog,
+                    format!("Compiling the UI took more than {budget_ms} ms."),
+                    Some(e.message),
+                );
+                return None;
+            }
             Err(e) => {
                 self.sink.borrow_mut().loading = true;
                 self.fail_with(&e);
                 return None;
             }
         };
-        drop(compiler);
         // Returned as compiled: the cache may not keep it (a capacity of 0, or evicted at once).
         self.inner.cache.put(sha256, code.clone());
         Some(code)
@@ -751,6 +780,11 @@ impl Runner {
                 (true, vm.set_deadline(budget))
             }
         };
+        self.warn_unwatched(watched);
+        armed
+    }
+
+    fn warn_unwatched(&mut self, watched: bool) {
         if !watched && !self.warned_watchdog {
             self.warned_watchdog = true;
             self.log(
@@ -758,7 +792,6 @@ impl Runner {
                 "The watchdog's thread could not start: a step may run past its budget.",
             );
         }
-        armed
     }
 
     fn disarm(&self, vm: &mut QuickJs) {
@@ -861,6 +894,18 @@ struct Ending {
 
 impl Drop for Ending {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            // A listener's panic unwound the thread: the VM fails (disposed, so its runtime session leaves), unlike
+            // a dispose. A second panic, from the listener's failure, stays here: out of a drop it would abort.
+            let inner = self.inner.clone();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                inner.fail(
+                    FailureKind::Internal,
+                    "The UI stopped on an error of the runtime's.".into(),
+                    Some("the VM's thread panicked".into()),
+                );
+            }));
+        }
         self.inner.lock().vm = None;
         drop(self.slot.take());
         self.inner.queue.close();

@@ -120,10 +120,22 @@ async fn run(cli: &Cli, iii: &Arc<IIIClient>) -> Result<()> {
     )
     .await?;
     let id = format!("{}::native-ui", cli.ns);
-    let row = list["functions"]
+    // The descriptor `open` reads: in the default namespace, else the first; `open` gets its namespace.
+    let rows: Vec<&Value> = list["functions"]
         .as_array()
-        .and_then(|rows| rows.iter().find(|r| r["function_id"] == id.as_str()))
+        .map(|rows| {
+            rows.iter()
+                .filter(|r| r["function_id"] == id.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    let namespace_of = |r: &Value| r["namespace"].as_str().unwrap_or("default").to_string();
+    let row = *rows
+        .iter()
+        .find(|r| namespace_of(r) == "default")
+        .or_else(|| rows.first())
         .ok_or_else(|| anyhow!("the engine has no {id}"))?;
+    let namespace = namespace_of(row);
     let bundle = &row["metadata"]["native_ui"]["bundle"];
     let hash = bundle["hash"]
         .as_str()
@@ -187,7 +199,7 @@ async fn run(cli: &Cli, iii: &Arc<IIIClient>) -> Result<()> {
     let opened = call(
         iii,
         "ui-runtime::open",
-        json!({ "vm_id": cli.vm_id, "ns": cli.ns, "hash": hash }),
+        json!({ "vm_id": cli.vm_id, "ns": cli.ns, "hash": hash, "namespace": namespace }),
     )
     .await
     .map_err(|e| anyhow!("ui-runtime::open: {e}"))?;

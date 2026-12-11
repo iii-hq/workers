@@ -20,12 +20,14 @@ use crate::vm::{BytecodeCache, FailureKind, VmFailure, VmListener, WorkerVm};
 
 /// Where a VM's events go, already numbered and in order (one call at a time per VM, under its lock).
 pub trait EventSink: Send + Sync {
+    /// Takes the event whatever the sink holds: a VM's failure, its last event.
     fn emit(&self, event: Value);
 
-    /// Why the sink can take no more output now (a backlog it bounds is full), or None. A VM with a batch, a log or
-    /// a memory sample then fails instead (`internal`); its failure is the one event that still goes out.
-    fn full(&self) -> Option<String> {
-        None
+    /// Takes the event if the sink has room for it (a backlog it bounds), checked and counted in one step; Err says
+    /// why not, and nothing is taken. A VM with a batch, a log or a memory sample then fails instead (`internal`).
+    fn try_emit(&self, event: Value) -> Result<(), String> {
+        self.emit(event);
+        Ok(())
     }
 }
 
@@ -129,21 +131,25 @@ struct OutState {
 }
 
 impl Outbox {
-    fn emit(&self, kind: &str, fields: Value) -> bool {
+    /// One event, numbered: the failure goes whatever the sink holds and is the last; another goes only if the
+    /// sink takes it (Err says why not, and the seq stays for the next). Nothing after the failure or the close.
+    fn emit(&self, kind: &str, fields: impl FnOnce() -> Value) -> Result<(), String> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.done {
-            return false;
+            return Ok(());
         }
         let mut event = json!({ "vm_id": self.vm_id, "seq": s.seq, "kind": kind });
-        if let (Some(e), Value::Object(f)) = (event.as_object_mut(), fields) {
+        if let (Some(e), Value::Object(f)) = (event.as_object_mut(), fields()) {
             e.extend(f);
         }
-        s.seq += 1;
         if kind == "failure" {
             s.done = true;
+            self.sink.emit(event);
+        } else {
+            self.sink.try_emit(event)?;
         }
-        self.sink.emit(event);
-        true
+        s.seq += 1;
+        Ok(())
     }
 
     /// `close`: nothing more goes out, not even a failure the VM is reporting right now.
@@ -151,13 +157,10 @@ impl Outbox {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).done = true;
     }
 
-    /// A batch, a log or a memory sample: emitted, unless the sink is full; then the VM fails instead.
+    /// A batch, a log or a memory sample: emitted, unless the sink has no room for it; then the VM fails instead.
     fn output(&self, kind: &str, fields: impl FnOnce() -> Value) {
-        match self.sink.full() {
-            None => {
-                self.emit(kind, fields());
-            }
-            Some(why) => self.overflow(why),
+        if let Err(why) = self.emit(kind, fields) {
+            self.overflow(why);
         }
     }
 
@@ -210,7 +213,7 @@ impl VmListener for Outbox {
             f.insert("details".into(), Value::String(d));
         }
         let Some(rt) = self.runtime.upgrade() else {
-            self.emit("failure", fields);
+            let _ = self.emit("failure", || fields);
             return;
         };
         // This VM's session leaves, if it is still the one under its id; under the lock, so a VM opened with the
@@ -224,7 +227,7 @@ impl VmListener for Outbox {
             other => other.is_some(),
         };
         if !replaced {
-            self.emit("failure", fields);
+            let _ = self.emit("failure", || fields);
         }
     }
 }
@@ -404,26 +407,26 @@ impl Runtime {
             .ok_or_else(|| RtError::UnknownVm(vm_id.to_string()))
     }
 
-    /// The host's entries, applied in `seq` order: a duplicate is ignored, one ahead waits for the missing ones.
+    /// The host's entries, applied in `seq` order: a duplicate is ignored (applied or still held: the first stays),
+    /// one ahead waits for the missing ones.
     /// The input waiting for the VM, held posts and queued entries together, fails the VM past 64 MiB.
     pub fn post(&self, vm_id: &str, seq: u64, entries: Vec<PostEntry>) -> Result<(), RtError> {
         let s = self.session(vm_id)?;
         s.renew(self.inner.config.lease);
         let overflow = {
             let mut input = s.input.lock().unwrap_or_else(|e| e.into_inner());
-            if seq < input.next {
+            if seq < input.next || input.held.contains_key(&seq) {
                 return Ok(());
             }
             if seq > input.next {
                 let bytes = post_bytes(&entries);
-                let replaced = input.held.get(&seq).map_or(0, |e| post_bytes(e));
-                let total = input.held_bytes - replaced + bytes + s.vm.pending_bytes();
+                let total = input.held_bytes + bytes + s.vm.pending_bytes();
                 if total > MAX_PENDING_HOST_BYTES {
                     // Not kept: the VM fails.
                     Some(Overflow::Bytes(total))
                 } else {
                     input.held.insert(seq, entries);
-                    input.held_bytes = input.held_bytes - replaced + bytes;
+                    input.held_bytes += bytes;
                     if input.waiting_since.is_none() {
                         input.waiting_since = Some(Instant::now());
                     }
@@ -661,12 +664,21 @@ mod tests {
         let held = || s.input.lock().unwrap().held_bytes;
         rt.post("vm-1", 2, entry("[2]")).unwrap();
         assert_eq!(held(), post_bytes(&entry("[2]")));
-        // The same post again replaces it.
+        // The same post again is ignored, as once applied: the first stays.
         rt.post("vm-1", 2, entry("[2,2]")).unwrap();
-        assert_eq!(held(), post_bytes(&entry("[2,2]")));
+        assert_eq!(held(), post_bytes(&entry("[2]")));
+        assert_eq!(s.input.lock().unwrap().held[&2][0].text, "[2]");
+        // Even one too large to keep: it fails nothing.
+        let huge = vec![PostEntry {
+            text: format!("[\"{}\"]", "x".repeat(65 << 20)),
+            key: None,
+            drop: false,
+        }];
+        rt.post("vm-1", 2, huge).unwrap();
+        assert_eq!(held(), post_bytes(&entry("[2]")));
         // 0 applies, 2 still waits for 1.
         rt.post("vm-1", 0, entry("[0]")).unwrap();
-        assert_eq!(held(), post_bytes(&entry("[2,2]")));
+        assert_eq!(held(), post_bytes(&entry("[2]")));
         rt.post("vm-1", 1, entry("[1]")).unwrap();
         assert_eq!(held(), 0);
         rt.close("vm-1");
@@ -766,9 +778,13 @@ mod tests {
         fn emit(&self, event: Value) {
             self.events.emit(event);
         }
-        fn full(&self) -> Option<String> {
-            (self.events.0.lock().unwrap().len() >= self.room)
-                .then(|| "the test's bound".to_string())
+        fn try_emit(&self, event: Value) -> Result<(), String> {
+            let mut events = self.events.0.lock().unwrap();
+            if events.len() >= self.room {
+                return Err("the test's bound".to_string());
+            }
+            events.push(event);
+            Ok(())
         }
     }
 
@@ -803,6 +819,37 @@ mod tests {
         assert_eq!(f["details"], "the test's bound");
         assert_eq!(f["seq"], 3);
         assert_eq!(rt.len(), 0);
+    }
+
+    /// A sink whose memory samples panic (a bug of the worker's).
+    struct PanicsOnMemory(Events);
+
+    impl EventSink for PanicsOnMemory {
+        fn emit(&self, event: Value) {
+            self.0.emit(event);
+        }
+        fn try_emit(&self, event: Value) -> Result<(), String> {
+            assert_ne!(event["kind"], "memory", "the sink's bug");
+            self.0.emit(event);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_vm_whose_thread_panics_fails_and_leaves() {
+        let sink = Arc::new(PanicsOnMemory(Events::default()));
+        let rt = Runtime::new(RuntimeConfig::default(), sink.clone());
+        let s = open(&rt, "vm-1");
+        assert!(s.vm.await_termination(Duration::from_secs(5)));
+        assert_eq!(rt.len(), 0);
+        assert_eq!(
+            rt.post("vm-1", 0, entry("[0]")).unwrap_err().code(),
+            "UNKNOWN_VM"
+        );
+        let evs = sink.0.0.lock().unwrap().clone();
+        let f = evs.last().unwrap();
+        assert_eq!(f["kind"], "failure");
+        assert_eq!(f["failure"], "internal");
     }
 
     #[test]

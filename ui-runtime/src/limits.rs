@@ -8,6 +8,10 @@ pub struct VmLimits {
     pub stack_bytes: usize,
     pub load_budget_ms: u64,
     pub step_budget_ms: u64,
+    /// The compile of an uncached bundle, here only (the app compiles without a deadline): far more than a real
+    /// bundle takes, less than a pathological one can (a regex literal's alternatives cost the engine's regex
+    /// compiler quadratic time: 13 s for a bundle of 1 MiB).
+    pub compile_budget_ms: u64,
 }
 
 impl Default for VmLimits {
@@ -18,6 +22,7 @@ impl Default for VmLimits {
             stack_bytes: 1 << 20,
             load_budget_ms: 2_000,
             step_budget_ms: 250,
+            compile_budget_ms: COMPILE_BUDGET_MS,
         }
     }
 }
@@ -52,9 +57,26 @@ impl VmLimits {
             stack_bytes,
             load_budget_ms,
             step_budget_ms,
+            compile_budget_ms: COMPILE_BUDGET_MS,
+        })
+    }
+
+    /// Another compile budget (the tests').
+    pub fn with_compile_budget_ms(self, compile_budget_ms: u64) -> Result<Self, String> {
+        if compile_budget_ms == 0 || compile_budget_ms > MAX_BUDGET_MS {
+            return Err(format!(
+                "the compile budget must be positive and at most {MAX_BUDGET_MS} ms"
+            ));
+        }
+        Ok(Self {
+            compile_budget_ms,
+            ..self
         })
     }
 }
+
+/// The compile budget of an uncached bundle (see [`VmLimits::compile_budget_ms`]).
+pub const COMPILE_BUDGET_MS: u64 = 5_000;
 
 /// The longest load or step budget: an hour.
 pub const MAX_BUDGET_MS: u64 = 3_600_000;

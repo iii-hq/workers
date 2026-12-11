@@ -14,7 +14,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
@@ -76,6 +76,10 @@ pub struct VmEvent {
     pub details: Option<String>,
 }
 
+/// The fence's input: nothing (an empty object).
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct FenceInput {}
+
 fn schema_of<T: JsonSchema>() -> Value {
     serde_json::to_value(
         schemars::r#gen::SchemaSettings::draft07()
@@ -122,7 +126,7 @@ pub fn register(iii: &IIIClient) {
     );
     iii.register_function(
         FENCE_FN,
-        RegisterFunction::new(|_: Value| Ok::<_, Error>(Value::Null))
+        RegisterFunction::new(|_: FenceInput| Ok::<_, Error>(()))
             .private()
             .observable(false)
             // Through the engine, behind the events: answered in-process it would prove nothing.
@@ -136,26 +140,29 @@ pub fn register(iii: &IIIClient) {
 /// The [`EventSink`] of the worker: a queue drained by one task that calls the event function in order, and a
 /// second task that sends the fences.
 pub struct EventPump {
-    tx: mpsc::UnboundedSender<(Value, usize)>,
+    tx: mpsc::UnboundedSender<(Value, u64)>,
     window: Arc<Window>,
 }
 
 impl EventSink for EventPump {
     fn emit(&self, event: Value) {
         let bytes = event_bytes(&event);
-        self.window.emitted(bytes);
+        self.window.charge(bytes);
         let _ = self.tx.send((event, bytes));
     }
 
-    fn full(&self) -> Option<String> {
-        self.window.full()
+    fn try_emit(&self, event: Value) -> Result<(), String> {
+        let bytes = event_bytes(&event);
+        self.window.reserve(bytes)?;
+        let _ = self.tx.send((event, bytes));
+        Ok(())
     }
 }
 
 impl EventPump {
     /// Starts the tasks (inside a tokio runtime).
     pub fn spawn(iii: Arc<IIIClient>) -> Arc<Self> {
-        let (tx, mut rx) = mpsc::unbounded_channel::<(Value, usize)>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<(Value, u64)>();
         let window = Arc::new(Window::default());
         let pump = Arc::new(Self {
             tx,
@@ -201,7 +208,7 @@ impl EventPump {
 }
 
 /// What the events emitted and not yet known to be in the engine may add up to.
-pub const MAX_EVENT_BYTES_IN_FLIGHT: usize = 64 << 20;
+pub const MAX_EVENT_BYTES_IN_FLIGHT: u64 = 64 << 20;
 
 /// How long a fence may take: one waits behind every frame queued before it, and across a reconnect.
 const FENCE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -210,44 +217,71 @@ const FENCE_TIMEOUT: Duration = Duration::from_secs(30);
 const FENCE_RETRY: Duration = Duration::from_secs(1);
 
 /// The bytes of the events emitted and not yet known to be in the engine: in the pump's queue, in the SDK's, on
-/// their way. Each count only grows; a fence's answer moves `confirmed` up to the `sent` it was sent after.
+/// their way. Each count only grows, in 64 bits on every target (a 32-bit `usize` would wrap after 4 GiB of output);
+/// a fence's answer moves `confirmed` up to the `sent` it was sent after.
 #[derive(Debug, Default)]
 pub struct Window {
-    emitted: AtomicUsize,
+    emitted: AtomicU64,
     /// Of those, the bytes the pump has handed to the SDK, in order.
-    sent: AtomicUsize,
+    sent: AtomicU64,
     /// Of those, the bytes behind a fence that came back.
-    confirmed: AtomicUsize,
+    confirmed: AtomicU64,
     /// Wakes the fences when `sent` grew.
     sent_more: Notify,
 }
 
 impl Window {
-    /// An event of `bytes`, emitted now.
-    pub fn emitted(&self, bytes: usize) {
+    /// An event of `bytes`, emitted now whatever the window holds (a VM's failure, its last event).
+    pub fn charge(&self, bytes: u64) {
         self.emitted.fetch_add(bytes, Ordering::Relaxed);
     }
 
+    /// An event of `bytes`, emitted now if the window stays within [`MAX_EVENT_BYTES_IN_FLIGHT`] with it: the check
+    /// and the charge in one step, so VMs emitting at once can't pass the cap together. Err says why not (nothing
+    /// is charged).
+    pub fn reserve(&self, bytes: u64) -> Result<(), String> {
+        let mut emitted = self.emitted.load(Ordering::Relaxed);
+        loop {
+            // `confirmed` only grows: one read late leaves the window smaller, never larger.
+            let in_flight = emitted.saturating_sub(self.confirmed.load(Ordering::Relaxed));
+            if in_flight.saturating_add(bytes) > MAX_EVENT_BYTES_IN_FLIGHT {
+                return Err(format!(
+                    "{in_flight} bytes of events not yet taken by the engine, at most {MAX_EVENT_BYTES_IN_FLIGHT}: \
+                     no room for {bytes} more"
+                ));
+            }
+            match self.emitted.compare_exchange_weak(
+                emitted,
+                emitted + bytes,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(now) => emitted = now,
+            }
+        }
+    }
+
     /// An event of `bytes`, handed to the SDK now.
-    pub fn sent(&self, bytes: usize) {
+    pub fn sent(&self, bytes: u64) {
         self.sent.fetch_add(bytes, Ordering::Release);
         self.sent_more.notify_one();
     }
 
     /// What the emitted events not yet behind an answered fence hold.
-    pub fn in_flight(&self) -> usize {
+    pub fn in_flight(&self) -> u64 {
         let emitted = self.emitted.load(Ordering::Relaxed);
         emitted.saturating_sub(self.confirmed.load(Ordering::Relaxed))
     }
 
-    /// Why no more output can go out now: [`MAX_EVENT_BYTES_IN_FLIGHT`] of events are on their way to the engine.
-    pub fn full(&self) -> Option<String> {
-        let in_flight = self.in_flight();
-        (in_flight >= MAX_EVENT_BYTES_IN_FLIGHT).then(|| {
-            format!(
-                "{in_flight} bytes of events not yet taken by the engine, at most {MAX_EVENT_BYTES_IN_FLIGHT}"
-            )
-        })
+    /// A window whose counts start at `bytes` already taken (the tests' way to an old worker).
+    #[cfg(test)]
+    fn at(bytes: u64) -> Self {
+        let w = Self::default();
+        w.emitted.store(bytes, Ordering::Relaxed);
+        w.sent.store(bytes, Ordering::Relaxed);
+        w.confirmed.store(bytes, Ordering::Relaxed);
+        w
     }
 }
 
@@ -278,13 +312,13 @@ where
 }
 
 /// What an event holds, about: its texts (a batch's base64, a log's line, a failure's message and details).
-fn event_bytes(event: &Value) -> usize {
-    ["data", "message", "details"]
+fn event_bytes(event: &Value) -> u64 {
+    let texts: usize = ["data", "message", "details"]
         .iter()
         .filter_map(|k| event.get(*k).and_then(Value::as_str))
         .map(str::len)
-        .sum::<usize>()
-        + 128
+        .sum();
+    texts as u64 + 128
 }
 
 #[cfg(test)]
@@ -295,7 +329,24 @@ mod tests {
     use std::time::Instant;
     use tokio::sync::{Semaphore, watch};
 
-    const MIB: usize = 1 << 20;
+    const MIB: u64 = 1 << 20;
+
+    /// Fences that come back when the test adds a permit to `answers`; `calls` counts them.
+    fn answered_by(
+        window: &Arc<Window>,
+        answers: &Arc<Semaphore>,
+        calls: &Arc<AtomicUsize>,
+    ) -> tokio::task::JoinHandle<()> {
+        let (answers, calls) = (answers.clone(), calls.clone());
+        tokio::spawn(fences(window.clone(), move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let answers = answers.clone();
+            async move {
+                answers.acquire().await.unwrap().forget();
+                Ok(())
+            }
+        }))
+    }
 
     async fn until(what: &str, f: impl Fn() -> bool) {
         let end = Instant::now() + Duration::from_secs(10);
@@ -308,30 +359,18 @@ mod tests {
     #[tokio::test]
     async fn the_window_counts_until_a_fence_after_them_comes_back() {
         let window = Arc::new(Window::default());
-        // A fence comes back when the test lets it.
         let answers = Arc::new(Semaphore::new(0));
         let calls = Arc::new(AtomicUsize::new(0));
-        tokio::spawn(fences(window.clone(), {
-            let (answers, calls) = (answers.clone(), calls.clone());
-            move || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                let answers = answers.clone();
-                async move {
-                    answers.acquire().await.unwrap().forget();
-                    Ok(())
-                }
-            }
-        }));
-        window.emitted(40 * MIB);
+        answered_by(&window, &answers, &calls);
+        window.reserve(40 * MIB).unwrap();
         window.sent(40 * MIB);
         until("a fence", || calls.load(Ordering::SeqCst) == 1).await;
-        window.emitted(30 * MIB);
-        assert!(window.full().is_some());
-        window.sent(30 * MIB);
+        window.reserve(24 * MIB).unwrap();
+        assert!(window.reserve(1).is_err());
+        window.sent(24 * MIB);
         // The first fence covers the first event only.
         answers.add_permits(1);
-        until("the first back", || window.in_flight() == 30 * MIB).await;
-        assert!(window.full().is_none());
+        until("the first back", || window.in_flight() == 24 * MIB).await;
         until("a second fence", || calls.load(Ordering::SeqCst) == 2).await;
         answers.add_permits(1);
         until("the second back", || window.in_flight() == 0).await;
@@ -357,7 +396,7 @@ mod tests {
                 }
             }
         }));
-        window.emitted(MIB);
+        window.reserve(MIB).unwrap();
         window.sent(MIB);
         until("a fence", || calls.load(Ordering::SeqCst) == 1).await;
         assert_eq!(window.in_flight(), MIB);
@@ -365,16 +404,72 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
-    /// A batch event of `bytes` of data.
-    fn batch(seq: usize, bytes: usize) -> Value {
-        json!({ "vm_id": "vm-1", "seq": seq, "kind": "batch", "data": "x".repeat(bytes) })
+    #[test]
+    fn the_window_never_passes_its_cap() {
+        let window = Window::default();
+        window.reserve(MAX_EVENT_BYTES_IN_FLIGHT - MIB).unwrap();
+        // One that would cross the cap is refused, and charges nothing.
+        assert!(window.reserve(2 * MIB).is_err());
+        assert_eq!(window.in_flight(), MAX_EVENT_BYTES_IN_FLIGHT - MIB);
+        window.reserve(MIB).unwrap();
+        assert!(window.reserve(1).is_err());
+        // A failure goes all the same.
+        window.charge(100);
+        assert_eq!(window.in_flight(), MAX_EVENT_BYTES_IN_FLIGHT + 100);
     }
 
-    /// Emits batches of 1 MiB until the pump is full: how many went.
-    fn fill(pump: &EventPump) -> usize {
+    #[test]
+    fn vms_emitting_at_once_stay_within_the_cap() {
+        let window = Arc::new(Window::default());
+        let taken: usize = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    let window = window.clone();
+                    scope.spawn(move || {
+                        let mut n = 0;
+                        while window.reserve(MIB).is_ok() {
+                            n += 1;
+                        }
+                        n
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        assert_eq!(taken, 64);
+        assert_eq!(window.in_flight(), MAX_EVENT_BYTES_IN_FLIGHT);
+    }
+
+    #[tokio::test]
+    async fn the_counts_go_on_past_4_gib() {
+        // A worker that has sent almost 4 GiB, all of it taken.
+        let start = u64::from(u32::MAX) - 10 * MIB;
+        let window = Arc::new(Window::at(start));
+        let answers = Arc::new(Semaphore::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        answered_by(&window, &answers, &calls);
+        // 30 MiB more crosses 2^32: a 32-bit count would wrap to less than what is confirmed.
+        window.reserve(30 * MIB).unwrap();
+        window.sent(30 * MIB);
+        let in_flight: u64 = window.in_flight();
+        assert_eq!(in_flight, 30 * MIB);
+        until("a fence", || calls.load(Ordering::SeqCst) == 1).await;
+        answers.add_permits(1);
+        until("it back", || window.in_flight() == 0).await;
+        assert_eq!(window.confirmed.load(Ordering::Relaxed), start + 30 * MIB);
+        window.reserve(MAX_EVENT_BYTES_IN_FLIGHT).unwrap();
+        assert!(window.reserve(1).is_err());
+    }
+
+    /// A batch event of `bytes` of data.
+    fn batch(seq: u64, bytes: u64) -> Value {
+        json!({ "vm_id": "vm-1", "seq": seq, "kind": "batch", "data": "x".repeat(bytes as usize) })
+    }
+
+    /// Emits batches of 1 MiB until the pump takes no more: how many went.
+    fn fill(pump: &EventPump) -> u64 {
         let mut sent = 0;
-        while pump.full().is_none() {
-            pump.emit(batch(sent, MIB));
+        while pump.try_emit(batch(sent, MIB)).is_ok() {
             sent += 1;
             assert!(sent <= 80, "never full");
         }
@@ -389,7 +484,8 @@ mod tests {
             iii_sdk::InitOptions::default(),
         ));
         let pump = EventPump::spawn(iii.clone());
-        assert_eq!(fill(&pump), 64);
+        // 63 batches of 1 MiB and their share each, then no room for a 64th.
+        assert_eq!(fill(&pump), 63);
         iii.shutdown_async().await;
     }
 
@@ -460,12 +556,13 @@ mod tests {
         .await;
         let pump = EventPump::spawn(iii.clone());
         // Connected, and the engine reads them all, but nothing says so yet.
-        assert_eq!(fill(&pump), 64);
-        until("all read", || seqs.lock().unwrap().len() == 64).await;
-        assert!(pump.full().is_some());
+        assert_eq!(fill(&pump), 63);
+        until("all read", || seqs.lock().unwrap().len() == 63).await;
+        assert!(pump.try_emit(batch(63, MIB)).is_err());
         answer.send(true).unwrap();
-        until("a fence back", || pump.full().is_none()).await;
         until("none in flight", || pump.window.in_flight() == 0).await;
+        assert!(pump.try_emit(batch(63, MIB)).is_ok());
+        until("the last read", || seqs.lock().unwrap().len() == 64).await;
         // In order, as sent.
         assert_eq!(*seqs.lock().unwrap(), (0..64).collect::<Vec<u64>>());
         iii.shutdown_async().await;

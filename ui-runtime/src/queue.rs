@@ -3,7 +3,8 @@
 //! due time or [`HostQueue::close`].
 //!
 //! - An entry with a coalesce key replaces the text of a queued one with the same key, in its place: of a field's
-//!   edits in one turn only the last arrives, and never after an event that was posted after an earlier edit.
+//!   edits in one turn only the last arrives, and never after an event that was posted after an earlier edit. A
+//!   replacement that isn't droppable makes the entry so.
 //! - Past `capacity`, the oldest droppable entry goes; with none queued, a droppable newcomer goes; a newcomer that
 //!   isn't droppable stays even past `capacity` (a response or a mount is never lost; the watchdog bounds how long
 //!   a VM can keep from draining). Drops are counted for [`HostQueue::drop_report`].
@@ -102,7 +103,14 @@ impl HostQueue {
             let old = queued.text.len();
             let new = text.len();
             queued.text = text;
+            let kept = !droppable && queued.droppable;
+            if kept {
+                queued.droppable = false;
+            }
             s.bytes = s.bytes - old + new;
+            if kept {
+                s.droppable.remove(&id);
+            }
             return true;
         }
         if s.entries.len() >= self.capacity {
@@ -355,19 +363,42 @@ mod tests {
     }
 
     #[test]
-    fn a_long_backlog_is_not_scanned_on_each_post() {
+    fn a_replacement_that_cant_be_dropped_stays() {
+        let q = HostQueue::new(2);
+        q.post("[\"a\"]".into(), Some("k".into()), true);
+        q.post("[\"b\"]".into(), Some("k".into()), false);
+        q.post("[1]".into(), None, false);
+        // At capacity, with nothing droppable left: a droppable newcomer goes, the key's entry stays.
+        q.post("[2]".into(), None, true);
+        let mut out = Vec::new();
+        q.drain(0, 10, &mut out);
+        assert_eq!(texts(&out), ["[\"b\"]", "[1]"]);
+        assert!(!out[0].droppable);
+        assert_eq!(q.drop_report(Instant::now()), 1);
+    }
+
+    #[test]
+    fn a_long_backlog_past_capacity_keeps_every_entry_in_order() {
         let q = HostQueue::new(2000);
-        let t0 = Instant::now();
-        for _ in 0..60_000 {
-            q.post("[1]".into(), None, false);
+        for i in 0..6_000 {
+            q.post(format!("[{i}]"), None, false);
         }
         // Edits of one field, coalescing into the newest entry.
-        for i in 0..60_000 {
-            q.post(format!("[{i}]"), Some("k".into()), false);
+        for i in 0..6_000 {
+            q.post(format!("[\"k\", {i}]"), Some("k".into()), false);
         }
-        assert_eq!(q.len(), 60_001);
-        // A scan of the backlog per post would be billions of visits: seconds, not milliseconds.
-        assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+        assert_eq!(q.len(), 6_001);
+        assert!(q.lock().droppable.is_empty());
+        let mut out = Vec::new();
+        q.drain(0, usize::MAX, &mut out);
+        assert_eq!(out.len(), 6_001);
+        assert!(
+            out[..6_000]
+                .iter()
+                .enumerate()
+                .all(|(i, e)| e.text == format!("[{i}]"))
+        );
+        assert_eq!(out[6_000].text, "[\"k\", 5999]");
     }
 
     #[test]

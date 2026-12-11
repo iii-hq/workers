@@ -406,7 +406,7 @@ impl VmListener for PanicsOnMemory {
 }
 
 #[test]
-fn a_listener_that_panics_still_frees_the_vm_out_of_reach() {
+fn a_listener_that_panics_fails_the_vm_and_frees_it() {
     let vm = WorkerVm::new(
         "test",
         VmLimits::default(),
@@ -418,16 +418,87 @@ fn a_listener_that_panics_still_frees_the_vm_out_of_reach() {
         sha256_hex(ECHO.as_bytes()),
         Arc::new(PanicsOnMemory(rec.clone())),
     );
-    // The sample after the load panics on the VM's thread, which ends as it would have.
+    // The sample after the load panics on the VM's thread: the VM fails, and the thread ends as it would have.
     assert!(vm.await_termination(Duration::from_secs(5)));
+    assert!(vm.disposed());
     assert!(!vm.post("[1]".into(), None, false));
-    // The freed VM is out of the host's reach: its failure is heard, and touches nothing freed.
+    let f = rec.failure();
+    assert_eq!(f.kind, FailureKind::Internal);
+    assert_eq!(f.details.as_deref(), Some("the VM's thread panicked"));
+    // Once: the host's failure after it is not heard.
     vm.fail(
         FailureKind::Lease,
         "The app stopped renewing its lease.",
         None,
     );
-    assert_eq!(rec.failure().kind, FailureKind::Lease);
+    assert_eq!(failures(&rec.events()), 1);
+}
+
+/// A listener that panics on the memory sample and on the failure too.
+struct PanicsTwice(Arc<Recorder>);
+
+impl VmListener for PanicsTwice {
+    fn on_message(&self, bin: &[u8]) -> Result<(), String> {
+        self.0.on_message(bin)
+    }
+    fn on_log(&self, level: i32, message: &str) {
+        self.0.on_log(level, message)
+    }
+    fn on_memory(&self, _memory: Memory) {
+        panic!("the listener's bug");
+    }
+    fn on_failure(&self, _failure: VmFailure) {
+        panic!("the listener's second bug");
+    }
+}
+
+#[test]
+fn a_listener_that_panics_on_the_failure_too_ends_the_vm_without_aborting() {
+    let vm = WorkerVm::new(
+        "test",
+        VmLimits::default(),
+        Arc::new(BytecodeCache::default()),
+    );
+    vm.start(
+        Some(ECHO.as_bytes().to_vec()),
+        sha256_hex(ECHO.as_bytes()),
+        Arc::new(PanicsTwice(Recorder::new())),
+    );
+    assert!(vm.await_termination(Duration::from_secs(5)));
+    assert!(vm.disposed());
+}
+
+/// A bundle whose one regex literal the engine's regex compiler takes seconds over (each of its 300,000
+/// alternatives moves all the code compiled before it: 4.4 s here, 13 s at the 1 MiB a bundle may be).
+fn slow_regex() -> String {
+    format!(
+        "var r = /{}a/; __host_send([[23, {{}}]]);",
+        "a|".repeat(300_000)
+    )
+}
+
+#[test]
+fn a_compile_past_its_budget_fails_the_vm() {
+    let src = slow_regex();
+    let limits = VmLimits::default().with_compile_budget_ms(200).unwrap();
+    let (vm, rec) = start(&src, limits);
+    let f = rec.failure();
+    assert_eq!(f.kind, FailureKind::Watchdog);
+    assert_eq!(f.message, "Compiling the UI took more than 200 ms.");
+    assert!(vm.await_termination(Duration::from_secs(5)));
+    assert_eq!(batches_with(&rec.events(), 23), 0);
+}
+
+#[test]
+fn dispose_stops_a_compile() {
+    let src = slow_regex();
+    let limits = VmLimits::default().with_compile_budget_ms(600_000).unwrap();
+    let (vm, rec) = start(&src, limits);
+    std::thread::sleep(Duration::from_millis(200));
+    vm.dispose();
+    // Long before the compile would end.
+    assert!(vm.await_termination(Duration::from_secs(2)));
+    assert_eq!(failures(&rec.events()), 0);
 }
 
 #[test]
