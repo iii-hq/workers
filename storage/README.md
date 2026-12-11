@@ -500,7 +500,8 @@ the reply is consistent with the request:
   `putObject` it is `PROVIDER_ERROR`: answer a `bucket` or destination the
   worker cannot write to with a code of your own (`BUCKET_NOT_FOUND`).
 - `PROVIDER_AUTH_FAILED`: the service refused the worker's credentials.
-- `OBJECT_TOO_LARGE` with `size`: the size of what was asked (the body a
+- `OBJECT_TOO_LARGE` with `size`, from `getObject`, `putObject` or
+  `copyObject` only: the size of what was asked (the body a
   `putObject` sent; for a `getObject`, the span, no more than its `length`),
   over the cap. The cap is `max_bytes` for a read and 10 MiB for a write; send
   `cap` when the service's own limit is lower. `copyObject` is held to no

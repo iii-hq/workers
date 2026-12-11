@@ -196,6 +196,8 @@ struct Failure {
     length: Option<u64>,
     /// The length of the body a write sent: the size of what was refused.
     body: Option<u64>,
+    /// The call moves bytes (get, put, copy): only then can it be too large.
+    sized: bool,
 }
 
 /// The `error` of a provider's reply: `{ code, message?, size?, cap? }`.
@@ -251,7 +253,8 @@ fn provider_failure(function_id: &str, error: &Value, context: Failure) -> Backe
         // It must also be the size of what was asked: the body a write sent,
         // no more than a ranged read's length.
         ("OBJECT_TOO_LARGE", Some(size))
-            if cap.is_some_and(|cap| size > cap)
+            if context.sized
+                && cap.is_some_and(|cap| size > cap)
                 && context.body.is_none_or(|body| body == size)
                 && context.length.is_none_or(|length| size <= length) =>
         {
@@ -369,6 +372,7 @@ impl Backend for WorkerBackend {
                 Failure {
                     cap: Some(INLINE_BODY_CAP),
                     body: Some(size),
+                    sized: true,
                     ..Failure::default()
                 },
             )
@@ -412,6 +416,7 @@ impl Backend for WorkerBackend {
             cap: Some(cap),
             offset: req.range.map(|range| range.offset),
             length: req.range.and_then(|range| range.length),
+            sized: true,
             ..Failure::default()
         };
         let reply: GetReply = self
@@ -607,7 +612,10 @@ impl Backend for WorkerBackend {
                     "cache_control": req.cache_control,
                     "metadata": req.metadata,
                 })),
-                Failure::default(),
+                Failure {
+                    sized: true,
+                    ..Failure::default()
+                },
             )
             .await;
         match result {
@@ -1371,6 +1379,42 @@ mod tests {
             text.contains("`error.size`") && !text.contains("secret-ish"),
             "{text}"
         );
+    }
+
+    #[tokio::test]
+    async fn too_large_from_a_call_without_a_body_is_a_provider_error() {
+        let too_large = || {
+            Canned::new(Ok(json!({
+                "error": { "code": "OBJECT_TOO_LARGE", "size": 20971520, "cap": 10485760 }
+            })))
+        };
+        let is_provider_error = |err: BackendError| matches!(&err, BackendError::Provider { inner_code: Some(code), .. } if code == "OBJECT_TOO_LARGE");
+        let head = backend(too_large())
+            .head(HeadReq {
+                key: "k".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(is_provider_error(head));
+        let delete = backend(too_large())
+            .delete(DeleteReq {
+                key: "k".into(),
+                version_id: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(is_provider_error(delete));
+        let list = backend(too_large())
+            .list(ListReq {
+                prefix: String::new(),
+                delimiter: None,
+                cursor: None,
+                limit: 1,
+            })
+            .await
+            .unwrap_err();
+        assert!(is_provider_error(list));
     }
 
     #[tokio::test]
