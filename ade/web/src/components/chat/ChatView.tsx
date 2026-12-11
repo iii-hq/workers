@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   Folder,
+  Info,
   PanelRight,
   PanelRightClose,
   TriangleAlert,
@@ -4066,8 +4067,30 @@ export function ChatView({
     (conversation.started !== true &&
       !conversation.parentId &&
       !conversation.spawnedBy)
+  // A chat bound to a session from its agent's own list (`ade::conversations::attach`): the agent holds the earlier messages.
+  const continuedEmpty =
+    !side &&
+    imported &&
+    conversation.sessionMetadata?.external_source === conversation.harness &&
+    shownMessages.length === 0 &&
+    conversation.hydrated !== false &&
+    !isThinking
+  const continuedName = harnessEntry(
+    harnessCatalog,
+    conversation.harness ?? '',
+  ).name
+  const continuedLine = (
+    <p
+      data-continued-session
+      className="flex items-start gap-2 font-inter text-body leading-5 text-ink-faint"
+    >
+      <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+      {`This chat continues “${conversation.title}” in ${continuedName}. ${continuedName} remembers the earlier messages; they are not shown here.`}
+    </p>
+  )
   const welcome =
     !side &&
+    !continuedEmpty &&
     !readOnly &&
     freshChat &&
     !transcriptLoadFailed &&
@@ -4475,7 +4498,9 @@ export function ChatView({
                           header={
                             side && shownMessages.length === 0
                               ? side.empty
-                              : undefined
+                              : continuedEmpty
+                                ? continuedLine
+                                : undefined
                           }
                           agentName={conversation.agentProfile?.name}
                           sessionId={conversation.id}

@@ -66,3 +66,48 @@ describe('the welcome screen', () => {
     )
   })
 })
+
+describe('a chat that continues a session from its agent’s list', () => {
+  const continued: Conversation = {
+    ...base,
+    id: 'c2',
+    title: 'Fix the parser',
+    harness: 'acp-opencode',
+    sessionMetadata: {
+      external_source: 'acp-opencode',
+      external_session_id: 'ses_1',
+      source_cwd: '/work/app',
+    },
+  }
+
+  it('says the agent keeps the earlier messages, in place of the welcome', () => {
+    const html = render(continued)
+    expect(html).not.toContain('data-welcome="true"')
+    // No catalogue in this render: the agent reads as its id (the app shows the catalogue's name).
+    expect(html).toContain(
+      'This chat continues “Fix the parser” in acp-opencode.',
+    )
+    expect(html).toContain(
+      'acp-opencode remembers the earlier messages; they are not shown here.',
+    )
+  })
+
+  it('says nothing once the chat has a message, or for an imported copy', () => {
+    expect(
+      render({
+        ...continued,
+        messages: [{ id: 'm1', role: 'user', content: 'Go on', createdAt: 2 }],
+      }),
+    ).not.toContain('data-continued-session')
+    expect(
+      render({
+        ...continued,
+        harness: 'acp-claude',
+        sessionMetadata: {
+          ...continued.sessionMetadata,
+          external_source: 'claude-code',
+        },
+      }),
+    ).not.toContain('data-continued-session')
+  })
+})
