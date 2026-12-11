@@ -378,6 +378,9 @@ it('lists an agent’s own sessions and continues the chosen one in it', async (
   ])
   expect(imports()).toEqual([])
   expect(previews()).toBe(previewsBefore)
+  // Nothing was copied, so the row does not say "Imported".
+  expect(row('ses_1')?.textContent).toContain('Continued')
+  expect(row('ses_1')?.textContent).not.toContain('Imported')
   await click(button('Open chat'))
   expect(onImported).toHaveBeenCalledWith('chat-1')
 })

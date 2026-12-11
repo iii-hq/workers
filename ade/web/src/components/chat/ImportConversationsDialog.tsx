@@ -392,7 +392,14 @@ export function previewTitle(
 
 type RowStatus = 'queued' | 'importing' | 'done' | 'failed'
 
-function RowStatusLabel({ status }: { status: RowStatus }) {
+/** A `listed` row copies nothing, so it says "Continued", as the footer does. */
+function RowStatusLabel({
+  status,
+  listed,
+}: {
+  status: RowStatus
+  listed?: boolean
+}) {
   if (status === 'importing') {
     return (
       <span className="flex items-center gap-1.5 text-body text-ink-faint">
@@ -400,7 +407,7 @@ function RowStatusLabel({ status }: { status: RowStatus }) {
           className="size-4 animate-spin motion-reduce:animate-none"
           aria-hidden
         />
-        Importing
+        {listed ? 'Continuing' : 'Importing'}
       </span>
     )
   }
@@ -408,7 +415,7 @@ function RowStatusLabel({ status }: { status: RowStatus }) {
     return (
       <span className="flex items-center gap-1.5 text-body text-ok">
         <CircleCheck className="size-4" aria-hidden />
-        Imported
+        {listed ? 'Continued' : 'Imported'}
       </span>
     )
   }
@@ -509,7 +516,7 @@ export function HistoryRow({
       </button>
       {status ? (
         <span className="mt-0.5 shrink-0">
-          <RowStatusLabel status={status} />
+          <RowStatusLabel status={status} listed={listed} />
         </span>
       ) : null}
     </div>

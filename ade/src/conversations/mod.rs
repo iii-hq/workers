@@ -396,14 +396,17 @@ fn attach_payload(req: &AttachRequest, imported_at: i64) -> Result<Value> {
     let title = req.title.trim();
     anyhow::ensure!(!title.is_empty(), "A chat needs a title.");
     let title: String = title.chars().take(MAX_TITLE_CHARS).collect();
-    Ok(create_payload(
+    let mut payload = create_payload(
         &title,
         &req.harness,
         &req.agent_session_id,
         Some(req.cwd.as_str()),
         Some((req.harness.as_str(), req.cwd.as_str())),
         imported_at,
-    ))
+    );
+    // The chat is empty, so its first message would rename it: the session's own title stays.
+    payload["metadata"]["title_manual"] = json!(true);
+    Ok(payload)
 }
 
 /// An empty chat on the agent, in the session's folder, bound to the agent's own session: its
@@ -615,6 +618,7 @@ mod tests {
                     "source_cwd": "/work/app",
                     "imported_at": 7,
                     "fs_scope": {"root": "/work/app"},
+                    "title_manual": true,
                 },
             })
         );
