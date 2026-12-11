@@ -74,8 +74,11 @@ pub struct CompleteReq {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct CompleteResp {
     pub etag: String,
-    pub checksum_sha256: String,
-    pub checksum_type: String,
+    /// Absent on R2, which keeps no SHA-256: there the ETag is the object's evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checksum_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checksum_type: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct AbortResp {
@@ -94,6 +97,9 @@ fn valid_checksum(value: &str) -> bool {
     STANDARD
         .decode(value)
         .is_ok_and(|v| v.len() == 32 && STANDARD.encode(v) == value)
+}
+fn md5_hex(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 fn identity(key: &str, upload_id: &str) -> Result<(), String> {
     validate_key(key).map_err(err_to_str)?;
@@ -180,15 +186,17 @@ pub async fn complete(state: &AppState, req: CompleteReq) -> Result<CompleteResp
         .multipart_complete(&req)
         .await
         .map_err(|e| map_error(e, b.provider(), &req.bucket, &req.key))?;
-    let (digest, count) = result
-        .checksum_sha256
-        .rsplit_once('-')
-        .ok_or_else(|| invalid("invalid composite checksum"))?;
-    if !text(&result.etag)
-        || result.checksum_type != "COMPOSITE"
-        || !valid_checksum(digest)
-        || count.parse::<usize>().ok() != Some(req.parts.len())
-    {
+    let composite = |value: &str, digest: fn(&str) -> bool| {
+        value.rsplit_once('-').is_some_and(|(value, count)| {
+            digest(value) && count.parse::<usize>().ok() == Some(req.parts.len())
+        })
+    };
+    let proven = match (&result.checksum_sha256, result.checksum_type.as_deref()) {
+        (Some(checksum), Some("COMPOSITE")) => composite(checksum, valid_checksum),
+        (None, None) if b.provider() == "r2" => composite(result.etag.trim_matches('"'), md5_hex),
+        _ => false,
+    };
+    if !text(&result.etag) || !proven {
         return Err(invalid("invalid composite integrity"));
     }
     Ok(result)
@@ -203,6 +211,17 @@ pub async fn abort(state: &AppState, req: Identity) -> Result<AbortResp, String>
 }
 /// Identifies the wire semantics, not a package version or a provider certification.
 pub const CONTRACT: &str = "sha256-composite-v2-list-optional";
+/// R2 has no SHA-256 part checksums: the signed payload hash binds each part
+/// and the object's evidence is its ETag, the MD5 of the parts' MD5s.
+pub const R2_CONTRACT: &str = "sha256-payload-etag-v1";
+
+fn contract(provider: &str) -> Option<&'static str> {
+    match provider {
+        "s3" => Some(CONTRACT),
+        "r2" => Some(R2_CONTRACT),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -223,16 +242,14 @@ pub async fn capabilities(
 ) -> Result<CapabilitiesResp, String> {
     let backend = state.backend(&req.bucket).await.map_err(err_to_str)?;
     let provider = backend.provider();
-    if matches!(provider, "s3" | "r2") {
+    let contract = contract(provider);
+    if contract.is_some() {
         backend
             .head_bucket()
             .await
             .map_err(|e| map_error(e, provider, &req.bucket, ""))?;
     }
-    Ok(CapabilitiesResp {
-        provider,
-        contract: matches!(provider, "s3" | "r2").then_some(CONTRACT),
-    })
+    Ok(CapabilitiesResp { provider, contract })
 }
 
 #[cfg(test)]
@@ -302,9 +319,14 @@ mod tests {
                 )
                 .await;
                 if status == 200 {
+                    let contract = if provider == "r2" {
+                        "sha256-payload-etag-v1"
+                    } else {
+                        "sha256-composite-v2-list-optional"
+                    };
                     assert_eq!(
                         serde_json::to_value(result.unwrap()).unwrap(),
-                        serde_json::json!({ "contract": "sha256-composite-v2-list-optional", "provider": provider })
+                        serde_json::json!({ "contract": contract, "provider": provider })
                     );
                 } else {
                     assert!(
@@ -347,6 +369,120 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn r2_multipart_declares_no_sha256_and_completes_on_the_etag() {
+        use crate::backend::{
+            Backend,
+            s3::{S3Backend, S3BackendOpts, S3StaticCreds},
+        };
+        use std::sync::Arc;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        for (etag, accepted) in [
+            ("75f06d5984b7d22427417be2704a8d53-1", true),
+            ("75f06d5984b7d22427417be2704a8d53-2", false),
+            ("75f06d5984b7d22427417be2704a8d53", false),
+            ("opaque-1", false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let mut requests = Vec::new();
+                for body in [
+                    "<InitiateMultipartUploadResult><UploadId>id</UploadId></InitiateMultipartUploadResult>".to_string(),
+                    format!("<CompleteMultipartUploadResult><ETag>\"{etag}\"</ETag><ChecksumCRC64NVME>UzylUloexlI=</ChecksumCRC64NVME></CompleteMultipartUploadResult>"),
+                ] {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut bytes = Vec::new();
+                    // The whole request is in: the headers, then as much body as they announce.
+                    loop {
+                        let mut buf = [0; 4096];
+                        let size = stream.read(&mut buf).await.unwrap();
+                        assert!(size > 0);
+                        bytes.extend_from_slice(&buf[..size]);
+                        let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+                        let Some(end) = text.find("\r\n\r\n") else {
+                            continue;
+                        };
+                        let length = text[..end]
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .map_or(0, |v| v.trim().parse::<usize>().unwrap());
+                        if bytes.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                    requests.push(String::from_utf8(bytes).unwrap().to_ascii_lowercase());
+                    stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await.unwrap();
+                }
+                requests
+            });
+            let backend = S3Backend::build(
+                S3BackendOpts {
+                    region: "auto",
+                    credentials: Some(S3StaticCreds {
+                        access_key_id: "test".into(),
+                        secret_access_key: "test".into(),
+                        session_token: None,
+                    }),
+                    endpoint_url: Some(format!("http://{address}")),
+                    force_path_style: true,
+                    provider_tag: "r2",
+                    fast_fail: true,
+                },
+                "private".into(),
+            )
+            .await
+            .unwrap();
+            let state = AppState::new(HashMap::from([(
+                "files".into(),
+                Arc::new(backend) as Arc<dyn Backend>,
+            )]));
+            let created = create(
+                &state,
+                CreateReq {
+                    bucket: "files".into(),
+                    key: "key".into(),
+                    content_type: "video/mp4".into(),
+                    metadata: HashMap::new(),
+                },
+            )
+            .await
+            .unwrap();
+            let completed = complete(
+                &state,
+                CompleteReq {
+                    bucket: "files".into(),
+                    key: "key".into(),
+                    upload_id: created.upload_id,
+                    parts: vec![Part {
+                        part_number: 1,
+                        size: 32,
+                        etag: "\"5eca9bd3eb07c006cd43ae48dfde7fd3\"".into(),
+                        checksum_sha256: STANDARD.encode([0; 32]),
+                    }],
+                },
+            )
+            .await;
+            let requests = server.await.unwrap();
+            assert!(!requests[0].contains("x-amz-checksum"), "{}", requests[0]);
+            assert!(requests[1].contains("if-none-match: *"), "{}", requests[1]);
+            assert!(requests[1].contains("5eca9bd3eb07c006cd43ae48dfde7fd3"));
+            assert!(!requests[1].contains("checksumsha256"), "{}", requests[1]);
+            if accepted {
+                assert_eq!(
+                    serde_json::to_value(completed.unwrap()).unwrap(),
+                    serde_json::json!({ "etag": format!("\"{etag}\"") })
+                );
+            } else {
+                let error = completed.unwrap_err();
+                assert!(error.contains("invalid composite integrity"), "{error}");
+            }
+        }
     }
 
     #[test]
