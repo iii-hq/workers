@@ -319,6 +319,17 @@ impl Backend for WorkerBackend {
                 Failure::default(),
             )
             .await?;
+        // The receipt must describe the write: a provider that reports
+        // another size did not store these bytes as sent.
+        if reply.size != size {
+            return Err(invalid_reply(
+                &self.function_id("putObject"),
+                format!(
+                    "`size` is {} where the body sent was {size} bytes",
+                    reply.size
+                ),
+            ));
+        }
         Ok(PutResp {
             etag: reply.etag,
             size: reply.size,
@@ -918,6 +929,31 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, BackendError::ObjectTooLarge { .. }));
         assert!(caller.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_put_whose_receipt_disagrees_with_the_body_is_refused() {
+        let caller = Canned::new(Ok(json!({ "etag": "e", "size": 1 })));
+        let err = backend(caller)
+            .put(PutReq {
+                key: "k".into(),
+                body: b"abc".to_vec(),
+                content_type: "text/plain".into(),
+                cache_control: None,
+                metadata: HashMap::new(),
+            })
+            .await
+            .unwrap_err();
+        match err {
+            BackendError::Provider {
+                inner_code,
+                message,
+            } => {
+                assert_eq!(inner_code.as_deref(), Some("INVALID_REPLY"));
+                assert!(message.contains("`size`"), "{message}");
+            }
+            other => panic!("expected INVALID_REPLY, got {other:?}"),
+        }
     }
 
     #[tokio::test]

@@ -454,7 +454,8 @@ rules that deny agents (or hold for approval) `putObject`, `deleteObject` and
   when unset, never `null`. `metadata` is a string-to-string map; `size` and
   `offset` are byte counts as JSON numbers (not strings); `last_modified` is
   RFC 3339; `body_base64` is standard base64 (`+/`, padded, no line breaks).
-- `putObject` replaces the object. `content_type` is always set.
+- `putObject` replaces the object. `content_type` is always set. The reply's
+  `size` is the length of the body written; any other size is `INVALID_REPLY`.
 - `getObject` without `offset` and `length` returns the whole object; with
   them, the bytes from `offset` (default 0), at most `length`, clamped to the
   end. The body is exactly that span: `storage` refuses a shorter or longer
