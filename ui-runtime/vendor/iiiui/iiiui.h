@@ -44,7 +44,8 @@ extern "C" {
  * and a cache of as many object keys (8 bytes a slot: 1 MiB). Past IIIUI_BIN_V1_MAX_INTERNED distinct strings in one
  * message the encoder writes each further string as a new one (0x05), which the format allows (a reader enters it in
  * its table all the same); only references are saved. The table's hash is keyed per VM with a random key, so a
- * script can't craft strings that collide, and the encoder checks the deadline every 4096 values. */
+ * script can't craft strings that collide, and the encoder checks the deadline every 4096 values (holes and left-out
+ * members count) and before the host gets the message. */
 #define IIIUI_BIN_V1_MAGIC 0xB1
 #define IIIUI_BIN_V1_MAX_DEPTH 64
 #define IIIUI_BIN_V1_MAX_INTERNED 65536
@@ -169,8 +170,8 @@ iiiui_status iiiui_vm_compile(iiiui_vm *vm, const char *src, size_t len, const c
 /*
  * Runs bytecode from iiiui_vm_compile() of the same engine build (any VM of it, with or without IIIUI_NO_EVAL).
  * The engine does not verify bytecode: pass only bytecode this process compiled (or cached keyed by content hash,
- * iiiui_engine() and iiiui_abi()), never bytes from outside. IIIUI_INVALID when the engine refuses it. The result
- * is as for iiiui_vm_eval().
+ * iiiui_engine() and iiiui_abi()), never bytes from outside. IIIUI_INVALID when the engine refuses it, and
+ * IIIUI_OUT_OF_MEMORY when it is good but the heap can't hold it. The result is as for iiiui_vm_eval().
  */
 iiiui_status iiiui_vm_run_bytecode(iiiui_vm *vm, const uint8_t *code, size_t len);
 

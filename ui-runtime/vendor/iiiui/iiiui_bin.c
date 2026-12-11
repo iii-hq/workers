@@ -26,7 +26,8 @@
  * table and the key cache are per message, capped at IIIUI_BIN_V1_MAX_INTERNED entries (iiiui.h has the bound). They
  * are outside the VM's memory limit; the arrays that gather an object's members are inside it. The table hashes with
  * SipHash-1-3 under the VM's random key, so a script can't make its strings collide, and the encoder checks the
- * deadline every 4096 values: a long message is interrupted like a long script.
+ * deadline every 4096 values (a hole or a member left out counts as one): a long message is interrupted like a long
+ * script, and __host_send checks it again before the host gets the message.
  */
 #include <math.h>
 #include <stdlib.h>
@@ -352,6 +353,16 @@ static int apply_to_json(enc *e, JSValue *v) {
 
 static int put_value(enc *e, JSValueConst v, int depth);
 
+/* Counts a visited value, and every DEADLINE_EVERY looks at the deadline: a long message is interrupted like a long
+ * script. A hole or a member left out counts too: reading it is work, and it may write nothing (a member) or 1 byte. */
+static int tick(enc *e) {
+    if (++e->ticks % DEADLINE_EVERY == 0 && iiiui_deadline_passed(e->vm)) {
+        iiiui_throw_interrupted(e->ctx);
+        return -1;
+    }
+    return 0;
+}
+
 static int put_array(enc *e, JSValueConst v, int depth) {
     if (depth > IIIUI_BIN_V1_MAX_DEPTH) {
         JS_ThrowRangeError(e->ctx, "__host_send: the message nests deeper than %d", IIIUI_BIN_V1_MAX_DEPTH);
@@ -367,7 +378,7 @@ static int put_array(enc *e, JSValueConst v, int depth) {
         JSValue x = JS_GetPropertyUint32(e->ctx, v, i);
         if (JS_IsException(x)) return -1;
         rc = apply_to_json(e, &x);
-        if (!rc) rc = skipped(e->ctx, x) ? put_byte(e, 0x00) : put_value(e, x, depth + 1);
+        if (!rc) rc = skipped(e->ctx, x) ? (tick(e) ? -1 : put_byte(e, 0x00)) : put_value(e, x, depth + 1);
         JS_FreeValue(e->ctx, x);
         if (rc) return -1;
     }
@@ -409,6 +420,10 @@ static int put_object(enc *e, JSValueConst v, int depth) {
         }
         if (skipped(ctx, x)) {
             JS_FreeValue(ctx, x);
+            if (tick(e)) {
+                rc = -1;
+                break;
+            }
             continue;
         }
         vals[kept] = x;
@@ -455,11 +470,7 @@ static int put_boxed(enc *e, JSValueConst v, int *rc) {
 
 /* v is a value JSON would write (toJSON applied); depth is the depth an array or object here would have. */
 static int put_value(enc *e, JSValueConst v, int depth) {
-    /* A long message is interrupted like a long script. */
-    if (++e->ticks % DEADLINE_EVERY == 0 && iiiui_deadline_passed(e->vm)) {
-        iiiui_throw_interrupted(e->ctx);
-        return -1;
-    }
+    if (tick(e)) return -1;
     switch (JS_VALUE_GET_NORM_TAG(v)) {
     case JS_TAG_NULL:
     case JS_TAG_UNDEFINED:

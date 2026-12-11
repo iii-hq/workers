@@ -1424,7 +1424,7 @@ int unicode_script(CharRange *cr,
         cr_free(cr1);
         cr_free(cr2);
     }
-    goto fail;
+    return -1; /* iiiui local patch: was "goto fail" (a failed allocation looped forever, freeing again and again) */
 }
 
 #define M(id) (1U << UNICODE_GC_ ## id)

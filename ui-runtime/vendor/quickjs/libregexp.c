@@ -89,6 +89,8 @@ typedef struct {
         char error_msg[TMP_BUF_SIZE];
         char tmp_buf[TMP_BUF_SIZE];
     } u;
+    size_t poll_left; /* iiiui local patch: re_parse_poll's budget */
+    BOOL interrupted; /* iiiui local patch: re_parse_poll stopped the compile */
 } REParseState;
 
 typedef struct {
@@ -682,6 +684,29 @@ static int __attribute__((format(printf, 2, 3))) re_parse_error(REParseState *s,
 static int re_parse_out_of_memory(REParseState *s)
 {
     return re_parse_error(s, "out of memory");
+}
+
+/* iiiui local patch: the compile calls the interrupt handler (lre_check_timeout) every RE_PARSE_POLL_BYTES of work,
+   counted as bytes of bytecode written or moved and of pattern scanned, at least RE_PARSE_POLL_STEP a step (a term, a
+   class member, a '|'). Upstream polls only in lre_exec, and a compile is O(n^2) in a pattern's alternatives, its
+   lookbehind terms, a class's members and forward \k<name> references: minutes for a long pattern. Stopped, the
+   compile fails with s->interrupted set, and lre_compile returns it as LRE_RET_TIMEOUT. */
+#define RE_PARSE_POLL_BYTES (64 * 1024)
+#define RE_PARSE_POLL_STEP 256
+
+static int re_parse_poll(REParseState *s, size_t cost)
+{
+    cost += RE_PARSE_POLL_STEP;
+    if (likely(cost < s->poll_left)) {
+        s->poll_left -= cost;
+        return 0;
+    }
+    s->poll_left = RE_PARSE_POLL_BYTES;
+    if (lre_check_timeout(s->opaque)) {
+        s->interrupted = TRUE;
+        return re_parse_error(s, "interrupted");
+    }
+    return 0;
 }
 
 /* If allow_overflow is false, return -1 in case of
@@ -1320,6 +1345,10 @@ static int re_emit_string_list(REParseState *s, const REStringList *sl)
             }
             if (!is_last) {
                 last_match_pos = re_emit_op_u32(s, REOP_goto, last_match_pos);
+                /* iiiui local patch: a failed emit returned an offset past the buffer (split_pos's too), and the
+                   'goto match' chain below would follow what it didn't write */
+                if (dbuf_error(&s->byte_code))
+                    goto out_of_memory;
                 put_u32(s->byte_code.buf + split_pos, s->byte_code.size - (split_pos + 4));
             }
         }
@@ -1335,6 +1364,8 @@ static int re_emit_string_list(REParseState *s, const REStringList *sl)
                 lre_realloc(s->opaque, tab, 0);
                 return -1;
             }
+            if (dbuf_error(&s->byte_code)) /* iiiui local patch: as above */
+                goto out_of_memory;
             if (!is_last)
                 put_u32(s->byte_code.buf + split_pos, s->byte_code.size - (split_pos + 4));
         }
@@ -1349,6 +1380,9 @@ static int re_emit_string_list(REParseState *s, const REStringList *sl)
         lre_realloc(s->opaque, tab, 0);
     }
     return 0;
+ out_of_memory: /* iiiui local patch */
+    lre_realloc(s->opaque, tab, 0);
+    return re_parse_out_of_memory(s);
 }
 
 static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_t **pp);
@@ -1379,6 +1413,12 @@ static int re_parse_class_set_operand(REParseState *s, REStringList *cr, const u
     return 0;
 }
 
+/* iiiui local patch: what adding a member to cr costs (re_parse_poll): its ranges and strings are merged or moved */
+static size_t re_class_cost(const REStringList *cr)
+{
+    return (size_t)cr->cr.len * sizeof(cr->cr.points[0]) + (size_t)cr->n_strings * 16;
+}
+
 static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_t **pp)
 {
     const uint8_t *p;
@@ -1405,6 +1445,8 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
     for(;;) {
         if (*p == ']')
             break;
+        if (re_parse_poll(s, re_class_cost(cr))) /* iiiui local patch */
+            goto fail;
         if (*p == '[' && s->unicode_sets) {
             if (re_parse_nested_class(s, cr1, &p))
                 goto fail;
@@ -1484,6 +1526,8 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                     } else {
                         goto invalid_operation;
                     }
+                    if (re_parse_poll(s, re_class_cost(cr))) /* iiiui local patch */
+                        goto fail;
                     if (re_parse_class_set_operand(s, cr1, &p))
                         goto fail;
                     ret = re_string_list_op(cr, cr1, CR_OP_INTER);
@@ -1503,6 +1547,8 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                         re_parse_error(s, "invalid operation in regular expression");
                         goto fail;
                     }
+                    if (re_parse_poll(s, re_class_cost(cr))) /* iiiui local patch */
+                        goto fail;
                     if (re_parse_class_set_operand(s, cr1, &p))
                         goto fail;
                     ret = re_string_list_op(cr, cr1, CR_OP_SUB);
@@ -1995,6 +2041,10 @@ static int re_parse_term(REParseState *s, BOOL is_backward_dir)
                 dbuf_put(&s->group_names, (uint8_t *)s->u.tmp_buf,
                          strlen(s->u.tmp_buf) + 1);
                 dbuf_putc(&s->group_names, s->group_name_scope);
+                /* iiiui local patch: a failed write leaves the names out of step with the captures, and the reads of
+                   the table (here and in the engine's exec) out of its bounds */
+                if (dbuf_error(&s->group_names))
+                    return re_parse_out_of_memory(s);
                 s->has_named_captures = 1;
                 goto parse_capture;
             } else {
@@ -2006,6 +2056,8 @@ static int re_parse_term(REParseState *s, BOOL is_backward_dir)
             /* capture without group name */
             dbuf_putc(&s->group_names, 0);
             dbuf_putc(&s->group_names, 0);
+            if (dbuf_error(&s->group_names)) /* iiiui local patch: as above */
+                return re_parse_out_of_memory(s);
         parse_capture:
             if (s->capture_count >= CAPTURE_COUNT_MAX)
                 return re_parse_error(s, "too many captures");
@@ -2075,6 +2127,9 @@ static int re_parse_term(REParseState *s, BOOL is_backward_dir)
                             goto parse_class_atom;
                     }
                     is_forward = TRUE;
+                    /* iiiui local patch: each forward reference scans the pattern twice (re_parse_captures) */
+                    if (re_parse_poll(s, 2 * (size_t)(s->buf_end - s->buf_start)))
+                        return -1;
                 }
                 last_atom_start = s->byte_code.size;
                 last_capture_count = s->capture_count;
@@ -2258,6 +2313,11 @@ static int re_parse_term(REParseState *s, BOOL is_backward_dir)
                 BOOL need_capture_init, add_zero_advance_check;
                 int len, pos;
                 
+                /* iiiui local patch: after a failed emit the atom's bytecode may end inside an instruction, and the
+                   scan below would read past it */
+                if (dbuf_error(&s->byte_code))
+                    goto out_of_memory;
+
                 /* the spec tells that if there is no advance when
                    running the atom after the first quant_min times,
                    then there is no match. We remove this test when we
@@ -2386,6 +2446,14 @@ static int re_parse_alternative(REParseState *s, BOOL is_backward_dir)
         ret = re_parse_term(s, is_backward_dir);
         if (ret)
             return ret;
+        /* iiiui local patch: stop at a failed emit (an offset it returned is past the buffer, and the bytecode may end
+           inside an instruction); and poll (re_parse_poll): the term's bytecode, and in a lookbehind the terms before
+           it, which the reversal below moves */
+        if (dbuf_error(&s->byte_code))
+            return re_parse_out_of_memory(s);
+        if (re_parse_poll(s, (s->byte_code.size > term_start ? s->byte_code.size - term_start : 0) +
+                          (is_backward_dir ? s->byte_code.size - start : 0)))
+            return -1;
         if (is_backward_dir) {
             /* reverse the order of the terms (XXX: inefficient, but
                speed is not really critical here) */
@@ -2418,6 +2486,10 @@ static int re_parse_disjunction(REParseState *s, BOOL is_backward_dir)
 
         len = s->byte_code.size - start;
 
+        /* iiiui local patch: each '|' moves the alternatives before it (O(n^2) in all) */
+        if (re_parse_poll(s, len))
+            return -1;
+
         /* insert a split before the first alternative */
         if (dbuf_insert(&s->byte_code, start, 5)) {
             return re_parse_out_of_memory(s);
@@ -2426,6 +2498,9 @@ static int re_parse_disjunction(REParseState *s, BOOL is_backward_dir)
         put_u32(s->byte_code.buf + start + 1, len + 5);
 
         pos = re_emit_op_u32(s, REOP_goto, 0);
+        /* iiiui local patch: a failed emit returned an offset past the buffer, which the patch below wrote */
+        if (dbuf_error(&s->byte_code))
+            return re_parse_out_of_memory(s);
 
         s->group_name_scope++;
         
@@ -2518,6 +2593,7 @@ static void *lre_bytecode_realloc(void *opaque, void *ptr, size_t size)
 /* 'buf' must be a zero terminated UTF-8 string of length buf_len.
    Return NULL if error and allocate an error message in *perror_msg,
    otherwise the compiled bytecode and its length in plen.
+   iiiui local patch: on error *plen is LRE_RET_TIMEOUT when lre_check_timeout() stopped the compile, else 0.
 */
 uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
                      const char *buf, size_t buf_len, int re_flags,
@@ -2542,6 +2618,7 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
     s->capture_count = 1;
     s->total_capture_count = -1;
     s->has_named_captures = -1;
+    s->poll_left = RE_PARSE_POLL_BYTES; /* iiiui local patch */
 
     dbuf_init2(&s->byte_code, opaque, lre_bytecode_realloc);
     dbuf_init2(&s->group_names, opaque, lre_realloc);
@@ -2567,7 +2644,7 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
         dbuf_free(&s->byte_code);
         dbuf_free(&s->group_names);
         pstrcpy(error_msg, error_msg_size, s->u.error_msg);
-        *plen = 0;
+        *plen = s->interrupted ? LRE_RET_TIMEOUT : 0; /* iiiui local patch */
         return NULL;
     }
 
@@ -2580,7 +2657,7 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
         goto error;
     }
 
-    if (dbuf_error(&s->byte_code)) {
+    if (dbuf_error(&s->byte_code) || dbuf_error(&s->group_names)) { /* iiiui local patch: group_names too */
         re_parse_out_of_memory(s);
         goto error;
     }
@@ -2598,7 +2675,12 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
 
     /* add the named groups if needed */
     if (s->group_names.size > (s->capture_count - 1) * LRE_GROUP_NAME_TRAILER_LEN) {
-        dbuf_put(&s->byte_code, s->group_names.buf, s->group_names.size);
+        /* iiiui local patch: when the names can't be added, the flag must not say they are (the engine's exec would
+           read them past the end of the bytecode) */
+        if (dbuf_put(&s->byte_code, s->group_names.buf, s->group_names.size)) {
+            re_parse_out_of_memory(s);
+            goto error;
+        }
         put_u16(s->byte_code.buf + RE_HEADER_FLAGS,
                 lre_get_flags(s->byte_code.buf) | LRE_FLAG_NAMED_GROUPS);
     }

@@ -126,6 +126,11 @@ static iiiui_status take_exception(iiiui_vm *vm) {
             JS_FreeValue(ctx, JS_GetException(ctx));
         }
         JS_FreeValue(ctx, stack);
+        /* A stack getter the watchdog stopped: the call is interrupted, not the script's exception. */
+        if (vm->interrupted) {
+            st = IIIUI_INTERRUPTED;
+            out_set_str(vm, "InternalError: interrupted");
+        }
     }
     JS_FreeValue(ctx, exc);
     iiiui_fix_surrogates(vm->out, vm->out_len);
@@ -151,7 +156,11 @@ static iiiui_status finish(iiiui_vm *vm, JSValue v) {
     } else {
         size_t len;
         const char *s = JS_ToCStringLen(vm->ctx, &len, v);
-        if (s) {
+        if (s && vm->interrupted) {
+            /* The conversion (a toString) was stopped inside a promise and came back with a string. */
+            JS_FreeCString(vm->ctx, s);
+            st = interrupted(vm);
+        } else if (s) {
             out_set(vm, s, len);
             JS_FreeCString(vm->ctx, s);
             iiiui_fix_surrogates(vm->out, vm->out_len);
@@ -187,6 +196,11 @@ int iiiui_conversion_fatal(iiiui_vm *vm) {
     int oom = JS_IsNull(exc);
     if (!oom && JS_IsObject(exc) && JS_IsError(ctx, exc)) {
         JSValue m = JS_GetPropertyStr(ctx, exc, "message");
+        if (JS_IsException(m) && vm->interrupted) {
+            /* The message getter met the watchdog: its interrupt stays pending, as above. */
+            JS_FreeValue(ctx, exc);
+            return 1;
+        }
         const char *s = JS_IsString(m) ? JS_ToCString(ctx, m) : NULL;
         if (JS_IsException(m) || (JS_IsString(m) && !s)) {
             JS_FreeValue(ctx, JS_GetException(ctx));
@@ -352,15 +366,20 @@ static JSValue js_host_send(JSContext *ctx, JSValueConst this_val, int argc, JSV
         size_t len;
         vm->encoding = 1;
         int enc = iiiui_bin_encode(vm, x, &len);
+        /* An encode that ended past the deadline sends nothing: the script was stopped. */
+        if (enc == 0 && iiiui_deadline_passed(vm)) {
+            iiiui_throw_interrupted(ctx);
+            enc = -1;
+        }
         if (enc == 0) rc = send_to_host(vm, vm->bin, len, IIIUI_BIN_V1);
         vm->encoding = 0;
-        if (enc < 0) return JS_EXCEPTION;
-        /* A big message keeps no big buffer behind it. */
+        /* A big message keeps no big buffer behind it, sent or not. */
         if (vm->bin_cap > ((size_t)1 << 20)) {
             free(vm->bin);
             vm->bin = NULL;
             vm->bin_cap = 0;
         }
+        if (enc < 0) return JS_EXCEPTION;
     } else if (JS_IsString(x)) {
         size_t len;
         const char *s = JS_ToCStringLen(ctx, &len, x);
@@ -597,8 +616,9 @@ iiiui_status iiiui_vm_run_bytecode(iiiui_vm *vm, const uint8_t *code, size_t len
     vm->timer_nesting = 0;
     JSValue fn = JS_ReadObject(vm->ctx, code, len, JS_READ_OBJ_BYTECODE);
     if (JS_IsException(fn)) {
-        take_exception(vm);
-        return IIIUI_INVALID;
+        /* Out of memory is that (good bytecode the heap can't hold), not bytecode the engine refused. */
+        iiiui_status st = take_exception(vm);
+        return st == IIIUI_OUT_OF_MEMORY || st == IIIUI_INTERRUPTED ? st : IIIUI_INVALID;
     }
     if (JS_VALUE_GET_TAG(fn) != JS_TAG_FUNCTION_BYTECODE) {
         JS_FreeValue(vm->ctx, fn);
