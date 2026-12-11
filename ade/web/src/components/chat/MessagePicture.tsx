@@ -9,6 +9,7 @@
  */
 
 import { Loader2, TriangleAlert } from 'lucide-react'
+import { Button } from '@/components/shadcn/button'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import {
   imageBlockAttachment,
@@ -76,8 +77,11 @@ export function MessagePicture({
           )}
         />
       ) : phase === 'failed' ? (
+        // A group, not an image: an image's children are hidden from a
+        // screen reader, and Retry must stay reachable.
+        // biome-ignore lint/a11y/useSemanticElements: a picture's failure box, not a form fieldset
         <div
-          role="img"
+          role="group"
           aria-label={`${picture.name}: can't load this image`}
           className={cn(
             'flex flex-col items-center justify-center gap-1.5 bg-surface px-3 text-center font-sans text-meta text-ink-faint',
@@ -87,13 +91,9 @@ export function MessagePicture({
           <TriangleAlert aria-hidden className="size-4 text-warn" />
           <span>Can't load this image</span>
           {retry ? (
-            <button
-              type="button"
-              onClick={retry}
-              className="underline underline-offset-2 hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-            >
+            <Button variant="secondary" size="sm" onClick={retry}>
               Retry
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : (

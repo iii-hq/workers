@@ -5,6 +5,7 @@
 
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { LazyAttachmentState } from '@/hooks/use-lazy-attachment'
 import {
   clearAttachmentCache,
   loadAttachment,
@@ -17,6 +18,25 @@ import {
   ResultPictures,
   resultPictures,
 } from './MessagePicture'
+
+// The real hook, its state replaced while a test sets one: a failed fetch
+// can't be the first paint of a server render.
+const lazyState = vi.hoisted(() => ({
+  current: undefined as LazyAttachmentState | undefined,
+}))
+vi.mock('@/hooks/use-lazy-attachment', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/hooks/use-lazy-attachment')>()
+  return {
+    ...actual,
+    useLazyAttachment: (
+      ...args: Parameters<typeof actual.useLazyAttachment>
+    ) => {
+      const real = actual.useLazyAttachment(...args)
+      return lazyState.current ? { ...real, state: lazyState.current } : real
+    },
+  }
+})
 
 const lazy: Attachment = {
   id: 'a_1',
@@ -50,7 +70,10 @@ function stored(data: string) {
 }
 
 describe('MessagePicture', () => {
-  afterEach(() => clearAttachmentCache())
+  afterEach(() => {
+    clearAttachmentCache()
+    lazyState.current = undefined
+  })
 
   it('draws a picture whose bytes came with the read, outside any control', () => {
     const html = renderToStaticMarkup(
@@ -93,6 +116,22 @@ describe('MessagePicture', () => {
     )
     expect(html).toContain('data-message-picture="failed"')
     expect(html).toContain('Can&#x27;t load this image')
+  })
+
+  it('offers Retry as a design-system button while a retry is left', () => {
+    lazyState.current = { phase: 'failed', reason: 'gone', retryable: true }
+    const html = renderToStaticMarkup(
+      <MessagePicture picture={lazy} sessionId="s-1" />,
+    )
+    expect(html).toContain('data-message-picture="failed"')
+    // A group, so a screen reader still reaches the button inside.
+    expect(html).toContain('role="group"')
+    expect(html).toContain('data-slot="button"')
+    expect(html).toContain('>Retry</button>')
+    lazyState.current = { phase: 'failed', reason: 'gone', retryable: false }
+    expect(
+      renderToStaticMarkup(<MessagePicture picture={lazy} sessionId="s-1" />),
+    ).not.toContain('Retry')
   })
 
   it('never draws nor fetches a picture of another type, an SVG say', async () => {
