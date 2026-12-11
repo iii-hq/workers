@@ -511,6 +511,13 @@ impl Backend for WorkerBackend {
             )
             .await?;
         let function_id = self.function_id("listObjects");
+        // A cursor handed back unchanged would page forever.
+        if reply.next_cursor.is_some() && reply.next_cursor == req.cursor {
+            return Err(invalid_reply(
+                &function_id,
+                "`next_cursor` is the cursor this page was asked from".into(),
+            ));
+        }
         if reply.objects.len() + reply.common_prefixes.len() > req.limit as usize {
             return Err(invalid_reply(
                 &function_id,
@@ -924,6 +931,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fine.objects.len(), 2);
+        let stuck = backend(Canned::new(Ok(json!({
+            "objects": [], "common_prefixes": [], "next_cursor": "c1"
+        }))))
+        .list(ListReq {
+            cursor: Some("c1".into()),
+            ..list("", 2)
+        })
+        .await
+        .unwrap_err();
+        assert!(format!("{stuck:?}").contains("`next_cursor`"), "{stuck:?}");
         let missing_field = backend(Canned::new(Ok(json!({ "objects": [] }))))
             .list(list("", 2))
             .await
