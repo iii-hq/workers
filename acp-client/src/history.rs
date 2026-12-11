@@ -33,7 +33,7 @@ const MAX_ROWS: usize = 2_000;
 const BATCH_ROWS: usize = 200;
 const BATCH_BYTES: usize = 1024 * 1024;
 const FIRST_MESSAGE_CHARS: usize = 300;
-pub const LOAD_BUDGET: Duration = Duration::from_secs(60);
+pub(crate) const LOAD_BUDGET: Duration = Duration::from_secs(60);
 pub(crate) const WRITE_BUDGET: Duration = Duration::from_secs(60);
 pub const APPEND_MANY_TIMEOUT_MS: u64 = 30_000;
 const CUT_NOTICE_ID: &str = "e_continued_cut";
@@ -483,7 +483,8 @@ pub(crate) async fn write_history(
 /// `own_ms`, or what is left of the budget ending at `deadline`, the smaller.
 fn within(deadline: Instant, own_ms: u64) -> u64 {
     let left = deadline.saturating_duration_since(Instant::now());
-    own_ms.min(u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
+    // Rounded up: a call the budget cuts short must not end before the deadline.
+    own_ms.min(u64::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX))
 }
 
 /// One write of `write_history`, waiting `own_ms` or the budget left, the smaller.

@@ -410,7 +410,7 @@ export async function attachSession(
       agent_session_id: session.agent_session_id,
       cwd: session.cwd,
       title,
-      // A title the dialog made up gives way to the session's first message.
+      // A title the dialog made up gives way to the first message shown.
       own_title: titleFromPrompt(session.title ?? '') !== null,
     },
   )

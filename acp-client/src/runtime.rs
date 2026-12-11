@@ -690,10 +690,6 @@ impl Manager {
             ..SessionRow::default()
         };
         save_row(host, &row).await?;
-        // A turn accepted since the check above may have loaded the row before this save.
-        if lock(&self.runs.conversations).contains_key(session_id) {
-            return Ok(started(name));
-        }
         Ok(AdoptResponse::Adopted { history })
     }
 
