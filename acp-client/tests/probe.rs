@@ -10,6 +10,8 @@ use acp_client::cache::{AgentCache, ProbeStatus};
 use acp_client::config::{AgentEntry, check_agent};
 use acp_client::probe::{ProbeTimings, initialize_params, probe};
 use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
+use support::agent_running;
 use support::fake_agent::Scripted;
 use support::{eventually, raw_question};
 
@@ -61,17 +63,6 @@ fn methods(agent: &Scripted) -> Vec<String> {
 
 fn logged<'a>(log: &'a [Value], method: &str) -> Option<&'a Value> {
     log.iter().find(|f| f["method"] == method)
-}
-
-/// True while a live process carries this agent's script path in its
-/// environment; a reaped or zombie process has none.
-#[cfg(target_os = "linux")]
-fn agent_running(agent: &Scripted) -> bool {
-    let needle = agent.script_path().to_str().unwrap().as_bytes().to_vec();
-    std::fs::read_dir("/proc").unwrap().flatten().any(|dir| {
-        std::fs::read(dir.path().join("environ"))
-            .is_ok_and(|env| env.windows(needle.len()).any(|w| w == needle.as_slice()))
-    })
 }
 
 #[tokio::test]

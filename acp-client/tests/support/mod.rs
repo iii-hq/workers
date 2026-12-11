@@ -675,6 +675,16 @@ pub mod fake_agent {
                 .collect()
         }
 
+        /// The working folder of each process the agent started, in order.
+        pub fn cwds(&self) -> Vec<PathBuf> {
+            let text =
+                std::fs::read_to_string(self.dir.path().join("cwd.jsonl")).unwrap_or_default();
+            let done = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
+            done.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
         /// Every frame the agent received so far, in order, across its processes.
         pub fn log(&self) -> Vec<Value> {
             let text = std::fs::read_to_string(self.log_path()).unwrap_or_default();
@@ -685,6 +695,17 @@ pub mod fake_agent {
                 .collect()
         }
     }
+}
+
+/// True while a live process carries this agent's script path in its
+/// environment; a reaped or zombie process has none.
+#[cfg(all(target_os = "linux", feature = "test-fixtures"))]
+pub fn agent_running(agent: &fake_agent::Scripted) -> bool {
+    let needle = agent.script_path().to_str().unwrap().as_bytes().to_vec();
+    std::fs::read_dir("/proc").unwrap().flatten().any(|dir| {
+        std::fs::read(dir.path().join("environ"))
+            .is_ok_and(|env| env.windows(needle.len()).any(|w| w == needle.as_slice()))
+    })
 }
 
 /// A folder to put on an agent's PATH, holding an executable `iii` when
