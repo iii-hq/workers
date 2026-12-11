@@ -6,7 +6,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::config::WorkerConfig;
+use crate::config::{WorkerConfig, normalize_proxy};
+use crate::session::{TabProxy, proxy_engine_check};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StartInput {
@@ -31,6 +32,24 @@ pub struct StartInput {
     /// signed out.
     #[serde(default)]
     pub incognito: Option<bool>,
+    /// Incognito only: send this tab's traffic through a proxy,
+    /// `scheme://host:port` with scheme http, https, socks4 or socks5 (no
+    /// credentials: a proxy login is refused, and call inputs are traced).
+    /// Other tabs keep their own network path. Chromium sends WebRTC UDP
+    /// direct, and with socks4 resolves hostnames locally; use socks5 or
+    /// http(s) when DNS must go through the proxy. The operator lists the
+    /// proxies a tab may use in `allowed_proxies`; with that list empty (the
+    /// default) every proxy is refused. Use it to browse from another network
+    /// or region in one tab, or to keep one identity's traffic apart from the
+    /// rest.
+    #[serde(default)]
+    pub proxy: Option<String>,
+    /// With `proxy` only: hosts that skip the proxy, in Chromium's bypass
+    /// list syntax (hosts and patterns separated by `;` or `,`, e.g.
+    /// `*.internal.example;10.0.0.0/8`). Chromium sends loopback and
+    /// link-local addresses direct unless the list has `<-loopback>`.
+    #[serde(default)]
+    pub proxy_bypass: Option<String>,
     /// Optional lifetime in milliseconds: the tab closes on its own this
     /// long after it opened, even while in use. Omit for a tab that stays
     /// until stopped (what the console does).
@@ -112,6 +131,59 @@ pub struct StopOutput {
     pub was_running: bool,
 }
 
+/// The proxy a `sessions::start` call asked for, checked: only an incognito
+/// tab takes one (a regular tab shares the profile and network path of every
+/// other regular tab), only on Chromium, and only one the operator listed in
+/// `allowed_proxies`. An empty `proxy` is no proxy. Errors never repeat a
+/// refused value, which may carry a password.
+pub fn check_proxy(
+    cfg: &WorkerConfig,
+    incognito: bool,
+    proxy: Option<&str>,
+    bypass: Option<&str>,
+) -> Result<Option<TabProxy>, String> {
+    let proxy = proxy.map(str::trim).filter(|p| !p.is_empty());
+    let bypass = bypass.map(str::trim).filter(|b| !b.is_empty());
+    let Some(proxy) = proxy else {
+        if bypass.is_some() {
+            return Err("proxy_bypass applies only together with proxy".to_string());
+        }
+        return Ok(None);
+    };
+    if !incognito {
+        return Err(
+            "proxy applies only to an incognito tab; pass incognito: true (regular tabs share \
+             one profile and one network path)"
+                .to_string(),
+        );
+    }
+    if cfg.allowed_proxies.is_empty() {
+        return Err(
+            "per-tab proxies are disabled; list the proxies tabs may use in `allowed_proxies` \
+             in the browser worker config"
+                .to_string(),
+        );
+    }
+    proxy_engine_check(cfg.engine)?;
+    let server = normalize_proxy(proxy)?;
+    let allowed = cfg
+        .allowed_proxies
+        .iter()
+        .any(|entry| normalize_proxy(entry).is_ok_and(|entry| entry == server));
+    if !allowed {
+        return Err(format!("proxy {server} is not in `allowed_proxies`"));
+    }
+    if let Some(bypass) = bypass
+        && bypass.chars().any(char::is_control)
+    {
+        return Err("proxy_bypass must not contain control characters".to_string());
+    }
+    Ok(Some(TabProxy {
+        server,
+        bypass: bypass.map(str::to_string),
+    }))
+}
+
 /// Scheme allowlist check shared by `sessions::start` and `navigate`.
 pub fn check_scheme(cfg: &WorkerConfig, raw_url: &str) -> Result<(), String> {
     let parsed = url::Url::parse(raw_url).map_err(|e| format!("invalid url: {e}"))?;
@@ -129,6 +201,7 @@ pub fn check_scheme(cfg: &WorkerConfig, raw_url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::BrowserEngine;
 
     #[test]
     fn scheme_allowlist() {
@@ -152,5 +225,116 @@ mod tests {
         assert!(check_scheme(&cfg, "https://example.com").is_ok());
         assert!(check_scheme(&cfg, "file:///etc/passwd").is_err());
         assert!(check_scheme(&cfg, "http://example.com").is_err());
+    }
+
+    fn with_proxies(list: &[&str]) -> WorkerConfig {
+        WorkerConfig {
+            allowed_proxies: list.iter().map(|p| p.to_string()).collect(),
+            ..WorkerConfig::default()
+        }
+    }
+
+    #[test]
+    fn no_proxy_is_no_proxy() {
+        let cfg = WorkerConfig::default();
+        assert_eq!(check_proxy(&cfg, false, None, None), Ok(None));
+        assert_eq!(check_proxy(&cfg, true, None, None), Ok(None));
+        assert_eq!(check_proxy(&cfg, false, Some("  "), None), Ok(None));
+    }
+
+    #[test]
+    fn a_listed_proxy_opens_an_incognito_tab_through_it() {
+        let cfg = with_proxies(&["socks5://127.0.0.1:1080", "http://proxy.example:3128"]);
+        assert_eq!(
+            check_proxy(&cfg, true, Some("SOCKS5://127.0.0.1"), None),
+            Ok(Some(TabProxy {
+                server: "socks5://127.0.0.1:1080".to_string(),
+                bypass: None,
+            }))
+        );
+        assert_eq!(
+            check_proxy(
+                &cfg,
+                true,
+                Some("http://proxy.example:3128"),
+                Some("*.internal.example;10.0.0.0/8")
+            ),
+            Ok(Some(TabProxy {
+                server: "http://proxy.example:3128".to_string(),
+                bypass: Some("*.internal.example;10.0.0.0/8".to_string()),
+            }))
+        );
+    }
+
+    #[test]
+    fn a_regular_tab_refuses_a_proxy() {
+        let cfg = with_proxies(&["socks5://127.0.0.1:1080"]);
+        let error = check_proxy(&cfg, false, Some("socks5://127.0.0.1:1080"), None).unwrap_err();
+        assert!(error.contains("incognito: true"), "{error}");
+    }
+
+    #[test]
+    fn proxies_are_refused_until_the_operator_lists_them() {
+        let error = check_proxy(
+            &WorkerConfig::default(),
+            true,
+            Some("socks5://127.0.0.1:1080"),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("allowed_proxies"), "{error}");
+
+        let cfg = with_proxies(&["socks5://127.0.0.1:1080"]);
+        for other in [
+            "socks5://127.0.0.1:1081",
+            "socks4://127.0.0.1:1080",
+            "http://127.0.0.1:1080",
+            "socks5://relay.example:1080",
+        ] {
+            let error = check_proxy(&cfg, true, Some(other), None).unwrap_err();
+            assert!(
+                error.contains("not in `allowed_proxies`"),
+                "{other}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_proxy_with_credentials_is_refused_without_repeating_them() {
+        let cfg = with_proxies(&["http://proxy.example:3128"]);
+        let error = check_proxy(
+            &cfg,
+            true,
+            Some("http://user:s3cret@proxy.example:3128"),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("credentials"), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
+    }
+
+    #[test]
+    fn bypass_needs_a_proxy_and_plain_text() {
+        let cfg = with_proxies(&["socks5://127.0.0.1:1080"]);
+        let error = check_proxy(&cfg, true, None, Some("*.example")).unwrap_err();
+        assert!(error.contains("proxy_bypass"), "{error}");
+        let error = check_proxy(
+            &cfg,
+            true,
+            Some("socks5://127.0.0.1:1080"),
+            Some("a.example\nb.example"),
+        )
+        .unwrap_err();
+        assert!(error.contains("control characters"), "{error}");
+    }
+
+    #[test]
+    fn other_engines_refuse_a_proxy() {
+        let cfg = WorkerConfig {
+            engine: BrowserEngine::Lightpanda,
+            ..with_proxies(&["socks5://127.0.0.1:1080"])
+        };
+        let error = check_proxy(&cfg, true, Some("socks5://127.0.0.1:1080"), None).unwrap_err();
+        assert!(error.contains("chromium engine"), "{error}");
     }
 }
