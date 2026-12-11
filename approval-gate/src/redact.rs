@@ -14,7 +14,7 @@ pub const ARGS_EXCERPT_LEN_CAP: usize = 256;
 pub const MAX_REDACT_DEPTH: usize = 64;
 
 const MAX_DEPTH_SENTINEL: &str = "<max-depth>";
-const REDACTED: &str = "<redacted>";
+pub const REDACTED: &str = "<redacted>";
 
 const REDACT_KEYS: [&str; 11] = [
     "password",
@@ -98,7 +98,7 @@ const CURSOR_ENDINGS: [&str; 1] = ["pagetoken"];
 /// (`githubToken`, `clientSecret`, `privateKey`, `x-api-key`, `Set-Cookie`,
 /// `aws_credentials`), and every key [`is_secret_key`] catches but a page
 /// token (`next_page_token`).
-fn is_credential_key(key: &str) -> bool {
+pub fn is_credential_key(key: &str) -> bool {
     let normalised: String = key
         .trim()
         .chars()

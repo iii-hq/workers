@@ -19,7 +19,8 @@
 //! its `function` record is marked approved, and a later binding of this
 //! gate on the same function id and namespace in the same turn answers
 //! `continue` (after the human-only, id, `never` and deny-rule checks, which
-//! still deny, as do a policy's deny and a policy that cannot answer).
+//! still deny). With a policy configured, such a call walks the ladder
+//! without asking the policy again: the person's allow stands over it.
 
 use super::Deps;
 use crate::decision;
@@ -95,6 +96,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         implicit_namespace: call.implicit_namespace.as_deref(),
         arguments: &call.arguments,
     };
+    let mut asker = Asker::Gate;
     if cfg.policy.is_some() {
         if let Some(denial) = ladder::floor_denial(&cfg, &view) {
             let reason = denial_reason(&call, denial);
@@ -103,11 +105,18 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         }
         // Anything stored under the key, a record that does not parse
         // included, means the call already waits, unless it is a record a
-        // person approved for this very call.
+        // person approved for this very call: that one walks the ladder
+        // without asking the policy again.
         match pending::stored(deps.iii.as_ref(), &input.session_id, &call.id).await {
             Ok(Some(value))
                 if pending::parse_record(&value)
-                    .is_some_and(|record| approves(&record, &call, &input.turn_id)) => {}
+                    .is_some_and(|record| approves(&record, &call, &input.turn_id)) =>
+            {
+                // Matched as upstream matches it (function, namespace, turn),
+                // not on arguments: hooks between bindings may rewrite them,
+                // and the harness's hook chain is trusted with that.
+                asker = Asker::Approved;
+            }
             Ok(Some(_)) => return Ok(HookOutput::Hold),
             Ok(None) => {}
             Err(e) => {
@@ -132,7 +141,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     // 3-6. The `never` / `always_ask` floor, mode / allow-list
     //      short-circuits, the inline rules, then the policy function for a
     //      call no rule matched (see `ladder`).
-    match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), Asker::Gate).await {
+    match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), asker).await {
         Outcome::Allow => Ok(HookOutput::Continue),
         Outcome::Deny(denial) => {
             let floor = matches!(
@@ -631,7 +640,8 @@ mod tests {
             function_id: function_id.into(),
             namespace: namespace.map(str::to_string),
             implicit_namespace: None,
-            arguments_excerpt: json!({ "cmd": "ls" }),
+            // As the hold redacts `hook_input`'s arguments.
+            arguments_excerpt: json!({ "cmd": "ls", "api_key": "<redacted>" }),
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -681,9 +691,20 @@ mod tests {
 
     /// A call no inline rule matched goes to the configured policy function;
     /// its answer drives the hook, and a needs_approval writes the record.
+    /// The called functions are registered, so their contracts can be read
+    /// (an allow on a contract that cannot be read holds instead; see
+    /// `policy::tests::an_allow_on_an_unread_contract_holds`).
     #[tokio::test(flavor = "multi_thread")]
     async fn the_policy_function_decides_calls_no_rule_matched() {
         with_stack(BootOpts::with_rules(vec![json!("state::get")]), |stack| async move {
+            for id in ["mail::read", "mail::delete", "mail::send"] {
+                stack.iii.register_function(
+                    id,
+                    iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                        Ok::<_, iii_sdk::errors::Error>(json!({}))
+                    }),
+                );
+            }
             stack.iii.register_function(
                 "test-policy::check",
                 iii_sdk::RegisterFunction::new_async(|req: serde_json::Value| async move {
@@ -1041,42 +1062,66 @@ mod tests {
     }
 
     /// With a policy configured, the redelivered-step check does not hold a
-    /// call a person approved: it walks the ladder, so a policy deny still
-    /// denies it and anything else lets it through.
+    /// call a person approved, and the policy is not asked again: the
+    /// person's allow stands over it, even while the policy cannot answer.
+    /// `never` and an inline deny still deny it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn with_a_policy_an_approved_call_walks_the_ladder() {
+    async fn with_a_policy_an_approved_call_passes_without_asking_it() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
+            let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter = asked.clone();
             stack.iii.register_function(
                 "test-policy::approved",
-                iii_sdk::RegisterFunction::new_async(|req: serde_json::Value| async move {
-                    let reply = match req["function_id"].as_str() {
-                        Some("mail::delete") => json!({ "decision": "deny", "rule_id": "no_delete" }),
-                        _ => json!({ "decision": "needs_approval" }),
-                    };
-                    Ok::<_, iii_sdk::errors::Error>(reply)
+                iii_sdk::RegisterFunction::new_async(move |_req: serde_json::Value| {
+                    let counter = counter.clone();
+                    async move {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok::<_, iii_sdk::errors::Error>(json!({ "decision": "deny" }))
+                    }
                 }),
             );
-            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
-                rules: Vec::new(),
+            let with_policy = |policy: &str| crate::config::WorkerConfig {
+                rules: vec![json!("!mail::delete")],
                 policy: Some(crate::config::PolicyConfig {
-                    function_id: "test-policy::approved".into(),
+                    function_id: policy.into(),
                     timeout_ms: 2_000,
                 }),
                 ..crate::config::WorkerConfig::default()
-            });
+            };
+            *stack.config.write().await = std::sync::Arc::new(with_policy("test-policy::approved"));
             seed_held(&stack.iii, &approved_call()).await;
             assert_eq!(
                 handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
                 HookOutput::Continue
             );
+            assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+            // A policy that is not there changes nothing for it either.
+            *stack.config.write().await = std::sync::Arc::new(with_policy("test-policy::absent"));
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Continue
+            );
+            // An inline deny still denies it.
             let delete = held_record("mail::delete", None, PendingKind::Function, true);
             seed_held(&stack.iii, &delete).await;
+            assert!(matches!(
+                handle(&stack.deps, hook_input("mail::delete"))
+                    .await
+                    .unwrap(),
+                HookOutput::Deny { .. }
+            ));
+            // So does `never`.
+            seed_held(&stack.iii, &approved_call()).await;
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                never: vec!["shell::*".into()],
+                ..with_policy("test-policy::approved")
+            });
             let HookOutput::Deny { reason } =
-                handle(&stack.deps, hook_input("mail::delete")).await.unwrap()
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap()
             else {
                 panic!("expected deny");
             };
-            assert!(reason.contains("no_delete"), "{reason}");
+            assert!(reason.contains("in `never`"), "{reason}");
         })
         .await;
     }
@@ -1239,6 +1284,62 @@ mod tests {
             assert_eq!(
                 handle(&stack.deps, hook_input("mail::send")).await.unwrap(),
                 HookOutput::Hold
+            );
+        })
+        .await;
+    }
+
+    /// On the engine, the gate reads the called function's registered
+    /// contract before it asks the policy: a value the contract marks
+    /// `writeOnly`, as `secrets::set` marks its `value`, never reaches the
+    /// policy, though its key names nothing secret.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_policy_never_sees_a_value_the_called_contract_marks() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            stack.iii.register_function(
+                "test-vault::set",
+                iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                    Ok::<_, iii_sdk::errors::Error>(json!({}))
+                })
+                .request_format(json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "value": { "type": "string", "writeOnly": true },
+                    },
+                })),
+            );
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let recorder = seen.clone();
+            stack.iii.register_function(
+                "test-policy::seen",
+                iii_sdk::RegisterFunction::new_async(move |req: serde_json::Value| {
+                    let recorder = recorder.clone();
+                    async move {
+                        recorder.lock().unwrap().push(req["args"].clone());
+                        Ok::<_, iii_sdk::errors::Error>(json!({ "decision": "needs_approval" }))
+                    }
+                }),
+            );
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                rules: Vec::new(),
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::seen".into(),
+                    timeout_ms: 2_000,
+                }),
+                ..crate::config::WorkerConfig::default()
+            });
+            let mut input = test_hook_input("s_1", "c_1", "test-vault::set");
+            input["call"]["arguments"] = json!({ "name": "GITHUB_PAT", "value": "ghp-marker" });
+            // As the harness sends it: the namespace the call runs in, so the
+            // lookup takes the same shape it takes in production.
+            input["call"]["namespace"] = json!("default");
+            input["call"]["implicit_namespace"] = json!("default");
+            let input: HookInput = serde_json::from_value(input).unwrap();
+            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            assert_eq!(
+                seen.lock().unwrap().clone(),
+                vec![json!({ "name": "GITHUB_PAT", "value": "<redacted>" })]
             );
         })
         .await;

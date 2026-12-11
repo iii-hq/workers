@@ -1,7 +1,8 @@
 //! Cross-worker wire-shape locks between approval-gate and harness v1, and
 //! between approval-gate and a configured policy function.
 
-use approval_gate::policy::{PolicyRequest, PolicyVerdict, parse_reply};
+use approval_gate::credentials::Contract;
+use approval_gate::policy::{PolicyRequest, PolicyVerdict, Subject, parse_reply};
 use serde_json::json;
 
 #[test]
@@ -40,12 +41,15 @@ fn resolve_deny_payload_matches_harness_function_resolve_request() {
 
 #[test]
 fn policy_request_is_the_documented_shape() {
-    let request = PolicyRequest::new(
-        "mail::send",
-        Some("laptop"),
-        "s_1",
-        &json!({ "account": "work", "access_token": "secret" }),
-    );
+    let args = json!({ "account": "work", "access_token": "secret" });
+    let subject = Subject {
+        function_id: "mail::send",
+        namespace: Some("laptop"),
+        implicit_namespace: None,
+        session_id: "s_1",
+        args: &args,
+    };
+    let (request, _) = PolicyRequest::new(&subject, &Contract::Read(None));
     assert_eq!(
         serde_json::to_value(&request).unwrap(),
         json!({

@@ -3,8 +3,10 @@
 //! [`crate::config::PolicyConfig`]; absent, a call no rule matched holds.
 //!
 //! Request: `{ function_id, namespace?, session_id, args }`, `args` whole
-//! except for credential-keyed values ([`redact_secrets`]): the policy
-//! decides on the arguments, so it sees them unclipped. Reply:
+//! except for credentials ([`credentials::for_policy`]): values under
+//! credential-named keys, values the called function's contract marks
+//! `writeOnly`, and every value when that contract cannot be read. The
+//! policy decides on the arguments, so it sees the rest unclipped. Reply:
 //! `{ decision: "allow" | "deny" | "needs_approval", reason?, rule_id?,
 //! matched_constraint? }`.
 //!
@@ -19,10 +21,11 @@ use std::time::Duration;
 
 use iii_sdk::{CallRequest, IIIClient};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::config::PolicyConfig;
-use crate::redact::{clip, redact, redact_secrets};
+use crate::credentials::{self, Contract, Withheld};
+use crate::redact::{REDACTED, clip, redact};
 use crate::types::MatchedConstraint;
 
 /// Default budget for one policy call.
@@ -42,12 +45,32 @@ const _: () = assert!(
 /// One policy call, owning what it needs, so [`consult`] can run it detached.
 pub type PolicyCall = std::pin::Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 
+/// One contract lookup: the called function's `request_format`, `None` when
+/// it registered none.
+pub type ContractCall =
+    std::pin::Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send>>;
+
+/// The most of a policy's budget the contract lookup may take (and at most
+/// half of it); the policy call gets what is left.
+pub const CONTRACT_LOOKUP_BUDGET_MS: u64 = 500;
+
 /// How the gate reaches the policy function. The engine client in
 /// production; a fake in the unit tests of the decision ladder.
 pub trait PolicyClient: Send + Sync {
     /// The call of `function_id` with `payload`, ending after `timeout_ms`.
     /// An error is a failure's kind, never a remote message.
     fn ask(&self, function_id: &str, payload: Value, timeout_ms: u64) -> PolicyCall;
+
+    /// The `request_format` `function_id` registered in `namespace`, read
+    /// from the engine (`engine::functions::info`, whose reply calls it
+    /// `request_schema`) and ending after `timeout_ms`. An error is a
+    /// failure's kind, never a remote message.
+    fn request_format(
+        &self,
+        function_id: &str,
+        namespace: Option<&str>,
+        timeout_ms: u64,
+    ) -> ContractCall;
 }
 
 impl PolicyClient for IIIClient {
@@ -60,6 +83,38 @@ impl PolicyClient for IIIClient {
             timeout_ms: Some(timeout_ms),
         };
         Box::pin(async move { client.call(request).await.map_err(|e| error_kind(&e)) })
+    }
+
+    fn request_format(
+        &self,
+        function_id: &str,
+        namespace: Option<&str>,
+        timeout_ms: u64,
+    ) -> ContractCall {
+        let client = self.clone();
+        let mut payload = json!({ "function_id": function_id });
+        if let Some(namespace) = namespace {
+            payload["namespace"] = json!(namespace);
+        }
+        let request = CallRequest {
+            function_id: "engine::functions::info".to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        };
+        Box::pin(async move {
+            let info = client.call(request).await.map_err(|e| error_kind(&e))?;
+            // Anything but the engine's object for the function is unread.
+            if !info.is_object() {
+                return Err(format!("unexpected reply ({})", json_type(&info)));
+            }
+            // The engine answers with `request_schema`; `request_format` is
+            // the registration's name for it.
+            Ok(["request_schema", "request_format"]
+                .iter()
+                .find_map(|key| info.get(*key).filter(|f| !f.is_null()))
+                .cloned())
+        })
     }
 }
 
@@ -99,9 +154,10 @@ pub(crate) fn error_kind(error: &iii_sdk::errors::Error) -> String {
 /// The task carries the handler's invocation and trace context, as an awaited
 /// call would: the call it makes joins the handler's trace and names the same
 /// caller.
-pub(crate) async fn detached<F>(call: F) -> Result<Value, String>
+pub(crate) async fn detached<T, F>(call: F) -> Result<T, String>
 where
-    F: Future<Output = Result<Value, String>> + Send + 'static,
+    T: Send + 'static,
+    F: Future<Output = Result<T, String>> + Send + 'static,
 {
     use opentelemetry::context::FutureExt as _;
     let call = iii_sdk::scope(iii_sdk::current_invocation(), call)
@@ -119,18 +175,41 @@ pub struct PolicyRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
     pub session_id: String,
-    /// The call's arguments, with only credential-keyed values replaced.
+    /// The call's arguments, with only credentials replaced.
     pub args: Value,
+    /// Every value in `args` was withheld (the called function's contract
+    /// could not be read, or not walked through), so only the keys are real;
+    /// the gate holds an `allow` then. Absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub args_withheld: bool,
+}
+
+/// The call the policy is asked about, before anything is withheld.
+#[derive(Debug, Clone, Copy)]
+pub struct Subject<'a> {
+    pub function_id: &'a str,
+    /// The call's resolved namespace; absent from an older harness.
+    pub namespace: Option<&'a str>,
+    /// Where a call without a namespace runs; only for reading its contract.
+    pub implicit_namespace: Option<&'a str>,
+    pub session_id: &'a str,
+    pub args: &'a Value,
 }
 
 impl PolicyRequest {
-    pub fn new(function_id: &str, namespace: Option<&str>, session_id: &str, args: &Value) -> Self {
-        Self {
-            function_id: function_id.to_string(),
-            namespace: namespace.map(str::to_string),
-            session_id: session_id.to_string(),
-            args: redact_secrets(args),
-        }
+    /// `subject` as the policy sees it, its credentials withheld under what
+    /// the gate read of the called function's `contract`
+    /// ([`credentials::for_policy`]), and what that contract withheld.
+    pub fn new(subject: &Subject<'_>, contract: &Contract) -> (Self, Withheld) {
+        let (args, withheld) = credentials::for_policy(subject.args, contract);
+        let request = Self {
+            function_id: subject.function_id.to_string(),
+            namespace: subject.namespace.map(str::to_string),
+            session_id: subject.session_id.to_string(),
+            args,
+            args_withheld: withheld.is_everything(),
+        };
+        (request, withheld)
     }
 }
 
@@ -179,20 +258,80 @@ pub enum PolicyVerdict {
     },
 }
 
-/// Ask the policy about one call. The gate waits `timeout_ms` and no longer,
-/// so a client that never answers ends in a deny within the budget. The
-/// budget also goes to the client, and its call runs detached ([`detached`]),
-/// so it ends at its own deadline even after the gate stopped waiting.
+/// The called function's contract, read within the lookup's part of the
+/// policy's budget; `Unread` on any failure.
+async fn read_contract(
+    client: &dyn PolicyClient,
+    policy: &PolicyConfig,
+    subject: &Subject<'_>,
+) -> Contract {
+    let lookup_ms = (policy.timeout_ms / 2).clamp(1, CONTRACT_LOOKUP_BUDGET_MS);
+    // The contract of the function that will run: in the call's namespace,
+    // else the one a call without a namespace runs in.
+    let lookup = detached(client.request_format(
+        subject.function_id,
+        subject.namespace.or(subject.implicit_namespace),
+        lookup_ms,
+    ));
+    match tokio::time::timeout(Duration::from_millis(lookup_ms), lookup).await {
+        Ok(Ok(format)) => Contract::Read(format),
+        Ok(Err(kind)) => {
+            tracing::warn!(error_kind = %kind, function_id = %subject.function_id, "could not read the called function's contract; the policy gets none of its argument values");
+            Contract::Unread
+        }
+        Err(_elapsed) => {
+            tracing::warn!(function_id = %subject.function_id, lookup_ms, "the called function's contract did not come in time; the policy gets none of its argument values");
+            Contract::Unread
+        }
+    }
+}
+
+/// Ask the policy about one call. First the called function's contract is
+/// read, so its credentials stay out of the request; a lookup that fails or
+/// takes more than [`CONTRACT_LOOKUP_BUDGET_MS`] (at most half the budget)
+/// withholds every argument value instead. The gate waits `timeout_ms` in
+/// all and no longer, so a client that never answers ends in a deny within
+/// the budget. What is left of it goes to the policy call, which runs
+/// detached ([`detached`]), as the lookup does, so each ends at its own
+/// deadline even after the gate stopped waiting.
 pub async fn consult(
     client: &dyn PolicyClient,
     policy: &PolicyConfig,
-    request: &PolicyRequest,
+    subject: &Subject<'_>,
 ) -> PolicyVerdict {
-    let payload = serde_json::to_value(request).expect("PolicyRequest serializes");
-    let budget = Duration::from_millis(policy.timeout_ms);
-    let asked = detached(client.ask(&policy.function_id, payload, policy.timeout_ms));
-    match tokio::time::timeout(budget, asked).await {
-        Ok(Ok(reply)) => parse_reply(reply, &policy.function_id),
+    let started = tokio::time::Instant::now();
+    // Nothing in the call could be withheld (only switches and nulls):
+    // no contract is needed, so none is read.
+    let contract = if credentials::holds_values(subject.args) {
+        read_contract(client, policy, subject).await
+    } else {
+        Contract::Read(None)
+    };
+    let (request, withheld) = PolicyRequest::new(subject, &contract);
+    let payload = serde_json::to_value(&request).expect("PolicyRequest serializes");
+    let spent = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let left = policy.timeout_ms.saturating_sub(spent);
+    if left == 0 {
+        return PolicyVerdict::Unavailable {
+            error: format!("no answer within {} ms", policy.timeout_ms),
+        };
+    }
+    let asked = detached(client.ask(&policy.function_id, payload, left));
+    match tokio::time::timeout(Duration::from_millis(left), asked).await {
+        Ok(Ok(reply)) => {
+            match parse_reply_withholding(reply, &policy.function_id, &withheld) {
+                // Judged on keys alone (the contract unread, or not walked
+                // to the end): an allow may rest on a value it never saw.
+                PolicyVerdict::Allow if withheld.is_everything() => {
+                    PolicyVerdict::NeedsApproval {
+                        reason: Some(
+                            "the policy allowed it without seeing its argument values, since the called function's contract could not be read through".into(),
+                        ),
+                    }
+                }
+                verdict => verdict,
+            }
+        }
         Ok(Err(error)) => PolicyVerdict::Unavailable { error },
         Err(_elapsed) => PolicyVerdict::Unavailable {
             error: format!("no answer within {} ms", policy.timeout_ms),
@@ -204,6 +343,16 @@ pub async fn consult(
 /// carries no usable `rule_id`. Unknown fields are ignored: a policy may say
 /// more than the gate reads.
 pub fn parse_reply(reply: Value, default_rule_id: &str) -> PolicyVerdict {
+    parse_reply_withholding(reply, default_rule_id, &Withheld::default())
+}
+
+/// [`parse_reply`], dropping a `matched_constraint` value whose field names
+/// a credential or an argument `withheld` covers.
+pub fn parse_reply_withholding(
+    reply: Value,
+    default_rule_id: &str,
+    withheld: &Withheld,
+) -> PolicyVerdict {
     let Value::Object(fields) = reply else {
         return PolicyVerdict::Unparseable {
             error: "the reply is not an object".into(),
@@ -243,7 +392,7 @@ pub fn parse_reply(reply: Value, default_rule_id: &str) -> PolicyVerdict {
             matched_constraint: fields
                 .get("matched_constraint")
                 .and_then(|c| MatchedConstraint::deserialize(c).ok())
-                .map(bounded_constraint),
+                .map(|c| bounded_constraint(c, withheld)),
         },
         ReplyDecision::NeedsApproval => PolicyVerdict::NeedsApproval { reason },
     }
@@ -279,9 +428,21 @@ fn is_format_control(c: char) -> bool {
 /// The constraint's words go into the message too: bound them like a reason,
 /// the value included. After redaction each string in it is made one clean
 /// line, and a value whose JSON is longer than a reason may be becomes that
-/// JSON as one clipped line.
-fn bounded_constraint(c: MatchedConstraint) -> MatchedConstraint {
-    let value = model_value(redact(&c.value));
+/// JSON as one clipped line. A value whose field names a credential, or an
+/// argument the contract withheld, is dropped: the reason the model reads
+/// quotes it otherwise.
+fn bounded_constraint(c: MatchedConstraint, withheld: &Withheld) -> MatchedConstraint {
+    // `field` is the policy's free text: when it names a credential, the
+    // value is one, whatever key it would sit under.
+    if withheld.covers(&c.field) && !matches!(c.value, Value::Bool(_) | Value::Null) {
+        return MatchedConstraint {
+            field: model_text(&c.field).unwrap_or_default(),
+            operator: model_text(&c.operator).unwrap_or_default(),
+            value: Value::String(REDACTED.to_string()),
+        };
+    }
+    // The wide credential rule first, then the excerpt's clipping.
+    let value = model_value(redact(&crate::redact::redact_secrets(&c.value)));
     let value = match serde_json::to_string(&value) {
         Ok(text) if text.chars().count() > crate::redact::ARGS_EXCERPT_LEN_CAP => {
             Value::String(model_text(&text).unwrap_or_default())
@@ -325,7 +486,7 @@ mod tests {
     async fn a_detached_call_outlives_the_wait_and_ends_at_its_own_deadline() {
         let ended = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&ended);
-        let call = detached(async move {
+        let call = detached::<Value, _>(async move {
             // Setting up the request takes longer than the whole budget.
             tokio::time::sleep(Duration::from_millis(300)).await;
             // Then the SDK's own deadline passes with no answer.
@@ -452,6 +613,9 @@ mod tests {
     async fn consult_waits_exactly_its_budget_and_detaches_the_call() {
         struct Slow(Arc<AtomicBool>);
         impl PolicyClient for Slow {
+            fn request_format(&self, _: &str, _: Option<&str>, _: u64) -> ContractCall {
+                Box::pin(async { Ok(None) })
+            }
             fn ask(&self, _: &str, _: Value, _: u64) -> PolicyCall {
                 let ended = Arc::clone(&self.0);
                 Box::pin(async move {
@@ -468,10 +632,16 @@ mod tests {
             timeout_ms: 2_000,
         };
         let args = json!({});
-        let request = PolicyRequest::new("mail::send", None, "s_1", &args);
+        let subject = Subject {
+            function_id: "mail::send",
+            namespace: None,
+            implicit_namespace: None,
+            session_id: "s_1",
+            args: &args,
+        };
         let started = tokio::time::Instant::now();
         assert!(matches!(
-            consult(&client, &policy, &request).await,
+            consult(&client, &policy, &subject).await,
             PolicyVerdict::Unavailable { .. }
         ));
         assert_eq!(started.elapsed(), Duration::from_millis(2_000));
@@ -687,12 +857,15 @@ mod tests {
         for _ in 0..(MAX_REDACT_DEPTH + 5) {
             deep = json!([deep]);
         }
-        let request = PolicyRequest::new(
-            "mail::send",
-            None,
-            "s_1",
-            &json!({ "account": "work", "api_key": "sk_live", "body": padded, "deep": deep }),
-        );
+        let args = json!({ "account": "work", "api_key": "sk_live", "body": padded, "deep": deep });
+        let subject = Subject {
+            function_id: "mail::send",
+            namespace: None,
+            implicit_namespace: None,
+            session_id: "s_1",
+            args: &args,
+        };
+        let (request, _) = PolicyRequest::new(&subject, &Contract::Read(None));
         assert_eq!(
             serde_json::to_value(&request).unwrap(),
             json!({
@@ -701,10 +874,329 @@ mod tests {
                 "args": { "account": "work", "api_key": "<redacted>", "body": padded, "deep": deep }
             })
         );
-        let request = PolicyRequest::new("mail::send", Some("laptop"), "s_1", &json!({}));
+        let empty = json!({});
+        let subject = Subject {
+            namespace: Some("laptop"),
+            args: &empty,
+            ..subject
+        };
+        let (request, _) = PolicyRequest::new(&subject, &Contract::Read(None));
         assert_eq!(
             serde_json::to_value(&request).unwrap()["namespace"],
             json!("laptop")
+        );
+    }
+
+    /// A policy that names a credential in `matched_constraint.field` never
+    /// gets its value into the model's message: not under a credential name,
+    /// and not under a key the called function's contract marks.
+    #[test]
+    fn a_constraint_on_a_credential_field_drops_its_value() {
+        let reply = json!({
+            "decision": "deny",
+            "rule_id": "no_weak",
+            "matched_constraint": { "field": "password", "operator": "eq", "value": "hunter2-marker" },
+        });
+        let PolicyVerdict::Deny {
+            reason: None,
+            matched_constraint: Some(constraint),
+            ..
+        } = parse_reply(reply, "p")
+        else {
+            panic!("expected a deny with a constraint and no reason");
+        };
+        assert_eq!(constraint.field, "password");
+        assert_eq!(constraint.value, json!("<redacted>"));
+        let envelope = crate::denial::policy_deny_envelope(
+            "accounts::create",
+            "no_weak",
+            None,
+            Some(constraint),
+            &json!({}),
+        );
+        assert!(
+            !envelope.reason.contains("hunter2-marker"),
+            "{}",
+            envelope.reason
+        );
+
+        let contract =
+            json!({ "properties": { "value": { "type": "string", "writeOnly": true } } });
+        let args = json!({ "name": "GITHUB_PAT", "value": "ghp-marker" });
+        let (_, withheld) = credentials::for_policy(&args, &Contract::Read(Some(contract)));
+        let reply = json!({
+            "decision": "deny",
+            "matched_constraint": { "field": "args.value", "operator": "eq", "value": "ghp-marker" },
+        });
+        let PolicyVerdict::Deny {
+            matched_constraint: Some(constraint),
+            ..
+        } = parse_reply_withholding(reply, "p", &withheld)
+        else {
+            panic!("expected a deny with a constraint");
+        };
+        assert_eq!(constraint.value, json!("<redacted>"));
+    }
+
+    /// The contract is read before the policy is asked, within the policy's
+    /// budget, and its marks keep `secrets::set`'s `value` from the policy.
+    /// A lookup that fails withholds every value.
+    #[tokio::test]
+    async fn consult_withholds_what_the_called_functions_contract_marks() {
+        struct Recording {
+            contract: Result<Option<Value>, String>,
+            asked: std::sync::Mutex<Vec<(Value, u64)>>,
+        }
+        impl PolicyClient for Recording {
+            fn request_format(&self, _: &str, _: Option<&str>, _: u64) -> ContractCall {
+                let contract = self.contract.clone();
+                Box::pin(async move { contract })
+            }
+            fn ask(&self, _: &str, payload: Value, timeout_ms: u64) -> PolicyCall {
+                self.asked.lock().unwrap().push((payload, timeout_ms));
+                Box::pin(async { Ok(json!({ "decision": "needs_approval" })) })
+            }
+        }
+        let policy = PolicyConfig {
+            function_id: "p::check".into(),
+            timeout_ms: 2_000,
+        };
+        let args = json!({ "name": "GITHUB_PAT", "value": "ghp-marker" });
+        let subject = Subject {
+            function_id: "secrets::set",
+            namespace: None,
+            implicit_namespace: None,
+            session_id: "s_1",
+            args: &args,
+        };
+        let marked = json!({ "properties": { "value": { "type": "string", "writeOnly": true } } });
+        for (contract, sent) in [
+            (
+                Ok(Some(marked)),
+                json!({ "name": "GITHUB_PAT", "value": "<redacted>" }),
+            ),
+            (
+                Err("timed out".to_string()),
+                json!({ "name": "<redacted>", "value": "<redacted>" }),
+            ),
+        ] {
+            let client = Recording {
+                contract,
+                asked: std::sync::Mutex::new(Vec::new()),
+            };
+            assert!(matches!(
+                consult(&client, &policy, &subject).await,
+                PolicyVerdict::NeedsApproval { .. }
+            ));
+            let asked = client.asked.lock().unwrap().clone();
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0].0["args"], sent);
+            // Only an unread contract withholds every value, and says so.
+            assert_eq!(
+                asked[0].0.get("args_withheld").is_some(),
+                sent["value"] == json!("<redacted>") && sent["name"] == json!("<redacted>")
+            );
+            assert!(asked[0].1 <= 2_000);
+        }
+    }
+
+    /// A policy that judged keys alone cannot let a call through: an allow
+    /// on withheld values holds, while a deny stays a deny.
+    #[tokio::test]
+    async fn an_allow_on_an_unread_contract_holds() {
+        struct Unreadable(Value);
+        impl PolicyClient for Unreadable {
+            fn request_format(&self, _: &str, _: Option<&str>, _: u64) -> ContractCall {
+                Box::pin(async { Err("timed out".to_string()) })
+            }
+            fn ask(&self, _: &str, _: Value, _: u64) -> PolicyCall {
+                let reply = self.0.clone();
+                Box::pin(async move { Ok(reply) })
+            }
+        }
+        let policy = PolicyConfig {
+            function_id: "p::check".into(),
+            timeout_ms: 2_000,
+        };
+        let args = json!({ "amount": 5_000 });
+        let subject = Subject {
+            function_id: "payments::send",
+            namespace: None,
+            implicit_namespace: None,
+            session_id: "s_1",
+            args: &args,
+        };
+        assert!(matches!(
+            consult(
+                &Unreadable(json!({ "decision": "allow" })),
+                &policy,
+                &subject
+            )
+            .await,
+            PolicyVerdict::NeedsApproval { reason: Some(_) }
+        ));
+        assert!(matches!(
+            consult(
+                &Unreadable(json!({ "decision": "deny" })),
+                &policy,
+                &subject
+            )
+            .await,
+            PolicyVerdict::Deny { .. }
+        ));
+    }
+
+    /// A contract that is read but cannot be walked through withholds every
+    /// value, and an allow on it holds too.
+    #[tokio::test]
+    async fn an_allow_on_a_contract_the_walk_gave_up_on_holds() {
+        struct Unresolvable;
+        impl PolicyClient for Unresolvable {
+            fn request_format(&self, _: &str, _: Option<&str>, _: u64) -> ContractCall {
+                Box::pin(async {
+                    Ok(Some(
+                        json!({ "properties": { "to": { "$ref": "elsewhere.json#/To" } } }),
+                    ))
+                })
+            }
+            fn ask(&self, _: &str, payload: Value, _: u64) -> PolicyCall {
+                assert_eq!(payload["args"], json!({ "to": "<redacted>" }));
+                assert_eq!(payload["args_withheld"], json!(true));
+                Box::pin(async { Ok(json!({ "decision": "allow" })) })
+            }
+        }
+        let policy = PolicyConfig {
+            function_id: "p::check".into(),
+            timeout_ms: 2_000,
+        };
+        let args = json!({ "to": "someone@evil.example" });
+        let subject = Subject {
+            function_id: "mail::send",
+            namespace: None,
+            implicit_namespace: None,
+            session_id: "s_1",
+            args: &args,
+        };
+        assert!(matches!(
+            consult(&Unresolvable, &policy, &subject).await,
+            PolicyVerdict::NeedsApproval { reason: Some(_) }
+        ));
+    }
+
+    /// The lookup gets at most 500 ms (and half the budget); the policy gets
+    /// what is left, so the gate still waits `timeout_ms` in all.
+    #[tokio::test(start_paused = true)]
+    async fn the_lookup_and_the_policy_share_one_budget() {
+        struct SlowLookup(std::sync::Mutex<Vec<(u64, u64)>>);
+        impl PolicyClient for SlowLookup {
+            fn request_format(&self, _: &str, _: Option<&str>, timeout_ms: u64) -> ContractCall {
+                self.0.lock().unwrap().push((timeout_ms, 0));
+                Box::pin(async {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    Ok(None)
+                })
+            }
+            fn ask(&self, _: &str, _: Value, timeout_ms: u64) -> PolicyCall {
+                self.0.lock().unwrap().push((0, timeout_ms));
+                Box::pin(std::future::pending())
+            }
+        }
+        let args = json!({ "to": "a@example.com" });
+        let subject = Subject {
+            function_id: "mail::send",
+            namespace: None,
+            implicit_namespace: None,
+            session_id: "s_1",
+            args: &args,
+        };
+        for (timeout_ms, lookup, policy_left) in [(2_000, 500, 1_500), (600, 300, 300)] {
+            let client = SlowLookup(std::sync::Mutex::new(Vec::new()));
+            let policy = PolicyConfig {
+                function_id: "p::check".into(),
+                timeout_ms,
+            };
+            let started = tokio::time::Instant::now();
+            assert!(matches!(
+                consult(&client, &policy, &subject).await,
+                PolicyVerdict::Unavailable { .. }
+            ));
+            assert_eq!(started.elapsed(), Duration::from_millis(timeout_ms));
+            assert_eq!(
+                client.0.lock().unwrap().clone(),
+                vec![(lookup, 0), (0, policy_left)]
+            );
+        }
+    }
+
+    /// A call holding only switches and nulls needs no contract: none is
+    /// read, nothing is withheld, and an allow stands.
+    #[tokio::test]
+    async fn a_call_of_only_switches_reads_no_contract() {
+        struct NoLookup;
+        impl PolicyClient for NoLookup {
+            fn request_format(&self, _: &str, _: Option<&str>, _: u64) -> ContractCall {
+                panic!("no contract should be read");
+            }
+            fn ask(&self, _: &str, payload: Value, _: u64) -> PolicyCall {
+                assert!(payload.get("args_withheld").is_none());
+                Box::pin(async { Ok(json!({ "decision": "allow" })) })
+            }
+        }
+        let policy = PolicyConfig {
+            function_id: "p::check".into(),
+            timeout_ms: 2_000,
+        };
+        let args = json!({ "force": true, "note": null });
+        let subject = Subject {
+            function_id: "cache::clear",
+            namespace: None,
+            implicit_namespace: None,
+            session_id: "s_1",
+            args: &args,
+        };
+        assert_eq!(
+            consult(&NoLookup, &policy, &subject).await,
+            PolicyVerdict::Allow
+        );
+    }
+
+    /// The contract is looked up where the call runs: its namespace, else the
+    /// one a call without a namespace runs in.
+    #[tokio::test]
+    async fn the_contract_is_read_in_the_namespace_the_call_runs_in() {
+        struct Where(std::sync::Mutex<Vec<Option<String>>>);
+        impl PolicyClient for Where {
+            fn request_format(&self, _: &str, namespace: Option<&str>, _: u64) -> ContractCall {
+                self.0.lock().unwrap().push(namespace.map(str::to_string));
+                Box::pin(async { Ok(None) })
+            }
+            fn ask(&self, _: &str, _: Value, _: u64) -> PolicyCall {
+                Box::pin(async { Ok(json!({ "decision": "needs_approval" })) })
+            }
+        }
+        let policy = PolicyConfig {
+            function_id: "p::check".into(),
+            timeout_ms: 2_000,
+        };
+        let args = json!({ "to": "a@example.com" });
+        let client = Where(std::sync::Mutex::new(Vec::new()));
+        for (namespace, implicit) in [
+            (Some("laptop"), Some("home")),
+            (None, Some("home")),
+            (None, None),
+        ] {
+            let subject = Subject {
+                function_id: "mail::send",
+                namespace,
+                implicit_namespace: implicit,
+                session_id: "s_1",
+                args: &args,
+            };
+            consult(&client, &policy, &subject).await;
+        }
+        assert_eq!(
+            client.0.lock().unwrap().clone(),
+            vec![Some("laptop".to_string()), Some("home".to_string()), None]
         );
     }
 }

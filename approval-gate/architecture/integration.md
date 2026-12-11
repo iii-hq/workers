@@ -152,8 +152,10 @@ the gate hold/deny.
 - **Policy function (optional)**: set `policy.function_id` to have the gate
   ask a function of your own about a call no inline rule matched. It is
   called in the gate's namespace with
-  `{ function_id, namespace?, session_id, args }` (args whole, credential-keyed
-  values replaced) and must answer
+  `{ function_id, namespace?, session_id, args }` (args whole, credentials
+  replaced: values under credential-named keys, values the called function's
+  registered request schema marks `writeOnly`, and every value when that
+  schema cannot be read) and must answer
   `{ decision: "allow" | "deny" | "needs_approval", reason?, rule_id?, matched_constraint? }`
   within `policy.timeout_ms` (default 2000, below 4000 so a hold still fits in
   the hook's 5000 ms). An answer without a valid `decision` holds the call; no
@@ -170,7 +172,7 @@ the gate hold/deny.
   the `rules` grammar without `!`. A list with a bad pattern is refused whole:
   boot fails on a stored value with one (a `--config` seed with one fails to
   load, which stops a first boot), a reload keeps the last good
-  configuration, and the schema refuses the common mistakes at the form.
+  configuration (a `null` entry included), and the schema refuses the common mistakes at the form.
   While either list is non-empty, the gate denies `configuration::set`,
   `ensure`, `register` and `migrate` to agents in every mode, so no agent
   rewrites the entry that holds the floor through them. Anything else that

@@ -96,6 +96,10 @@ pub struct SetRequest {
     pub name: String,
     /// The credential. Encrypted in the vault, or written as `NAME=value` to
     /// the project's `.env`; never returned except by `secrets::resolve`.
+    // `skip_serializing` (this struct is never serialized) is how schemars
+    // marks a property `writeOnly`: the contract's mark for a credential,
+    // which `approval-gate` keeps from a policy function.
+    #[serde(skip_serializing)]
     pub value: SecretString,
     /// `vault` (default) or `env`.
     #[serde(default)]
@@ -114,7 +118,10 @@ pub struct SetRequest {
 pub struct CompareAndSetRequest {
     pub name: String,
     /// Null means create only if absent; otherwise match the exact current string.
+    // Both credentials are marked `writeOnly`, as `SetRequest::value` is.
+    #[serde(skip_serializing)]
     pub expected: Option<SecretString>,
+    #[serde(skip_serializing)]
     pub value: SecretString,
     /// Required on creation and must include the caller. Existing grants are preserved.
     pub consumers: Option<Vec<String>>,
@@ -322,6 +329,21 @@ pub struct KeyHealth {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The credentials a request carries are marked `writeOnly` in its
+    /// contract, so a reader of the contract (`approval-gate`, before it asks
+    /// a policy function) can keep them out of what it forwards.
+    #[test]
+    fn request_credentials_are_marked_write_only() {
+        let set = serde_json::to_value(schemars::schema_for!(SetRequest)).unwrap();
+        assert_eq!(set["properties"]["value"]["writeOnly"], json!(true));
+        assert!(set["properties"]["name"].get("writeOnly").is_none());
+        let swap = serde_json::to_value(schemars::schema_for!(CompareAndSetRequest)).unwrap();
+        assert_eq!(swap["properties"]["value"]["writeOnly"], json!(true));
+        assert_eq!(swap["properties"]["expected"]["writeOnly"], json!(true));
+        let required = swap["required"].as_array().unwrap();
+        assert!(!required.contains(&json!("expected")), "{required:?}");
+    }
 
     #[test]
     fn compare_and_set_redacts_both_values_and_hides_caller() {

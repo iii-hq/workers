@@ -820,7 +820,11 @@ are whole except that values under credential-named keys become `"<redacted>"`. 
 lowercased and stripped of `-` and `_`, then matched on its ending (`password`, `secret`, `token`,
 `apikey`, `privatekey`, `auth`, `authorization`, `credentials`, `cookie`, …): a wider rule than the
 [redaction](#redaction) of the pending record, which it covers, so `accessToken` and `x-api-key` are
-caught while `max_tokens` is not. A credential inside a value (a header in a shell command) is not
+caught while `max_tokens` is not. A value the called function's registered request schema marks
+`"writeOnly": true` is replaced too, whatever its key (`secrets::set`'s `value`): the gate reads the
+schema with `engine::functions::info` before it asks, within the policy's budget, and replaces every
+value when it cannot read or fully walk it; a policy `allow` on values replaced that way holds the
+call. A credential inside a value (a header in a shell command) is not
 found. Nothing else is clipped or cut, since a policy that judges arguments must see all of them, or
 a call padded past a clip slips by it.
 

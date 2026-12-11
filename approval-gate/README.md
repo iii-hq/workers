@@ -133,7 +133,27 @@ then matched on its ending (`password`, `passcode`, `secret`, `secrets`,
 `accessToken`, `x-api-key` and `Set-Cookie` are caught while `max_tokens`
 is not. A page token (`pageToken`, `next_page_token`) is a cursor and stays,
 and so does a `true`, `false` or `null` under a credential-named key
-(`skip_auth: true`). A credential inside a value is not caught: a header
+(`skip_auth: true`). The called function's own contract counts too: before
+it asks, the gate reads the function's registered request schema
+(`engine::functions::info`, within the policy's budget: at most 500 ms, and
+at most half of `timeout_ms`), and a value under a property marked
+`"writeOnly": true` is replaced as well, however its key is named
+(`secrets::set` marks its `value` so). The schema is read in the namespace
+the call runs in, and followed through `$ref`, `allOf` / `anyOf` / `oneOf`,
+nested properties and array items. When it cannot be read in time, holds a
+reference the gate cannot resolve, marks values under keywords the gate does
+not follow (`patternProperties`, `if` / `then` / `else`, …), is too large to
+walk, or is walked into deeper than 64 levels by the arguments, every
+argument value is replaced and only the keys reach the policy, with
+`args_withheld: true` on the request; an `allow` from a policy that saw no
+values then holds the call instead. A
+function that registers no schema is judged by key names alone. When only
+some values are withheld, the policy's answer stands: it decides without
+them, so a policy that must judge a value should not let it sit under a
+credential-named key or a marked property. A function whose worker predates
+its marks (a `secrets` older than the one that marks `value`) is judged by
+key names only. A
+credential inside a value is not caught: a header
 in a shell command or a token in a URL reaches the policy as written. Nothing else is clipped or
 cut: a policy that judges arguments must see all of them, or a call padded
 past a clip would slip by it. It expects
@@ -150,7 +170,9 @@ rule (the policy function's id when the reply has none usable) and `reason`
 goes into the message the model sees, both put on one line and clipped to
 256 characters; a `matched_constraint`'s field, operator and value reach it
 too, each string in them made one line the same way, and a value longer
-than that as one clipped line. A failed or timed-out call tells the model only that the
+than that as one clipped line. When the constraint's field names a
+credential (`password`, `args.apiKey`) or an argument the contract marks,
+its value is replaced by `"<redacted>"`. A failed or timed-out call tells the model only that the
 policy did not answer; the error goes to the gate's log. Unknown reply
 fields are ignored. The gate waits `timeout_ms` and no longer; the policy call
 gets the same deadline and runs as a task of its own, so it still ends there
@@ -182,7 +204,9 @@ call that names no namespace. A list with an invalid pattern is refused as a
 whole: dropping it the way a bad `rules` list is dropped would lift the
 floor, so the worker does not boot with it as its stored value, a `--config`
 seed with one is a seed that fails to load (above), and a hot reload keeps
-the last good configuration. The configuration schema
+the last good configuration. A reload that finds the entry `null` keeps it
+too: the built-in default, with empty lists, applies only on a first boot
+before anything is stored. The configuration schema
 refuses the common mistakes too (`!shell::*`, `*/x`, `peer::…`), so the form
 rejects them before they are stored.
 

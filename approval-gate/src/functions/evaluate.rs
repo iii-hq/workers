@@ -144,6 +144,10 @@ fn hold_reason(function_id: &str, cause: HoldCause) -> String {
         HoldCause::PolicyAllowedProbe => format!(
             "{function_id} is allowed by this deployment's policy only for the arguments it judges, and a probe's are not the call's, so it requires human approval"
         ),
+        // Only the gate asks for a call a person allowed; a probe never does.
+        HoldCause::PersonAllowed => {
+            format!("{function_id} requires human approval for each call")
+        }
     }
 }
 

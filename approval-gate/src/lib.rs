@@ -20,6 +20,7 @@
 
 pub mod config;
 pub mod configuration;
+pub mod credentials;
 pub mod decision;
 pub mod denial;
 pub mod error;

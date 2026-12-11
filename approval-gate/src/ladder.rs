@@ -34,7 +34,7 @@ use serde_json::Value;
 use crate::config::WorkerConfig;
 use crate::decision;
 use crate::permissions::Decision;
-use crate::policy::{self, PolicyClient, PolicyRequest, PolicyVerdict};
+use crate::policy::{self, PolicyClient, PolicyVerdict, Subject};
 use crate::types::{ApprovalSettings, MatchedConstraint};
 
 /// The call being decided.
@@ -82,10 +82,16 @@ pub enum Denial {
     FloorInvalid { error: String },
 }
 
-/// Who asks: the hook deciding a call, or `approval::evaluate` probing one.
+/// Who asks: the hook deciding a call, the hook deciding a call a person
+/// already allowed (its resume reaching a later binding), or
+/// `approval::evaluate` probing one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Asker {
     Gate,
+    /// A person allowed this very call: the policy is not asked again, since
+    /// the person's allow stands over it; where the ladder would ask, the
+    /// call holds, and the hold path lets it through.
+    Approved,
     Probe,
 }
 
@@ -104,6 +110,8 @@ pub enum HoldCause {
     /// unattended (the gate without a policy answers an unmatched probe this
     /// way too).
     PolicyAllowedProbe,
+    /// A person allowed this very call; the policy was not asked again.
+    PersonAllowed,
 }
 
 pub async fn decide(
@@ -164,17 +172,22 @@ async fn ask_policy(
     policy_client: &dyn PolicyClient,
     asker: Asker,
 ) -> Outcome {
-    let request = PolicyRequest::new(
-        call.function_id,
-        call.namespace,
-        call.session_id,
-        call.arguments,
-    );
+    if asker == Asker::Approved {
+        return Outcome::Hold(HoldCause::PersonAllowed);
+    }
+    let subject = Subject {
+        function_id: call.function_id,
+        namespace: call.namespace,
+        implicit_namespace: call.implicit_namespace,
+        session_id: call.session_id,
+        args: call.arguments,
+    };
     let policy_id = policy_cfg.function_id.clone();
-    match policy::consult(policy_client, policy_cfg, &request).await {
+    match policy::consult(policy_client, policy_cfg, &subject).await {
         PolicyVerdict::Allow => match asker {
             Asker::Gate => Outcome::Allow,
             Asker::Probe => Outcome::Hold(HoldCause::PolicyAllowedProbe),
+            Asker::Approved => Outcome::Hold(HoldCause::PersonAllowed),
         },
         PolicyVerdict::Deny {
             rule_id,
@@ -300,7 +313,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::config::PolicyConfig;
-    use crate::policy::PolicyCall;
+    use crate::policy::{ContractCall, PolicyCall};
     use crate::types::{AlwaysAllowEntry, GrantedBy, PermissionMode};
 
     /// A policy that answers from a script and records what it was asked.
@@ -330,6 +343,10 @@ pub(crate) mod tests {
     }
 
     impl PolicyClient for FakePolicy {
+        fn request_format(&self, _: &str, _: Option<&str>, _: u64) -> ContractCall {
+            Box::pin(async { Ok(None) })
+        }
+
         fn ask(&self, function_id: &str, payload: Value, timeout_ms: u64) -> PolicyCall {
             self.asked
                 .lock()
@@ -760,6 +777,10 @@ pub(crate) mod tests {
     struct SilentPolicy;
 
     impl PolicyClient for SilentPolicy {
+        fn request_format(&self, _: &str, _: Option<&str>, _: u64) -> ContractCall {
+            Box::pin(async { Ok(None) })
+        }
+
         fn ask(&self, _: &str, _: Value, _: u64) -> PolicyCall {
             Box::pin(std::future::pending())
         }

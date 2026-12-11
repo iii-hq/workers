@@ -131,13 +131,50 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
 
 /// Read the live `approval-gate` configuration (env-expanded by the
 /// configuration worker — `from_json` does NOT re-expand).
+/// Boot only: a null value means nothing is stored yet, so the built-in
+/// default applies.
 pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
-    let value = get_config_value(iii).await?;
-    if value.is_null() {
+    Ok(fetch_stored_config(iii).await?.unwrap_or_else(|| {
         tracing::info!("no configuration value found; using built-in default configuration");
-        return Ok(WorkerConfig::default());
+        WorkerConfig::default()
+    }))
+}
+
+/// The stored value, validated; `None` when the entry holds `null`.
+async fn fetch_stored_config(iii: &IIIClient) -> Result<Option<WorkerConfig>, String> {
+    stored_config(&get_config_value(iii).await?)
+}
+
+/// A stored value read as a configuration: `None` for `null`.
+fn stored_config(value: &Value) -> Result<Option<WorkerConfig>, String> {
+    if value.is_null() {
+        return Ok(None);
     }
-    WorkerConfig::from_json(&value)
+    WorkerConfig::from_json(value).map(Some)
+}
+
+/// What a reload applies, from what [`fetch_stored_config`] gave: only a
+/// stored value that validates. A failed read, a value that does not
+/// validate and a `null` all keep the previous snapshot: after startup a
+/// `null` is an entry that is unavailable, not a request for the built-in
+/// default, which would drop `never`, `always_ask` and `policy`.
+fn reloaded(fetched: Result<Option<WorkerConfig>, String>) -> Option<WorkerConfig> {
+    match fetched {
+        Ok(Some(cfg)) => Some(cfg),
+        Ok(None) => {
+            tracing::error!(
+                "config-change: the stored configuration is null; keeping previous config"
+            );
+            None
+        }
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                "config-change: failed to fetch authoritative configuration; keeping previous config"
+            );
+            None
+        }
+    }
 }
 
 /// Initialize atomically when supported, otherwise use the warned legacy path.
@@ -310,15 +347,13 @@ fn config_update_filters(config_id: &str) -> Value {
 /// config without updating persisted state. Re-fetch the stored value via
 /// `configuration::get` instead.
 async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) {
-    let cfg = match fetch_config(iii).await {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            tracing::error!(
-                error = %e,
-                "config-change: failed to fetch authoritative configuration; keeping previous config"
-            );
-            return;
-        }
+    apply_reload(cell, fetch_stored_config(iii).await).await;
+}
+
+/// Swap in what a reload fetched, when [`reloaded`] says it applies.
+async fn apply_reload(cell: &ConfigCell, fetched: Result<Option<WorkerConfig>, String>) {
+    let Some(cfg) = reloaded(fetched) else {
+        return;
     };
 
     apply_config(cell, cfg).await;
@@ -482,6 +517,40 @@ mod tests {
                 "approval::on-config-change's description does not name `{field}`"
             );
         }
+    }
+
+    /// From the stored value to the snapshot: a `null` entry and an invalid
+    /// value leave the floor that was loaded; a valid value replaces it.
+    #[tokio::test]
+    async fn a_null_or_invalid_stored_value_keeps_the_loaded_floor() {
+        let floor = WorkerConfig {
+            never: vec!["secrets::*".into()],
+            ..WorkerConfig::default()
+        };
+        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(floor.clone())));
+        for stored in [
+            Value::Null,
+            json!({ "never": ["!bad"] }),
+            json!({ "unknown_field": 1 }),
+        ] {
+            apply_reload(&cell, stored_config(&stored)).await;
+            assert_eq!(**cell.read().await, floor, "{stored}");
+        }
+        apply_reload(&cell, stored_config(&json!({ "never": ["shell::*"] }))).await;
+        assert_eq!(cell.read().await.never, vec!["shell::*".to_string()]);
+    }
+
+    #[test]
+    fn a_reload_applies_only_a_stored_value_that_validates() {
+        let floor = WorkerConfig {
+            never: vec!["secrets::*".into()],
+            ..WorkerConfig::default()
+        };
+        assert_eq!(reloaded(Ok(Some(floor.clone()))), Some(floor));
+        // A null after startup keeps the previous snapshot, floor included,
+        // as a failed read does: no built-in default with empty lists.
+        assert_eq!(reloaded(Ok(None)), None);
+        assert_eq!(reloaded(Err("configuration::get failed".into())), None);
     }
 
     #[tokio::test]

@@ -12,7 +12,8 @@ For maintainers changing this worker. The integration contract lives in
 | `state.rs` / `harness.rs` / `session.rs` | Thin per-target `iii.call` wrappers (state kv, `harness::function::resolve`, `session::get`). No transport abstraction; tests run against a real engine via `testkit/engine.rs`. |
 | `decision.rs` | **Pure** evaluation order (no I/O): human-only prefix check, mode/allow-list short-circuits, `*`-glob matching. |
 | `ladder.rs` | The decision ladder over one config + settings snapshot (`decide`), shared by `approval::gate` and `approval::evaluate` so the probe cannot drift from the hook. Returns allow / deny / hold with the cause; writes nothing. |
-| `policy.rs` | The optional policy function: request shape (args whole but for credential-keyed values), reply parsing (only `decision` is strict) and the clipping of its text, the `PolicyClient` seam (the engine client in production, a fake in `ladder`'s unit tests). |
+| `policy.rs` | The optional policy function: the contract lookup and request shape (args whole but for credentials, see `credentials.rs`), reply parsing (only `decision` is strict) and the clipping of its text, a constraint value dropped when its field names a credential, the `PolicyClient` seam (the engine client in production, a fake in `ladder`'s unit tests). |
+| `credentials.rs` | Which argument values the policy may see: values under credential-named keys and values the called function's request schema marks `writeOnly` (through `$ref`, `allOf` / `anyOf` / `oneOf`, nesting and arrays) are replaced, every value when the schema could not be read. |
 | `permissions/` | Inline rule compiler + evaluator (first match wins; no match → hold). Built-in default: deny `approval::*` only. |
 | `denial.rs` | `DenialEnvelope` assembly + text rendering; reason strings ported verbatim from the prior art. |
 | `redact.rs` | Recursive argument redaction (pure port of the proven `redact.ts`), and `redact_secrets`, which replaces only the values under credential-named keys for the policy, with a wider key rule (case and `-` / `_` ignored). |
@@ -58,8 +59,11 @@ adapt to).
    the record it left is removed with a `pending_resolved` deny. Anything
    stored under the key counts as a waiting call, a record that does not
    parse included, except a record a person approved for this call (see the
-   hold path), which falls through so a deny below still denies it. A failed
-   read denies (`gate_unavailable`) rather than ask
+   hold path), which falls through so a deny below still denies it; the
+   policy is not asked again for it (`Asker::Approved`: the person's allow
+   stands over the policy). The record is matched as the hold path matches
+   it, on function, namespace and turn, not on arguments: a hook between
+   bindings may rewrite them, and the harness's hook chain is trusted. A failed read denies (`gate_unavailable`) rather than ask
    the policy again. Without a policy the ladder runs again, as it always
    has. `approval::evaluate` runs the same ladder but reports a policy
    `allow` as `needs_approval` (a probe's arguments are not the call's), and
@@ -92,8 +96,13 @@ adapt to).
    that does not compile (its denies are gone, so the policy is not asked),
    → **hold**. With one, call
    `policy.function_id` with `{ function_id, namespace?, session_id, args }`
-   (args whole but for credential-keyed values, `redact::redact_secrets`)
-   under `policy.timeout_ms`: `allow` → continue; `deny` → deny with the
+   (args whole but for credentials, `credentials::for_policy`: credential-keyed
+   values, values the called function's request schema marks `writeOnly`,
+   read first with `engine::functions::info`, in the call's namespace or else
+   its implicit one, in at most 500 ms and half the budget, and every value
+   when it cannot be read or walked; an `allow` on values withheld that way
+   holds)
+   under `policy.timeout_ms` in all: `allow` → continue; `deny` → deny with the
    permissions envelope (the reply's `rule_id`, else the policy's id; its
    `reason` in the text, both one line and clipped by `policy::model_text`);
    `needs_approval` → **hold**; a reply without a valid `decision` → **hold**
@@ -208,7 +217,10 @@ the **typed** `approval::on-config-change` handler and observes
 `configuration::on-updated` with it (filters on `input.id` and
 `input.event_type: configuration:updated`, delivered as output). On each
 update it **re-fetches** via `configuration::get` (ignoring the delivered
-event) and swaps the cell. The observer of `harness::hook::on-pre-call` is
+event) and swaps the cell, only for a stored value that validates: a failed
+read, an invalid value and a `null` entry all keep the previous snapshot
+(`configuration::reloaded`), since the built-in default after startup would
+drop `never`, `always_ask` and `policy`. The observer of `harness::hook::on-pre-call` is
 fixed at worker startup (`["*"]`, 5s, fail-closed). The config
 parse is **strict** (`deny_unknown_fields`): an unparseable stored value is
 rejected and the last-good snapshot kept, so a typo'd operator edit can't
