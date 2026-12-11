@@ -491,7 +491,8 @@ rules that deny agents (or hold for approval) `putObject`, `deleteObject` and
 itself answers: `OBJECT_NOT_FOUND`; `PROVIDER_AUTH_FAILED` (the service
 refused the worker's credentials); `OBJECT_TOO_LARGE` with `size` (and `cap`,
 the service's own limit, when it is lower than `max_bytes` or than 10 MiB for
-a `putObject`); `INVALID_RANGE` with `size`. Any other code,
+a `putObject`; always, from `copyObject`, which storage holds to no limit);
+`INVALID_RANGE` with `size`. Any other code,
 `OBJECT_TOO_LARGE` / `INVALID_RANGE` without `size`, or an `OBJECT_TOO_LARGE`
 whose `size` does not exceed the cap (send `cap` when the service's limit is
 lower), reaches the caller as

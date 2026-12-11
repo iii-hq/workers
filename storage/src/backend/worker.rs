@@ -183,7 +183,8 @@ fn names_function(message: &str, function_id: &str) -> bool {
 /// built-in backend would give.
 #[derive(Debug, Clone, Copy, Default)]
 struct Failure {
-    /// The byte cap sent as `max_bytes`.
+    /// The byte limit storage holds the call to: `max_bytes` on a read, the
+    /// inline cap on a write. `None` (a copy inside the provider) has none.
     cap: Option<u64>,
     /// The offset of a ranged read.
     offset: Option<u64>,
@@ -220,18 +221,23 @@ fn provider_failure(function_id: &str, error: &Value, context: Failure) -> Backe
             );
         }
     };
-    // A provider's own limit only ever lowers the cap storage sent.
-    let sent = context.cap.unwrap_or(INLINE_BODY_CAP);
-    let cap = error.cap.map_or(sent, |cap| cap.min(sent));
+    // A provider's own limit only ever lowers the cap storage holds the call
+    // to; where storage holds it to none, only the provider's own counts.
+    let cap = match (context.cap, error.cap) {
+        (Some(sent), Some(own)) => Some(own.min(sent)),
+        (sent, own) => sent.or(own),
+    };
     match (error.code.as_str(), error.size) {
         ("OBJECT_NOT_FOUND", _) => BackendError::NotFound,
         ("PROVIDER_AUTH_FAILED", _) => BackendError::AuthFailed(error.message),
         // Too large is only true of a size past the cap: a caller that
         // trims to the cap must then succeed.
-        ("OBJECT_TOO_LARGE", Some(size)) if size > cap => BackendError::ObjectTooLarge {
-            actual_size: size,
-            cap,
-        },
+        ("OBJECT_TOO_LARGE", Some(size)) if cap.is_some_and(|cap| size > cap) => {
+            BackendError::ObjectTooLarge {
+                actual_size: size,
+                cap: cap.unwrap_or_default(),
+            }
+        }
         ("INVALID_RANGE", Some(size)) => BackendError::InvalidRange {
             offset: context.offset.unwrap_or(0),
             size,
@@ -334,7 +340,11 @@ impl Backend for WorkerBackend {
                     "cache_control": req.cache_control,
                     "metadata": req.metadata,
                 })),
-                Failure::default(),
+                // One call carries at most the inline cap.
+                Failure {
+                    cap: Some(INLINE_BODY_CAP),
+                    ..Failure::default()
+                },
             )
             .await?;
         // The receipt must describe the write: a provider that reports
@@ -741,6 +751,43 @@ mod tests {
             .await
             .unwrap();
         assert!(!deleted.deleted);
+    }
+
+    #[tokio::test]
+    async fn a_copy_too_large_is_measured_against_the_providers_own_cap() {
+        let copy = |error: Value| async move {
+            let caller = Canned::new(Ok(json!({ "error": error })));
+            let a = backend(caller.clone());
+            let b = WorkerBackend::new(caller, "drive".into(), "other".into(), None);
+            a.copy_from(
+                &b,
+                &CopyReq {
+                    source_key: "x".into(),
+                    key: "y".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err()
+        };
+        // A copy inside the provider is not held to the 10 MiB of one call.
+        let err = copy(json!({ "code": "OBJECT_TOO_LARGE", "size": 150, "cap": 100 })).await;
+        assert!(
+            matches!(
+                err,
+                BackendError::ObjectTooLarge {
+                    actual_size: 150,
+                    cap: 100
+                }
+            ),
+            "{err:?}"
+        );
+        // Without its own cap there is nothing to report: a provider error.
+        let err = copy(json!({ "code": "OBJECT_TOO_LARGE", "size": 150 })).await;
+        assert!(
+            matches!(&err, BackendError::Provider { inner_code: Some(code), .. } if code == "OBJECT_TOO_LARGE"),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
