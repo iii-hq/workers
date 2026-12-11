@@ -1,21 +1,24 @@
 #![cfg(feature = "test-fixtures")]
 //! `history::from_replay`: the earlier messages an agent replays on
-//! `session/load` become the rows a live turn writes.
+//! `session/load` become the rows a live turn writes; `load_history` collects
+//! that replay in a short-lived process.
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use acp_client::history::{
-    FRAMING, History, MAX_UPDATE_BYTES, Replay, batches, from_replay, strip_iii,
+    FRAMING, History, Loaded, MAX_UPDATE_BYTES, Replay, batches, from_replay, strip_iii,
 };
 use acp_client::turn::{
     NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT, iii_cli_note, iii_cli_note_before_context,
 };
 use serde_json::{Value, json};
 use support::replays::{
-    agent_chunk, antigravity_replay, opencode_replay, thought_chunk, user_chunk,
+    agent_chunk, antigravity_replay, opencode_replay, thought_chunk, untimed, untimed_rows,
+    user_chunk,
 };
+use support::{Started, boot, fast_run};
 
 const NOW: i64 = 7;
 const TRUNCATED: &str = "\n… [truncated]";
@@ -429,4 +432,157 @@ fn batches_hold_200_rows_or_1_mib_and_a_larger_row_goes_alone() {
     assert_eq!(sizes(&[big.clone(), big.clone(), big]), [2, 1]);
     let huge = json!({"t": "x".repeat(2 * 1024 * 1024)});
     assert_eq!(sizes(&[json!(1), huge, json!(2)]), [1, 1, 1]);
+}
+
+async fn load(s: &Started) -> Loaded {
+    let entry = s.manager.entry("fake").await.unwrap();
+    let folder = s.folder.path().to_str().unwrap();
+    s.manager.load_history(&entry, "ses_7", folder).await
+}
+
+fn loading(answer: Value) -> Value {
+    json!({"before": {"session/load": opencode_replay(&note())}, "answers": {"session/load": answer}})
+}
+
+#[tokio::test]
+async fn the_loader_collects_what_the_agent_replays_before_it_answers() {
+    let mut replayed = opencode_replay(&note());
+    // A sub-agent's update, on its own session: dropped.
+    replayed.insert(
+        3,
+        json!({"sessionUpdate": "agent_message_chunk", "session": "child-1", "content": {"type": "text", "text": "a sub-agent"}}),
+    );
+    // After the answer: live, not history.
+    let after = json!([agent_chunk("after the answer", None), {"sessionUpdate": "available_commands_update", "availableCommands": []}]);
+    let s = boot(
+        json!({"before": {"session/load": replayed}, "after": {"session/load": after}}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    let starts = s.agent.envs().len();
+    let Loaded::Replayed(h) = load(&s).await else {
+        panic!("a replay")
+    };
+    assert_eq!(
+        untimed(&h.rows),
+        untimed_rows(opencode_replay(&note()), "acp-fake")
+    );
+    assert_eq!(s.methods(), ["initialize", "session/load"]);
+    let load_params = s
+        .log()
+        .into_iter()
+        .find(|f| f["method"] == "session/load")
+        .unwrap()["params"]
+        .clone();
+    assert_eq!(
+        load_params,
+        json!({"sessionId": "ses_7", "cwd": s.folder.path(), "mcpServers": []})
+    );
+    assert_eq!(s.agent.envs().len(), starts + 1);
+    assert_eq!(
+        s.agent.cwds().last().unwrap(),
+        &s.folder.path().canonicalize().unwrap()
+    );
+    #[cfg(target_os = "linux")]
+    assert!(
+        !support::agent_running(&s.agent),
+        "the loader left its agent running"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_load_is_told_apart() {
+    let init = json!({"result": {"agentCapabilities": {"sessionCapabilities": {"resume": {}}}}});
+    let s = boot(
+        json!({"answers": {"initialize": init}}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    assert_eq!(load(&s).await, Loaded::CannotLoad);
+    assert_eq!(s.methods(), ["initialize"]);
+}
+
+#[tokio::test]
+async fn an_error_or_a_sign_in_refusal_fails_with_one_sentence() {
+    let gone = json!({"error": {"code": -32603, "message": "session gone"}});
+    let s = boot(loading(gone), json!({}), fast_run()).await;
+    assert_eq!(
+        load(&s).await,
+        Loaded::Failed("session/load failed: session gone".into())
+    );
+    let sign_in = json!({"error": {"code": -32000, "message": "Authentication required"}});
+    let s = boot(loading(sign_in), json!({}), fast_run()).await;
+    assert_eq!(
+        load(&s).await,
+        Loaded::Failed("session/load failed: Authentication required".into())
+    );
+}
+
+#[tokio::test]
+async fn a_load_past_the_budget_fails_and_the_process_is_gone() {
+    let s = boot(loading(json!({"hang": true})), json!({}), fast_run()).await;
+    let started = Instant::now();
+    let Loaded::Failed(m) = load(&s).await else {
+        panic!("a failure")
+    };
+    let elapsed = started.elapsed();
+    assert!(m.starts_with("session/load got no answer within"), "{m}");
+    // The test budget is 2 s (support::options), the stop grace 300 ms.
+    assert!(
+        elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(3),
+        "{elapsed:?}"
+    );
+    #[cfg(target_os = "linux")]
+    assert!(
+        !support::agent_running(&s.agent),
+        "the loader left its agent running"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_exits_fails_with_its_last_words() {
+    let mut script = loading(json!({"exit": 3}));
+    script["stderr"] = json!(["the store is gone"]);
+    let s = boot(script, json!({}), fast_run()).await;
+    let Loaded::Failed(m) = load(&s).await else {
+        panic!("a failure")
+    };
+    assert!(m.starts_with("session/load failed"), "{m}");
+    assert!(m.contains("the store is gone"), "{m}");
+}
+
+#[tokio::test]
+async fn a_question_during_the_replay_is_answered_unseen_and_the_load_goes_on() {
+    let permission = json!({
+        "toolCall": {"toolCallId": "t1", "title": "Read the store"},
+        "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}],
+    });
+    let script = json!({
+        "before": {"session/load": opencode_replay(&note())},
+        "ask_before": {"session/load": permission},
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    let Loaded::Replayed(h) = load(&s).await else {
+        panic!("a replay")
+    };
+    assert_eq!(h.messages, 6);
+    let cancelled =
+        json!({"jsonrpc": "2.0", "id": "perm-1", "result": {"outcome": {"outcome": "cancelled"}}});
+    assert!(s.log().contains(&cancelled), "{:?}", s.log());
+}
+
+#[tokio::test]
+async fn a_missing_command_fails_with_the_turns_sentence() {
+    let s = boot(
+        loading(json!({})),
+        json!({"command": "/nonexistent/fake-acp"}),
+        fast_run(),
+    )
+    .await;
+    assert_eq!(
+        load(&s).await,
+        Loaded::Failed("`/nonexistent/fake-acp` was not found on the worker's PATH.".into())
+    );
 }

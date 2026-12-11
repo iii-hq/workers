@@ -1,14 +1,29 @@
 //! The earlier messages of a session an agent replays on ACP `session/load`,
 //! turned into the rows `session::append-many` takes, as a live turn writes
 //! them. Limits count serialized JSON bytes: a tool call's input can be a
-//! whole file.
+//! whole file. `Manager::load_history` collects that replay in a process of
+//! its own.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::pin::pin;
+use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::{Instant, timeout_at};
 
+use crate::builtin::{iii_cli_env, missing_adapter};
+use crate::cache::AgentCache;
+use crate::config::AgentEntry;
+use crate::elicitation;
+use crate::manager::Manager;
+use crate::probe::{MAX_DETAIL_CHARS, initialize_params, with_stderr};
+use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::transcript::{End, Mapper, StopReason, Write, cap, content_lines};
 use crate::turn::{NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT};
+use crate::writer::now_ms;
 
 pub const MAX_UPDATE_BYTES: usize = 256 * 1024;
 pub const MAX_REPLAY_BYTES: usize = 4 * 1024 * 1024;
@@ -16,6 +31,7 @@ pub const MAX_ROWS: usize = 2_000;
 pub const BATCH_ROWS: usize = 200;
 pub const BATCH_BYTES: usize = 1024 * 1024;
 pub const FIRST_MESSAGE_CHARS: usize = 300;
+pub const LOAD_BUDGET: Duration = Duration::from_secs(60);
 
 /// The earlier conversation iii put in a prompt starts within this many
 /// characters of the note's end.
@@ -355,6 +371,160 @@ pub fn batches(rows: &[Value]) -> Vec<&[Value]> {
         out.push(&rows[start..]);
     }
     out
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Loaded {
+    /// The agent does not advertise `session/load`.
+    CannotLoad,
+    Failed(String),
+    Replayed(History),
+}
+
+impl Manager {
+    /// Starts the agent in the session's folder for one `session/load` and
+    /// keeps what it replays of that session. The process is stopped before
+    /// this returns, so the chat's own process never meets it.
+    pub async fn load_history(
+        &self,
+        entry: &AgentEntry,
+        agent_session_id: &str,
+        cwd: &str,
+    ) -> Loaded {
+        if let Some(missing) = missing_adapter(self.options.builtins, entry) {
+            return Loaded::Failed(missing.to_string());
+        }
+        let timings = &self.options.probe;
+        let deadline = Instant::now() + timings.history;
+        let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(entry));
+        let spec = SpawnSpec {
+            command: &entry.command,
+            args: &entry.args,
+            env: &entry.env,
+            engine_url: engine_url.as_deref(),
+            iii_env: iii_cli_env(self.options.builtins, entry),
+            session: None,
+            path: agent_path.as_deref(),
+            cwd: Path::new(cwd),
+        };
+        let (mut agent, mut inbound) = match process::spawn(&spec) {
+            Ok(started) => started,
+            Err(SpawnError::NotFound(_)) => {
+                return Loaded::Failed(format!(
+                    "`{}` was not found on the worker's PATH.",
+                    entry.command
+                ));
+            }
+            Err(SpawnError::Failed(e)) => return Loaded::Failed(e),
+        };
+        let (budget, grace) = (timings.history, timings.stop_grace);
+        let mut replay = Replay::default();
+        let outcome = async {
+            let (session, replay) = (agent_session_id, &mut replay);
+            let params = initialize_params();
+            let init = fenced(
+                &agent,
+                &mut inbound,
+                "initialize",
+                params,
+                session,
+                deadline,
+                budget,
+                replay,
+            )
+            .await?;
+            let mut cache = AgentCache::new("");
+            cache.absorb_initialize(&init);
+            if !cache.caps.load_session {
+                return Ok(false);
+            }
+            let params = json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+            fenced(
+                &agent,
+                &mut inbound,
+                "session/load",
+                params,
+                session,
+                deadline,
+                budget,
+                replay,
+            )
+            .await?;
+            Ok(true)
+        }
+        .await;
+        let loaded = match outcome {
+            Ok(false) => Loaded::CannotLoad,
+            Ok(true) => Loaded::Replayed(from_replay(replay, &entry.harness_id(), now_ms())),
+            Err(error) => {
+                let detail = with_stderr(&mut agent, error, grace).await;
+                Loaded::Failed(detail.chars().take(MAX_DETAIL_CHARS).collect())
+            }
+        };
+        agent.stop(grace).await;
+        loaded
+    }
+}
+
+/// `method` as `Turn::replay` sends it: until its answer's fence, what the
+/// agent sends goes through `taken`.
+#[allow(clippy::too_many_arguments)]
+async fn fenced(
+    agent: &AgentProcess,
+    inbound: &mut UnboundedReceiver<Inbound>,
+    method: &str,
+    params: Value,
+    session: &str,
+    deadline: Instant,
+    budget: Duration,
+    replay: &mut Replay,
+) -> Result<Value, String> {
+    let mut answer = pin!(timeout_at(
+        deadline,
+        agent.rpc.request_fenced(method, params)
+    ));
+    let mut fenced = false;
+    let answer = loop {
+        tokio::select! {
+            Some(message) = inbound.recv(), if !fenced => match message {
+                Inbound::Fence => fenced = true,
+                message => taken(&agent.rpc, replay, session, message),
+            },
+            answer = &mut answer => break answer,
+        }
+    };
+    // An answer queues its fence first, so this stops there.
+    if !fenced && matches!(answer, Ok(Ok(_) | Err(RpcError::Remote { .. }))) {
+        while let Ok(message) = inbound.try_recv() {
+            match message {
+                Inbound::Fence => break,
+                message => taken(&agent.rpc, replay, session, message),
+            }
+        }
+    }
+    match answer {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(error)) => Err(format!("{method} failed: {error}")),
+        Err(_) => Err(format!(
+            "{method} got no answer within the {} s the history load may take",
+            budget.as_secs()
+        )),
+    }
+}
+
+/// Answers a request unseen and keeps an update of `session`; drops the rest.
+fn taken(rpc: &RpcClient, replay: &mut Replay, session: &str, message: Inbound) {
+    match message {
+        Inbound::Request { id, method, .. } => {
+            let _ = rpc.respond(id, Ok(elicitation::unshown(&method)));
+        }
+        Inbound::Notification { method, mut params }
+            if method == "session/update" && params["sessionId"] == session =>
+        {
+            replay.push(params["update"].take());
+        }
+        Inbound::Notification { .. } | Inbound::Fence => {}
+    }
 }
 
 #[cfg(test)]
