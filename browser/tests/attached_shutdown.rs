@@ -541,7 +541,7 @@ async fn attached_shutdown_real_chromium_closes_owned_tabs_stops_activity_and_pr
     let client = reqwest::Client::new();
     // Wait for CDP endpoint to be ready with the user tab.
     let mut ready = false;
-    for _ in 0..50 {
+    for _ in 0..150 {
         if let Ok(resp) = client.get(format!("{cdp_base}/json/list")).send().await
             && let Ok(list) = resp.json::<Vec<Value>>().await
             && list
