@@ -415,6 +415,9 @@ pub struct Started {
     pub folder: tempfile::TempDir,
     /// The configuration entry boot applied.
     pub config: Value,
+    /// The cache folder the files of a message are written under for the
+    /// agent, unless the options named one.
+    pub uploads: tempfile::TempDir,
     /// The agent's log length when the probe ended.
     mark: usize,
 }
@@ -475,6 +478,12 @@ pub async fn boot_with_options(
     use acp_client::manager::Manager;
 
     let host = FakeHost::new();
+    let uploads = tempfile::tempdir().unwrap();
+    let mut options = options;
+    // A test never writes to the cache folder of the person running it.
+    options
+        .uploads_cache
+        .get_or_insert_with(|| uploads.path().to_path_buf());
     let manager = Manager::new(host.clone(), options);
     let agent = fake_agent::Scripted::new(script);
     let mut entry = agent.entry();
@@ -500,6 +509,7 @@ pub async fn boot_with_options(
         agent,
         folder: tempfile::tempdir().unwrap(),
         config,
+        uploads,
         mark,
     }
 }

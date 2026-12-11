@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { DrawnCheck } from '@/components/chat/ChatGlyphs'
 import { CopyMessageButton } from '@/components/chat/CopyMessageButton'
+import { ResultPictures } from '@/components/chat/MessagePicture'
 import { SandboxErrorView } from '@/components/chat/sandbox/ErrorView'
 import { parseSandboxErrorDisplay } from '@/components/chat/sandbox/parsers'
 import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
@@ -880,6 +881,12 @@ export function FunctionCallCard({
           </CollapsibleCardTrigger>
           <CollapsibleCardContent>
             <div className="chat-tool-row__body">
+              {!running ? (
+                <ResultPictures
+                  output={message.output}
+                  sessionId={message.sessionId}
+                />
+              ) : null}
               <div data-function-renderer-details-slot="" className="p-3">
                 {customTerminal}
               </div>
@@ -989,6 +996,12 @@ export function FunctionCallCard({
             ) : (
               <ValuePane label="response" value={rawOutput} stacked />
             )
+          ) : null}
+          {!pending && !running ? (
+            <ResultPictures
+              output={message.output}
+              sessionId={message.sessionId}
+            />
           ) : null}
           {!pending && !running ? (
             hasCustomTerminal ? (

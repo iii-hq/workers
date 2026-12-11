@@ -176,17 +176,21 @@ async fn the_slash_commands_follow_the_agents_updates_in_a_turn_and_between_turn
 }
 
 #[tokio::test]
-async fn the_prompt_carries_text_and_images_and_drops_files() {
+async fn the_prompt_lists_attached_files_after_the_text_and_takes_images_when_the_agent_does() {
+    // A PNG signature, as standard base64.
+    let png = "iVBORw0KGgo=";
     let file = json!({"type": "file", "attachment_id": "a1", "name": "n.txt", "mime": "text/plain", "size": 3});
     let mixed = json!({"message": {"role": "user", "timestamp": 0, "content": [
         {"type": "text", "text": "look"},
-        {"type": "image", "mime": "image/png", "data": "iVBOR"},
         file,
+        {"type": "image", "mime": "image/png", "data": png},
     ]}});
     let text = json!({"type": "text", "text": "look"});
-    let image = json!({"type": "image", "mimeType": "image/png", "data": "iVBOR"});
+    let image = json!({"type": "image", "mimeType": "image/png", "data": png});
+    let fetched = json!({"attachment": {"attachment_id": "a1", "name": "n.txt", "mime": "text/plain", "size": 3}, "data": "YWJj"});
 
     let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.host.answer("session::get-attachment", fetched.clone());
     s.turn("s1", "t1", mixed.clone()).await.unwrap();
     s.completed("s1", "t1").await;
     let only_file = json!({"message": {"role": "user", "timestamp": 0, "content": [file]}});
@@ -196,17 +200,44 @@ async fn the_prompt_carries_text_and_images_and_drops_files() {
         .iter()
         .map(|p| p["prompt"].clone())
         .collect();
-    assert_eq!(
-        prompts,
-        [json!([text, image]), json!([{"type": "text", "text": ""}])]
+    let paths = |listing: &Value| -> Vec<std::path::PathBuf> {
+        let listing = listing["text"].as_str().unwrap();
+        let lines = listing.strip_prefix("Attached files:\n").unwrap();
+        lines.lines().map(std::path::PathBuf::from).collect()
+    };
+    let [first_text, listing, first_image] = prompts[0].as_array().unwrap().as_slice() else {
+        panic!("{}", prompts[0]);
+    };
+    assert_eq!((first_text, first_image), (&text, &image));
+    let written = paths(listing);
+    assert_eq!(written.len(), 2, "{listing}");
+    assert_eq!(written[0].file_name().unwrap(), "n.txt");
+    assert_eq!(written[1].file_name().unwrap(), "image-1.png");
+    assert_eq!(std::fs::read(&written[0]).unwrap(), b"abc");
+    assert_eq!(std::fs::read(&written[1]).unwrap(), b"\x89PNG\r\n\x1a\n");
+    assert!(written[0].starts_with(s.uploads.path().join("iii/acp/uploads")));
+    let [only] = prompts[1].as_array().unwrap().as_slice() else {
+        panic!("{}", prompts[1]);
+    };
+    assert_eq!(paths(only)[0].file_name().unwrap(), "n.txt");
+    assert_ne!(
+        paths(only)[0].parent(),
+        written[0].parent(),
+        "a folder per turn"
     );
 
-    // An agent that does not take images gets the text alone.
+    // An agent that does not take images gets the picture's path alone.
     let no_images = json!({"answers": {"initialize": {"result": {"protocolVersion": 1, "agentCapabilities": {}}}}});
     let s = boot(no_images, json!({}), fast_run()).await;
+    s.host.answer("session::get-attachment", fetched);
     s.turn("s1", "t1", mixed).await.unwrap();
     s.completed("s1", "t1").await;
-    assert_eq!(logged(&s, "session/prompt")[0]["prompt"], json!([text]));
+    let prompt = logged(&s, "session/prompt")[0]["prompt"].clone();
+    let [first_text, listing] = prompt.as_array().unwrap().as_slice() else {
+        panic!("{prompt}");
+    };
+    assert_eq!(first_text, &text);
+    assert_eq!(paths(listing)[1].file_name().unwrap(), "image-1.png");
 }
 
 #[tokio::test]
@@ -751,10 +782,14 @@ async fn a_slash_command_after_an_image_keeps_the_note() {
     ]}});
     s.turn("s1", "t1", message).await.unwrap();
     s.completed("s1", "t1").await;
+    // The text comes first, so it is still a slash command; "iVBOR" is not
+    // whole base64, so the picture could not be written for the agent.
     let image = json!({"type": "image", "mimeType": "image/png", "data": "iVBOR"});
+    let listing =
+        json!({"type": "text", "text": "Attached files:\nimage-1.png (couldn't be read)"});
     assert_eq!(
         prompts(&s),
-        [json!([image, {"type": "text", "text": "/review"}])]
+        [json!([{"type": "text", "text": "/review"}, listing, image])]
     );
 }
 

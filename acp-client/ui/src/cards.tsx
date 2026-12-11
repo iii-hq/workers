@@ -66,6 +66,9 @@ function Card({ head, running, items, children, footer }: CardProps) {
 }
 
 const IMAGE_NOTE = <p className="acp-ui-note">The result is an image; see the raw response.</p>
+// The worker writes a tool's picture as an `image` block of its result, which
+// the console draws, and the raw response no longer carries its base64.
+const PICTURE_NOTE = <p className="acp-ui-note">The result is a picture.</p>
 
 function TruncatedBadge() {
   return <Badge variant="warn">truncated</Badge>
@@ -119,9 +122,15 @@ export function ExecuteCard({ args, result }: { args: CallArgs; result?: CallRes
     ) : null
 
   let output: ReactNode
-  if (image) output = IMAGE_NOTE
+  if (image) output = result.pictures > 0 ? PICTURE_NOTE : IMAGE_NOTE
   else if (isEmptyOutput(parsed.output)) {
-    output = <EmptyState compact title="No output" description="The command printed nothing." />
+    // A result that is only a picture printed nothing else.
+    output =
+      result.pictures > 0 ? (
+        PICTURE_NOTE
+      ) : (
+        <EmptyState compact title="No output" description="The command printed nothing." />
+      )
   } else output = <TerminalStream label="output" text={parsed.output} tone={failedTone ? 'err' : 'out'} ansi />
 
   return (
@@ -242,9 +251,14 @@ export function ToolCard({ kind, args, result }: { kind: string; args: CallArgs;
   const clean = cleanText(result.text)
   truncated ||= !image && clean.truncated
   let body: ReactNode
-  if (image) body = IMAGE_NOTE
+  if (image) body = result.pictures > 0 ? PICTURE_NOTE : IMAGE_NOTE
   else if (isEmptyOutput(clean.text)) {
-    body = <EmptyState compact title="No result" description="The agent returned nothing." />
+    body =
+      result.pictures > 0 ? (
+        PICTURE_NOTE
+      ) : (
+        <EmptyState compact title="No result" description="The agent returned nothing." />
+      )
   } else body = <TerminalStream label="result" text={clean.text} tone={result.failed ? 'err' : 'out'} ansi />
 
   const footer =

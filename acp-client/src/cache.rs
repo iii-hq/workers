@@ -34,6 +34,10 @@ pub struct AgentCaps {
     /// The agent answers `auth/status`; a cache stored before this reads false.
     #[serde(default)]
     pub auth_status: bool,
+    /// `session/new`, `load` and `resume` take `additionalDirectories`; a
+    /// cache stored before this reads false.
+    #[serde(default)]
+    pub additional_directories: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -262,6 +266,12 @@ impl AgentCache {
             resume: advertised(session.get("resume")),
             close: advertised(session.get("close")),
             list: advertised(session.get("list")),
+            additional_directories: advertised(
+                session
+                    .get("additionalDirectories")
+                    .or_else(|| session.get("additional_directories"))
+                    .filter(|v| !v.is_null()),
+            ),
             prompt_image: prompt.get("image") == Some(&Value::Bool(true)),
             // `advertised` counts `null` as present, so it is dropped first.
             auth_status: advertised(
@@ -517,6 +527,7 @@ mod tests {
                 list: false,
                 prompt_image: true,
                 auth_status: false,
+                additional_directories: false,
             }
         );
         assert_eq!(
@@ -553,6 +564,7 @@ mod tests {
                 list: false,
                 prompt_image: false,
                 auth_status: false,
+                additional_directories: false,
             }
         );
 

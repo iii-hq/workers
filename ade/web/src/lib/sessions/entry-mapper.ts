@@ -32,6 +32,7 @@
  * read-backs as the source of truth.
  */
 
+import { SUPPORTED_IMAGE_MIME } from '@/lib/attachments/images'
 import {
   compactionMarkerText,
   markedCompaction,
@@ -608,6 +609,42 @@ function textOf(blocks: ContentBlock[]): string {
   return out
 }
 
+/** The picture types drawn from their bytes: PNG, JPEG, GIF and WebP. */
+export function isDrawableImage(mime: string): boolean {
+  return SUPPORTED_IMAGE_MIME.has(mime.toLowerCase())
+}
+
+/**
+ * An `image` block as the attachment it is drawn from, the `index`-th picture
+ * of its message. The bytes, when present, are what it is drawn from: an old
+ * worker that ignored `include_image_data` lands here and renders as it
+ * always did. The id rides along either way: it pairs a user's picture with
+ * its `file` reference, and when the bytes were left out it is all the
+ * picture has to fetch them by. A `data:` url is built only for a type every
+ * browser draws as a plain picture (PNG, JPEG, GIF, WebP): never for an SVG,
+ * whatever the block claims.
+ */
+export function imageBlockAttachment(
+  block: { mime?: string; data?: string; attachment_id?: string },
+  index: number,
+): Attachment {
+  const mime = block.mime || 'image/png'
+  const attachmentId = block.attachment_id || undefined
+  return {
+    id: attachmentId ?? `image-${index}`,
+    name: `image ${index}`,
+    // Base64 inflates by a third; the original byte count is what a person
+    // recognises, so report that rather than the encoded length.
+    size: Math.floor((block.data?.length ?? 0) * 0.75),
+    type: mime,
+    dataUrl:
+      block.data && isDrawableImage(mime)
+        ? `data:${mime};base64,${block.data}`
+        : undefined,
+    ...(attachmentId ? { attachmentId } : {}),
+  }
+}
+
 /**
  * Split a user message's blocks into visible text and attachment chips.
  * `<attached-file …>` blocks are console-authored `#file(...)` mention and
@@ -640,25 +677,9 @@ function splitUserContent(blocks: ContentBlock[]): {
   for (const block of blocks) {
     if (block.type === 'image') {
       imageIndex += 1
-      const mime = block.mime || 'image/png'
-      // The bytes, when present, are still what the chip is drawn from — an
-      // old worker that ignored `include_image_data` lands here and renders
-      // as it always did. The id rides along either way: it pairs the block
-      // with its `file` reference below, and when the bytes were left out it
-      // is all the chip has to fetch them by.
-      const attachmentId = block.attachment_id || undefined
       slots.push({
         kind: 'image',
-        chip: {
-          id: attachmentId ?? `image-${imageIndex}`,
-          name: `image ${imageIndex}`,
-          // Base64 inflates by a third; the original byte count is what a
-          // person recognises, so report that rather than the encoded length.
-          size: Math.floor((block.data?.length ?? 0) * 0.75),
-          type: mime,
-          dataUrl: block.data ? `data:${mime};base64,${block.data}` : undefined,
-          ...(attachmentId ? { attachmentId } : {}),
-        },
+        chip: imageBlockAttachment(block, imageIndex),
       })
       continue
     }
@@ -1119,6 +1140,7 @@ function assistantSegments(
   elided = false,
 ): Message[] {
   const out: Message[] = []
+  let pictures = 0
   for (const [i, block] of message.content.entries()) {
     const id = `${entryId}:${i}`
     // A placeholder call: the page kept the block's id and function id and
@@ -1192,7 +1214,31 @@ function assistantSegments(
         out.push(msg)
         break
       }
-      case 'image':
+      case 'image': {
+        // A picture of the reply (an ACP agent's): it follows the prose it
+        // came after, in that segment, so text, picture, text reads in order
+        // (the text after it is a segment of its own). One that opens the
+        // message, or follows a call or a thought, is a segment of its own.
+        pictures += 1
+        const picture = imageBlockAttachment(block, pictures)
+        const last = out[out.length - 1]
+        if (last?.role === 'assistant') {
+          last.pictures = [...(last.pictures ?? []), picture]
+          break
+        }
+        out.push({
+          id,
+          role: 'assistant',
+          content: '',
+          pictures: [picture],
+          agent: message.agent,
+          model: message.model,
+          ...(message.provider ? { provider: message.provider } : {}),
+          stopReason: message.stop_reason,
+          createdAt: message.timestamp,
+        })
+        break
+      }
       case 'function_result':
         break
     }

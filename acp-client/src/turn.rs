@@ -2,8 +2,9 @@
 //! session, apply the model, effort and mode, prompt, stream what the agent
 //! says into the transcript, and report the end to the harness.
 
+use std::future::Future;
 use std::path::Path;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use crate::config::AgentEntry;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::manager::Manager;
+use crate::media::{self, Pictures};
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
@@ -31,6 +33,7 @@ use crate::runtime::{
 };
 use crate::subagents::Subagents;
 use crate::transcript::{End, Mapper, StopReason, Write, stop_reason, stopped_notice};
+use crate::uploads::{self, Folder, Prompt};
 use crate::writer::{TranscriptWriter, WRITE_TIMEOUT_MS};
 
 /// Lines of stderr the reply shows when the agent exits, cut to the last
@@ -115,6 +118,15 @@ enum Ended {
     Removed(String),
 }
 
+/// An update of the turn's own session whose pictures are being parked
+/// apart from the turn's loop, so a stop and its deadline go on meanwhile;
+/// `sent` is the update as the agent sent it, written without its pictures
+/// when the turn drops the parking.
+struct Preparing {
+    sent: Value,
+    prepared: Pin<Box<dyn Future<Output = Value> + Send>>,
+}
+
 impl From<RpcError> for Failure {
     fn from(error: RpcError) -> Self {
         // The reason decides before the code: an agent may reuse the sign-in code.
@@ -135,6 +147,8 @@ struct Turn {
     row: SessionRow,
     mapper: Mapper,
     writer: TranscriptWriter,
+    /// Parks the pictures of the agent's reply.
+    pictures: Pictures,
     context: Option<Context>,
     last_progress: Option<Instant>,
     /// For the progress reports, which learn first that the turn is stale.
@@ -196,6 +210,7 @@ pub(crate) async fn run(
     let mut turn = Turn {
         mapper: Mapper::new(&req.turn_id),
         writer,
+        pictures: Pictures::new(manager.host().clone(), &req.session_id),
         context: None,
         last_progress: None,
         events: sender,
@@ -521,7 +536,8 @@ impl Turn {
         let (id, new) = match reopened {
             Some(id) => (id, None),
             None => {
-                let params = json!({"cwd": cwd, "mcpServers": []});
+                let mut params = json!({"cwd": cwd, "mcpServers": []});
+                self.allow_uploads(&values, &mut params);
                 let session = self.call(process, "session/new", params).await?;
                 let Some(id) = session.get("sessionId").and_then(Value::as_str) else {
                     return Err(Failure::Other(
@@ -556,6 +572,25 @@ impl Turn {
         Ok((id, values, new.is_some()))
     }
 
+    /// Names the folder of the person's attached files in `params` as one
+    /// the agent may read without asking (`additionalDirectories`), when the
+    /// agent takes that field and the folder can be used. It is the whole
+    /// uploads root, every session's turn folders in it: the same person's
+    /// files on the same machine, and a turn's folder doesn't exist yet when
+    /// the session opens. A folder per session would narrow it.
+    fn allow_uploads(&self, values: &AgentCache, params: &mut Value) {
+        if !values.caps.additional_directories {
+            return;
+        }
+        let cache = self.manager.options.uploads_cache.clone();
+        let root = cache
+            .or_else(uploads::this_cache_folder)
+            .and_then(|cache| uploads::root(&cache));
+        if let Some(root) = root {
+            params["additionalDirectories"] = json!([root.display().to_string()]);
+        }
+    }
+
     /// Resumes, else loads, the ACP session `id`. `None` when the agent can
     /// do neither or either failed: a new session follows, and the
     /// transcript says so.
@@ -573,7 +608,8 @@ impl Turn {
             (false, false) => None,
         };
         if let Some(method) = method {
-            let params = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+            let mut params = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+            self.allow_uploads(values, &mut params);
             match self
                 .replay(process, inbound, values, method, &id, params)
                 .await
@@ -786,12 +822,7 @@ impl Turn {
         let pending =
             raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find_map(stops));
         if let Some(event) = pending {
-            self.note(&event);
-            if let TurnEvent::Remove(why) = event {
-                self.stop_live(slot).await;
-                return Err(Failure::Other(why));
-            }
-            return Ok(StopReason::Aborted);
+            return self.stopped_before_prompt(slot, event).await;
         }
         let (earlier, failed): (Option<Rendered>, Option<String>) = match handoff {
             Some(Handoff::Context(r)) => (Some(r), None),
@@ -815,8 +846,28 @@ impl Turn {
             let writes = self.mapper.notice("context", data);
             self.writer.apply(writes).await;
         }
+        let images = slot
+            .as_ref()
+            .is_some_and(|live| live.values.caps.prompt_image);
+        let builder = Prompt {
+            host: self.manager.host().as_ref(),
+            session_id: &self.req.session_id,
+            folder: Folder::new(self.manager.options.uploads_cache.clone()),
+            images,
+        };
+        // The message's files are fetched one by one: a stop meanwhile ends
+        // the turn before the prompt, as it does before the earlier
+        // messages. Nothing waits between this and the prompt.
+        let built = tokio::select! {
+            biased;
+            Some(event) = next_stop(events) => Err(event),
+            prompt = builder.build(&self.req.message) => Ok(prompt),
+        };
+        let mut prompt = match built {
+            Ok(prompt) => prompt,
+            Err(event) => return self.stopped_before_prompt(slot, event).await,
+        };
         let live = slot.as_mut().expect("the turn's process is up");
-        let mut prompt = prompt_blocks(&self.req.message, live.values.caps.prompt_image);
         if let Some(r) = &earlier {
             prompt.insert(0, json!({"type": "text", "text": r.text}));
         }
@@ -839,14 +890,33 @@ impl Turn {
         let batch = self.timings().stream_batch;
         let mut kill_at: Option<Instant> = None;
         let mut last_inbound = Instant::now();
+        // The messages after an update being prepared wait for it, so the
+        // transcript keeps their order.
+        let mut preparing: Option<Preparing> = None;
         let ended = loop {
             // Never polled while `kill_at` is unset.
             let kill = sleep_until(kill_at.unwrap_or_else(Instant::now));
             let quiet = sleep_until(last_inbound + turn_idle);
             tokio::select! {
-                Some(message) = live.inbound.recv() => {
+                Some(message) = live.inbound.recv(), if preparing.is_none() => {
                     last_inbound = Instant::now();
-                    self.route(live, message).await;
+                    if let Some(update) = self.dispatch(live, message).await {
+                        // From the stop on, no picture is parked.
+                        match kill_at {
+                            Some(_) => self.write_unprepared(&update).await,
+                            None => preparing = Some(self.preparing(update)),
+                        }
+                    }
+                    self.writer.tick().await;
+                    live.tick().await;
+                }
+                update = async {
+                    preparing.as_mut().expect("polled only while set").prepared.as_mut().await
+                }, if preparing.is_some() => {
+                    preparing = None;
+                    // Parking is no silence of the agent's.
+                    last_inbound = Instant::now();
+                    self.write_prepared(&update).await;
                     self.writer.tick().await;
                     live.tick().await;
                 }
@@ -877,7 +947,7 @@ impl Turn {
                 () = kill, if kill_at.is_some() => break Ended::Killed,
                 // A pending cancel has its own deadline; a card waits for
                 // the person, not the agent.
-                () = quiet, if kill_at.is_none() && self.question.is_none() => break Ended::Quiet,
+                () = quiet, if kill_at.is_none() && self.question.is_none() && preparing.is_none() => break Ended::Quiet,
                 () = rpc.closed(), if kill_at.is_none() => break Ended::Closed,
                 () = sleep(batch) => {
                     self.writer.tick().await;
@@ -885,13 +955,26 @@ impl Turn {
                 }
             }
         };
+        // The update being prepared came before anything still queued. A
+        // turn that reads on finishes it; one stopped or ended drops it, and
+        // what it parked goes at the turn's end.
+        if let Some(pending) = preparing.take() {
+            let read_on = matches!(ended, Ended::Answer(_) | Ended::Closed);
+            if read_on && kill_at.is_none() {
+                let update = pending.prepared.await;
+                self.write_prepared(&update).await;
+            } else {
+                drop(pending.prepared);
+                self.write_unprepared(&pending.sent).await;
+            }
+        }
         // While the process lives.
         self.withdraw().await;
         let answer = match ended {
             Ended::Answer(Err(RpcError::Closed)) | Ended::Closed if kill_at.is_none() => {
                 self.cancelling = true;
                 while let Ok(message) = live.inbound.try_recv() {
-                    self.route(live, message).await;
+                    self.route(live, message, true).await;
                 }
                 self.lose(live).await;
                 let live = slot.take().expect("the turn's process is up");
@@ -951,7 +1034,7 @@ impl Turn {
             let Ok(message) = live.inbound.try_recv() else {
                 break;
             };
-            self.route(live, message).await;
+            self.route(live, message, kill_at.is_none()).await;
         }
         if kill_at.is_some() {
             return Ok(StopReason::Aborted);
@@ -959,6 +1042,22 @@ impl Turn {
         Ok(stop_reason(
             answer?.get("stopReason").and_then(Value::as_str),
         ))
+    }
+
+    /// A stop before the prompt went out: the agent never gets it. The
+    /// entry's removal stops the process and fails the turn; any other stop
+    /// ends it aborted.
+    async fn stopped_before_prompt(
+        &mut self,
+        slot: &mut Option<Live>,
+        event: TurnEvent,
+    ) -> Result<StopReason, Failure> {
+        self.note(&event);
+        if let TurnEvent::Remove(why) = event {
+            self.stop_live(slot).await;
+            return Err(Failure::Other(why));
+        }
+        Ok(StopReason::Aborted)
     }
 
     /// The agent closed its output: waits for it to exit, and tells why the
@@ -994,9 +1093,25 @@ impl Turn {
         }
     }
 
+    /// [`Turn::dispatch`], with the pictures of the turn's own update
+    /// parked here (`park`), else written as their lines.
+    async fn route(&mut self, live: &mut Live, message: Inbound, park: bool) {
+        let Some(mut update) = self.dispatch(live, message).await else {
+            return;
+        };
+        if park {
+            self.pictures.prepare(&mut update).await;
+            self.write_prepared(&update).await;
+        } else {
+            self.write_unprepared(&update).await;
+        }
+    }
+
     /// An update goes by its session: the conversation's own is this turn's,
-    /// a sub-agent's goes to its child session, any other is dropped.
-    async fn route(&mut self, live: &mut Live, message: Inbound) {
+    /// a sub-agent's goes to its child session, any other is dropped. One
+    /// of the turn's own that carries pictures is handed back, for them to
+    /// be parked first (`Pictures::prepare`).
+    async fn dispatch(&mut self, live: &mut Live, message: Inbound) -> Option<Value> {
         let (session, update) = match message {
             // Not `params["update"]`: that panics on an array or a scalar.
             Inbound::Notification { method, mut params } if method == "session/update" => (
@@ -1014,7 +1129,7 @@ impl Turn {
                     true => self.question(&live.process.rpc, id, params).await,
                     false => self.permission(&live.process.rpc, id, params).await,
                 }
-                return;
+                return None;
             }
             // The agent stopped waiting for the open card's request.
             Inbound::Notification { method, params } if method == "$/cancel_request" => {
@@ -1023,9 +1138,9 @@ impl Turn {
                     self.withdraw().await;
                     self.save().await;
                 }
-                return;
+                return None;
             }
-            Inbound::Notification { .. } | Inbound::Fence => return,
+            Inbound::Notification { .. } | Inbound::Fence => return None,
         };
         live.background.update(&update, session.as_deref());
         let turn = Some(self.req.turn_id.as_str());
@@ -1033,7 +1148,7 @@ impl Turn {
             live.subagents
                 .child(session.as_deref(), &update, turn)
                 .await;
-            return;
+            return None;
         }
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("usage_update") => {
@@ -1055,11 +1170,41 @@ impl Turn {
             Some("tool_call" | "tool_call_update") if live.between.has_call(&update) => {
                 live.between.update_call(&update).await;
             }
-            _ => {
+            // An update of a call that has its result writes nothing: its
+            // pictures aren't parked again.
+            _ if self.mapper.settled(&update) => {
                 let writes = self.mapper.update(&update);
                 self.write(writes).await;
             }
+            _ if media::carries_pictures(&update) => return Some(update),
+            // Nothing to park: as it is.
+            _ => self.write_prepared(&update).await,
         }
+        None
+    }
+
+    /// Parks the pictures of `update` apart from the turn's loop.
+    fn preparing(&self, update: Value) -> Preparing {
+        let mut pictures = self.pictures.clone();
+        let sent = update.clone();
+        let mut update = update;
+        let prepared = Box::pin(async move {
+            pictures.prepare(&mut update).await;
+            update
+        });
+        Preparing { sent, prepared }
+    }
+
+    /// Writes an update `Pictures::prepare` resolved.
+    async fn write_prepared(&mut self, update: &Value) {
+        let writes = self.mapper.update_prepared(update);
+        self.write(writes).await;
+    }
+
+    /// Writes an update as the agent sent it: each picture is its line.
+    async fn write_unprepared(&mut self, update: &Value) {
+        let writes = self.mapper.update(update);
+        self.write(writes).await;
     }
 
     /// Writes to the transcript, and keeps the reply the boot sweep closes.
@@ -1349,6 +1494,7 @@ impl Turn {
             self.writer.apply(notice).await;
         }
         self.writer.flush().await;
+        self.delete_unused_pictures();
         let (session_id, turn_id) = (&self.req.session_id, &self.req.turn_id);
         Report::completed(
             session_id,
@@ -1358,6 +1504,25 @@ impl Turn {
             error_kind,
             self.context,
         )
+    }
+
+    /// The pictures parked this turn that no write holds go, in the
+    /// background so the report doesn't wait: a tool's snapshot a later one
+    /// replaced, a call that ended without its result, an update a stop
+    /// dropped while its pictures were parked. Each was never written, so
+    /// nothing can point at it.
+    fn delete_unused_pictures(&self) {
+        let unused: Vec<String> = self
+            .pictures
+            .ids()
+            .into_iter()
+            .filter(|id| !self.mapper.wrote_picture(id))
+            .collect();
+        if unused.is_empty() {
+            return;
+        }
+        let pictures = self.pictures.clone();
+        tokio::spawn(async move { pictures.delete(&unused).await });
     }
 
     /// A lost row write costs only the boot sweep's view of this turn. A
@@ -1443,26 +1608,10 @@ fn starts_with_slash(prompt: &[Value]) -> bool {
         .is_some_and(|text| text.starts_with('/'))
 }
 
-/// A user message as an ACP prompt: its text, its images when the agent
-/// takes images, never its files.
+/// A user message's text and images as ACP blocks, its files left out:
+/// what tells a slash command.
 fn prompt_blocks(message: &Value, images: bool) -> Vec<Value> {
     let content = message.get("content").and_then(Value::as_array);
-    let blocks: Vec<Value> = content
-        .into_iter()
-        .flatten()
-        .filter_map(|block| match block.get("type")?.as_str()? {
-            "text" => Some(json!({"type": "text", "text": block.get("text")?})),
-            "image" if images => Some(json!({
-                "type": "image",
-                "mimeType": block.get("mime")?,
-                "data": block.get("data")?,
-            })),
-            _ => None,
-        })
-        .collect();
-    if blocks.is_empty() {
-        vec![json!({"type": "text", "text": ""})]
-    } else {
-        blocks
-    }
+    let blocks: Vec<&Value> = content.into_iter().flatten().collect();
+    uploads::plain(&blocks, images)
 }
