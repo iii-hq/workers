@@ -95,7 +95,7 @@ function JudgeHelp() {
   return (
     <span className="judge-ui-session-help">
       <strong className="judge-ui-session-help-title">Decision model</strong>
-      <span>
+      <span className="judge-ui-session-help-lead">
         A small, fast model that answers the agent’s typed questions (yes or no, pick one, a score) instead of the chat
         model. In this chat it:
       </span>
@@ -104,21 +104,21 @@ function JudgeHelp() {
           <SearchCode size={16} aria-hidden />
           <span className="judge-ui-session-help-item-copy">
             <span className="judge-ui-session-help-item-title">Function search</span>
-            <span>Picks the right function for a call</span>
+            <span className="judge-ui-session-help-item-description">Picks the right function for a call</span>
           </span>
         </li>
         <li className="judge-ui-session-help-item">
           <Wrench size={16} aria-hidden />
           <span className="judge-ui-session-help-item-copy">
             <span className="judge-ui-session-help-item-title">Argument repair</span>
-            <span>Fixes a broken function call before it fails</span>
+            <span className="judge-ui-session-help-item-description">Fixes a broken function call before it fails</span>
           </span>
         </li>
         <li className="judge-ui-session-help-item">
           <MousePointerClick size={16} aria-hidden />
           <span className="judge-ui-session-help-item-copy">
             <span className="judge-ui-session-help-item-title">Browser actions</span>
-            <span>Chooses what to click on a page</span>
+            <span className="judge-ui-session-help-item-description">Chooses what to click on a page</span>
           </span>
         </li>
       </ul>

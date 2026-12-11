@@ -1066,48 +1066,50 @@
   color: var(--color-ink);
 }
 
+/* The help card renders inside the host's tooltip, which inverts the
+   theme (a light card in dark mode, a dark one in light mode). So every
+   colour here derives from the tooltip's own text colour (inherited), never
+   from the page's ink tokens, which would vanish against the inverted fill. */
 [data-iii-ui='judge'] .judge-ui-session-help {
   display: flex;
-  width: 20rem;
-  max-width: calc(100vw - 2rem);
+  width: min(18rem, calc(100vw - 3rem));
   flex-direction: column;
-  gap: 10px;
-  padding: 6px 4px;
-  color: var(--color-ink-faint);
+  gap: 12px;
+  padding: 6px 0 4px;
   font-family: var(--font-sans);
-  font-size: var(--text-body);
+  font-size: var(--text-xs);
   line-height: 18px;
+  text-align: left;
   text-wrap: pretty;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-help-title {
-  color: var(--color-ink);
+  margin-bottom: -6px;
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
   line-height: 20px;
 }
 
 /* What the judge does here: three rows, a glyph each, the same three the
-   setup wizard names. */
+   setup wizard names. The glyph sits on the row title's line. */
 [data-iii-ui='judge'] .judge-ui-session-help-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-help-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 10px;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-help-item > svg {
-  flex: 0 0 auto;
-  margin-top: 2px;
-  color: var(--color-ink);
+  margin-top: 1px;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-help-item-copy {
@@ -1117,10 +1119,18 @@
 }
 
 [data-iii-ui='judge'] .judge-ui-session-help-item-title {
-  color: var(--color-ink);
   font-weight: var(--font-weight-medium);
 }
 
+/* Secondary copy: the tooltip's text colour, softened. `currentColor` in
+   `color` is the inherited, full-strength value. */
+[data-iii-ui='judge'] .judge-ui-session-help-lead,
+[data-iii-ui='judge'] .judge-ui-session-help-item-description,
 [data-iii-ui='judge'] .judge-ui-session-help-foot {
-  color: var(--color-ink-faint);
+  color: color-mix(in oklab, currentColor 72%, transparent);
+}
+
+[data-iii-ui='judge'] .judge-ui-session-help-foot {
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in oklab, currentColor 20%, transparent);
 }
