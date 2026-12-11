@@ -7,7 +7,7 @@ use crate::sandbox_daemon::{
     overlay::OverlayLayout,
     registry::{SandboxRegistry, SandboxState},
 };
-use crate::wire::{BOUNDARY_JAIL, BOUNDARY_VM};
+use crate::wire::BOUNDARY_VM;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -108,7 +108,7 @@ pub struct BootParams {
     pub memory_mb: u32,
     pub env: Vec<String>,
     pub network: bool,
-    /// [`BOUNDARY_VM`] or [`BOUNDARY_JAIL`].
+    /// [`BOUNDARY_VM`] or [`crate::wire::BOUNDARY_JAIL`].
     pub boundary: &'static str,
 }
 
@@ -325,6 +325,7 @@ impl Drop for DirsGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::BOUNDARY_JAIL;
 
     struct FakeLauncher {
         vm_pid: u32,

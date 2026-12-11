@@ -171,17 +171,9 @@ impl VmLauncher for VmBootLauncher {
     }
 
     async fn boot(&self, params: &BootParams) -> Result<BootHandle, SandboxError> {
-        let t_boot_start = Instant::now();
         // Defense in depth: `handle_create` already ran `preflight`;
         // re-check before libkrunfw provisioning for any other caller.
         require_overlay_capable(iii_filesystem::init::has_init())?;
-        // We're running inside the sandbox-libkrun binary ourselves, so the
-        // path to fork+exec for __vm-boot is our own executable. More
-        // reliable than a PATH lookup: current_exe() is guaranteed to
-        // resolve (unlike PATH, which can be empty in service managers)
-        // and cannot disagree with the version we compiled against.
-        let bin = std::env::current_exe()
-            .map_err(|e| SandboxError::BootFailed(format!("current_exe() failed: {e}")))?;
 
         // Per-host provisioning: codesign (macOS Hypervisor entitlement)
         // and libkrunfw dylib placement. Both are idempotent but touch
@@ -198,6 +190,8 @@ impl VmLauncher for VmBootLauncher {
         if !PROVISION_DONE.load(Ordering::Acquire) {
             #[cfg(target_os = "macos")]
             {
+                let bin = std::env::current_exe()
+                    .map_err(|e| SandboxError::BootFailed(format!("current_exe() failed: {e}")))?;
                 let t0 = Instant::now();
                 if let Err(e) =
                     crate::cli::worker_manager::platform::ensure_macos_entitlements(&bin)
@@ -269,148 +263,165 @@ impl VmLauncher for VmBootLauncher {
             "boot_phase: read-only base erofs"
         );
 
-        let env_stdin = env_stdin_frame(params)?;
-        let mut cmd = tokio::process::Command::new(&bin);
-        cmd.arg("__vm-boot")
-            .args(vm_boot_args(params, &rootfs_lower))
-            .stdin(std::process::Stdio::piped());
+        spawn_boundary("__vm-boot", vm_boot_args(params, &rootfs_lower), params).await
+    }
+}
 
-        // Capture stderr to a per-sandbox log. Dropping to /dev/null
-        // masked clap parse errors and libkrun panics as opaque 30s
-        // timeouts. A new file only: never follow a planted symlink.
-        let log_path = params.shell_sock.with_file_name("vm-boot.stderr.log");
-        let stderr = crate::sandbox_daemon::overlay::create_private(&log_path).map_err(|e| {
-            SandboxError::BootFailed(format!(
-                "cannot create vm-boot stderr log at {}: {e}",
-                log_path.display()
-            ))
+/// Spawn this binary's `subcommand` (`__vm-boot`, `__jail-boot`) with `args`
+/// and the sandbox env on stdin, then wait for its shell relay and for the
+/// guest behind it.
+pub(crate) async fn spawn_boundary(
+    subcommand: &str,
+    args: Vec<OsString>,
+    params: &BootParams,
+) -> Result<BootHandle, SandboxError> {
+    let t_boot_start = Instant::now();
+    // Our own executable, not a PATH lookup: current_exe() resolves even
+    // with an empty PATH and cannot disagree with this build.
+    let bin =
+        crate::cli::worker_manager::libkrun::vm_boot_program().map_err(SandboxError::BootFailed)?;
+    let env_stdin = env_stdin_frame(params)?;
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.arg(subcommand)
+        .args(args)
+        .stdin(std::process::Stdio::piped());
+
+    // Capture stderr to a per-sandbox log. Dropping to /dev/null
+    // masked clap parse errors and libkrun panics as opaque 30s
+    // timeouts. A new file only: never follow a planted symlink.
+    let log_name = format!("{}.stderr.log", subcommand.trim_start_matches('_'));
+    let log_path = params.shell_sock.with_file_name(log_name);
+    let stderr = crate::sandbox_daemon::overlay::create_private(&log_path).map_err(|e| {
+        SandboxError::BootFailed(format!(
+            "cannot create {subcommand} stderr log at {}: {e}",
+            log_path.display()
+        ))
+    })?;
+
+    // Lifeline: the registry entry will hold the write end; if this
+    // daemon dies (any way, SIGKILL included) or the sandbox entry is
+    // dropped, the VM's __vm-boot watcher sees EOF and self-terminates —
+    // VMs no longer outlive the daemon as orphaned session leaders.
+    let lifeline = crate::daemon_exit::attach_lifeline(&mut cmd)
+        .map_err(|e| SandboxError::BootFailed(format!("lifeline pipe: {e}")))?;
+
+    let t_spawn = Instant::now();
+    let mut child = cmd
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .map_err(|e| {
+            SandboxError::BootFailed(format!("spawn sandbox-libkrun {subcommand}: {e}"))
         })?;
+    crate::cli::worker_manager::libkrun::feed_env_stdin(child.stdin.take(), &env_stdin)
+        .await
+        .map_err(|e| SandboxError::BootFailed(format!("send sandbox env to {subcommand}: {e}")))?;
 
-        // Lifeline: the registry entry will hold the write end; if this
-        // daemon dies (any way, SIGKILL included) or the sandbox entry is
-        // dropped, the VM's __vm-boot watcher sees EOF and self-terminates —
-        // VMs no longer outlive the daemon as orphaned session leaders.
-        let lifeline = crate::daemon_exit::attach_lifeline(&mut cmd)
-            .map_err(|e| SandboxError::BootFailed(format!("lifeline pipe: {e}")))?;
+    let vm_pid = child
+        .id()
+        .ok_or_else(|| SandboxError::BootFailed("child exited immediately".to_string()))?;
 
-        let t_spawn = Instant::now();
-        let mut child = cmd
-            .stdout(std::process::Stdio::null())
-            .stderr(stderr)
-            .spawn()
-            .map_err(|e| {
-                SandboxError::BootFailed(format!("spawn sandbox-libkrun __vm-boot: {e}"))
-            })?;
-        crate::cli::worker_manager::libkrun::feed_env_stdin(child.stdin.take(), &env_stdin)
-            .await
-            .map_err(|e| SandboxError::BootFailed(format!("send sandbox env to __vm-boot: {e}")))?;
+    // A waiter task reaps the VM when it exits; `sandbox::stop` signals
+    // `vm_pid` only until then (see `signal_vm`).
+    watch_vm(child, vm_pid);
+    tracing::info!(
+        ms = t_spawn.elapsed().as_millis() as u64,
+        pid = vm_pid,
+        "boot_phase: spawn boundary"
+    );
 
-        let vm_pid = child
-            .id()
-            .ok_or_else(|| SandboxError::BootFailed("child exited immediately".to_string()))?;
-
-        // A waiter task reaps the VM when it exits; `sandbox::stop` signals
-        // `vm_pid` only until then (see `signal_vm`).
-        watch_vm(child, vm_pid);
-        tracing::info!(
-            ms = t_spawn.elapsed().as_millis() as u64,
-            pid = vm_pid,
-            "boot_phase: spawn __vm-boot"
-        );
-
-        // Wait up to 30 s for the shell socket to appear AND accept a
-        // connection. File-existence alone is not enough: the previous
-        // implementation broke out of the loop the instant shell_relay
-        // called `bind()`, before it had a chance to die on a missing
-        // libkrunfw. That surfaced downstream as S300 "Connection
-        // refused" on the next `sandbox::exec`.
-        //
-        // Three ways this loop exits:
-        //   1. a test connect() succeeds — the relay is up; go on to the guest.
-        //   2. the child PID is no longer alive — VM died; bail with
-        //      the tail of the stderr log so the user can see why.
-        //   3. 30 s elapsed — bail with a useful error.
-        let t_sock = Instant::now();
-        let sock = params.shell_sock.clone();
-        let deadline = Instant::now() + BOOT_SOCKET_TIMEOUT;
-        loop {
-            if sock.exists() {
-                // Try to connect. If the listener is actually
-                // accepting, we're done.
-                match tokio::net::UnixStream::connect(&sock).await {
-                    Ok(_stream) => break,
-                    // Connection refused = socket file present but no
-                    // listener, likely because the relay bound then
-                    // crashed. Keep looping only if the child PID is
-                    // still alive; otherwise bail fast.
-                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-                        if !pid_alive(vm_pid) {
-                            let hint = read_stderr_tail(&log_path);
-                            return Err(SandboxError::BootFailed(format!(
-                                "__vm-boot child {vm_pid} exited before the shell relay \
-                                 accepted connections. Last stderr lines:\n{hint}"
-                            )));
-                        }
-                    }
-                    // Any other connect error is unusual — treat it
-                    // the same as a timeout so the caller sees a
-                    // specific error instead of an opaque hang.
-                    Err(e) => {
+    // Wait up to 30 s for the shell socket to appear AND accept a
+    // connection. File-existence alone is not enough: the previous
+    // implementation broke out of the loop the instant shell_relay
+    // called `bind()`, before it had a chance to die on a missing
+    // libkrunfw. That surfaced downstream as S300 "Connection
+    // refused" on the next `sandbox::exec`.
+    //
+    // Three ways this loop exits:
+    //   1. a test connect() succeeds — the relay is up; go on to the guest.
+    //   2. the child PID is no longer alive — VM died; bail with
+    //      the tail of the stderr log so the user can see why.
+    //   3. 30 s elapsed — bail with a useful error.
+    let t_sock = Instant::now();
+    let sock = params.shell_sock.clone();
+    let deadline = Instant::now() + BOOT_SOCKET_TIMEOUT;
+    loop {
+        if sock.exists() {
+            // Try to connect. If the listener is actually
+            // accepting, we're done.
+            match tokio::net::UnixStream::connect(&sock).await {
+                Ok(_stream) => break,
+                // Connection refused = socket file present but no
+                // listener, likely because the relay bound then
+                // crashed. Keep looping only if the child PID is
+                // still alive; otherwise bail fast.
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    if !pid_alive(vm_pid) {
                         let hint = read_stderr_tail(&log_path);
                         return Err(SandboxError::BootFailed(format!(
-                            "connect({}) failed unexpectedly: {e}. Last stderr:\n{hint}",
-                            sock.display()
+                            "{subcommand} child {vm_pid} exited before the shell relay \
+                             accepted connections. Last stderr lines:\n{hint}"
                         )));
                     }
                 }
-            } else if !pid_alive(vm_pid) {
-                let hint = read_stderr_tail(&log_path);
-                return Err(SandboxError::BootFailed(format!(
-                    "__vm-boot child {vm_pid} exited before binding shell socket {}. \
-                     Last stderr lines:\n{hint}",
-                    sock.display()
-                )));
+                // Any other connect error is unusual — treat it
+                // the same as a timeout so the caller sees a
+                // specific error instead of an opaque hang.
+                Err(e) => {
+                    let hint = read_stderr_tail(&log_path);
+                    return Err(SandboxError::BootFailed(format!(
+                        "connect({}) failed unexpectedly: {e}. Last stderr:\n{hint}",
+                        sock.display()
+                    )));
+                }
             }
-            if Instant::now() >= deadline {
-                let hint = read_stderr_tail(&log_path);
-                return Err(SandboxError::BootFailed(format!(
-                    "shell socket {} did not start accepting within {:?}. Last stderr:\n{hint}",
-                    sock.display(),
-                    BOOT_SOCKET_TIMEOUT
-                )));
-            }
-            tokio::time::sleep(BOOT_SOCKET_POLL_INTERVAL).await;
+        } else if !pid_alive(vm_pid) {
+            let hint = read_stderr_tail(&log_path);
+            return Err(SandboxError::BootFailed(format!(
+                "{subcommand} child {vm_pid} exited before binding shell socket {}. \
+                 Last stderr lines:\n{hint}",
+                sock.display()
+            )));
         }
-        tracing::info!(
-            ms = t_sock.elapsed().as_millis() as u64,
-            total_ms = t_boot_start.elapsed().as_millis() as u64,
-            "boot_phase: shell_sock_wait (boot total)"
-        );
-
-        // The relay binds `shell.sock` before the VM is even built: wait for
-        // the guest itself, so the first exec's deadline does not pay for the
-        // boot and a guest that never comes up fails the create.
-        let t_guest = Instant::now();
-        guest_answers(&sock, GUEST_READY_TIMEOUT)
-            .await
-            .map_err(|e| {
-                let hint = read_stderr_tail(&log_path);
-                SandboxError::BootFailed(format!(
-                    "the guest behind {} did not answer: {e}. Last stderr:\n{hint}",
-                    sock.display()
-                ))
-            })?;
-        tracing::info!(
-            ms = t_guest.elapsed().as_millis() as u64,
-            total_ms = t_boot_start.elapsed().as_millis() as u64,
-            "boot_phase: guest_ready"
-        );
-
-        Ok(BootHandle {
-            vm_pid,
-            lifeline: Some(std::sync::Arc::new(lifeline)),
-        })
+        if Instant::now() >= deadline {
+            let hint = read_stderr_tail(&log_path);
+            return Err(SandboxError::BootFailed(format!(
+                "shell socket {} did not start accepting within {:?}. Last stderr:\n{hint}",
+                sock.display(),
+                BOOT_SOCKET_TIMEOUT
+            )));
+        }
+        tokio::time::sleep(BOOT_SOCKET_POLL_INTERVAL).await;
     }
+    tracing::info!(
+        ms = t_sock.elapsed().as_millis() as u64,
+        total_ms = t_boot_start.elapsed().as_millis() as u64,
+        "boot_phase: shell_sock_wait (boot total)"
+    );
+
+    // The relay binds `shell.sock` before the VM is even built: wait for
+    // the guest itself, so the first exec's deadline does not pay for the
+    // boot and a guest that never comes up fails the create.
+    let t_guest = Instant::now();
+    guest_answers(&sock, GUEST_READY_TIMEOUT)
+        .await
+        .map_err(|e| {
+            let hint = read_stderr_tail(&log_path);
+            SandboxError::BootFailed(format!(
+                "the guest behind {} did not answer: {e}. Last stderr:\n{hint}",
+                sock.display()
+            ))
+        })?;
+    tracing::info!(
+        ms = t_guest.elapsed().as_millis() as u64,
+        total_ms = t_boot_start.elapsed().as_millis() as u64,
+        "boot_phase: guest_ready"
+    );
+
+    Ok(BootHandle {
+        vm_pid,
+        lifeline: Some(std::sync::Arc::new(lifeline)),
+    })
 }
 
 /// One fs round trip through the relay at `sock`, within `within`: proof the
@@ -1226,7 +1237,7 @@ mod sandbox_boot_shape_tests {
     #[cfg(feature = "embed-init")]
     #[test]
     fn launcher_preflight_accepts_embedded_init() {
-        assert!(VmBootLauncher.preflight().is_ok());
+        assert!(VmBootLauncher.preflight(crate::wire::BOUNDARY_VM).is_ok());
     }
 
     /// The joint the shape tests above cannot see: the sandbox args, through

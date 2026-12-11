@@ -8,6 +8,8 @@ pub(crate) mod app;
 pub mod bundle_download;
 pub(crate) mod erofs;
 pub mod firmware;
+#[cfg(target_os = "linux")]
+pub mod jail_boot;
 pub mod local_worker;
 pub(crate) mod oci_ref;
 pub(crate) mod overlay;

@@ -11,6 +11,7 @@ pub mod errors;
 pub mod events;
 pub mod exec;
 pub mod fs;
+pub mod jail;
 pub mod list;
 pub mod network;
 pub mod overlay;
@@ -229,7 +230,10 @@ pub fn register_all(
     config: Arc<SandboxConfig>,
     registry: Arc<SandboxRegistry>,
 ) -> Vec<FunctionRef> {
-    let launcher = Arc::new(crate::sandbox_daemon::adapters::VmBootLauncher);
+    let launcher = Arc::new(boundary::BoundaryLauncher {
+        vm: crate::sandbox_daemon::adapters::VmBootLauncher,
+        jail: jail::JailLauncher,
+    });
     let runner = Arc::new(crate::sandbox_daemon::adapters::ShellProtoRunner::new(
         config.max_exec_timeout_ms,
     ));
@@ -429,7 +433,7 @@ fn register_sandbox_create(
     iii: &iii_sdk::IIIClient,
     registry: Arc<crate::sandbox_daemon::SandboxRegistry>,
     cfg: Arc<crate::sandbox_daemon::config::SandboxConfig>,
-    launcher: Arc<crate::sandbox_daemon::adapters::VmBootLauncher>,
+    launcher: Arc<boundary::BoundaryLauncher>,
 ) -> FunctionRef {
     iii.register_function(
         "sandbox-libkrun::create",
@@ -468,7 +472,9 @@ fn register_sandbox_create(
              (`\"python\"`, `\"node\"`) or a key from \
              the adapter's `custom_images` config; \
              OCI refs are NOT accepted unless they match a catalog key. \
-             `env` accepts both `Vec<\"K=V\">` and `{ K: V }` map shapes.",
+             `env` accepts both `Vec<\"K=V\">` and `{ K: V }` map shapes. \
+             `boundary` picks one of the `boundaries` of `adapter::info` \
+             (`\"vm\"`, `\"jail\"`); the adapter's default when omitted.",
         ),
     )
 }

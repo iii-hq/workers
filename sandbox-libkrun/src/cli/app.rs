@@ -24,4 +24,8 @@ pub enum Commands {
     /// Internal: boot a libkrun VM (crash-isolated subprocess)
     #[command(name = "__vm-boot", hide = true)]
     VmBoot(Box<super::vm_boot::VmBootArgs>),
+    /// Internal: run one jail sandbox (the jail boundary's `__vm-boot`)
+    #[cfg(target_os = "linux")]
+    #[command(name = "__jail-boot", hide = true)]
+    JailBoot(Box<super::jail_boot::JailBootArgs>),
 }

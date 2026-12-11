@@ -4,6 +4,10 @@
 //! The boundaries a `sandbox::create` can ask for (contract 1.7): a microVM,
 //! or on Linux a jail of namespaces on the host's kernel.
 
+use crate::sandbox_daemon::adapters::VmBootLauncher;
+use crate::sandbox_daemon::create::{BootHandle, BootParams, VmLauncher};
+use crate::sandbox_daemon::errors::SandboxError;
+use crate::sandbox_daemon::jail::JailLauncher;
 use crate::wire::{BOUNDARY_JAIL, BOUNDARY_VM};
 
 /// The boundaries this host makes now, the default first.
@@ -41,12 +45,39 @@ pub fn vm_usable() -> bool {
 
 #[cfg(target_os = "linux")]
 fn jail_usable() -> bool {
-    false
+    crate::sandbox_daemon::jail::usable().is_ok()
 }
 
 #[cfg(not(target_os = "linux"))]
 fn jail_usable() -> bool {
     false
+}
+
+/// The launcher of `sandbox::create`: a VM or a jail, as the request picks.
+pub struct BoundaryLauncher {
+    pub vm: VmBootLauncher,
+    pub jail: JailLauncher,
+}
+
+#[async_trait::async_trait]
+impl VmLauncher for BoundaryLauncher {
+    fn boundaries(&self) -> Vec<&'static str> {
+        host_boundaries()
+    }
+
+    fn preflight(&self, boundary: &str) -> Result<(), SandboxError> {
+        match boundary {
+            BOUNDARY_JAIL => self.jail.preflight(),
+            _ => self.vm.preflight(boundary),
+        }
+    }
+
+    async fn boot(&self, params: &BootParams) -> Result<BootHandle, SandboxError> {
+        match params.boundary {
+            BOUNDARY_JAIL => self.jail.boot(params).await,
+            _ => self.vm.boot(params).await,
+        }
+    }
 }
 
 #[cfg(test)]

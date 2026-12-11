@@ -327,7 +327,7 @@ pub(super) fn register(
     iii: &iii_sdk::IIIClient,
     registry: Arc<SandboxRegistry>,
     cfg: Arc<SandboxConfig>,
-    launcher: Arc<crate::sandbox_daemon::adapters::VmBootLauncher>,
+    launcher: Arc<crate::sandbox_daemon::boundary::BoundaryLauncher>,
     runner: Arc<crate::sandbox_daemon::adapters::ShellProtoRunner>,
     fs_runner: Arc<dyn FsRunner>,
     stopper: Arc<crate::sandbox_daemon::adapters::SignalStopper>,

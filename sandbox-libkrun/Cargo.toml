@@ -24,6 +24,9 @@ embed-libkrunfw = []
 embed-init = ["iii-filesystem/embed-init"]
 # Test-only features — gate heavy integration tests (never in default)
 integration-vm = []
+# Live jail sandboxes (tests/sandbox_boundary_live.rs): Linux, and on hosts that
+# restrict user namespaces, the root step `iii-jail install`.
+integration-jail = []
 integration-oci = []
 
 [dependencies]
