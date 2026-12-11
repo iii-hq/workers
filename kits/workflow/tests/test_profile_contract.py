@@ -36,7 +36,7 @@ RUN_FUNCTIONS = ("harness::ask", "harness::ask::withdraw", "harness::ask::list",
 # The files the Workflow agent reads into its own conversation with directory::agents::get, with their size limits
 # (the three older files in bytes, the modules of 0.2.0 in characters).
 DATA_FILES = {"workflow-list.md": 40000, "workflow-models.md": 40000, "workflow-longcheck.md": 40000,
-              "workflow-authoring.md": 16000, "workflow-wake.md": 6000, "workflow-card.md": 10000,
+              "workflow-authoring.md": 16300, "workflow-wake.md": 6000, "workflow-card.md": 10000,
               "workflow-ask.md": 3500, "workflow-git.md": 4500}
 # The modules the core's Modules section indexes; workflow-list is read by the program alone.
 MODULES = {"workflow-authoring", "workflow-wake", "workflow-models", "workflow-card", "workflow-ask", "workflow-git",
@@ -1137,9 +1137,9 @@ class ProfileContractTests(unittest.TestCase):
             "from your next reply it stands in place of Alone, Review, Runs, Turns and the module lines above.",
             "Load it when the message carries `resume=`, `project=`, `board=on` or `board=one`; when the goal is a kanban "
             "ticket key, or says to work a ticket; when the person asks for tickets, the board, rounds or a plan to "
-            "approve; when a run starts under `approve=on`, `design=on`, `critic=on`, `votes=` or `judges=on`; for a "
-            "change under `finish=pr` or `finish=pr-merge`; and on any notification or message about a run, card, "
-            "branch or pull request it started (`df <R> …`), never one you started without it.",
+            "approve; before your first write, when a run will start under `approve=on`, `design=on`, `critic=on`, `votes=` "
+            "or `judges=on`; for a change under `finish=pr` or `finish=pr-merge`; and on any notification or message "
+            "about a run, card, branch or pull request it started (`df <R> …`), never one you started without it.",
             "These are opt-ins, except under `runs=off` (Runs); no other arg loads it.",
             "When the call is refused as an unknown function, or your preloaded functions name it as not available: "
             "reply `blocked: harness::agent::extend is not available in this session "
@@ -1781,6 +1781,20 @@ class ProfileContractTests(unittest.TestCase):
                 "`shell::exec`: the paths, services and helpers the goal describes exist where that tool runs.")
         self.assertIn(rule, alone)
         self.assertLess(alone.index(rule), alone.index("1. **Scout**"))
+        # A module that names `shell::exec` would send that goal's git operation or long check to the host.
+        self.assertIn("run it yourself with `shell::exec` (the goal's own command tool, when it names one: every "
+                      "`shell::exec` below goes through it)", (KIT / "agents/workflow-git.md").read_text())
+        self.assertIn("This recipe runs on the host. When the goal names its own tool for running commands, it does "
+                      "not apply: run the check through that tool", (KIT / "agents/workflow-longcheck.md").read_text())
+
+    def test_a_lean_run_carries_the_tokens_left_as_its_ceiling(self):
+        # The composer and the README promise a 4,000,000 default, and a list's second run must not get the whole
+        # budget again: each run has its own ledger in the worker.
+        self.assertHasAll((KIT / "agents/workflow-authoring.md").read_text(), [
+            "`budget_tokens=4000000` (given empty, as the composer's No limit does: no ceiling;",
+            '- passes the ceiling `"max_total_tokens":<L, at least 1>` when budget_tokens is set, L = budget_tokens − '
+            '(`totals.input_tokens + totals.output_tokens` of `harness::metrics {"root_session_id":"<own>",'
+            '"omit_context":true}`, read before each start: it counts this session\'s earlier runs)'])
 
     def test_no_wake_is_left_armed_at_the_report(self):
         # A timer left armed after the final report keeps an unattended session waiting until it times out.
@@ -1883,6 +1897,8 @@ class ProfileContractTests(unittest.TestCase):
         card = (KIT / "agents/workflow-card.md").read_text()
         self.assertIn("Outside the program, write the plain card: the dev card, `Stack:`, the **Guard** and **Hard** "
                       "bullets, W, the batch check and its Steps are the program's.", card)
+        # No column named: the board's own default, so a board with no `backlog` column takes the ticket.
+        self.assertIn('"status":"<when the person names a column>"', card)
         # The long check loads at the core's threshold.
         longcheck = (KIT / "agents/workflow-longcheck.md").read_text()
         self.assertEqual(longcheck.count("runs over about 90 s"), 2)

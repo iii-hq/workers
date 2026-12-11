@@ -13,7 +13,7 @@ It covers a lean run: one the core starts, with no ticket and no board.
 
 In one reply, with nothing else: `engine::functions::info {"function_ids":["workflow::start","workflow::status","workflow::node-result","harness::observe","fp::pipe"]}`, with `"router::models::list"` and `"harness::metrics"` added unless the args say `models=own`; and, unless `models=own`, `directory::agents::get {"id":"workflow-models"}`, called directly, never as an entry of `fp::batch` or `fp::pipe`: an entry is cut at a byte cap. Every other call of this file and of `workflow-wake` is given whole.
 
-Args read here, typed or Composer, with their defaults: `deadline_min=20` (a work node), `verify_deadline_min=40` (a check node), `attempts=2`, `concurrency=4` (K = min(concurrency, 8)), `models=auto`, `skip_models=`, `budget_tokens=` (empty: no ceiling; a `+<n>k` or `+<n>M` message sets it).
+Args read here, typed or Composer, with their defaults: `deadline_min=20` (a work node), `verify_deadline_min=40` (a check node), `attempts=2`, `concurrency=4` (K = min(concurrency, 8)), `models=auto`, `skip_models=`, `budget_tokens=4000000` (given empty, as the composer's No limit does: no ceiling; a `+<n>k` or `+<n>M` message sets it).
 
 Under a time limit your prompt or the goal sets, the run's longest chain (After the start) ends 10 minutes before it: lower the deadlines to fit and take `attempts=1`; a node left under 5 minutes means no run, and the Review line says `no time left`. A goal that fits none of the shapes below goes to the program, never to a chain of runs.
 
@@ -26,7 +26,7 @@ Under `models=own` every node omits `model`: it then runs on this session's mode
 Every run you start:
 - passes `"idempotency_key":"wf-<last 6 chars of your session id>-<label>"`, its label one this session has not used (`check-1`, `list-1`, `list-2`), so a retried start returns the same run. The worker keeps a key for a day after its run ended, so a label names one run of this session: when a start returns a `run_id` you already read or stopped, nothing was started: send it once more with `-c2` (then `-c3`) added to the label;
 - passes `"title"`: what the run does, at most 70 characters (`Check of the CSV export`, `Summaries of 8 scenarios`); never the label;
-- passes the ceiling `"max_total_tokens":<budget_tokens>` when budget_tokens is set, and never `max_cost_usd`: a node whose model has no price fails under it;
+- passes the ceiling `"max_total_tokens":<L, at least 1>` when budget_tokens is set, L = budget_tokens − (`totals.input_tokens + totals.output_tokens` of `harness::metrics {"root_session_id":"<own>","omit_context":true}`, read before each start: it counts this session's earlier runs), and never `max_cost_usd`: a node whose model has no price fails under it;
 - has `"nodes"` as an object, never a JSON string, beside `"default_functions":{"allow":["*"],"deny":DL}`;
 - names its `"output"` explicitly, so the result's shape never depends on the graph;
 - gives every node `"retries":0`, `"on_error":"continue"` (a failed node reads `null` and its siblings go on), `"timeout_ms"` = (its deadline + 2) × 60000, a `"label"` of at most 80 characters and a `"phase"`;

@@ -9,7 +9,7 @@ This file is data for the workflow kit, not an agent: the Workflow agent reads i
 
 Before the first board write: `engine::functions::info {"function_ids":["kanban::ticket::create"]}`. Then one call per ticket, and a reply that names its key:
 ```json
-kanban::ticket::create {"title":"<what it delivers, ≤70 chars>","description":"<card>","status":"<the column the person names, else backlog>","project":"<when the person names one>","actor":"workflow","compact":true}
+kanban::ticket::create {"title":"<what it delivers, ≤70 chars>","description":"<card>","status":"<when the person names a column>","project":"<when the person names one>","actor":"workflow","compact":true}
 ```
 Every kanban write passes `"actor":"workflow"` (a comment: `"author":"workflow"`) and `"compact": true`.
 
