@@ -306,3 +306,19 @@ fn settings_that_cannot_form_an_api_path_are_refused() {
     config.api.base_url = "https://api.tailscale.com/ ".into();
     assert!(config.validate().is_err(), "a padded base_url");
 }
+
+#[test]
+fn each_forbidden_part_of_the_api_origin_is_refused_on_its_own() {
+    let mut config = tailscale::config::WorkerConfig::default();
+    for bad in [
+        "https://user:pass@api.tailscale.com",
+        "https://api.tailscale.com/api",
+        "https://api.tailscale.com?x=1",
+        "https://api.tailscale.com#frag",
+    ] {
+        config.api.base_url = bad.into();
+        assert!(config.validate().is_err(), "{bad}");
+    }
+    config.api.base_url = "https://api.tailscale.com".into();
+    config.validate().unwrap();
+}
