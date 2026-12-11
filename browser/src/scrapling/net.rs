@@ -400,6 +400,7 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
                 }
             }
         },
+        |_| std::future::ready(Ok(None)),
         // The feed stores the item and hands back the call of
         // browser::on-crawl-item; the crawl awaits it before it goes on, so
         // a slow consumer slows the crawl.
@@ -532,6 +533,8 @@ mod tests {
             crawled: 2,
             errors: 1,
             stopped: "done",
+            robots_skipped: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
