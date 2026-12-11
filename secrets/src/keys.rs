@@ -115,6 +115,9 @@ pub struct KeyRequest<'a> {
     /// Generate the key file when it is missing. Only a write to a vault that
     /// has never sealed anything may create one.
     pub create: bool,
+    /// The vault holds values: a key file that is not there is lost, even
+    /// when the header records no check of it.
+    pub sealed: bool,
     /// The Compose project directory (`III_COMPOSE_DIR`): the key file must
     /// not live inside it, where it could be committed next to the vault.
     pub project_dir: Option<&'a Path>,
@@ -189,7 +192,7 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
                 });
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if request.key_check.is_some() {
+                if request.key_check.is_some() || request.sealed {
                     return Err(SecretsError::key_unavailable(
                         KeyReason::Missing,
                         format!(
@@ -341,6 +344,7 @@ mod tests {
             file: Some(file),
             key_check: None,
             create: true,
+            sealed: false,
             project_dir: None,
             tighten: true,
         }

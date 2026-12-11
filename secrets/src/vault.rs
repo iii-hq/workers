@@ -84,6 +84,36 @@ impl Default for Vault {
 }
 
 impl Vault {
+    /// Whether `key` opens a stored value. A header without a key check
+    /// (written before the header had one, or edited by hand) is checked
+    /// this way, in memory, before its key is trusted. Any one value will
+    /// do: each is authenticated, so a wrong key opens none, and one corrupt
+    /// record does not make the right key look wrong. `true` when nothing is
+    /// stored; an error when no stored value can even be read, since that
+    /// says nothing about the key.
+    pub fn opens_with(&self, key: &crate::crypto::MasterKey) -> Result<bool, SecretsError> {
+        if self.secrets.is_empty() {
+            return Ok(true);
+        }
+        let mut readable = false;
+        for record in self.secrets.values() {
+            let Ok(sealed) = record.sealed() else {
+                continue;
+            };
+            readable = true;
+            if key.open(&record.name, &sealed).is_ok() {
+                return Ok(true);
+            }
+        }
+        if readable {
+            Ok(false)
+        } else {
+            Err(SecretsError::vault(
+                "no value stored in this vault can be read to check the master key against",
+            ))
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             version: VAULT_VERSION,
