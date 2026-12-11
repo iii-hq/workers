@@ -174,7 +174,9 @@ function otherTurnRow(m: Message, turn: string): boolean {
  * the failure sits between the message and this reply) runs from the start
  * this tab noted when it asked for it, or has no duration: never one
  * measured from the failed turn's message. Null too when no user message
- * precedes it (a seeded or imported transcript) or the clock ran backwards.
+ * precedes it (a seeded or imported transcript) or no time passed (a copied
+ * history stamps a reply with its message's own time) or the clock ran
+ * backwards.
  */
 export function turnDurationMs(
   messages: readonly Message[],
@@ -186,7 +188,7 @@ export function turnDurationMs(
   const reply = messages[index]
   const since = (start: number) => {
     const delta = reply.createdAt - start
-    return delta >= 0 ? delta : null
+    return delta > 0 ? delta : null
   }
   const turn = harnessTurnOf(reply.id)
   const noted = turn ? startedAt(turn) : undefined

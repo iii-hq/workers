@@ -1117,7 +1117,7 @@ export function ImportFooter({
         <p className="flex items-start gap-2 text-body leading-5 text-ink-faint">
           <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
           {listedIn
-            ? `Each chat opens empty, and ${listedIn} picks the session up with everything it remembers. Close the session where it is open first.`
+            ? `Each chat opens with the session's earlier messages when ${listedIn} can replay them, and ${listedIn} picks the session up with everything it remembers. Close the session where it is open first.`
             : continueIn?.checked
               ? `${continueIn.name} picks each session up with everything it remembers. Close the session where it is open first.`
               : LEFT_BEHIND}
@@ -1465,6 +1465,7 @@ export function ImportConversationsDialog({
             throw new Error('This session is no longer in the list.')
           const result = await attachSession(listedAgent.id, session, title)
           imported += 1
+          messages += result.messages ?? 0
           lastSessionId = result.session_id
         } else {
           const result = await importConversation(
@@ -1825,7 +1826,7 @@ export function ImportConversationsDialog({
                     className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-card-edge"
                   >
                     <Placeholder icon={MessagesSquare} title="No preview">
-                      {`${listedAgent.name} keeps each session's messages to itself. The chat opens empty, and ${listedAgent.name} picks up where the session left off.`}
+                      {`${listedAgent.name} keeps each session's messages. The chat opens with the ones ${listedAgent.name} can replay, and ${listedAgent.name} picks up where the session left off.`}
                     </Placeholder>
                   </section>
                 ) : (
