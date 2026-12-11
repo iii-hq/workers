@@ -30,6 +30,7 @@ pub struct CrawlOpts {
     pub fetcher: String,
     pub allowed_domains: Vec<String>,
     pub same_domain: bool,
+    pub include_subdomains: bool,
     pub max_pages: i64,
     pub max_depth: i64,
     pub concurrency: usize,
@@ -94,6 +95,10 @@ impl CrawlOpts {
                 .map(|value| ascii_host(&value))
                 .collect(),
             same_domain: payload.get("same_domain").is_none_or(json_truthy),
+            include_subdomains: payload
+                .get("include_subdomains")
+                .filter(|value| !value.is_null())
+                .is_none_or(json_truthy),
             max_pages: python_int(payload, "max_pages", 20)?,
             max_depth: python_int(payload, "max_depth", 2)?,
             // The caller may ask for less, never for more than the server cap.
@@ -239,6 +244,12 @@ pub fn same_site(a: &str, b: &str) -> bool {
     a == b || a.ends_with(&format!(".{b}")) || b.ends_with(&format!(".{a}"))
 }
 
+/// Same host, ignoring one leading `www.` and ASCII case; a port is part of
+/// the host.
+pub fn same_host(a: &str, b: &str) -> bool {
+    fold_www(&a.to_ascii_lowercase()) == fold_www(&b.to_ascii_lowercase())
+}
+
 /// Normalize a bare domain to its lowercase ASCII/punycode form, matching
 /// what `host_of` yields for a full URL. Falls back to the lowercased input
 /// for anything url can't parse as a host.
@@ -270,13 +281,22 @@ pub fn domain_ok(candidate: &str, opts: &CrawlOpts, seed_hosts: &[String]) -> bo
         return false;
     };
     if !opts.allowed_domains.is_empty() {
-        return opts
-            .allowed_domains
-            .iter()
-            .any(|d| host == *d || host.ends_with(&format!(".{d}")));
+        return opts.allowed_domains.iter().any(|d| {
+            if opts.include_subdomains {
+                host == *d || host.ends_with(&format!(".{d}"))
+            } else {
+                same_host(&host, d)
+            }
+        });
     }
     if opts.same_domain {
-        return seed_hosts.iter().any(|s| same_site(&host, s));
+        return seed_hosts.iter().any(|s| {
+            if opts.include_subdomains {
+                same_site(&host, s)
+            } else {
+                same_host(&host, s)
+            }
+        });
     }
     true
 }
@@ -538,6 +558,74 @@ mod tests {
     }
 
     #[test]
+    fn same_host_ignores_one_leading_www_and_ascii_case() {
+        assert!(same_host("e.com", "www.e.com"));
+        assert!(same_host("WWW.E.com", "e.com"));
+        assert!(same_host("e.com:8443", "www.e.com:8443"));
+        assert!(!same_host("blog.e.com", "e.com"));
+        assert!(!same_host("e.com", "e.com:8443"));
+        assert!(!same_host("www.www.e.com", "e.com"));
+    }
+
+    #[test]
+    fn include_subdomains_defaults_to_true_and_null_means_default() {
+        assert!(opts(json!({"url": "https://e.com/"})).include_subdomains);
+        assert!(
+            opts(json!({"url": "https://e.com/", "include_subdomains": null})).include_subdomains
+        );
+        assert!(
+            !opts(json!({"url": "https://e.com/", "include_subdomains": false})).include_subdomains
+        );
+        assert!(
+            !opts(json!({"url": "https://e.com/", "include_subdomains": 0})).include_subdomains
+        );
+    }
+
+    #[test]
+    fn include_subdomains_false_keeps_only_the_same_host() {
+        let on = opts(json!({"url": "https://www.e.com/"}));
+        let off = opts(json!({"url": "https://www.e.com/", "include_subdomains": false}));
+        let www = vec!["www.e.com".to_string()];
+        for link in ["https://e.com/x", "https://www.e.com/x"] {
+            assert!(
+                domain_ok(link, &on, &www) && domain_ok(link, &off, &www),
+                "{link}"
+            );
+        }
+        assert!(domain_ok("https://blog.e.com/x", &on, &www));
+        assert!(!domain_ok("https://blog.e.com/x", &off, &www));
+        let blog = vec!["blog.e.com".to_string()];
+        assert!(
+            domain_ok("https://e.com/x", &on, &blog),
+            "today a parent counts"
+        );
+        assert!(!domain_ok("https://e.com/x", &off, &blog));
+        let any = opts(
+            json!({"url": "https://www.e.com/", "same_domain": false, "include_subdomains": false}),
+        );
+        assert!(
+            domain_ok("https://other.org/x", &any, &www),
+            "no effect when any host is followed"
+        );
+    }
+
+    #[test]
+    fn include_subdomains_false_narrows_allowed_domains_to_the_same_host() {
+        let e = vec!["e.com".to_string()];
+        let off = opts(
+            json!({"url": "https://e.com/", "allowed_domains": ["o.com"], "include_subdomains": false}),
+        );
+        assert!(domain_ok("https://o.com/x", &off, &e));
+        assert!(domain_ok("https://www.o.com/x", &off, &e));
+        assert!(!domain_ok("https://sub.o.com/x", &off, &e));
+        assert!(!domain_ok("https://e.com/x", &off, &e));
+        let www_entry = opts(
+            json!({"url": "https://e.com/", "allowed_domains": ["www.o.com"], "include_subdomains": false}),
+        );
+        assert!(domain_ok("https://o.com/x", &www_entry, &e));
+    }
+
+    #[test]
     fn links_are_absolutised_and_fragment_stripped() {
         let links = extract_links(
             r#"<a href="/a">1</a><a href="/a#x">2</a><a href="https://o.com/b">3</a>
@@ -639,6 +727,21 @@ mod tests {
         ];
         let out = run_on(&o, &site, &json!({})).await;
         assert_eq!(out.crawled, 1, "off-site link must not be crawled");
+    }
+
+    #[tokio::test]
+    async fn a_crawl_without_subdomains_skips_a_subdomain_link() {
+        let o = opts(json!({"url": "https://e.com/", "max_depth": 1, "include_subdomains": false}));
+        let site = [
+            (
+                "https://e.com/",
+                r#"<a href="https://blog.e.com/">b</a><a href="https://www.e.com/w">w</a>"#,
+            ),
+            ("https://blog.e.com/", ""),
+            ("https://www.e.com/w", ""),
+        ];
+        let out = run_on(&o, &site, &json!({})).await;
+        assert_eq!(out.crawled, 2, "the start URL and www.e.com/w only");
     }
 
     #[tokio::test]

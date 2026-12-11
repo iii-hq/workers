@@ -182,8 +182,10 @@ a second call to parse what you fetched. Each takes a single `url` or a bulk
   ids (`session-close` on a tab id fails: tabs close with
   `browser::sessions::stop`). Close sessions when done.
 - `browser::crawl` — breadth-first from `start_urls`, same-domain by
-  default, capped by `max_pages` (20) and `max_depth` (2). The response holds
-  only a ≤10-item sample; page through every item with
+  default, capped by `max_pages` (20) and `max_depth` (2).
+  `include_subdomains: false` keeps only the seed host (`www.` ignored);
+  `same_domain: false` follows any host. The response holds only a ≤10-item
+  sample; page through every item with
   `browser::crawl::items { crawl_id: <crawl.id>, after?, limit? }` (retained
   in memory for 1 h, last 32 crawls). For items live while it runs, observe
   `browser::on-crawl-item` with args `{ crawl_id }`, wait until the observer

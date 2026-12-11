@@ -555,7 +555,11 @@ fn crawl_request() -> Value {
         ),
         (
             "same_domain",
-            json!({"type": "boolean", "description": "follow only same-host links (default true)"}),
+            json!({"type": "boolean", "description": "follow only links on the sites of the start URLs (default true); false follows links to any host"}),
+        ),
+        (
+            "include_subdomains",
+            json!({"type": "boolean", "description": "also follow subdomains of those sites and of allowed_domains (default true); false keeps only the same host, www. ignored"}),
         ),
         ("max_pages", json!({"type": "integer"})),
         ("max_depth", json!({"type": "integer"})),

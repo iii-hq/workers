@@ -456,9 +456,11 @@ process. Compat mode supports request proxies, remote `cdp_url`, and
 
 `crawl` walks links breadth-first from `start_urls`, extracting per page. It
 stays on the seed domain by default (`www.` folded), strips URL fragments when
-deduping, and stops at `max_pages` (20) or `max_depth` (2). The RPC response carries
-`stats` and only a ≤10-item sample; `crawl: { id, items_function,
-function_id, retained, dropped_events }` says where the rest is:
+deduping, and stops at `max_pages` (20) or `max_depth` (2). Subdomains of the
+seed and of `allowed_domains` entries are followed too unless
+`include_subdomains: false`; `same_domain: false` follows links to any host. The
+RPC response carries `stats` and only a ≤10-item sample; `crawl: { id,
+items_function, function_id, retained, dropped_events }` says where the rest is:
 
 - **All items, after the call:** `browser::crawl::items { crawl_id, after?,
   limit? }` pages through every retained item in crawl order (`seq` 1..n,
