@@ -4,6 +4,7 @@
 //! and stops it; it opens no session, takes no lock and writes nothing to
 //! state.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -24,6 +25,10 @@ use crate::runtime::{cannot_resume, is_folder, is_session_id};
 pub const LIST_BUDGET: Duration = Duration::from_secs(60);
 /// A listed title is cut to this many characters.
 pub const MAX_TITLE_CHARS: usize = 300;
+/// At most this many rows in an answer.
+pub const MAX_ROWS: usize = 500;
+/// At most this many `session/list` requests in one call.
+pub const MAX_PAGES: usize = 20;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SessionsRequest {
@@ -200,18 +205,53 @@ async fn talk(
             message: cannot_resume(name),
         });
     }
-    let mut params = json!({});
-    if let Some(cwd) = cwd {
-        params["cwd"] = json!(cwd);
-    }
-    let result = ask(agent, inbound, "session/list", params, deadline).await?;
-    let rows = result["sessions"].as_array().map_or(&[][..], Vec::as_slice);
-    let sessions: Vec<ListedSession> = rows.iter().filter_map(|row| kept(row, cwd)).collect();
-    let (kept, dropped) = (sessions.len(), rows.len() - sessions.len());
-    tracing::debug!(agent = %name, kept, dropped, "session/list rows");
+    let mut sessions: Vec<ListedSession> = Vec::new();
+    let (mut ids, mut sent) = (HashSet::new(), HashSet::new());
+    let (mut cursor, mut pages, mut dropped) = (None::<String>, 0, 0);
+    let truncated = loop {
+        let mut params = json!({});
+        if let Some(cwd) = cwd {
+            params["cwd"] = json!(cwd);
+        }
+        if let Some(cursor) = &cursor {
+            params["cursor"] = json!(cursor);
+        }
+        pages += 1;
+        let result = match ask(agent, inbound, "session/list", params, deadline).await {
+            Ok(result) => result,
+            Err(Failure::Other(_)) if pages > 1 && Instant::now() >= deadline => break true,
+            Err(e) => return Err(e),
+        };
+        let rows = result["sessions"].as_array().map_or(&[][..], Vec::as_slice);
+        for row in rows {
+            if sessions.len() > MAX_ROWS {
+                break;
+            }
+            match kept(row, cwd) {
+                Some(listed) if ids.insert(listed.agent_session_id.clone()) => {
+                    sessions.push(listed)
+                }
+                _ => dropped += 1,
+            }
+        }
+        if sessions.len() > MAX_ROWS {
+            sessions.truncate(MAX_ROWS);
+            break true;
+        }
+        let next = field(&result, "nextCursor", "next_cursor")
+            .and_then(Value::as_str)
+            .filter(|next| !next.is_empty());
+        let Some(next) = next else { break false };
+        if sessions.len() == MAX_ROWS || pages == MAX_PAGES || !sent.insert(next.to_string()) {
+            break true;
+        }
+        cursor = Some(next.to_string());
+    };
+    let kept = sessions.len();
+    tracing::debug!(agent = %name, kept, dropped, pages, truncated, "session/list rows");
     Ok(SessionsResponse::Ok {
         sessions,
-        truncated: false,
+        truncated,
     })
 }
 

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use acp_client::sessions::SessionsRequest;
+use acp_client::sessions::{MAX_PAGES, MAX_ROWS};
 use serde_json::{Value, json};
 use support::{Started, boot, eventually, fast_run};
 
@@ -363,4 +364,135 @@ async fn an_unknown_agent_and_a_bad_payload_are_errors() {
         .await
         .unwrap_err();
     assert!(error.starts_with("Not a sessions request:"), "{error}");
+}
+
+#[tokio::test]
+async fn the_list_follows_the_cursor_to_the_last_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let pages = json!([
+        page(&[row("ses_1", dir)], Some("c1")),
+        page(&[row("ses_2", dir)], None)
+    ]);
+    let s = boot(listing(pages), json!({}), fast_run()).await;
+    let answer = sessions(&s, json!({"cwd": dir})).await;
+    assert_eq!(
+        answer,
+        json!({"status": "ok", "sessions": [listed("ses_1", dir), listed("ses_2", dir)], "truncated": false})
+    );
+    let real = dir.canonicalize().unwrap();
+    assert_eq!(
+        lists(&s),
+        [json!({"cwd": real}), json!({"cwd": real, "cursor": "c1"})]
+    );
+}
+
+#[tokio::test]
+async fn more_than_500_rows_are_cut_and_say_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rows: Vec<Value> = (0..MAX_ROWS + 1)
+        .map(|i| row(&format!("ses_{i}"), tmp.path()))
+        .collect();
+    let s = boot(listing(page(&rows, None)), json!({}), fast_run()).await;
+    let answer = sessions(&s, json!({})).await;
+    assert_eq!(answer["truncated"], true);
+    let kept = answer["sessions"].as_array().unwrap();
+    assert_eq!(kept.len(), MAX_ROWS);
+    assert_eq!(
+        kept[MAX_ROWS - 1]["agent_session_id"],
+        format!("ses_{}", MAX_ROWS - 1)
+    );
+    assert_eq!(MAX_ROWS, 500);
+}
+
+#[tokio::test]
+async fn exactly_500_rows_with_a_cursor_left_say_they_are_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rows: Vec<Value> = (0..MAX_ROWS)
+        .map(|i| row(&format!("ses_{i}"), tmp.path()))
+        .collect();
+    let s = boot(
+        listing(json!([page(&rows, Some("c1"))])),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    let answer = sessions(&s, json!({})).await;
+    assert_eq!(answer["truncated"], true);
+    assert_eq!(answer["sessions"].as_array().unwrap().len(), MAX_ROWS);
+    assert_eq!(lists(&s).len(), 1);
+}
+
+#[tokio::test]
+async fn a_cursor_that_never_ends_stops_at_20_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Every page has its own row and a new cursor.
+    let pages: Vec<Value> = (0..=MAX_PAGES)
+        .map(|i| {
+            page(
+                &[row(&format!("ses_{i}"), tmp.path())],
+                Some(&format!("c{}", i + 1)),
+            )
+        })
+        .collect();
+    let s = boot(listing(json!(pages)), json!({}), fast_run()).await;
+    let answer = sessions(&s, json!({})).await;
+    assert_eq!(answer["truncated"], true);
+    assert_eq!(answer["sessions"].as_array().unwrap().len(), MAX_PAGES);
+    assert_eq!(lists(&s).len(), MAX_PAGES);
+    assert_eq!(MAX_PAGES, 20);
+}
+
+#[tokio::test]
+async fn a_page_that_repeats_the_last_stops_with_one_row() {
+    let tmp = tempfile::tempdir().unwrap();
+    // The single entry repeats: page 2 gives page 1's row and cursor again.
+    let s = boot(
+        listing(json!([page(&[row("ses_1", tmp.path())], Some("again"))])),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    let answer = sessions(&s, json!({})).await;
+    assert_eq!(
+        answer,
+        json!({"status": "ok", "sessions": [listed("ses_1", tmp.path())], "truncated": true})
+    );
+    assert_eq!(lists(&s).len(), 2);
+}
+
+#[tokio::test]
+async fn a_later_page_past_the_budget_keeps_the_earlier_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = json!([page(&[row("ses_1", tmp.path())], Some("c1")), {"hang": true}]);
+    let s = boot(listing(pages), json!({}), fast_run()).await;
+    let answer = sessions(&s, json!({})).await;
+    assert_eq!(
+        answer,
+        json!({"status": "ok", "sessions": [listed("ses_1", tmp.path())], "truncated": true})
+    );
+    #[cfg(target_os = "linux")]
+    assert!(
+        !support::agent_running(&s.agent),
+        "the list left its agent running"
+    );
+}
+
+#[tokio::test]
+async fn an_error_on_a_later_page_fails_the_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let error = json!({"error": {"code": -32603, "message": "page gone"}});
+    let s = boot(
+        listing(json!([
+            page(&[row("ses_1", tmp.path())], Some("c1")),
+            error
+        ])),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    assert_eq!(
+        sessions(&s, json!({})).await,
+        json!({"status": "failed", "message": "session/list failed: page gone"})
+    );
 }
