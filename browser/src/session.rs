@@ -3554,7 +3554,8 @@ impl Sessions {
 /// `Browser::pages()` reads the handler's tracked targets, which populate
 /// asynchronously from `Target.targetCreated` events fired after connect.
 /// The target can appear before its main frame, so its URL is still `None`.
-/// Poll briefly until a page and one usable URL appear (or the budget expires).
+/// Poll briefly until at least one page is present and every listed page
+/// has a URL (or the budget expires).
 async fn discovered_pages(browser: &Browser) -> Result<Vec<Page>, String> {
     const ATTEMPTS: u32 = 20;
     for attempt in 0..ATTEMPTS {
@@ -3562,14 +3563,14 @@ async fn discovered_pages(browser: &Browser) -> Result<Vec<Page>, String> {
             .pages()
             .await
             .map_err(|e| format!("failed to list tabs: {e}"))?;
-        let mut has_url = false;
+        let mut all_ready = !pages.is_empty();
         for page in &pages {
-            if matches!(page.url().await, Ok(Some(_))) {
-                has_url = true;
+            if !matches!(page.url().await, Ok(Some(_))) {
+                all_ready = false;
                 break;
             }
         }
-        if has_url || attempt == ATTEMPTS - 1 {
+        if all_ready || attempt == ATTEMPTS - 1 {
             return Ok(pages);
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;

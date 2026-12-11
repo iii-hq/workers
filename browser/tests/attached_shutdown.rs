@@ -568,11 +568,31 @@ async fn attached_shutdown_real_chromium_closes_owned_tabs_stops_activity_and_pr
         .expect("webSocketDebuggerUrl")
         .to_string();
 
-    // Adopt the pre-existing user tab.
-    let adopted = sessions
-        .attach(cdp_ws.clone(), None, Some("/user".to_string()), false)
-        .await
-        .expect("adopt user tab");
+    // Adopt the pre-existing user tab (retry briefly if CDP target discovery
+    // on the new WebSocket lags behind /json/list).
+    let mut adopted = None;
+    let mut last_adopt_err = None;
+    for _ in 0..30 {
+        match sessions
+            .attach(cdp_ws.clone(), None, Some("/user".to_string()), false)
+            .await
+        {
+            Ok(session) => {
+                adopted = Some(session);
+                break;
+            }
+            Err(e) => {
+                last_adopt_err = Some(e);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+    let adopted = adopted.unwrap_or_else(|| {
+        panic!(
+            "adopt user tab: {}",
+            last_adopt_err.unwrap_or_else(|| "unknown error".to_string())
+        )
+    });
     assert_eq!(adopted.kind, SessionKind::Attached { owns_page: false });
     let adopted_target_id = adopted.page.target_id().as_ref().to_string();
 
@@ -610,20 +630,32 @@ async fn attached_shutdown_real_chromium_closes_owned_tabs_stops_activity_and_pr
             .collect();
         assert_eq!(live_ids, vec![adopted.tab.id.clone()]);
 
-        // Physical removal: owned target must be absent from CDP /json/list.
-        let list: Vec<Value> = client
-            .get(format!("{cdp_base}/json/list"))
-            .send()
-            .await
-            .expect("query /json/list")
-            .json()
-            .await
-            .expect("parse /json/list");
-        assert!(
-            !list
+        // Physical removal: owned target must be absent from CDP /json/list
+        // (Chromium may take a moment after Target.closeTarget to drop it from /json/list).
+        let mut target_absent = false;
+        let mut last_list: Vec<Value> = Vec::new();
+        for _ in 0..40 {
+            let list: Vec<Value> = client
+                .get(format!("{cdp_base}/json/list"))
+                .send()
+                .await
+                .expect("query /json/list")
+                .json()
+                .await
+                .expect("parse /json/list");
+            let still_present = list
                 .iter()
-                .any(|t| t["id"].as_str() == Some(owned_target_id.as_str())),
-            "cycle {cycle}: owned target {owned_target_id} still present in CDP list: {list:?}"
+                .any(|t| t["id"].as_str() == Some(owned_target_id.as_str()));
+            last_list = list;
+            if !still_present {
+                target_absent = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            target_absent,
+            "cycle {cycle}: owned target {owned_target_id} still present in CDP list: {last_list:?}"
         );
 
         // Cessation of page JS activity.
