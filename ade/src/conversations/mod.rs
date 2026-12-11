@@ -72,8 +72,8 @@ pub struct AttachRequest {
     /// The chat's title, as the dialog shows it.
     pub title: String,
     /// True when `title` is the session's own, as its agent listed it: the chat keeps it. A title
-    /// the dialog made up gives way to the session's first message, or to the chat's first
-    /// message when none was copied.
+    /// the dialog made up gives way to the first message shown, or to the chat's first message
+    /// when none was copied.
     #[serde(default)]
     pub own_title: bool,
 }
@@ -170,7 +170,8 @@ const APPEND_BATCH: usize = 200;
 
 /// Every ade call but attach's adopt.
 const CALL_TIMEOUT_MS: u64 = 30_000;
-/// Attach's adopt loads and writes the session's history: up to a minute each, plus margin.
+/// Attach's adopt loads and writes the session's history: up to a minute each, plus margin; the
+/// wait for acp-client's shared adopt lock is not counted.
 const ATTACH_ADOPT_TIMEOUT_MS: u64 = 180_000;
 
 async fn rpc(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Value> {
@@ -441,8 +442,9 @@ const MAX_TITLE_CHARS: usize = 300;
 /// The web's `TITLE_MAX_CHARS`: a title made from a first message is cut to this many characters.
 const DERIVED_TITLE_CHARS: usize = 60;
 
-/// The title a chat with a made-up title takes from the session's first message, as the web's
-/// `deriveTitle` makes it; `None` keeps the chat's title.
+/// The title a chat with a made-up title takes from the first message shown: white space
+/// collapsed, cut to 60 characters with "…"; unlike the web's `deriveTitle`, mentions are not
+/// rewritten. `None` keeps the chat's title.
 fn renamed_title(req: &AttachRequest, answer: &Value) -> Option<String> {
     if req.own_title {
         return None;

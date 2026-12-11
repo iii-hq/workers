@@ -392,7 +392,7 @@ export function previewTitle(
 
 type RowStatus = 'queued' | 'importing' | 'done' | 'failed'
 
-/** A `listed` row copies nothing, so it says "Continued", as the footer does. */
+/** A `listed` row continues the agent's own session, so it says "Continued", as the footer does. */
 function RowStatusLabel({
   status,
   listed,
