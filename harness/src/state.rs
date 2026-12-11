@@ -327,14 +327,17 @@ where
 }
 
 /// A turn record as the store keeps it, serialized: prompt texts moved to
-/// their refs ([`dehydrate`]), then put through the same steps as a write
-/// and its readback ([`stored_round_trip`]), so the fields serde never
-/// writes (such as `recall_context`) and the optional fields set to `null`
-/// (read back as absent) are gone. `None` when it does not survive that.
+/// their refs ([`dehydrate`]), passed once through JSON text as the write and
+/// its readback carry it (a float can change on its first text round trip, so
+/// it compares as the readback returns it), then put through the same steps
+/// as a write and its readback ([`stored_round_trip`]), so the fields serde
+/// never writes (such as `recall_context`) and the optional fields set to
+/// `null` (read back as absent) are gone. `None` when it does not survive that.
 fn stored_form(record: &TurnRecord) -> Option<Value> {
     let mut stored = record.clone();
     dehydrate(&mut stored);
-    stored_round_trip(serde_json::to_value(&stored).ok()?)
+    let text = serde_json::to_string(&stored).ok()?;
+    stored_round_trip(serde_json::from_str(&text).ok()?)
 }
 
 /// A serialized turn record after the store's round trip: refs moved into
@@ -1576,6 +1579,63 @@ mod tests {
         assert_eq!(
             readback.calls["call_1"].held_arguments, None,
             "the store reads null held arguments back as absent"
+        );
+
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1);
+    }
+
+    /// What the store holds after `put_turn` writes `record`, carried as JSON
+    /// text the way the write and its readback carry it.
+    fn text_readback(record: &TurnRecord) -> TurnRecord {
+        let mut stored = record.clone();
+        dehydrate(&mut stored);
+        let text = serde_json::to_string(&stored).unwrap();
+        let mut value: Value = serde_json::from_str(&text).unwrap();
+        refs_to_stored(&mut value);
+        parse_stored_turn(&mut value).unwrap().unwrap()
+    }
+
+    /// A computed float whose shortest text, parsed back, is another float.
+    fn drifting_float() -> f64 {
+        "0.20953839999999999".parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn terminal_write_confirms_a_record_with_a_computed_cost() {
+        let mut record = failed_turn();
+        let mut snapshot: crate::context_snapshot::ContextSnapshotV1 =
+            serde_json::from_value(json!({
+                "session_id": "s_1", "turn_id": "t_1", "step": 1, "model": "fake",
+                "usable": 1000, "effective_max_output_tokens": 100, "total": 10, "free": 990,
+                "categories": {"system_prompt": 1, "tools": 1, "overhead": 1,
+                    "messages": {"user": 1, "assistant": 1, "function_result": 1, "custom": 1}},
+                "compacted": false, "timestamp": 1
+            }))
+            .unwrap();
+        snapshot.session_cost_usd = Some(drifting_float());
+        record.context_snapshot = Some(snapshot);
+        let readback = text_readback(&record);
+        assert_ne!(
+            readback.context_snapshot.as_ref().unwrap().session_cost_usd,
+            Some(drifting_float()),
+            "the store reads the cost back as another float"
+        );
+
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_write_confirms_a_float_in_the_result() {
+        let mut record = failed_turn();
+        record.result = Some(json!({ "score": drifting_float() }));
+        let readback = text_readback(&record);
+        assert_ne!(
+            readback.result, record.result,
+            "the store reads the result's float back as another float"
         );
 
         let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
