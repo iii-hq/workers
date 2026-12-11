@@ -368,6 +368,18 @@ describe('fields and display', () => {
     expect(nextBucketName({ bucket: {}, 'bucket-2': {} })).toBe('bucket-3')
     expect(underlyingBucket('photos', {})).toBe('photos')
     expect(underlyingBucket('photos', { bucket: 'photos-prod' })).toBe('photos-prod')
+    // A worker bucket's name is the serving worker's to read, spaces and all,
+    // as the worker sends it: only an empty one falls back to the entry name.
+    expect(underlyingBucket('drive', { provider: 'worker', bucket: ' My Files ' })).toBe(' My Files ')
+    expect(underlyingBucket('drive', { provider: 'worker', bucket: '' })).toBe('drive')
+    expect(testBucketPayload('drive', { provider: 'worker', worker: 'example-drive', bucket: '  ' })).toEqual({
+      bucket: { provider: 'worker', worker: 'example-drive', bucket: '  ' },
+      timeout_ms: 10_000,
+    })
+    expect(testBucketPayload('drive', { provider: 'worker', worker: 'example-drive' })).toEqual({
+      bucket: { provider: 'worker', worker: 'example-drive', bucket: 'drive' },
+      timeout_ms: 10_000,
+    })
   })
 
   it('checks a pasted service-account key without keeping it', () => {
