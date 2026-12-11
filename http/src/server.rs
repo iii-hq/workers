@@ -336,12 +336,28 @@ pub async fn bind_in_range(
         .strip_prefix('[')
         .and_then(|bare| bare.strip_suffix(']'))
         .unwrap_or(host);
+    // Resolve once for the whole sweep: a resolution failure is not
+    // port-specific, so it is returned at once instead of per candidate.
+    let ips: Vec<std::net::IpAddr> = tokio::net::lookup_host((host, 0))
+        .await?
+        .map(|addr| addr.ip())
+        .collect();
+    if ips.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            format!("{host} resolved to no address"),
+        ));
+    }
     let mut last_error = None;
     for candidate in candidate_ports(port, up_to) {
         if candidate != port && skip.contains(&candidate) {
             continue;
         }
-        match TcpListener::bind((host, candidate)).await {
+        let addrs: Vec<SocketAddr> = ips
+            .iter()
+            .map(|ip| SocketAddr::new(*ip, candidate))
+            .collect();
+        match TcpListener::bind(&addrs[..]).await {
             Ok(listener) => {
                 if candidate != port {
                     tracing::warn!(
@@ -545,6 +561,16 @@ mod port_range_tests {
             .await
             .unwrap();
         assert_eq!(listener.local_addr().unwrap().port(), port);
+    }
+
+    #[tokio::test]
+    async fn an_unresolvable_host_fails_once_without_sweeping() {
+        let started = std::time::Instant::now();
+        let error = bind_in_range("no-such-host.invalid", 3111, 3999, &[])
+            .await
+            .unwrap_err();
+        assert!(!error.to_string().contains("no free port"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
     }
 
     #[tokio::test]

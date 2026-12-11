@@ -329,6 +329,20 @@ pub fn bound_port() -> Option<u16> {
 /// Default upper bound of the port fallback range.
 pub const DEFAULT_HTTP_PORT_UP_TO: u16 = 3999;
 
+/// The seed file's `http_port_up_to`, used whenever the stored entry has none.
+static SEED_PORT_UP_TO: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(DEFAULT_HTTP_PORT_UP_TO);
+
+/// Record the seed `http_port_up_to` (boot only).
+pub fn set_seed_port_up_to(up_to: u16) {
+    SEED_PORT_UP_TO.store(up_to, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The seed `http_port_up_to` (3999 unless the seed file sets one).
+pub fn seed_port_up_to() -> u16 {
+    SEED_PORT_UP_TO.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Set the fallback range upper bound used by the next bind.
 pub fn set_port_up_to(up_to: u16) {
     PORT_UP_TO.store(up_to, std::sync::atomic::Ordering::Relaxed);

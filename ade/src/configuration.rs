@@ -532,9 +532,12 @@ pub async fn apply_current_config(
         }
     };
 
-    if let Some(up_to) = candidate.http_port_up_to {
-        server::set_port_up_to(up_to);
-    }
+    // An absent stored bound falls back to the seed, exactly as at startup.
+    server::set_port_up_to(
+        candidate
+            .http_port_up_to
+            .unwrap_or_else(server::seed_port_up_to),
+    );
     if candidate.http_port != current_port {
         if let Err(error) = rebind(port, state, server_control, candidate.http_port).await {
             tracing::error!(
@@ -572,6 +575,12 @@ async fn rebind(
     control: &ServerControlCell,
     new_port: u16,
 ) -> anyhow::Result<()> {
+    // The live listener already holds the requested port (it fell back onto
+    // it earlier): keep it. Binding again would fall back past it.
+    if new_port != 0 && server::bound_port() == Some(new_port) && control.lock().await.is_some() {
+        *port.write().await = new_port;
+        return Ok(());
+    }
     let listener = server::bind_listener_in_range(new_port).await?;
     let bound_port = listener.local_addr().map(|addr| addr.port()).ok();
     let new_control = server::spawn_server(listener, state.clone());
