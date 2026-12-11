@@ -4,10 +4,16 @@
 //! `CallAction::Void`, one call at a time and in order, through the engine (never in-process: the SDK's report of a
 //! local call drops one above 8 MiB, and a batch's base64 can be more); an observer is filed under its
 //! `args.vm_id` and gets only that VM's events.
+//!
+//! While the engine's connection is down the SDK keeps those calls, without a bound, and sends them once it is back.
+//! The pump counts what it hands over meanwhile ([`Backlog`]): past [`MAX_WAITING_EVENT_BYTES`] the sink is full,
+//! and a VM with more output fails (`internal`) instead of adding to it.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iii_sdk::errors::Error;
+use iii_sdk::runtime::IIIConnectionState;
 use iii_sdk::{CallAction, CallRequest, IIIClient, Keys, Match, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -111,18 +117,88 @@ pub fn register(iii: &IIIClient) {
 /// The [`EventSink`] of the worker: a queue drained by one task that calls the event function in order.
 pub struct EventPump {
     tx: mpsc::UnboundedSender<Value>,
+    iii: Arc<IIIClient>,
+    backlog: Backlog,
+}
+
+impl EventPump {
+    fn connected(&self) -> bool {
+        self.iii.get_connection_state() == IIIConnectionState::Connected
+    }
 }
 
 impl EventSink for EventPump {
     fn emit(&self, event: Value) {
+        self.backlog.note(self.connected(), event_bytes(&event));
         let _ = self.tx.send(event);
     }
+
+    fn full(&self) -> Option<String> {
+        self.backlog.full(self.connected())
+    }
+}
+
+/// What the events handed to the SDK while the engine's connection is down may add up to: the SDK holds them all
+/// until it is back.
+pub const MAX_WAITING_EVENT_BYTES: usize = 64 << 20;
+
+/// The bytes of the events emitted since the engine's connection was last seen up (none while it is up: the SDK
+/// sends what waited once it is back, then each as it comes).
+#[derive(Debug, Default)]
+pub struct Backlog(AtomicUsize);
+
+impl Backlog {
+    /// One event of `bytes`, emitted now.
+    pub fn note(&self, connected: bool, bytes: usize) {
+        if connected {
+            self.clear();
+        } else {
+            self.0.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Why no more output can go out now: the engine is out of reach and [`MAX_WAITING_EVENT_BYTES`] of events
+    /// wait for it.
+    pub fn full(&self, connected: bool) -> Option<String> {
+        if connected {
+            self.clear();
+            return None;
+        }
+        let waiting = self.0.load(Ordering::Relaxed);
+        (waiting >= MAX_WAITING_EVENT_BYTES).then(|| {
+            format!(
+                "{waiting} bytes of events wait for the engine's connection, at most {MAX_WAITING_EVENT_BYTES}"
+            )
+        })
+    }
+
+    fn clear(&self) {
+        // A read first: while the connection is up, the VMs' threads don't write the shared counter for each event.
+        if self.0.load(Ordering::Relaxed) != 0 {
+            self.0.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// What an event holds, about: its texts (a batch's base64, a log's line, a failure's message and details).
+fn event_bytes(event: &Value) -> usize {
+    ["data", "message", "details"]
+        .iter()
+        .filter_map(|k| event.get(*k).and_then(Value::as_str))
+        .map(str::len)
+        .sum::<usize>()
+        + 128
 }
 
 impl EventPump {
     /// Starts the task (inside a tokio runtime).
     pub fn spawn(iii: Arc<IIIClient>) -> Arc<Self> {
         let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        let pump = Arc::new(Self {
+            tx,
+            iii: iii.clone(),
+            backlog: Backlog::default(),
+        });
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
                 let res = iii
@@ -138,6 +214,46 @@ impl EventPump {
                 }
             }
         });
-        Arc::new(Self { tx })
+        pump
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_backlog_counts_while_the_engine_is_away() {
+        let b = Backlog::default();
+        b.note(false, 40 << 20);
+        assert!(b.full(false).is_none());
+        b.note(false, 30 << 20);
+        assert!(b.full(false).is_some());
+        // Back: the SDK sends what waited.
+        assert!(b.full(true).is_none());
+        assert!(b.full(false).is_none());
+        b.note(false, 70 << 20);
+        b.note(true, 1);
+        assert!(b.full(false).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_pump_is_full_while_the_engine_is_out_of_reach() {
+        // Nothing listens there: the SDK keeps trying to connect, and keeps the calls meanwhile.
+        let iii = Arc::new(iii_sdk::register_worker(
+            "ws://127.0.0.1:1",
+            iii_sdk::InitOptions::default(),
+        ));
+        let pump = EventPump::spawn(iii.clone());
+        let data = "x".repeat(1 << 20);
+        let mut sent = 0;
+        while pump.full().is_none() {
+            pump.emit(json!({ "vm_id": "vm-1", "seq": sent, "kind": "batch", "data": data }));
+            sent += 1;
+            assert!(sent <= 64, "never full");
+        }
+        assert_eq!(sent, 64);
+        iii.shutdown_async().await;
     }
 }

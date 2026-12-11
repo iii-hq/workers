@@ -8,8 +8,10 @@
 //!   isn't droppable stays even past `capacity` (a response or a mount is never lost; the watchdog bounds how long
 //!   a VM can keep from draining). Drops are counted for [`HostQueue::drop_report`].
 //! - [`HostQueue::bytes`] counts what the queued entries hold, for the VM's cap on a backlog that keeps growing.
+//! - A post never scans the queue: the entries are indexed by their id (their order), the droppable ones apart, so
+//!   a long backlog costs each post O(log n).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -33,7 +35,10 @@ fn size(text: &str, key: Option<&str>) -> usize {
 
 #[derive(Default)]
 struct State {
-    entries: VecDeque<Entry>,
+    /// The queued entries by id, which is their order.
+    entries: BTreeMap<u64, Entry>,
+    /// The ids of the droppable ones among them.
+    droppable: BTreeSet<u64>,
     /// The id of the queued entry holding each key.
     by_key: HashMap<String, u64>,
     next_id: u64,
@@ -92,7 +97,7 @@ impl HostQueue {
         }
         if let Some(k) = &key
             && let Some(&id) = s.by_key.get(k)
-            && let Some(queued) = s.entries.iter_mut().find(|e| e.id == id)
+            && let Some(queued) = s.entries.get_mut(&id)
         {
             let old = queued.text.len();
             let new = text.len();
@@ -101,9 +106,9 @@ impl HostQueue {
             return true;
         }
         if s.entries.len() >= self.capacity {
-            let oldest = s.entries.iter().position(|e| e.droppable);
-            if let Some(i) = oldest
-                && let Some(e) = s.entries.remove(i)
+            let oldest = s.droppable.pop_first();
+            if let Some(id) = oldest
+                && let Some(e) = s.entries.remove(&id)
             {
                 s.bytes -= size(&e.text, e.key.as_deref());
                 if let Some(k) = e.key
@@ -125,12 +130,18 @@ impl HostQueue {
             s.by_key.insert(k.clone(), id);
         }
         s.bytes += size(&text, key.as_deref());
-        s.entries.push_back(Entry {
-            text,
-            key,
-            droppable,
+        if droppable {
+            s.droppable.insert(id);
+        }
+        s.entries.insert(
             id,
-        });
+            Entry {
+                text,
+                key,
+                droppable,
+                id,
+            },
+        );
         self.changed.notify_one();
         true
     }
@@ -163,9 +174,12 @@ impl HostQueue {
         }
         let n = max.min(s.entries.len());
         for _ in 0..n {
-            let Some(e) = s.entries.pop_front() else {
+            let Some((id, e)) = s.entries.pop_first() else {
                 break;
             };
+            if e.droppable {
+                s.droppable.remove(&id);
+            }
             s.bytes -= size(&e.text, e.key.as_deref());
             if let Some(k) = &e.key
                 && s.by_key.get(k) == Some(&e.id)
@@ -189,6 +203,7 @@ impl HostQueue {
         let mut s = self.lock();
         s.closed = true;
         s.entries.clear();
+        s.droppable.clear();
         s.by_key.clear();
         s.bytes = 0;
         self.changed.notify_all();
@@ -303,7 +318,7 @@ mod tests {
     fn held(q: &HostQueue) -> usize {
         let s = q.lock();
         s.entries
-            .iter()
+            .values()
             .map(|e| e.text.len() + e.key.as_ref().map_or(0, String::len))
             .sum::<usize>()
             + s.by_key.keys().map(String::len).sum::<usize>()
@@ -322,6 +337,37 @@ mod tests {
         assert!(q.bytes() >= held(&q), "{} < {}", q.bytes(), held(&q));
         q.drain(0, 10, &mut out);
         assert_eq!(q.bytes(), 0);
+    }
+
+    #[test]
+    fn drops_the_droppable_ones_oldest_first() {
+        let q = HostQueue::new(3);
+        q.post("t1".into(), None, true);
+        q.post("r1".into(), None, false);
+        q.post("t2".into(), None, true);
+        q.post("r2".into(), None, false);
+        q.post("r3".into(), None, false);
+        q.post("t3".into(), None, true);
+        let mut out = Vec::new();
+        q.drain(0, 10, &mut out);
+        assert_eq!(texts(&out), ["r1", "r2", "r3"]);
+        assert_eq!(q.drop_report(Instant::now()), 3);
+    }
+
+    #[test]
+    fn a_long_backlog_is_not_scanned_on_each_post() {
+        let q = HostQueue::new(2000);
+        let t0 = Instant::now();
+        for _ in 0..60_000 {
+            q.post("[1]".into(), None, false);
+        }
+        // Edits of one field, coalescing into the newest entry.
+        for i in 0..60_000 {
+            q.post(format!("[{i}]"), Some("k".into()), false);
+        }
+        assert_eq!(q.len(), 60_001);
+        // A scan of the backlog per post would be billions of visits: seconds, not milliseconds.
+        assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
     }
 
     #[test]

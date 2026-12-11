@@ -75,7 +75,8 @@ All of them are the app's plumbing; `iii-permissions.yaml` denies them to agents
 
 `ui-runtime::on-vm-event` is a private function; observe it with `args: {vm_id}`, delivering the output. Each event
 is `{vm_id, seq, kind, …}`, `seq` counting the VM's events from 0. Events may reach an observer out of order: hold
-one that comes early until the missing ones arrive.
+one that comes early until the missing ones arrive. While the worker's connection to the engine is down, its events
+wait for it, 64 MiB at most: past that, a VM with another `batch`, `log` or `memory` fails (`internal`) instead.
 
 | `kind` | Fields |
 |---|---|

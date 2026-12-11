@@ -29,7 +29,7 @@ commit=$(git -C "$app" rev-parse HEAD)
 copied=$(cd "$out" && find iiiui quickjs -type f | sed -e 's|^iiiui/|native/iiiui/|' -e 's|^quickjs/|native/third_party/quickjs/|')
 committed=$(git -C "$app" ls-tree --name-only HEAD native/third_party/quickjs/)
 # shellcheck disable=SC2086 # one path per word: the names have no spaces
-dirty=$(git -C "$app" status --porcelain --ignored -- $copied $committed)
+dirty=$(git -C "$app" status --porcelain --ignored --untracked-files=all -- $copied $committed)
 [ -z "$dirty" ] || commit="$commit+dirty"
 {
   echo "# app $commit (native/iiiui, native/third_party/quickjs)"

@@ -7,6 +7,7 @@
 //! function's caller in production and a list in the tests.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,12 @@ use crate::vm::{BytecodeCache, FailureKind, VmFailure, VmListener, WorkerVm};
 /// Where a VM's events go, already numbered and in order (one call at a time per VM, under its lock).
 pub trait EventSink: Send + Sync {
     fn emit(&self, event: Value);
+
+    /// Why the sink can take no more output now (a backlog it bounds is full), or None. A VM with a batch, a log or
+    /// a memory sample then fails instead (`internal`); its failure is the one event that still goes out.
+    fn full(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The answer codes of the `ui-runtime::*` functions (the contract's Errors column).
@@ -143,29 +150,57 @@ impl Outbox {
     fn close(&self) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).done = true;
     }
+
+    /// A batch, a log or a memory sample: emitted, unless the sink is full; then the VM fails instead.
+    fn output(&self, kind: &str, fields: impl FnOnce() -> Value) {
+        match self.sink.full() {
+            None => {
+                self.emit(kind, fields());
+            }
+            Some(why) => self.overflow(why),
+        }
+    }
+
+    /// Fails this VM, when its session is still the one under its id.
+    fn overflow(&self, why: String) {
+        let Some(rt) = self.runtime.upgrade() else {
+            return;
+        };
+        let session = rt
+            .sessions()
+            .get(&self.vm_id)
+            .filter(|s| std::ptr::eq(Arc::as_ptr(&s.outbox), self))
+            .cloned();
+        if let Some(s) = session {
+            s.vm.fail(
+                FailureKind::Internal,
+                "The UI's output piled up while the engine was out of reach.",
+                Some(why),
+            );
+        }
+    }
 }
 
 impl VmListener for Outbox {
     fn on_message(&self, bin: &[u8]) -> Result<(), String> {
-        let data = base64::engine::general_purpose::STANDARD.encode(bin);
-        self.emit("batch", json!({ "data": data }));
+        let data = || base64::engine::general_purpose::STANDARD.encode(bin);
+        self.output("batch", || json!({ "data": data() }));
         Ok(())
     }
 
     fn on_log(&self, level: i32, message: &str) {
         tracing::debug!(vm_id = %self.vm_id, level, message, "vm log");
-        self.emit("log", json!({ "level": level, "message": message }));
+        self.output("log", || json!({ "level": level, "message": message }));
     }
 
     fn on_memory(&self, m: Memory) {
-        self.emit(
-            "memory",
+        self.output("memory", || {
             json!({
                 "malloc_size": m.malloc_size,
                 "memory_used_size": m.memory_used_size,
                 "object_count": m.object_count,
-            }),
-        );
+            })
+        });
     }
 
     fn on_failure(&self, failure: VmFailure) {
@@ -228,6 +263,8 @@ pub struct Session {
     outbox: Arc<Outbox>,
     input: Mutex<InputOrder>,
     lease_until: Mutex<Instant>,
+    /// A sweep found the VM ended and left it, for its failure on its way to take it out: the next one takes it.
+    swept: AtomicBool,
 }
 
 impl Session {
@@ -349,6 +386,7 @@ impl Runtime {
             outbox: outbox.clone(),
             input: Mutex::new(InputOrder::default()),
             lease_until: Mutex::new(Instant::now() + self.inner.config.lease),
+            swept: AtomicBool::new(false),
         });
         // In the map before the thread starts, so a failure while loading finds it to forget.
         self.inner.sessions().insert(vm_id.clone(), session);
@@ -492,8 +530,16 @@ impl Runtime {
                 );
             }
         }
-        // A VM that ended without an event leaves too (under one lock: never a session opened meanwhile).
-        self.inner.sessions().retain(|_, s| !s.vm.disposed());
+        // A VM that ended without its failure taking it out leaves too, at the second sweep that finds it ended (at
+        // the first, its failure may be on its way), silenced under the lock: a VM opened later with the same id
+        // never hears from it.
+        self.inner.sessions().retain(|_, s| {
+            if !s.vm.disposed() || !s.swept.swap(true, Ordering::Relaxed) {
+                return true;
+            }
+            s.outbox.close();
+            false
+        });
     }
 
     /// Disposes every VM (the worker's shutdown).
@@ -671,6 +717,84 @@ mod tests {
             assert_eq!(outcome["kind"], "batch", "{outcome}");
             rt.close(&id);
         }
+    }
+
+    #[test]
+    fn a_swept_vm_never_speaks_to_a_later_open_of_its_id() {
+        let events = Arc::new(Events::default());
+        let rt = Runtime::new(RuntimeConfig::default(), events.clone());
+        let a = open(&rt, "vm-1");
+        // A's failure is on its way: the VM is disposed, its callback hasn't run yet.
+        a.vm.dispose();
+        rt.sweep(Instant::now());
+        rt.sweep(Instant::now());
+        assert_eq!(rt.len(), 0);
+        // A new open of the id, still fetching its bundle (not in the map); then A's late failure.
+        let _opening = rt.reserve("vm-1").unwrap();
+        a.outbox.on_failure(lease());
+        assert_eq!(failures(&events), 0);
+    }
+
+    #[test]
+    fn a_failure_on_its_way_at_the_sweep_still_goes_out() {
+        let events = Arc::new(Events::default());
+        let rt = Runtime::new(RuntimeConfig::default(), events.clone());
+        let a = open(&rt, "vm-1");
+        a.vm.dispose();
+        rt.sweep(Instant::now());
+        assert_eq!(rt.len(), 1);
+        a.outbox.on_failure(lease());
+        assert_eq!(failures(&events), 1);
+        assert_eq!(rt.len(), 0);
+    }
+
+    /// A sink that takes `room` events, then is full.
+    struct Bounded {
+        events: Events,
+        room: usize,
+    }
+
+    impl EventSink for Bounded {
+        fn emit(&self, event: Value) {
+            self.events.emit(event);
+        }
+        fn full(&self) -> Option<String> {
+            (self.events.0.lock().unwrap().len() >= self.room)
+                .then(|| "the test's bound".to_string())
+        }
+    }
+
+    #[test]
+    fn a_vm_whose_output_the_sink_cannot_take_fails() {
+        let sink = Arc::new(Bounded {
+            events: Events::default(),
+            room: 3,
+        });
+        let rt = Runtime::new(RuntimeConfig::default(), sink.clone());
+        // Ready, then a batch every millisecond.
+        let src = "__vm_receive = function () {}; __host_send([[23, {}]]); \
+                   setInterval(function () { __host_send([[96]]); }, 1);";
+        let r = rt.reserve("vm-1").unwrap();
+        rt.start(
+            r,
+            "test",
+            src.as_bytes().to_vec(),
+            &crate::sha256_hex(src.as_bytes()),
+        );
+        let until = Instant::now() + Duration::from_secs(5);
+        while failures(&sink.events) == 0 {
+            assert!(Instant::now() < until, "no failure");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let evs = sink.events.0.lock().unwrap().clone();
+        // The room's events, then the failure: the last one.
+        assert_eq!(evs.len(), 4, "{evs:?}");
+        let f = &evs[3];
+        assert_eq!(f["kind"], "failure");
+        assert_eq!(f["failure"], "internal");
+        assert_eq!(f["details"], "the test's bound");
+        assert_eq!(f["seq"], 3);
+        assert_eq!(rt.len(), 0);
     }
 
     #[test]
