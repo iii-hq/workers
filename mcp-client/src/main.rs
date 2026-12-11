@@ -99,7 +99,12 @@ async fn boot(iii: &Arc<IIIClient>, manager: &Arc<Manager>) -> ObserverHandle {
     functions::register_all(iii, manager);
     ui::register(iii);
     iii_console_ui::register_configuration_identity(iii, "mcp-client", configuration::config_id());
-    let route = functions::observe_callback_route(iii);
+    let public = functions::public_callback_allowed(
+        std::env::var("III_MCP_CLIENT_PUBLIC_CALLBACK")
+            .ok()
+            .as_deref(),
+    );
+    let route = functions::observe_callback_route(iii, public);
     match configuration::fetch_config(iii).await {
         Ok(raw) => manager.apply_config(raw).await,
         Err(error) => tracing::warn!(%error, "could not read the configuration entry; no servers"),

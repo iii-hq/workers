@@ -273,12 +273,28 @@ pub async fn handle_callback(
     callback_page(outcome)
 }
 
-/// Serves `OAUTH_CALLBACK` on the http worker's `GET` callback path. The
-/// observer stays pending until the http worker takes it; one warning if it
-/// has not within 30 s.
-pub fn observe_callback_route(iii: &Arc<IIIClient>) -> ObserverHandle {
-    let route = Source::function("http::on-request")
-        .args(json!({"method": "GET", "path": auth::CALLBACK_PATH}));
+/// The callback route's `http::on-request` args. With `public`, it is also
+/// opted in to the http worker's restricted listener (`public_webhook`),
+/// which then serves this one route and nothing else of the worker's.
+pub fn callback_route_args(public: bool) -> Value {
+    let mut args = json!({"method": "GET", "path": auth::CALLBACK_PATH});
+    if public {
+        args["public_webhook"] = json!(true);
+    }
+    args
+}
+
+/// `III_MCP_CLIENT_PUBLIC_CALLBACK`: only `on` (trimmed, any case) opts the
+/// callback route in to the restricted listener.
+pub fn public_callback_allowed(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
+}
+
+/// Serves `OAUTH_CALLBACK` on the http worker's `GET` callback path, and on
+/// its restricted listener too when `public`. The observer stays pending until
+/// the http worker takes it; one warning if it has not within 30 s.
+pub fn observe_callback_route(iii: &Arc<IIIClient>, public: bool) -> ObserverHandle {
+    let route = Source::function("http::on-request").args(callback_route_args(public));
     let handle = iii.observe(route, OAUTH_CALLBACK);
     let watch = handle.clone();
     tokio::spawn(async move {
@@ -836,6 +852,22 @@ mod tests {
                 .query_params
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_callback_route_is_on_the_restricted_listener_only_when_opted_in() {
+        assert_eq!(
+            callback_route_args(false),
+            json!({"method": "GET", "path": "/mcp-client/oauth/callback"})
+        );
+        assert_eq!(
+            callback_route_args(true),
+            json!({"method": "GET", "path": "/mcp-client/oauth/callback", "public_webhook": true})
+        );
+        assert!(public_callback_allowed(Some(" ON ")));
+        for off in [None, Some(""), Some("true"), Some("1"), Some("off")] {
+            assert!(!public_callback_allowed(off), "{off:?}");
+        }
     }
 
     #[test]
