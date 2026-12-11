@@ -453,6 +453,7 @@ pub fn options(run: RunTimings, engine_url: Option<&str>) -> acp_client::manager
         close: Duration::from_secs(1),
         stop_grace: Duration::from_millis(300),
         auth_status: Duration::from_secs(1),
+        list: Duration::from_secs(2),
     };
     ManagerOptions {
         probe,

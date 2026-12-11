@@ -18,6 +18,7 @@ pub mod reconcile;
 pub mod report;
 pub mod rpc;
 pub mod runtime;
+pub mod sessions;
 pub mod subagents;
 pub mod task;
 pub mod transcript;

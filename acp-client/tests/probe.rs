@@ -23,6 +23,7 @@ fn timings() -> ProbeTimings {
         close: Duration::from_secs(1),
         stop_grace: Duration::from_millis(500),
         auth_status: Duration::from_secs(1),
+        list: Duration::from_secs(3),
     }
 }
 

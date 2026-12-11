@@ -170,6 +170,24 @@ async fn a_builtin_found_on_the_path_is_a_harness() {
 }
 
 #[tokio::test]
+async fn a_builtin_lists_its_sessions_as_a_declared_agent_does() {
+    let folder = tempfile::tempdir().unwrap();
+    let row = json!({"sessionId": "ses_1", "cwd": folder.path(), "title": "t", "updatedAt": "u"});
+    let (_agent, dir) =
+        installed(json!({"answers": {"session/list": {"result": {"sessions": [row]}}}}));
+    let lab = Lab::new(options(path_of(&[dir.path()])), json!({"agents": {}})).await;
+    lab.probed().await;
+    let answer = lab
+        .host
+        .invoke("acp-found::harness::sessions", json!({}))
+        .await
+        .unwrap();
+    let expected = json!([{"agent_session_id": "ses_1", "cwd": folder.path(), "title": "t", "updated_at": "u"}]);
+    assert_eq!(answer["status"], "ok");
+    assert_eq!(answer["sessions"], expected);
+}
+
+#[tokio::test]
 async fn a_builtin_runs_the_found_file() {
     let (agent, dir) = installed(says_ok());
     let lab = Lab::new(
@@ -507,6 +525,16 @@ async fn claude_without_its_adapter_or_npx_says_how_to_install_the_adapter_and_s
     let completed = lab.completed("s1", "t1").await;
     assert_eq!(completed["status"], "failed");
     assert_eq!(completed["reason"], CLAUDE_ACP_MISSING);
+    // So does a list of its sessions, and it starts nothing either.
+    let listed = lab
+        .host
+        .invoke("acp-claude::harness::sessions", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed,
+        json!({"status": "failed", "message": CLAUDE_ACP_MISSING})
+    );
 
     // Rechecks start nothing either.
     for _ in 0..3 {

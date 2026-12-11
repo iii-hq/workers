@@ -223,6 +223,23 @@ pub enum AdoptRefusal {
     InUse,
 }
 
+/// An agent session id a client may pass on: the agent's adapter joins it
+/// into a file path unchecked.
+pub(crate) fn is_session_id(id: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(plain)
+}
+
+/// The absolute path of a folder on this machine: where a resumed session
+/// can run.
+pub(crate) fn is_folder(path: &str) -> bool {
+    Path::new(path).is_absolute() && Path::new(path).is_dir()
+}
+
+pub(crate) fn cannot_resume(name: &str) -> String {
+    format!("{name} cannot continue a session it started elsewhere.")
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ReleaseResponse {
@@ -576,16 +593,14 @@ impl Manager {
         let name = &entry.name;
         let refuse = |reason, message: String| Ok(AdoptResponse::Refused { reason, message });
         let id = &req.agent_session_id;
-        // The agent's adapter joins the id into a file path unchecked.
-        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
-        if id.is_empty() || id.len() > 128 || !id.bytes().all(plain) {
+        if !is_session_id(id) {
             return refuse(
                 AdoptRefusal::InvalidId,
                 format!("{id:?} is not a {name} session id."),
             );
         }
         let cwd = &req.cwd;
-        if !Path::new(cwd).is_absolute() || !Path::new(cwd).is_dir() {
+        if !is_folder(cwd) {
             return refuse(
                 AdoptRefusal::NoFolder,
                 format!("The folder {cwd} that the {name} session ran in is not there."),
@@ -596,10 +611,7 @@ impl Manager {
             && !cache.caps.resume
             && !cache.caps.load_session
         {
-            return refuse(
-                AdoptRefusal::CannotResume,
-                format!("{name} cannot continue a session it started elsewhere."),
-            );
+            return refuse(AdoptRefusal::CannotResume, cannot_resume(name));
         }
         let _adopting = self.runs.adopting.lock().await;
         let host = self.host().as_ref();

@@ -18,7 +18,7 @@ use crate::elicitation;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::Inbound;
 
-const MAX_DETAIL_CHARS: usize = 200;
+pub(crate) const MAX_DETAIL_CHARS: usize = 200;
 
 pub struct ProbeTimings {
     pub initialize: Duration,
@@ -30,6 +30,9 @@ pub struct ProbeTimings {
     pub stop_grace: Duration,
     /// How long to wait for the answer to `auth/status`.
     pub auth_status: Duration,
+    /// The whole of an `acp-<agent>::harness::sessions` call, from the
+    /// agent's start to its last page.
+    pub list: Duration,
 }
 
 impl Default for ProbeTimings {
@@ -41,6 +44,7 @@ impl Default for ProbeTimings {
             close: Duration::from_secs(5),
             stop_grace: process::STOP_GRACE,
             auth_status: Duration::from_secs(10),
+            list: crate::sessions::LIST_BUDGET,
         }
     }
 }
@@ -61,7 +65,7 @@ pub fn initialize_params() -> Value {
     })
 }
 
-enum Failure {
+pub(crate) enum Failure {
     SignIn,
     Other(String),
 }
@@ -139,21 +143,31 @@ async fn run(
             ProbeStatus::SignIn,
             Some(cache.sign_in_detail(&entry.command, &entry.args)),
         ),
-        Err(Failure::Other(error)) => {
-            if agent.rpc.is_closed() {
-                // It most likely exited: let its last stderr lines arrive.
-                let _ = timeout(timings.stop_grace, agent.wait()).await;
-            }
-            let tail = agent.stderr_tail(1);
-            let detail = match tail.trim() {
-                "" => error,
-                last => format!("{error}: {last}"),
-            };
-            (ProbeStatus::Failed, Some(detail))
-        }
+        Err(Failure::Other(error)) => (
+            ProbeStatus::Failed,
+            Some(with_stderr(&mut agent, error, timings.stop_grace).await),
+        ),
     };
     agent.stop(timings.stop_grace).await;
     result
+}
+
+/// `error` with the agent's last stderr line after it; an agent that closed
+/// its output first gets `grace` to exit and write it.
+pub(crate) async fn with_stderr(
+    agent: &mut AgentProcess,
+    error: String,
+    grace: Duration,
+) -> String {
+    if agent.rpc.is_closed() {
+        // It most likely exited: let its last stderr lines arrive.
+        let _ = timeout(grace, agent.wait()).await;
+    }
+    let tail = agent.stderr_tail(1);
+    match tail.trim() {
+        "" => error,
+        last => format!("{error}: {last}"),
+    }
 }
 
 /// The ACP exchange; the caller owns starting and stopping the process.
@@ -234,13 +248,13 @@ async fn talk(
 }
 
 /// A permission request or a question: nobody can answer it in the probe.
-fn refuse(agent: &AgentProcess, message: Inbound) {
+pub(crate) fn refuse(agent: &AgentProcess, message: Inbound) {
     if let Inbound::Request { id, method, .. } = message {
         let _ = agent.rpc.respond(id, Ok(elicitation::unshown(&method)));
     }
 }
 
-async fn call(
+pub(crate) async fn call(
     agent: &AgentProcess,
     method: &str,
     params: Value,
