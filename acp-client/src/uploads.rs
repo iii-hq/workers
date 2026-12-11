@@ -1,0 +1,755 @@
+//! The files of a person's message, for an ACP agent (D9). An agent reads a
+//! file with its own tools, so each `file` and `image` block of the message
+//! is fetched from session-manager and written to a folder of this turn's on
+//! the engine's machine, `<cache>/iii/acp/uploads/<UTC yyyymmdd-hhmmss>-<8
+//! hex>/<name>`, and the prompt names its path after the person's text. The
+//! layout, the checks and the sweep are the tmux upload's
+//! (`tmux/src/terminal/upload.rs`, copied here without its decoding and
+//! naming): every folder 0700 and this user's, none followed through a
+//! symbolic link, each file written whole to a temporary file first; uploads
+//! older than 7 days, and the oldest past 256 MiB in all, go when a new one
+//! is written.
+//!
+//! The transcript keeps the message as it was sent: only the prompt changes.
+
+use std::collections::HashMap;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
+use serde_json::{Value, json};
+
+use crate::host::Host;
+
+/// How long an upload is kept.
+pub const KEEP_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// What the uploads may add up to; past it the oldest go.
+pub const BUDGET: u64 = 256 * 1024 * 1024;
+
+/// The text block the prompt lists the paths under.
+pub const ATTACHED: &str = "Attached files:";
+
+/// An upload folder a cut-short write left without its file goes after this.
+const TEMP_KEEP: Duration = Duration::from_secs(60 * 60);
+
+/// Temporary files are named this and 32 hex digits.
+const TEMP_PREFIX: &str = ".upload-";
+
+/// The folders under the user's cache folder, made and checked one by one.
+const LEVELS: [&str; 3] = ["iii", "acp", "uploads"];
+
+/// The longest file name kept, in bytes.
+const MAX_NAME: usize = 200;
+
+const GET_ATTACHMENT: &str = "session::get-attachment";
+const GET_TIMEOUT_MS: u64 = 30_000;
+
+/// The mention token's name for an attachment: `@attachment(id="…")`.
+const MENTION: &str = "attachment";
+
+/// The cache folder of the user the worker runs as: `$XDG_CACHE_HOME` (when
+/// absolute) or `$HOME/.cache` on Linux, `$HOME/Library/Caches` on macOS.
+pub fn this_cache_folder() -> Option<PathBuf> {
+    fn absolute(name: &str) -> Option<PathBuf> {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    }
+    if cfg!(target_os = "macos") {
+        absolute("HOME").map(|home| home.join("Library/Caches"))
+    } else {
+        absolute("XDG_CACHE_HOME").or_else(|| absolute("HOME").map(|home| home.join(".cache")))
+    }
+}
+
+/// The uploads folder under `cache`, made when missing and checked: what
+/// the agent is told it may read (`additionalDirectories`). `None` when it
+/// can't be used.
+pub fn root(cache: &Path) -> Option<PathBuf> {
+    match checked_folder(cache, true) {
+        Ok(dir) => dir,
+        Err(error) => {
+            tracing::warn!(%error, "the folder for uploaded files can't be used");
+            None
+        }
+    }
+}
+
+fn uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+/// One folder, 0700, never through a link.
+fn make_folder(dir: &Path) -> Result<(), String> {
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// `cache/iii/acp/uploads`, checked one level at a time: each is a real
+/// folder (never a symbolic link) of this user that no other user can write
+/// to; one of ours that is wider is narrowed (the last to 0700, the others
+/// lose group and other write, as other iii programs share `cache/iii`).
+/// With `create`, a missing level is made with 0700; without it, a missing
+/// one is `None`. The cache folder itself only has to be a folder that not
+/// every user can change, unless sticky like `/tmp`.
+pub fn checked_folder(cache: &Path, create: bool) -> Result<Option<PathBuf>, String> {
+    let meta = match std::fs::metadata(cache) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound && create => {
+            make_folder(cache)?;
+            std::fs::metadata(cache).map_err(|e| e.to_string())?
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !meta.is_dir() {
+        return Err("the cache folder is not a folder".into());
+    }
+    if meta.permissions().mode() & 0o1002 == 0o002 {
+        return Err("any user can change the cache folder".into());
+    }
+    let mut dir = cache.to_path_buf();
+    for (index, level) in LEVELS.iter().enumerate() {
+        dir.push(level);
+        let last = index + 1 == LEVELS.len();
+        let meta = match dir.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == ErrorKind::NotFound && create => {
+                make_folder(&dir)?;
+                dir.symlink_metadata().map_err(|e| e.to_string())?
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(format!("{level} is a symbolic link"));
+        }
+        if !meta.is_dir() {
+            return Err(format!("{level} is not a folder"));
+        }
+        if meta.uid() != uid() {
+            return Err(format!("{level} belongs to another user"));
+        }
+        let mode = meta.permissions().mode() & 0o7777;
+        let wanted = if last { 0o700 } else { mode & !0o022 };
+        if mode != wanted {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(wanted))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(Some(dir))
+}
+
+/// `(year, month, day)` of a day counted from 1970-01-01 (Howard Hinnant's
+/// `civil_from_days`).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// An upload's own folder: `<UTC yyyymmdd-hhmmss>-<random>`.
+pub fn folder_name(at: SystemTime, random: &str) -> String {
+    let seconds = at
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs() as i64)
+        .unwrap_or_default();
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    let time = seconds.rem_euclid(86_400);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}-{random}",
+        time / 3600,
+        time % 3600 / 60,
+        time % 60,
+    )
+}
+
+/// A name [`folder_name`] gives, and so a folder a sweep may remove.
+pub fn is_ours(name: &str) -> bool {
+    let digits =
+        |part: &str, len: usize| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = name.split('-');
+    let (Some(date), Some(time), Some(random), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    digits(date, 8)
+        && digits(time, 6)
+        && random.len() == 8
+        && random
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// One of our upload folders as a sweep sees it.
+struct Upload {
+    path: PathBuf,
+    modified: SystemTime,
+    size: u64,
+    /// It holds a file that isn't a temporary one: a write finished.
+    complete: bool,
+}
+
+/// Our upload folders in `dir`: real folders of this user with a name
+/// [`is_ours`].
+fn uploads(dir: &Path) -> Vec<Upload> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            if !entry.file_name().to_str().is_some_and(is_ours) {
+                return None;
+            }
+            // `DirEntry::metadata` doesn't follow a symlink.
+            let meta = entry
+                .metadata()
+                .ok()
+                .filter(|meta| meta.is_dir() && meta.uid() == uid())?;
+            let mut size = 0;
+            let mut complete = false;
+            for file in std::fs::read_dir(entry.path()).ok()?.flatten() {
+                let Ok(file_meta) = file.metadata() else {
+                    continue;
+                };
+                if file_meta.is_file() {
+                    size += file_meta.len();
+                    let temp = file
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.starts_with(TEMP_PREFIX));
+                    complete |= !temp;
+                }
+            }
+            Some(Upload {
+                path: entry.path(),
+                modified: meta.modified().ok()?,
+                size,
+                complete,
+            })
+        })
+        .collect()
+}
+
+/// Removes our uploads in `dir` older than `older_than`, and the folders a
+/// cut-short write left without a file after an hour.
+pub fn sweep(dir: &Path, older_than: Duration) -> usize {
+    uploads(dir)
+        .iter()
+        .filter(|upload| {
+            let age = upload.modified.elapsed().unwrap_or_default();
+            let limit = if upload.complete {
+                older_than
+            } else {
+                TEMP_KEEP
+            };
+            age > limit && std::fs::remove_dir_all(&upload.path).is_ok()
+        })
+        .count()
+}
+
+/// Removes our oldest uploads in `dir`, never `keep`, while they add up to
+/// more than `budget` bytes.
+pub fn trim(dir: &Path, budget: u64, keep: Option<&Path>) -> usize {
+    let mut all = uploads(dir);
+    let mut total: u64 = all.iter().map(|upload| upload.size).sum();
+    all.sort_by(|a, b| (a.modified, &a.path).cmp(&(b.modified, &b.path)));
+    let mut removed = 0;
+    for upload in &all {
+        if total <= budget {
+            break;
+        }
+        if Some(upload.path.as_path()) == keep {
+            continue;
+        }
+        if std::fs::remove_dir_all(&upload.path).is_ok() {
+            total -= upload.size;
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// A file name safe to write in the folder: its last path segment, without
+/// control characters, at most 200 bytes with its extension kept; `file`
+/// when nothing is left, or for `.` and `..`.
+pub fn safe_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = base.chars().filter(|c| !c.is_control()).collect();
+    let clean = clean.trim();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        return "file".into();
+    }
+    if clean.len() <= MAX_NAME {
+        return clean.to_string();
+    }
+    let (stem, extension) = match clean.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && ext.len() <= 16 => (stem, Some(ext)),
+        _ => (clean, None),
+    };
+    let room = MAX_NAME - extension.map_or(0, |e| e.len() + 1);
+    let stem = &stem[..stem.floor_char_boundary(room)];
+    match extension {
+        Some(ext) => format!("{stem}.{ext}"),
+        None => stem.to_string(),
+    }
+}
+
+/// The `n`-th name for `name` in a folder that has it already: `a.png`,
+/// `a (2).png`, `a (3).png`…
+pub fn numbered(name: &str, n: u32) -> String {
+    if n <= 1 {
+        return name.to_string();
+    }
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({n}).{ext}"),
+        _ => format!("{name} ({n})"),
+    }
+}
+
+/// Removes the temporary file it names when dropped.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `bytes` written whole to a temporary file in `folder`, 0600, then linked
+/// under `name`, or `name (2)`… when that is taken. The path.
+fn write_file(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let temp = TempFile(folder.join(format!("{TEMP_PREFIX}{}", uuid::Uuid::new_v4().simple())));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp.0)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    for n in 1..=1000 {
+        let path = folder.join(numbered(name, n));
+        match std::fs::hard_link(&temp.0, &path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        "no free name for the file",
+    ))
+}
+
+/// This turn's upload folder, made on its first file.
+pub struct Folder {
+    cache: Option<PathBuf>,
+    dir: Option<(PathBuf, PathBuf)>,
+}
+
+impl Folder {
+    /// Under the cache folder `cache` (the worker's user's when `None`).
+    pub fn new(cache: Option<PathBuf>) -> Folder {
+        Folder { cache, dir: None }
+    }
+
+    /// The uploads folder and this turn's folder in it, made now when
+    /// missing; old uploads are swept first.
+    fn ensure(&mut self) -> Result<&Path, String> {
+        if self.dir.is_none() {
+            let cache = match &self.cache {
+                Some(cache) => cache.clone(),
+                None => this_cache_folder().ok_or("this user has no cache folder")?,
+            };
+            let root = checked_folder(&cache, true)?.ok_or("no folder for uploads")?;
+            sweep(&root, KEEP_FOR);
+            for _ in 0..3 {
+                let random = uuid::Uuid::new_v4().simple().to_string();
+                let folder = root.join(folder_name(SystemTime::now(), &random[..8]));
+                match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+                    Ok(()) => {
+                        self.dir = Some((root, folder));
+                        break;
+                    }
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+        }
+        match &self.dir {
+            Some((_, folder)) => Ok(folder),
+            None => Err("no free folder name".into()),
+        }
+    }
+
+    /// Writes `bytes` as `name` made safe; the file's absolute path.
+    pub fn write(&mut self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+        let folder = self.ensure()?.to_path_buf();
+        write_file(&folder, &safe_name(name), bytes).map_err(|e| e.to_string())
+    }
+
+    /// The oldest uploads go past the budget, never this turn's.
+    pub fn trim(&self) {
+        if let Some((root, folder)) = &self.dir {
+            trim(root, BUDGET, Some(folder));
+        }
+    }
+}
+
+/// One file of the message: its name, and its path once written, or why
+/// not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sent {
+    pub name: String,
+    pub path: Option<PathBuf>,
+}
+
+impl Sent {
+    /// Its line under [`ATTACHED`].
+    pub fn line(&self) -> String {
+        match &self.path {
+            Some(path) => path.display().to_string(),
+            None => format!("{} (couldn't be read)", self.name),
+        }
+    }
+}
+
+/// A person's message as an ACP prompt, its files written to this turn's
+/// folder: the text blocks with each `@attachment(id="…")` token replaced by
+/// that file's path, then [`ATTACHED`] and one path per `file` or `image`
+/// block, in block order, then, when the agent takes images, each picture as
+/// an ACP `image` block.
+pub struct Prompt<'a> {
+    pub host: &'a dyn Host,
+    pub session_id: &'a str,
+    pub folder: Folder,
+    /// The agent's `promptCapabilities.image`.
+    pub images: bool,
+}
+
+impl Prompt<'_> {
+    pub async fn build(mut self, message: &Value) -> Vec<Value> {
+        let content = message.get("content").and_then(Value::as_array);
+        let blocks: Vec<&Value> = content.into_iter().flatten().collect();
+        let texts: Vec<&str> = blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect();
+        let files: Vec<&Value> = blocks
+            .iter()
+            .copied()
+            .filter(|b| b["type"] == "file" || b["type"] == "image")
+            .collect();
+        let tokens: Vec<mention_contract::MentionRef> = texts
+            .iter()
+            .flat_map(|t| mention_contract::parse_prose_mentions(t))
+            .filter(|m| m.name == MENTION)
+            .collect();
+        if files.is_empty() && tokens.is_empty() {
+            return plain(&blocks, self.images);
+        }
+        let mut sent = Vec::new();
+        let mut paths: HashMap<String, PathBuf> = HashMap::new();
+        let mut pictures = Vec::new();
+        let mut unnamed = 0;
+        for block in &files {
+            let (file, data) = self.block(block, &mut unnamed).await;
+            if let (Some(path), Some(id)) = (&file.path, block["attachment_id"].as_str()) {
+                paths.insert(id.to_string(), path.clone());
+            }
+            if block["type"] == "image" && self.images {
+                let mime = block["mime"].as_str().unwrap_or_default();
+                let inline = block["data"].as_str().filter(|d| !d.is_empty());
+                if let Some(data) = inline.map(str::to_string).or(data) {
+                    pictures.push(json!({"type": "image", "mimeType": mime, "data": data}));
+                }
+            }
+            sent.push(file);
+        }
+        for token in &tokens {
+            if paths.contains_key(&token.id) {
+                continue;
+            }
+            if let Some(path) = self.mentioned(&token.id).await {
+                paths.insert(token.id.clone(), path);
+            }
+        }
+        let mut prompt: Vec<Value> = Vec::new();
+        for block in &blocks {
+            if block["type"] != "text" {
+                continue;
+            }
+            let Some(text) = block["text"].as_str() else {
+                continue;
+            };
+            let mut text = text.to_string();
+            for token in &tokens {
+                if let Some(path) = paths.get(&token.id) {
+                    text = text.replace(&token.token, &path.display().to_string());
+                }
+            }
+            if !text.is_empty() {
+                prompt.push(json!({"type": "text", "text": text}));
+            }
+        }
+        if !sent.is_empty() {
+            let lines: Vec<String> = sent.iter().map(Sent::line).collect();
+            let listing = format!("{ATTACHED}\n{}", lines.join("\n"));
+            prompt.push(json!({"type": "text", "text": listing}));
+        }
+        self.folder.trim();
+        prompt.extend(pictures);
+        if prompt.is_empty() {
+            prompt.push(json!({"type": "text", "text": ""}));
+        }
+        prompt
+    }
+
+    /// Fetches and writes one `file` or `image` block; also hands back the
+    /// picture's base64 when it was fetched.
+    async fn block(&mut self, block: &Value, unnamed: &mut u32) -> (Sent, Option<String>) {
+        let id = block["attachment_id"].as_str().filter(|id| !id.is_empty());
+        let inline = block["data"].as_str().filter(|d| !d.is_empty());
+        let fetched = match id {
+            Some(id) => self.fetch(id, inline.is_none()).await,
+            None => None,
+        };
+        let meta_name = fetched
+            .as_ref()
+            .and_then(|f| f["attachment"]["name"].as_str())
+            .filter(|n| !n.trim().is_empty());
+        let block_name = block["name"].as_str().filter(|n| !n.trim().is_empty());
+        let name = match block_name.or(meta_name) {
+            Some(name) => name.to_string(),
+            None => {
+                *unnamed += 1;
+                let mime = block["mime"].as_str().unwrap_or_default();
+                let ext = crate::media::Kind::from_mime(mime).map_or("bin", |k| k.extension());
+                format!("image-{unnamed}.{ext}")
+            }
+        };
+        let fetched_data = fetched
+            .as_ref()
+            .and_then(|f| f["data"].as_str())
+            .map(str::to_string);
+        let data = inline.map(str::to_string).or(fetched_data.clone());
+        let path = match data.as_deref().map(decode) {
+            Some(Some(bytes)) => match self.folder.write(&name, &bytes) {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    tracing::warn!(session_id = %self.session_id, %error, "could not write an attached file for the agent");
+                    None
+                }
+            },
+            _ => None,
+        };
+        (Sent { name, path }, fetched_data)
+    }
+
+    /// The file an `@attachment` token names when it is not one of the
+    /// message's blocks; `None` leaves the token as written.
+    async fn mentioned(&mut self, id: &str) -> Option<PathBuf> {
+        let fetched = self.fetch(id, true).await?;
+        let name = fetched["attachment"]["name"].as_str().unwrap_or("file");
+        let bytes = decode(fetched["data"].as_str()?)?;
+        self.folder.write(name, &bytes).ok()
+    }
+
+    /// `session::get-attachment`: `{attachment, data}`, or `None` when it
+    /// failed or the attachment is unknown.
+    async fn fetch(&self, id: &str, data: bool) -> Option<Value> {
+        let payload =
+            json!({"session_id": self.session_id, "attachment_id": id, "include_data": data});
+        match self
+            .host
+            .call(GET_ATTACHMENT, payload, GET_TIMEOUT_MS)
+            .await
+        {
+            Ok(Value::Null) => None,
+            Ok(answer) => Some(answer),
+            Err(error) => {
+                tracing::warn!(session_id = %self.session_id, attachment_id = %id, %error, "could not fetch an attachment for the agent");
+                None
+            }
+        }
+    }
+}
+
+fn decode(data: &str) -> Option<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .ok()
+}
+
+/// A message with no file and no token: its text, and its images when the
+/// agent takes images.
+pub fn plain(blocks: &[&Value], images: bool) -> Vec<Value> {
+    let out: Vec<Value> = blocks
+        .iter()
+        .filter_map(|block| match block.get("type")?.as_str()? {
+            "text" => Some(json!({"type": "text", "text": block.get("text")?})),
+            "image" if images => Some(json!({
+                "type": "image",
+                "mimeType": block.get("mime")?,
+                "data": block.get("data")?,
+            })),
+            _ => None,
+        })
+        .collect();
+    if out.is_empty() {
+        vec![json!({"type": "text", "text": ""})]
+    } else {
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir() -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("iii-acp-upload-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    fn age(path: &Path, by: Duration) {
+        let file = std::fs::File::open(path).unwrap();
+        file.set_modified(SystemTime::now() - by).unwrap();
+    }
+
+    fn upload(dir: &Path, folder: &str, size: usize, older: Duration) -> PathBuf {
+        let path = dir.join(folder);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("f.bin"), vec![0u8; size]).unwrap();
+        age(&path, older);
+        path
+    }
+
+    #[test]
+    fn names_lose_their_folders_and_control_characters_only() {
+        for (name, safe) in [
+            ("report.pdf", "report.pdf"),
+            ("My Report (final).PDF", "My Report (final).PDF"),
+            ("../../etc/passwd", "passwd"),
+            ("C:\\Users\\u\\notes.md", "notes.md"),
+            ("a\u{0}b\nc\u{7f}.txt", "abc.txt"),
+            ("dir/", "file"),
+            ("..", "file"),
+            ("", "file"),
+            ("  spaced  ", "spaced"),
+            ("ação ✓.txt", "ação ✓.txt"),
+        ] {
+            assert_eq!(safe_name(name), safe, "{name:?}");
+        }
+        let long = format!("{}.markdown", "é".repeat(150));
+        let safe = safe_name(&long);
+        assert!(safe.len() <= MAX_NAME, "{}", safe.len());
+        assert!(safe.ends_with("é.markdown"), "{safe}");
+    }
+
+    #[test]
+    fn a_clash_gets_a_number() {
+        assert_eq!(numbered("a.png", 1), "a.png");
+        assert_eq!(numbered("a.png", 2), "a (2).png");
+        assert_eq!(numbered("archive.tar.gz", 3), "archive.tar (3).gz");
+        assert_eq!(numbered("README", 2), "README (2)");
+        assert_eq!(numbered(".env", 2), ".env (2)");
+    }
+
+    #[test]
+    fn a_turns_files_share_one_folder_of_this_users_alone() {
+        let cache = temp_dir();
+        let mut folder = Folder::new(Some(cache.clone()));
+        let a = folder.write("notes.md", b"# hi").unwrap();
+        let b = folder.write("sub/notes.md", b"# two").unwrap();
+        let dir = cache.join("iii/acp/uploads");
+        let turn = a.parent().unwrap();
+        assert_eq!(turn.parent(), Some(dir.as_path()));
+        assert!(is_ours(turn.file_name().unwrap().to_str().unwrap()));
+        assert_eq!(a.file_name().unwrap(), "notes.md");
+        assert_eq!(b, turn.join("notes (2).md"));
+        assert_eq!(std::fs::read(&a).unwrap(), b"# hi");
+        assert_eq!(std::fs::read(&b).unwrap(), b"# two");
+        assert_eq!((mode(&a), mode(turn), mode(&dir)), (0o600, 0o700, 0o700));
+        assert_eq!(mode(&cache.join("iii/acp")), 0o700);
+        let left: Vec<_> = std::fs::read_dir(turn).unwrap().flatten().collect();
+        assert_eq!(left.len(), 2, "no temporary file is left");
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    #[test]
+    fn no_folder_on_the_way_is_followed_through_a_link() {
+        let cache = temp_dir();
+        let elsewhere = temp_dir();
+        std::fs::create_dir_all(cache.join("iii/acp")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, cache.join("iii/acp/uploads")).unwrap();
+        let mut folder = Folder::new(Some(cache.clone()));
+        assert!(folder.write("a.txt", b"a").is_err());
+        assert!(root(&cache).is_none());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        for dir in [cache, elsewhere] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_new_upload_sweeps_week_old_ones_and_trims_past_the_budget() {
+        let cache = temp_dir();
+        let dir = cache.join("iii/acp/uploads");
+        std::fs::create_dir_all(&dir).unwrap();
+        let week = KEEP_FOR + Duration::from_secs(60);
+        let old = upload(&dir, "20261001-120000-0a1b2c3d", 4, week);
+        let new = upload(&dir, "20261110-120000-0a1b2c3d", 4, Duration::ZERO);
+        let foreign = upload(&dir, "keep-me", 4, week);
+        let mut folder = Folder::new(Some(cache.clone()));
+        folder.write("x.txt", b"x").unwrap();
+        assert!(!old.exists() && new.exists() && foreign.exists());
+
+        let at = |seconds| Duration::from_secs(seconds);
+        let oldest = upload(&dir, "20261101-000000-00000001", 40, at(300));
+        let newest = upload(&dir, "20261103-000000-00000003", 40, at(100));
+        // 40 + 40 + 4 + this turn's 1 byte past a 10-byte budget: the
+        // oldest go, never this turn's, never someone else's.
+        let (root, turn) = folder.dir.clone().unwrap();
+        assert_eq!(trim(&root, 10, Some(&turn)), 2);
+        assert!(!oldest.exists() && !newest.exists());
+        assert!(new.exists() && turn.exists() && foreign.exists());
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    #[test]
+    fn folders_carry_the_utc_time() {
+        let at = UNIX_EPOCH + Duration::from_secs(1_794_241_008);
+        assert_eq!(folder_name(at, "0a1b2c3d"), "20261109-161648-0a1b2c3d");
+        assert!(is_ours("20261110-161648-0a1b2c3d"));
+        assert!(!is_ours("20261110-161648-0A1B2C3D"));
+        assert!(!is_ours("notes"));
+    }
+}

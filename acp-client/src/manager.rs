@@ -77,6 +77,9 @@ pub struct ManagerOptions {
     pub recheck_every: Option<Duration>,
     /// How long an apply waits for the built-ins' detection; `None` is 5 s.
     pub detect_timeout: Option<Duration>,
+    /// The cache folder the files of a person's message are written under
+    /// for the agent (`iii/acp/uploads`); `None` is the worker's user's.
+    pub uploads_cache: Option<PathBuf>,
     /// Run at the start of each detection, on its blocking thread, so a test
     /// can hold a detection the way a dead mount would.
     #[cfg(feature = "test-fixtures")]

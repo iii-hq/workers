@@ -25,4 +25,5 @@ pub mod task;
 pub mod transcript;
 pub mod turn;
 pub mod ui;
+pub mod uploads;
 pub mod writer;

@@ -32,6 +32,7 @@ use crate::runtime::{
 };
 use crate::subagents::Subagents;
 use crate::transcript::{End, Mapper, StopReason, Write, stop_reason, stopped_notice};
+use crate::uploads::{self, Folder, Prompt};
 use crate::writer::{TranscriptWriter, WRITE_TIMEOUT_MS};
 
 /// Lines of stderr the reply shows when the agent exits, cut to the last
@@ -525,7 +526,8 @@ impl Turn {
         let (id, new) = match reopened {
             Some(id) => (id, None),
             None => {
-                let params = json!({"cwd": cwd, "mcpServers": []});
+                let mut params = json!({"cwd": cwd, "mcpServers": []});
+                self.allow_uploads(&values, &mut params);
                 let session = self.call(process, "session/new", params).await?;
                 let Some(id) = session.get("sessionId").and_then(Value::as_str) else {
                     return Err(Failure::Other(
@@ -560,6 +562,22 @@ impl Turn {
         Ok((id, values, new.is_some()))
     }
 
+    /// Names the folder of the person's attached files in `params` as one
+    /// the agent may read without asking (`additionalDirectories`), when the
+    /// agent takes that field and the folder can be used.
+    fn allow_uploads(&self, values: &AgentCache, params: &mut Value) {
+        if !values.caps.additional_directories {
+            return;
+        }
+        let cache = self.manager.options.uploads_cache.clone();
+        let root = cache
+            .or_else(uploads::this_cache_folder)
+            .and_then(|cache| uploads::root(&cache));
+        if let Some(root) = root {
+            params["additionalDirectories"] = json!([root.display().to_string()]);
+        }
+    }
+
     /// Resumes, else loads, the ACP session `id`. `None` when the agent can
     /// do neither or either failed: a new session follows, and the
     /// transcript says so.
@@ -577,7 +595,8 @@ impl Turn {
             (false, false) => None,
         };
         if let Some(method) = method {
-            let params = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+            let mut params = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+            self.allow_uploads(values, &mut params);
             match self
                 .replay(process, inbound, values, method, &id, params)
                 .await
@@ -820,7 +839,13 @@ impl Turn {
             self.writer.apply(writes).await;
         }
         let live = slot.as_mut().expect("the turn's process is up");
-        let mut prompt = prompt_blocks(&self.req.message, live.values.caps.prompt_image);
+        let builder = Prompt {
+            host: self.manager.host().as_ref(),
+            session_id: &self.req.session_id,
+            folder: Folder::new(self.manager.options.uploads_cache.clone()),
+            images: live.values.caps.prompt_image,
+        };
+        let mut prompt = builder.build(&self.req.message).await;
         if let Some(r) = &earlier {
             prompt.insert(0, json!({"type": "text", "text": r.text}));
         }
@@ -1448,26 +1473,10 @@ fn starts_with_slash(prompt: &[Value]) -> bool {
         .is_some_and(|text| text.starts_with('/'))
 }
 
-/// A user message as an ACP prompt: its text, its images when the agent
-/// takes images, never its files.
+/// A user message's text and images as ACP blocks, its files left out:
+/// what tells a slash command.
 fn prompt_blocks(message: &Value, images: bool) -> Vec<Value> {
     let content = message.get("content").and_then(Value::as_array);
-    let blocks: Vec<Value> = content
-        .into_iter()
-        .flatten()
-        .filter_map(|block| match block.get("type")?.as_str()? {
-            "text" => Some(json!({"type": "text", "text": block.get("text")?})),
-            "image" if images => Some(json!({
-                "type": "image",
-                "mimeType": block.get("mime")?,
-                "data": block.get("data")?,
-            })),
-            _ => None,
-        })
-        .collect();
-    if blocks.is_empty() {
-        vec![json!({"type": "text", "text": ""})]
-    } else {
-        blocks
-    }
+    let blocks: Vec<&Value> = content.into_iter().flatten().collect();
+    uploads::plain(&blocks, images)
 }
