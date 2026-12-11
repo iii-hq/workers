@@ -539,6 +539,13 @@ impl Backend for WorkerBackend {
             )
             .await?;
         let function_id = self.function_id("listObjects");
+        // An empty continuation reads as "no more pages" to every caller.
+        if reply.next_cursor.as_deref() == Some("") {
+            return Err(invalid_reply(
+                &function_id,
+                "`next_cursor` is empty; leave it out when no page follows".into(),
+            ));
+        }
         // A cursor handed back unchanged would page forever.
         if reply.next_cursor.is_some() && reply.next_cursor == req.cursor {
             return Err(invalid_reply(
@@ -1440,6 +1447,33 @@ mod tests {
             matches!(&err, BackendError::Provider { inner_code: Some(code), .. } if code == "OBJECT_TOO_LARGE"),
             "{err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_empty_next_cursor_is_refused() {
+        // An empty continuation reads as "no more pages" to every caller.
+        let caller = Canned::new(Ok(json!({
+            "objects": [], "common_prefixes": [], "next_cursor": ""
+        })));
+        let err = backend(caller)
+            .list(ListReq {
+                prefix: String::new(),
+                delimiter: None,
+                cursor: None,
+                limit: 1,
+            })
+            .await
+            .unwrap_err();
+        match err {
+            BackendError::Provider {
+                inner_code,
+                message,
+            } => {
+                assert_eq!(inner_code.as_deref(), Some("INVALID_REPLY"));
+                assert!(message.contains("`next_cursor` is empty"), "{message}");
+            }
+            other => panic!("expected INVALID_REPLY, got {other:?}"),
+        }
     }
 
     #[tokio::test]
