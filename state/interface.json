@@ -19,7 +19,7 @@
     "src/configuration.rs": "sha256:77c6a990616e9192ec030b7599880905b5d1d7ecbb3c3b9cabe42d818e99db29",
     "src/disk_format.rs": "sha256:f97da4425bdaf3a5da5b2654fd4e5e9d3fc19181730170b4869b9f1295f6b556",
     "src/functions.rs": "sha256:dd17ddebc1a0af46c409f9a7ad909e3493161c782f9428c016ffa61e9a9369f8",
-    "src/fx.rs": "sha256:ad3c2110a42cb1e7d60cb393339f46e82f206e57d69d6311b403be0b6f80fd66",
+    "src/fx.rs": "sha256:c81d5a995cdb1e12a0d33be864d05ea8682b3ce991b9540d1f807c34fe24e51b",
     "src/json_budget.rs": "sha256:5a949f015371d6b635cdc105ecf0f0d2fa3a66fca4c5f6843b87aef44e6c9839",
     "src/lib.rs": "sha256:a6090e102f7d593f555e9163a6ecdd367d6eaf2e633e0dc7cfcd0b809b471511",
     "src/main.rs": "sha256:0879d2c7b4d7eee923c92cd55f1196e868fa75fb844db8ae1f6aba773d9a7135",
