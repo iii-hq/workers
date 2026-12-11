@@ -346,8 +346,10 @@ async fn main() -> Result<()> {
             })
             .description(
                 "Run a command in the foreground and return its full output. On the host it \
-                 returns when the command exits and does not wait for a process it left in the \
-                 background (`output_open: true`). Put the program in \
+                 does not wait for a process the command left in the background \
+                 (`output_open: true`): each stream is read until it is quiet for a second \
+                 after the command exits, or until `timeout_ms` if that process keeps writing. \
+                 Put the program in \
                  `command` (string) and arguments in `args` (string[]), never argv in \
                  `command`. Host-only cwd/env/stdin reject S210 on a sandbox target. Errors \
                  return { code, message }; common: S216 host exec error, S300 VM boot failed, \
