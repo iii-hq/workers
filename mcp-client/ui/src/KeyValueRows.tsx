@@ -1,5 +1,5 @@
 import { Button, IconButton, Input, type InputProps, type SecretKeyFieldProps } from '@iii-dev/console-ui'
-import { Plus, X } from 'lucide-react'
+import { Plus, X } from '@iii-workers/icons'
 import { type ComponentType, useId, useState } from 'react'
 import { type KV, REFERENCE, referenceOnly, renameRow, secretVaultName } from './config-model'
 import { looksSecretName } from './secret-names'

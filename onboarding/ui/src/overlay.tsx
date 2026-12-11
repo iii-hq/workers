@@ -1,5 +1,5 @@
 import { Button, type Host, type OverlayRenderProps, Skeleton, StatusPanel, uiClasses } from '@iii-dev/console-ui'
-import { ChevronLeft, ChevronRight, Compass, Minus, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Compass, Minus, X } from '@iii-workers/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { RemoveLearnIii } from './page'
 import { disposeSpotlight, hideSpotlight, onSpotlightMove, type SpotlightRect, showSpotlight } from './spotlight'

@@ -70,7 +70,7 @@ import {
   CornerDownRight,
   Info,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { type AutocompactMark, autocompactMark, chipLabel, tickRatio } from '../lib/autocompact'
@@ -78,7 +78,7 @@ import { formatCost, formatTokens } from '../lib/format'
 import { compactions, growth, type StepPoint, stepPoints } from '../lib/history'
 import { AutocompactLine, ChipAutoLabel, HeroAutoLabel, StackTick } from './autocompact'
 import { RingGauge } from './icons'
-import { categories, type LegendEntry, legendRows, PREVIEW_CATEGORIES, percentOf } from '../lib/legend'
+import { COLOR_FREE, categories, type LegendEntry, legendRows, PREVIEW_CATEGORIES, percentOf } from '../lib/legend'
 import {
   type ContextSnapshot,
   type ConversationTree,
@@ -362,49 +362,58 @@ function Hero({
 }
 
 /**
- * Before the first reply there is nothing to break down. The card keeps the
- * live layout's shape so nothing jumps when the numbers land: the window
- * size where the hero number will be, with a quiet "Waiting" badge where its
- * share will be, a ghost of the stacked bar in the bar's own hues (breathing
- * while the first step runs), and a legend of what will fill it.
+ * Before the first reply: the live card itself, at zero — the same headline,
+ * bar, legend rows and footer line — so nothing moves when the numbers land.
+ * Every category reads "—" until it is counted; the whole window is Free.
  */
-function EmptyWindow({ contextWindow }: { contextWindow?: number }) {
+function EmptyWindow({ contextWindow, sessionId }: { contextWindow?: number; sessionId: string }) {
   const sized = contextWindow !== undefined && contextWindow > 0
   return (
-    <section className="harness-ui-section harness-ui-empty" aria-label="Context window">
+    <>
       <div className="harness-ui-hero">
         <div className="harness-ui-hero-main">
-          <span className="harness-ui-hero-num">{sized ? formatTokens(contextWindow) : '0'}</span>
-          <span className="harness-ui-hero-of">{sized ? 'token window' : 'tokens counted'}</span>
+          <span className="harness-ui-hero-num">0</span>
+          <span className="harness-ui-hero-of">
+            {sized ? `of ${formatTokens(contextWindow)} tokens` : 'tokens counted'}
+          </span>
         </div>
-        <span className="harness-ui-empty-badge">
-          <span className={`harness-ui-empty-dot ${uiClasses.pulse}`} aria-hidden />
-          Waiting
-        </span>
+        {sized ? <span className="harness-ui-pill">0%</span> : null}
       </div>
-      <div className="harness-ui-empty-track" aria-hidden>
+      <StackBar pct={0} />
+      <div className="harness-ui-legend" aria-label="What the window will hold">
         {PREVIEW_CATEGORIES.map((category) => (
-          <span
-            key={category.key}
-            className={uiClasses.pulse}
-            style={{ flexBasis: `${category.share}%`, background: category.color }}
-          />
-        ))}
-      </div>
-      <ul className="harness-ui-empty-legend" aria-label="What the window will hold">
-        {PREVIEW_CATEGORIES.map((category) => (
-          <li key={category.key}>
+          <div key={category.key} className="harness-ui-legend-row">
             <span className="harness-ui-swatch" style={{ background: category.color }} />
-            {category.label}
-          </li>
+            <span className="harness-ui-legend-text">{category.label}</span>
+            <span className="harness-ui-legend-val" data-pending="">
+              —
+            </span>
+            <span className="harness-ui-legend-pct" />
+          </div>
         ))}
-      </ul>
-      <p className="harness-ui-empty-text">
-        {sized
-          ? 'Nothing counted yet. The breakdown fills in after the first reply.'
-          : 'The selected model did not report a context-window limit, so usage will show as a count without a share.'}
-      </p>
-    </section>
+        {sized ? (
+          <div className="harness-ui-legend-row">
+            <span className="harness-ui-swatch" style={{ background: COLOR_FREE }} />
+            <span className="harness-ui-legend-text">Free</span>
+            <span className="harness-ui-legend-val">{formatTokens(contextWindow)}</span>
+            <span className="harness-ui-legend-pct">100%</span>
+          </div>
+        ) : null}
+      </div>
+      <div className="harness-ui-pop-footer">
+        <span className="harness-ui-pop-footer-text">
+          <span>
+            {sized ? (
+              <>
+                <span className="harness-ui-strong">{formatTokens(contextWindow)}</span> tokens left ·{' '}
+              </>
+            ) : null}
+            counted after the first reply
+          </span>
+        </span>
+        <CopySessionId sessionId={sessionId} />
+      </div>
+    </>
   )
 }
 
@@ -1302,78 +1311,6 @@ function CopySessionId({ sessionId }: { sessionId: string }) {
   )
 }
 
-/**
- * The session id (the `state::get` / session-store key) in a read-only field
- * with a copy button. A failed copy — no clipboard access — selects the id so
- * the keyboard shortcut finishes the job, and says so until a copy works.
- */
-function SessionIdRow({ sessionId }: { sessionId: string }) {
-  const inputId = useId()
-  const input = useRef<HTMLInputElement>(null)
-  const { state, copy } = useCopyFlash(sessionId, 1400)
-  const [failed, setFailed] = useState(false)
-  const [announcement, setAnnouncement] = useState<LiveAnnouncement | null>(null)
-  useEffect(() => {
-    if (state === 'idle') return
-    if (state === 'failed') {
-      setFailed(true)
-      input.current?.focus()
-      input.current?.select()
-    } else {
-      setFailed(false)
-    }
-    setAnnouncement((prev) => ({
-      seq: (prev?.seq ?? 0) + 1,
-      text:
-        state === 'copied'
-          ? 'Session id copied'
-          : `Couldn't copy. The session id is selected, press ${MAC ? 'Command' : 'Control'} C.`,
-      urgency: state === 'copied' ? 'polite' : 'assertive',
-    }))
-  }, [state])
-  const copied = state === 'copied'
-  return (
-    <div className="harness-ui-field-block">
-      <div className="harness-ui-field-row">
-        <label htmlFor={inputId} className="harness-ui-field-label">
-          Session
-        </label>
-        <div className="harness-ui-field">
-          {/* Out of the tab order: the dialog focuses its first tabbable on
-              open, and a focused, fully selected id reads as an edit. The
-              copy button is the keyboard path; a failed copy focuses this
-              field itself. */}
-          <input
-            id={inputId}
-            ref={input}
-            className="harness-ui-field-input"
-            readOnly
-            tabIndex={-1}
-            value={sessionId}
-          />
-          <IconButton
-            label={copied ? 'Copied' : 'Copy session id'}
-            onClick={copy}
-            // The dialog may focus this button on open; a tooltip that pops
-            // up on that programmatic focus is noise. The label stays.
-            tooltip={false}
-            data-copy={state}
-            className="harness-ui-copy"
-          >
-            {copied ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />}
-          </IconButton>
-        </div>
-      </div>
-      {failed ? (
-        <p className="harness-ui-copy-failed">
-          Couldn't copy. The id is selected — press{' '}
-          <KeyCombo binding="Mod+C" platform={MAC ? 'mac' : 'other'} />.
-        </p>
-      ) : null}
-      <LiveRegion announcement={announcement} />
-    </div>
-  )
-}
 
 function ParentRow({
   parentId,
@@ -1516,7 +1453,7 @@ function ContextPopover({
           running={running}
         />
       ) : (
-        <EmptyWindow contextWindow={contextWindow} />
+        <EmptyWindow contextWindow={contextWindow} sessionId={sessionId} />
       )}
       {tree ? <ModelsSection tree={tree} current={live ?? undefined} /> : null}
       {tree ? (
@@ -1528,10 +1465,9 @@ function ContextPopover({
           restoreFocus={view.page === 'overview' && view.returned === true}
         />
       ) : null}
-      {!live || parentId ? (
+      {parentId ? (
         <div className="harness-ui-pop-foot">
-          {!live ? <SessionIdRow sessionId={sessionId} /> : null}
-          {parentId ? <ParentRow parentId={parentId} onOpenSession={onOpenSession} /> : null}
+          <ParentRow parentId={parentId} onOpenSession={onOpenSession} />
         </div>
       ) : null}
     </div>

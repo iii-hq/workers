@@ -1,4 +1,4 @@
-import { Clock } from 'lucide-react'
+import { Clock } from '@iii-workers/icons'
 import { formatPossibleJson } from '../lib/formatPossibleJson'
 import { redactAttributeEntries } from '../lib/redactAttributes'
 import type { VisualizationSpan } from '../lib/traceTransform'

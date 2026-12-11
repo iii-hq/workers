@@ -3297,9 +3297,14 @@ pub(crate) async fn drain_queued(
 /// Drain the session's message queue into the transcript in arrival order,
 /// pushing each row onto `delivered` once it is in the transcript — on error
 /// it still holds the rows that reached the transcript before the failure.
-/// Idempotent: each row appends under its stored deterministic entry id, and
-/// rows are deleted only after the append lands — a redelivered step re-drains
-/// as a no-op and delivers nothing, since there is nothing left to drain.
+///
+/// Each row is CLAIMED before it is delivered (`swap_queued` from exactly the
+/// row that was listed to nothing). A row the console took back for an edit
+/// (`harness::unqueue`) in the meantime, or rewrote (`edit_queued`,
+/// `move_queued`), fails the claim and is skipped: the original never goes
+/// out under the person's edit. A row whose append fails is put back, so it
+/// is delivered on the next drain; the append is idempotent under the row's
+/// deterministic entry id.
 async fn drain_rows(
     deps: &Deps,
     session: &SessionClient,
@@ -3309,7 +3314,10 @@ async fn drain_rows(
     let cfg = deps.cfg().await;
     let rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     for row in rows {
-        session
+        if !crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await? {
+            continue;
+        }
+        if let Err(error) = session
             .append(
                 session_id,
                 &row.message,
@@ -3317,10 +3325,12 @@ async fn drain_rows(
                 None,
                 row.origin.as_ref(),
             )
-            .await?;
-        let id = row.id.clone();
+            .await
+        {
+            let _ = crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await;
+            return Err(error);
+        }
         delivered.push(row);
-        crate::state::delete_queued(&deps.iii, session_id, &id, cfg.session_timeout_ms).await?;
     }
     Ok(())
 }

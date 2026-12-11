@@ -1563,6 +1563,151 @@ async fn a_finalize_drain_failing_after_a_wake_still_notes_it() {
     assert_eq!(queued, ["e_user_2"]);
 }
 
+/// A row the console takes back for an edit (`harness::unqueue`) after a
+/// drain listed it is not delivered by that drain: the claim is atomic, so
+/// the original never goes out under the person's edit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_taken_back_for_an_edit_is_not_drained() {
+    let ((first, second, stale_rewrite, delivered, left), _, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |_, _| false,
+        |deps| async move {
+            queue_wake_then_message(&deps).await;
+            let cfg = deps.cfg().await;
+            let rows = crate::state::list_queued(&deps.iii, "s", cfg.session_timeout_ms)
+                .await
+                .unwrap();
+            let user = rows
+                .iter()
+                .find(|r| r.entry_id == "e_user_2")
+                .unwrap()
+                .clone();
+            // The edit's unqueue claims the row first...
+            let first = crate::state::swap_queued(&deps.iii, &user, None, cfg.session_timeout_ms)
+                .await
+                .unwrap();
+            // ...so a drain holding the same listed row cannot claim it too,
+            let second = crate::state::swap_queued(&deps.iii, &user, None, cfg.session_timeout_ms)
+                .await
+                .unwrap();
+            // nor can a stale rewrite (edit_queued, move_queued) bring it back.
+            let mut moved = user.clone();
+            moved.queued_at = 99;
+            let stale_rewrite =
+                crate::state::swap_queued(&deps.iii, &user, Some(&moved), cfg.session_timeout_ms)
+                    .await
+                    .unwrap();
+            let session = deps.session().await;
+            let mut delivered = Vec::new();
+            drain_rows(&deps, &session, "s", &mut delivered)
+                .await
+                .unwrap();
+            let delivered: Vec<String> = delivered.into_iter().map(|r| r.entry_id).collect();
+            (
+                first,
+                second,
+                stale_rewrite,
+                delivered,
+                queued_entries(&deps).await,
+            )
+        },
+    )
+    .await;
+    assert!(first, "the edit takes the row");
+    assert!(!second, "the drain's claim on the same row fails");
+    assert!(!stale_rewrite, "a stale rewrite cannot resurrect it");
+    assert_eq!(
+        delivered,
+        ["e_fire_sub_1"],
+        "only the untouched row goes out"
+    );
+    assert!(left.is_empty());
+}
+
+/// Three user messages parked in the queue, `e_1`, `e_2`, `e_3` at 1, 2, 3.
+async fn queue_three_messages(deps: &Deps) {
+    let cfg = deps.cfg().await;
+    for queued_at in 1..=3 {
+        let row = crate::state::QueuedMessage {
+            id: format!("q_{queued_at}"),
+            session_id: "s".into(),
+            message: AgentMessage::user_text("hi"),
+            entry_id: format!("e_{queued_at}"),
+            origin: None,
+            channel: None,
+            turn_opts: None,
+            queued_at,
+        };
+        crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
+            .await
+            .unwrap();
+    }
+}
+
+fn move_e3_first() -> crate::functions::send::MoveQueuedRequest {
+    serde_json::from_value(json!({
+        "session_id": "s",
+        "entry_id": "e_3",
+        "before_entry_id": "e_1",
+    }))
+    .unwrap()
+}
+
+/// `harness::move_queued` reorders the queue: the moved row goes first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn moving_a_queued_message_reorders_the_queue() {
+    let ((moved, order), _, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |_, _| false,
+        |deps| async move {
+            queue_three_messages(&deps).await;
+            let moved = crate::functions::send::move_queued(&deps, move_e3_first())
+                .await
+                .unwrap()
+                .moved;
+            (moved, queued_entries(&deps).await)
+        },
+    )
+    .await;
+    assert!(moved);
+    assert_eq!(order, ["e_3", "e_1", "e_2"]);
+}
+
+/// A rewrite that fails partway through a move puts back the rows already
+/// rewritten: the queue keeps its old order and the call reports the error,
+/// never a half-reordered queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_that_fails_partway_leaves_the_queue_as_it_was() {
+    // The moved row is written last; refuse that write.
+    let refuse = |function: &str, data: &Value| {
+        function == "state::set"
+            && data["scope"] == "harness_queue"
+            && data["value"]["entry_id"] == "e_3"
+            && data["value"]["queued_at"] == 1
+    };
+    let ((result, order), _, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        refuse,
+        |deps| async move {
+            queue_three_messages(&deps).await;
+            let result = crate::functions::send::move_queued(&deps, move_e3_first()).await;
+            (result.is_err(), queued_entries(&deps).await)
+        },
+    )
+    .await;
+    assert!(result, "the failed write is reported");
+    assert_eq!(order, ["e_1", "e_2", "e_3"], "the old order is restored");
+}
+
 /// Queue a wake fire, then a user message behind it.
 async fn queue_wake_then_message(deps: &Deps) {
     let cfg = deps.cfg().await;
@@ -3165,6 +3310,10 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
                 "state::list" if data["scope"] == crate::state::QUEUE_SCOPE => {
                     Value::Array(queue.values().cloned().collect())
                 }
+                "state::get" if data["scope"] == crate::state::QUEUE_SCOPE => queue
+                    .get(data["key"].as_str().unwrap())
+                    .cloned()
+                    .unwrap_or(Value::Null),
                 "state::set" if data["scope"] == crate::state::PROMPT_SCOPE => {
                     let key = data["key"].as_str().unwrap().to_string();
                     prompts.insert(key, data["value"].clone());

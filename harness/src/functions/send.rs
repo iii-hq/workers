@@ -1340,9 +1340,11 @@ pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse
     let Some(row) = rows.into_iter().find(|r| r.entry_id == req.entry_id) else {
         return Ok(UnqueueResponse { removed: false });
     };
-    crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, cfg.session_timeout_ms)
-        .await?;
-    Ok(UnqueueResponse { removed: true })
+    // Claimed, not blindly deleted: a drain that listed this row may be
+    // delivering it right now, and then the console must hear `false` (it
+    // went to the agent) rather than `true` while the original goes out.
+    let removed = crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await?;
+    Ok(UnqueueResponse { removed })
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -1387,15 +1389,141 @@ pub async fn edit_queued(
         return Ok(EditQueuedResponse { updated: false });
     };
     let message = normalize_message(req.message)?;
-    crate::hooks::recall::edit_direct(deps, &req.session_id, &row.entry_id, &row.message, &message)
-        .await;
+    let original = row.clone();
     row.message = message;
-    // Same `id` → same state key → overwrite in place (position preserved).
-    crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
+    // Same `id` → same state key → overwrite in place (position preserved),
+    // and only while the row is still parked as read: a row a drain already
+    // delivered is never written back to go out a second time.
+    if !crate::state::swap_queued(&deps.iii, &original, Some(&row), cfg.session_timeout_ms).await? {
+        return Ok(EditQueuedResponse { updated: false });
+    }
+    crate::hooks::recall::edit_direct(
+        deps,
+        &req.session_id,
+        &row.entry_id,
+        &original.message,
+        &row.message,
+    )
+    .await;
     deps.events
         .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
         .await;
     Ok(EditQueuedResponse { updated: true })
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct MoveQueuedRequest {
+    pub session_id: String,
+    /// The queued row to move (its client-visible `entry_id`).
+    pub entry_id: String,
+    /// The row it should go just before; absent moves it to the end of the
+    /// queue. The console's "send next" passes the first row.
+    #[serde(default)]
+    pub before_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MoveQueuedResponse {
+    /// False when the row (or the row it goes before) is no longer parked.
+    pub moved: bool,
+}
+
+/// The queue in its new order, each row given a `queued_at` that sorts it
+/// there. The rows keep the same timestamps the queue already had, handed
+/// out in the new order and nudged up where two would tie, so the moved
+/// row needs no clock and the rest stay where they were relative to each
+/// other. `None` when either row is not in `rows`.
+fn reorder_queued(
+    mut rows: Vec<crate::state::QueuedMessage>,
+    entry_id: &str,
+    before_entry_id: Option<&str>,
+) -> Option<Vec<crate::state::QueuedMessage>> {
+    if before_entry_id == Some(entry_id) {
+        return rows.iter().any(|r| r.entry_id == entry_id).then_some(rows);
+    }
+    let mut stamps: Vec<i64> = rows.iter().map(|r| r.queued_at).collect();
+    stamps.sort_unstable();
+    let from = rows.iter().position(|r| r.entry_id == entry_id)?;
+    let moving = rows.remove(from);
+    let to = match before_entry_id {
+        Some(before) => rows.iter().position(|r| r.entry_id == before)?,
+        None => rows.len(),
+    };
+    rows.insert(to, moving);
+    let mut last: Option<i64> = None;
+    for (row, stamp) in rows.iter_mut().zip(stamps) {
+        let at = match last {
+            Some(prev) if stamp <= prev => prev + 1,
+            _ => stamp,
+        };
+        row.queued_at = at;
+        last = Some(at);
+    }
+    Some(rows)
+}
+
+/// Move a still-parked queued message to another place in the queue (the
+/// console's drag to reorder, and its "send next"). Rewrites the rows whose
+/// position changed under their own state keys, as `edit_queued` does, so
+/// nothing is removed and re-added. A row that drains meanwhile is skipped,
+/// never written back.
+///
+/// The rewrites are one swap per row, not one transaction. The moved row is
+/// written last, and when a write fails the rows already rewritten are put
+/// back, so a failure leaves the queue in its old order and the call
+/// reports the error rather than a half-done move.
+pub async fn move_queued(
+    deps: &Deps,
+    req: MoveQueuedRequest,
+) -> Result<MoveQueuedResponse, HarnessError> {
+    let cfg = deps.cfg().await;
+    let timeout = cfg.session_timeout_ms;
+    let rows = crate::state::list_queued(&deps.iii, &req.session_id, timeout).await?;
+    let before: std::collections::HashMap<String, crate::state::QueuedMessage> =
+        rows.iter().map(|r| (r.id.clone(), r.clone())).collect();
+    let Some(next) = reorder_queued(rows, &req.entry_id, req.before_entry_id.as_deref()) else {
+        return Ok(MoveQueuedResponse { moved: false });
+    };
+    // The rows whose stamp changed, the moved row last.
+    let mut changes: Vec<(&crate::state::QueuedMessage, &crate::state::QueuedMessage)> = next
+        .iter()
+        .filter_map(|row| {
+            let old = before.get(&row.id)?;
+            (old.queued_at != row.queued_at).then_some((old, row))
+        })
+        .collect();
+    changes.sort_by_key(|(_, row)| row.entry_id == req.entry_id);
+    let target_in_place = !changes.iter().any(|(_, row)| row.entry_id == req.entry_id);
+    // Each changed row is swapped from exactly what was read: one a drain
+    // delivered meanwhile fails the swap and is never written back.
+    let mut applied: Vec<(&crate::state::QueuedMessage, &crate::state::QueuedMessage)> = Vec::new();
+    let mut moved = target_in_place;
+    for (old, row) in changes {
+        match crate::state::swap_queued(&deps.iii, old, Some(row), timeout).await {
+            Ok(swapped) => {
+                if swapped {
+                    applied.push((old, row));
+                }
+                if row.entry_id == req.entry_id {
+                    moved = swapped;
+                    if swapped {
+                        deps.events
+                            .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
+                            .await;
+                    }
+                }
+            }
+            Err(error) => {
+                // Put back what this call already rewrote, newest first. A row
+                // that drained since is gone and stays gone.
+                for (old, row) in applied.into_iter().rev() {
+                    let _ = crate::state::swap_queued(&deps.iii, row, Some(old), timeout).await;
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(MoveQueuedResponse { moved })
 }
 
 /// The queue path: while a turn step is `Running` a stream may be in flight,
@@ -3546,6 +3674,45 @@ mod tests {
         let hit = rows.iter().find(|r| r.entry_id == "e_idem_msg-2");
         assert_eq!(hit.map(|r| r.id.as_str()), Some("q_bbb"));
         assert!(rows.iter().all(|r| r.entry_id != "e_idem_msg-3"));
+    }
+
+    #[test]
+    fn move_queued_reorders_by_handing_out_the_existing_stamps() {
+        fn row(entry: &str, at: i64) -> crate::state::QueuedMessage {
+            crate::state::QueuedMessage {
+                id: format!("q_{entry}"),
+                session_id: "s_1".into(),
+                message: AgentMessage::user_text(entry),
+                entry_id: entry.into(),
+                origin: None,
+                channel: None,
+                turn_opts: None,
+                queued_at: at,
+            }
+        }
+        let order = |rows: &[crate::state::QueuedMessage]| {
+            let mut sorted = rows.to_vec();
+            sorted.sort_by(|a, b| (a.queued_at, &a.id).cmp(&(b.queued_at, &b.id)));
+            sorted.into_iter().map(|r| r.entry_id).collect::<Vec<_>>()
+        };
+        let rows = vec![row("a", 10), row("b", 20), row("c", 30)];
+        // Send next: c before a.
+        let next = reorder_queued(rows.clone(), "c", Some("a")).unwrap();
+        assert_eq!(order(&next), ["c", "a", "b"]);
+        assert_eq!(
+            next.iter().map(|r| r.queued_at).collect::<Vec<_>>(),
+            [10, 20, 30]
+        );
+        // To the end.
+        let next = reorder_queued(rows.clone(), "a", None).unwrap();
+        assert_eq!(order(&next), ["b", "c", "a"]);
+        // Tied stamps still come out strictly in the new order.
+        let tied = vec![row("a", 5), row("b", 5), row("c", 5)];
+        let next = reorder_queued(tied, "c", Some("a")).unwrap();
+        assert_eq!(order(&next), ["c", "a", "b"]);
+        // A row that is gone moves nothing.
+        assert!(reorder_queued(rows.clone(), "z", None).is_none());
+        assert!(reorder_queued(rows, "a", Some("z")).is_none());
     }
 
     #[test]

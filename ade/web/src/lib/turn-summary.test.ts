@@ -233,7 +233,7 @@ describe('assistantHeaderIds', () => {
     createdAt: 0,
   })
 
-  it('names the author once per turn, again when it changes', () => {
+  it('names the author once in the chat, again only when it changes', () => {
     const ids = assistantHeaderIds([
       { id: 'u1', role: 'user', content: 'go', createdAt: 0 },
       reply('a1'),
@@ -245,6 +245,7 @@ describe('assistantHeaderIds', () => {
       reply('a5', 'claude-opus-5-5'),
       reply('a6', 'claude-opus-5-5', 'pi'),
     ])
-    expect([...ids]).toEqual(['a1', 'a3', 'a5', 'a6'])
+    // a5 is a new turn on the same model: no header repeated.
+    expect([...ids]).toEqual(['a1', 'a3', 'a6'])
   })
 })

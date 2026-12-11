@@ -4,7 +4,7 @@
 // the criterion came first and the runs match it. The monitor never decides.
 import { Button, Checkbox, StatusPanel, uiClasses } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { CircleAlert, LoaderCircle, TriangleAlert } from 'lucide-react'
+import { CircleAlert, LoaderCircle, TriangleAlert } from '@iii-workers/icons'
 import { useId, useState } from 'react'
 import type { EvalApi } from '../../../api'
 import { formatStamp } from '../../../model'

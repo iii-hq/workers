@@ -15,7 +15,7 @@ import {
   useWorkerLive,
 } from '@iii-dev/console-ui/hooks'
 import type { Host, PageRenderProps } from '@iii-dev/console-ui'
-import { Activity, ArrowLeft, RefreshCw } from 'lucide-react'
+import { Activity, ArrowLeft, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { client } from '../api'
 import type { GroupStatus, GroupSummary, StatusResponse } from '../api'

@@ -425,7 +425,7 @@ fn wake_lost_classification(cause: &WakeLost<'_>) -> (fired::FireOutcome, fired:
 }
 
 /// The session a wake delivers to — same resolution the live fire path uses.
-fn wake_session(binding: &Binding) -> &str {
+pub(crate) fn wake_session(binding: &Binding) -> &str {
     binding
         .target
         .payload

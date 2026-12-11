@@ -1,11 +1,11 @@
 import { type ExtensionIii, ShadcnBadge, StatusDot } from '@iii-dev/console-ui'
-import * as lucide from 'lucide-react'
-import { type LucideIcon, Tag } from 'lucide-react'
+import * as lucide from '@iii-workers/icons'
+import { type LucideIcon, Tag } from '@iii-workers/icons'
 import { useSyncExternalStore } from 'react'
 import { type StatusStep, statusStep } from './board-state'
+import type { Question, QuestionAnswer, QuestionAnswerResult, StructuredAnswer } from './question-rules'
 import { ColumnStatusIcon, PriorityIcon, priorityRank } from './ui/glyphs'
 import { PriorityMenu, StatusMenu } from './ui/properties'
-import type { Question, QuestionAnswer, QuestionAnswerResult, StructuredAnswer } from './question-rules'
 
 export type Column = { id: string; label: string }
 
@@ -236,21 +236,20 @@ export const api = {
   agents: (iii: ExtensionIii) =>
     iii.call<{ agents: AgentProfile[]; source: string; error?: string }>('kanban::agent::list', {}),
   ticket: (iii: ExtensionIii, id: string) => iii.call<Ticket>('kanban::ticket::get', { id }),
-  create: (iii: ExtensionIii, payload: Record<string, unknown>) =>
-    iii.call<Ticket>('kanban::ticket::create', payload),
-  update: (iii: ExtensionIii, payload: Record<string, unknown>) =>
-    iii.call<Ticket>('kanban::ticket::update', payload),
+  create: (iii: ExtensionIii, payload: Record<string, unknown>) => iii.call<Ticket>('kanban::ticket::create', payload),
+  update: (iii: ExtensionIii, payload: Record<string, unknown>) => iii.call<Ticket>('kanban::ticket::update', payload),
   move: (iii: ExtensionIii, payload: Record<string, unknown>) => iii.call<Ticket>('kanban::ticket::move', payload),
-  remove: (iii: ExtensionIii, payload: Record<string, unknown>) =>
-    iii.call<Ticket>('kanban::ticket::delete', payload),
+  remove: (iii: ExtensionIii, payload: Record<string, unknown>) => iii.call<Ticket>('kanban::ticket::delete', payload),
   restore: (iii: ExtensionIii, payload: Record<string, unknown>) =>
     iii.call<Ticket>('kanban::ticket::restore', payload),
   comment: (iii: ExtensionIii, payload: Record<string, unknown>) =>
     iii.call<{ comment: Comment; ticket: Ticket }>('kanban::comment::create', payload),
   answerQuestion: (
     iii: ExtensionIii,
-    payload: { ticket_id: string; comment_id: string; user: string } &
-      ({ answers: StructuredAnswer[] } | { dismissed: true }),
+    payload: { ticket_id: string; comment_id: string; user: string } & (
+      | { answers: StructuredAnswer[] }
+      | { dismissed: true }
+    ),
   ) => iii.call<QuestionAnswerResult>('kanban::question::answer', payload),
   links: (iii: ExtensionIii, id: string) => iii.call<TicketLinks>('kanban::ticket::links', { id }),
   projects: (iii: ExtensionIii, includeArchived = true) =>
@@ -270,8 +269,7 @@ export const api = {
   shipRelease: (iii: ExtensionIii, payload: { id: string; move_open_to?: string | null }) =>
     iii.call<{ release: ReleaseView; moved: TicketSummary[] }>('kanban::release::ship', payload),
   reopenRelease: (iii: ExtensionIii, id: string) => iii.call<ReleaseView>('kanban::release::reopen', { id }),
-  deleteRelease: (iii: ExtensionIii, id: string) =>
-    iii.call<{ deleted: boolean }>('kanban::release::delete', { id }),
+  deleteRelease: (iii: ExtensionIii, id: string) => iii.call<{ deleted: boolean }>('kanban::release::delete', { id }),
   convertLabel: (iii: ExtensionIii, payload: Record<string, unknown>) =>
     iii.call<ConvertResult>('kanban::label::convert', payload),
 }
@@ -406,14 +404,23 @@ export function statusGlyph(columns: Column[], status: string, doneStatus: strin
 }
 
 /** The status glyph of a column: dashed backlog, open to do, half in progress, pie in review, check done. */
-export function StatusGlyph(props: { columns: Column[]; status: string; doneStatus: string; canceledStatus: string | null }) {
+export function StatusGlyph(props: {
+  columns: Column[]
+  status: string
+  doneStatus: string
+  canceledStatus: string | null
+}) {
   return <ColumnStatusIcon {...props} />
 }
 
 /** A priority as a quiet badge: signal bars and the word. */
 export function PriorityChip({ priority, priorities }: { priority: string; priorities: string[] }) {
   return (
-    <ShadcnBadge className="kb-priority-badge" data-rank={priorityRank(priority, priorities) === 0 ? 'top' : undefined} variant="outline">
+    <ShadcnBadge
+      className="kb-priority-badge"
+      data-rank={priorityRank(priority, priorities) === 0 ? 'top' : undefined}
+      variant="outline"
+    >
       <PriorityIcon priorities={priorities} priority={priority} />
       {priorityLabel(priority)}
     </ShadcnBadge>

@@ -6,7 +6,7 @@ import {
   type FunctionCallRenderer,
   MetaRow,
 } from '@iii-dev/console-ui'
-import { Smartphone } from 'lucide-react'
+import { Smartphone } from '@iii-workers/icons'
 import { NS } from './lib/api'
 
 /**

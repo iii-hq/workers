@@ -13,7 +13,7 @@
 
 import { Button, type Host, ImageThumbnailButton, ImageViewer, Skeleton, StatusPanel } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { Download } from 'lucide-react'
+import { Download } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { errorText } from './lib/errors'
 import {

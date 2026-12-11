@@ -23,7 +23,7 @@
       },
       "bring_existing": {
         "default": null,
-        "description": "Stamp the root conversations already in these folders whose `project_id` is missing or `\"none\"`.",
+        "description": "Stamp the root conversations already in these folders that have no `project_id`. One kept out on purpose (`\"none\"`) stays out.",
         "type": [
           "boolean",
           "null"
@@ -75,7 +75,7 @@
             "type": "object"
           },
           "color": {
-            "description": "One of `blue`, `purple`, `teal`, `green`, `amber`, `rose`.",
+            "description": "One of `COLORS`: `blue`, `purple`, `teal`, `green`, `amber`, `rose`, `peach`, `periwinkle`, `coral`, `matcha`, `orchid`, `titanium`.",
             "type": "string"
           },
           "created_at_ms": {

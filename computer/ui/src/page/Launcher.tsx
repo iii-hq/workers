@@ -8,7 +8,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Box, Globe, LoaderCircle, Monitor } from 'lucide-react'
+import { Box, Globe, LoaderCircle, Monitor } from '@iii-workers/icons'
 import { forwardRef, useEffect, useImperativeHandle, useState } from 'react'
 import {
   type ComputerDisplay,
@@ -16,6 +16,7 @@ import {
   type SandboxImage,
   type StartSessionInput,
 } from '../lib/computer'
+import { explainError } from '../lib/explain-error'
 
 /**
  * The stage's start surface while no desktop is open: the three ways to get
@@ -102,6 +103,92 @@ interface LauncherProps {
   displays: ComputerDisplay[]
   starting: boolean
   onStart: (input: StartSessionInput) => void
+  /** Why the last start failed; shown under the button, where the eye already is. */
+  error?: string | null
+  onDismissError?: () => void
+}
+
+/** `ghcr.io/trycua/linux:24.04-slim` → `trycua/linux:24.04-slim`: the registry is noise here. */
+export function shortRef(ref: string): string {
+  const parts = ref.split('/')
+  return parts.length > 2 && /[.:]/.test(parts[0]) ? parts.slice(1).join('/') : ref
+}
+
+/**
+ * The sandbox images as cards, each with a tick box (one ticked at a time)
+ * over a hidden radio, so the arrow keys move the choice as in any radio
+ * group. With two or three images a dropdown only hides the choice.
+ */
+function ImageChoices({
+  images,
+  value,
+  onChange,
+}: {
+  images: readonly SandboxImage[]
+  value: string | undefined
+  onChange: (name: string) => void
+}) {
+  return (
+    <fieldset className="cp-ui-images">
+      <legend className="cp-ui-images-label">Image</legend>
+      <div className="cp-ui-images-list">
+        {images.map((entry) => {
+          const checked = entry.name === value
+          return (
+            <label
+              key={entry.name}
+              className="cp-ui-image"
+              data-checked={checked || undefined}
+            >
+              <input
+                type="radio"
+                name="cp-ui-image"
+                value={entry.name}
+                checked={checked}
+                onChange={() => onChange(entry.name)}
+                className="cp-ui-image-input"
+              />
+              <span className="cp-ui-image-tick" aria-hidden />
+              <span className="cp-ui-image-text">
+                <span className="cp-ui-image-name">
+                  {entry.name}
+                  {entry.name === 'desktop' ? (
+                    <span className="cp-ui-image-tag">Default</span>
+                  ) : null}
+                </span>
+                {entry.ociRef ? (
+                  <span className="cp-ui-image-ref" title={entry.ociRef}>
+                    {shortRef(entry.ociRef)}
+                  </span>
+                ) : null}
+              </span>
+            </label>
+          )
+        })}
+      </div>
+    </fieldset>
+  )
+}
+
+/** The same cards, empty, while iii-sandbox answers: the list holds its size. */
+function ImageChoicesLoading() {
+  return (
+    <fieldset className="cp-ui-images" aria-busy>
+      <legend className="cp-ui-images-label">Image</legend>
+      <div className="cp-ui-images-list">
+        {[0, 1].map((i) => (
+          <span key={i} className="cp-ui-image is-loading" aria-hidden>
+            <span className="cp-ui-image-tick" />
+            <span className="cp-ui-image-text">
+              <span className="cp-ui-image-bar" />
+              <span className="cp-ui-image-bar short" />
+            </span>
+          </span>
+        ))}
+      </div>
+      <span className="cp-ui-sr">Looking for desktop images</span>
+    </fieldset>
+  )
 }
 
 /** A page-level command submits whatever the launcher currently has set. */
@@ -110,7 +197,10 @@ export interface LauncherHandle {
 }
 
 export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
-  function Launcher({ host, displays, starting, onStart }, ref) {
+  function Launcher(
+    { host, displays, starting, onStart, error, onDismissError },
+    ref,
+  ) {
     const [initial] = useState(recall)
     const [mode, setMode] = useState<Mode>(initial.mode)
     const [image, setImage] = useState<string | undefined>(initial.image)
@@ -199,26 +289,10 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
                 : "iii-sandbox lists no desktop image. Add one to sandbox-libkrun's custom_images, such as ghcr.io/trycua/linux:24.04-slim-20261013-36bc520."
             }
           />
+        ) : images === null ? (
+          <ImageChoicesLoading />
         ) : (
-          <Select
-            value={image}
-            options={(images ?? []).map((entry) => ({
-              value: entry.name,
-              label: entry.name,
-              description: entry.ociRef || undefined,
-            }))}
-            // Radix's hidden form select reports '' while the options load.
-            onChange={(next) => {
-              if (next) setImage(next)
-            }}
-            placeholder={
-              images === null ? 'Looking for desktop images…' : 'Pick an image'
-            }
-            disabled={images === null}
-            aria-busy={images === null}
-            aria-label="Sandbox image"
-            className="cp-ui-launch-field"
-          />
+          <ImageChoices images={images} value={image} onChange={setImage} />
         )
     } else if (mode === 'remote') {
       field = (
@@ -266,8 +340,9 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
             {starting ? (
               <LoaderCircle size={16} aria-hidden className={uiClasses.spin} />
             ) : null}
-            {starting ? 'Starting…' : 'Start desktop'}
+            {starting ? 'Starting' : 'Start desktop'}
           </Button>
+          {error && !starting ? <StartError message={error} onDismiss={onDismissError} /> : null}
           {starting && mode === 'sandbox' ? (
             <p role="status" className="cp-ui-launch-note">
               Booting the microVM. The first boot of an image downloads it,
@@ -279,3 +354,41 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
     )
   },
 )
+
+/** A failed start, said plainly under the button, with the settings pane to open when there is one. */
+function StartError({
+  message,
+  onDismiss,
+}: {
+  message: string
+  onDismiss?: () => void
+}) {
+  const explained = explainError(message)
+  return (
+    <StatusPanel
+      variant="alert"
+      role="alert"
+      className="cp-ui-launch-error"
+      headline={explained.headline}
+      detail={
+        explained.detail || explained.settingsUrl ? (
+          <>
+            {explained.detail}
+            {explained.settingsUrl ? (
+              <a className="cp-ui-launch-error-link" href={explained.settingsUrl}>
+                {explained.settingsLabel}
+              </a>
+            ) : null}
+          </>
+        ) : undefined
+      }
+      action={
+        onDismiss ? (
+          <Button variant="ghost" size="sm" onClick={onDismiss}>
+            Dismiss
+          </Button>
+        ) : undefined
+      }
+    />
+  )
+}

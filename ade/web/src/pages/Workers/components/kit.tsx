@@ -14,16 +14,12 @@ import {
   Search,
   TriangleAlert,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import * as React from 'react'
 import { Button } from '@/components/shadcn/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/utils'
 
 /* ── Notice ──────────────────────────────────────────────────────────── */
@@ -161,7 +157,7 @@ export function Empty({
             <Button
               variant="outline"
               size="sm"
-              className="wk-press mt-3 font-inter"
+              className="wk-press mt-3"
               onClick={action.onClick}
             >
               {action.label}
@@ -178,7 +174,7 @@ export function Empty({
       )}
     >
       {Icon ? (
-        <span className="mb-1 flex size-10 items-center justify-center rounded-xl border border-border text-muted-foreground">
+        <span className="mb-1 flex size-10 items-center justify-center rounded-lg border border-border text-muted-foreground">
           <Icon aria-hidden className="size-4" />
         </span>
       ) : null}
@@ -189,7 +185,7 @@ export function Empty({
       {action ? (
         <Button
           variant="outline"
-          className="wk-press mt-3 font-inter"
+          className="wk-press mt-3"
           onClick={action.onClick}
         >
           {action.label}
@@ -275,21 +271,22 @@ export const SearchBox = React.forwardRef<HTMLInputElement, SearchBoxProps>(
           }}
         />
         {value ? (
-          <button
-            type="button"
-            aria-label="Clear"
+          <IconButton
+            label="Clear"
+            tooltip={false}
+            size="xs"
             onClick={() => {
               onChange('')
               inner.current?.focus({ preventScroll: true })
             }}
-            className="absolute right-1.5 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-ink-ghost outline-none transition-colors duration-150 hover:bg-surface-hover/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="absolute right-1.5 top-1/2 -translate-y-1/2"
           >
             <span
               className="pointer-events-none absolute left-1/2 top-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
               aria-hidden="true"
             />
             <X className="size-4" aria-hidden />
-          </button>
+          </IconButton>
         ) : null}
       </div>
     )
@@ -323,14 +320,14 @@ export function FieldLabel({
 export interface ConfirmOptions {
   title: string
   description?: React.ReactNode
-  /** Lines listed under the description, e.g. the workers at stake. */
-  details?: readonly string[]
   confirmLabel?: string
   cancelLabel?: string
   /** `danger` paints the confirm control in the alert colour. */
   tone?: 'default' | 'danger'
 }
 
+/** The page's confirm is the console's one ConfirmDialog (title, a short
+ *  description, the action band), not a dialog of its own. */
 function ConfirmBox({
   open,
   options,
@@ -340,81 +337,29 @@ function ConfirmBox({
   options: ConfirmOptions
   onSettle: (confirmed: boolean) => void
 }) {
-  const cancelRef = React.useRef<HTMLButtonElement>(null)
-  // A confirmed dialog hands focus to whatever the caller reveals next (a
-  // review region, a result notice); only a cancel returns it to the trigger.
-  const confirmed = React.useRef(false)
-  const settle = (next: boolean) => {
-    confirmed.current = next
-    onSettle(next)
-  }
   const {
     title,
     description,
-    details,
     confirmLabel = 'Continue',
     cancelLabel = 'Cancel',
     tone = 'default',
   } = options
   return (
-    <Dialog
+    <ConfirmDialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) settle(false)
+        if (!next) onSettle(false)
       }}
-    >
-      <DialogContent
-        role="alertdialog"
-        initialFocus={cancelRef}
-        finalFocus={() => !confirmed.current}
-        className="wk-surface wk-dialog-box gap-0 p-0 [--dialog-max-width:28rem]"
-      >
-        <div className="flex flex-col gap-2 px-6 pt-6 pb-5">
-          <DialogTitle className="pr-8 font-inter text-base font-semibold leading-6 text-foreground">
-            {title}
-          </DialogTitle>
-          {description ? (
-            <DialogDescription className="font-inter text-sm leading-[22px] text-muted-foreground">
-              {description}
-            </DialogDescription>
-          ) : null}
-          {details && details.length > 0 ? (
-            <ul className="mt-2 flex flex-col gap-1 rounded-xl border border-border px-3.5 py-3 text-body leading-5 text-foreground">
-              {details.map((line, index) => (
-                <li
-                  // biome-ignore lint/suspicious/noArrayIndexKey: lines are positional and may repeat
-                  key={`${index}:${line}`}
-                  className="truncate"
-                >
-                  {line}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap justify-end gap-2 border-t border-border px-6 py-4">
-          <Button
-            ref={cancelRef}
-            type="button"
-            variant="outline"
-            size="lg"
-            className="wk-press font-inter"
-            onClick={() => settle(false)}
-          >
-            {cancelLabel}
-          </Button>
-          <Button
-            type="button"
-            variant={tone === 'danger' ? 'destructive' : 'default'}
-            size="lg"
-            className="wk-press font-inter"
-            onClick={() => settle(true)}
-          >
-            {confirmLabel}
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
+      title={title}
+      description={description}
+      confirmLabel={confirmLabel}
+      cancelLabel={cancelLabel}
+      tone={tone}
+      onConfirm={() => onSettle(true)}
+      onCancel={() => onSettle(false)}
+      // A confirmed action focuses what it reveals (the review region).
+      returnFocus="cancel"
+    />
   )
 }
 

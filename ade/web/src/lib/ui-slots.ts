@@ -96,6 +96,7 @@ export const CONTEXT_PANEL_GROUPS = [
   'images',
   'tracking',
   'project',
+  'changes',
   'tickets',
   'observers',
 ] as const
@@ -653,6 +654,11 @@ function dedupeComposerActions(
 /** Composer toolbar actions deduplicated by id; last registration wins. */
 export function getExtComposerActions(): readonly RegisteredComposerAction[] {
   return dedupeComposerActions(composerActionsStore.get())
+}
+
+/** Told whenever a composer action registers or leaves. */
+export function subscribeExtComposerActions(listener: () => void): () => void {
+  return composerActionsStore.subscribe(listener)
 }
 
 function dedupeComposerControls(

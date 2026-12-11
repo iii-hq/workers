@@ -4,7 +4,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, Skeleton } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { ArrowRight, Lock, RotateCcw } from 'lucide-react'
+import { ArrowRight, Lock, RotateCcw } from '@iii-workers/icons'
 import { useState } from 'react'
 import { cloudWrite, useCloud } from './api'
 import { TypedConfirm } from './CheckStage'

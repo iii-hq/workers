@@ -20,7 +20,7 @@ import {
   Toolbar,
 } from '@iii-dev/console-ui'
 import { formatRelative } from '@iii-dev/console-ui/format'
-import { History, RefreshCw } from 'lucide-react'
+import { History, RefreshCw } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { type RowChange, useRowChanges } from './useRowChanges'
 

@@ -124,6 +124,9 @@ pub const UNQUEUE_DESC: &str = "Internal control-plane: remove a still-parked qu
 pub const EDIT_QUEUED_ID: &str = "harness::edit_queued";
 pub const EDIT_QUEUED_DESC: &str = "Internal control-plane: edit a still-parked queued message in place by entry_id, preserving its queue position.";
 
+pub const MOVE_QUEUED_ID: &str = "harness::move_queued";
+pub const MOVE_QUEUED_DESC: &str = "Internal control-plane: move a still-parked queued message to another place in the queue by entry_id (the console's reorder and send next).";
+
 pub const FILESYSTEM_GRANT_ID: &str = "harness::filesystem::grant";
 pub const FILESYSTEM_GRANT_DESC: &str =
     "Internal control-plane: grant a session access to an additional filesystem root.";
@@ -470,6 +473,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         observers_list::OBSERVERS_DISPOSE_DESC,
         |d, r| async move { observers_list::dispose(&d, r).await },
     );
+    // The chat list's "waiting on an observer" mark — console control plane.
+    register_internal(
+        iii,
+        deps,
+        observers_list::OBSERVERS_WAITING_ID,
+        observers_list::OBSERVERS_WAITING_DESC,
+        |d, r| async move { observers_list::waiting(&d, r).await },
+    );
 
     // Trusted control-plane (console) — registered, kept off the agent catalog.
     register_internal(iii, deps, UNQUEUE_ID, UNQUEUE_DESC, |d, r| async move {
@@ -481,6 +492,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         EDIT_QUEUED_ID,
         EDIT_QUEUED_DESC,
         |d, r| async move { send::edit_queued(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        MOVE_QUEUED_ID,
+        MOVE_QUEUED_DESC,
+        |d, r| async move { send::move_queued(&d, r).await },
     );
     // The console's ask card records (and reads back) what became of each card.
     register_internal(

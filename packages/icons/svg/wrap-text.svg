@@ -1,0 +1,7 @@
+<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path fill-rule="evenodd" clip-rule="evenodd" d="M4.5 4H19.5Q21 4 21 5.5Q21 7 19.5 7H4.5Q3 7 3 5.5Q3 4 4.5 4Z" fill="currentColor"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M4.5 10.5H17V18.5H13.5V16H17A1.5 1.5 0 0 0 17 13H4.5Q3 13 3 11.75Q3 10.5 4.5 10.5Z" fill="currentColor"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M17 10.5A4 4 0 0 1 17 18.5V16A1.5 1.5 0 0 0 17 13Z" fill="currentColor"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M12 14.5L8.5 17.25L12 20Z" fill="currentColor"/>
+<path fill-rule="evenodd" clip-rule="evenodd" d="M4.5 15.75H6.5Q8 15.75 8 17.25Q8 18.75 6.5 18.75H4.5Q3 18.75 3 17.25Q3 15.75 4.5 15.75Z" fill="currentColor"/>
+</svg>

@@ -35,7 +35,7 @@ import {
   ShadcnDropdownMenuTrigger as DropdownMenuTrigger,
   ShadcnInput as Input,
 } from '@iii-dev/console-ui'
-import { Code, Eye, EyeOff, ListFilter, X } from 'lucide-react'
+import { Code, Eye, EyeOff, ListFilter, X } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { cellText } from '../lib/grid-cursor'
 import {

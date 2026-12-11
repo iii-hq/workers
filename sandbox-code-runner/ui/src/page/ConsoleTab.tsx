@@ -29,7 +29,7 @@ import {
   TerminalStream,
 } from '@iii-dev/console-ui'
 import { errorMessage, formatDuration } from '@iii-dev/console-ui/format'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight } from '@iii-workers/icons'
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import {
   buildExecPayload,

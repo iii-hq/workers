@@ -12,7 +12,7 @@ import {
   SearchField,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { Globe } from 'lucide-react'
+import { Globe } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   BROWSER_ON_NAVIGATED_FUNCTION_ID,

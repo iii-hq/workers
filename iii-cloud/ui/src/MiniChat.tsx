@@ -18,7 +18,7 @@ import {
   Rocket,
   Sparkles,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type ReactNode,
   type RefObject,

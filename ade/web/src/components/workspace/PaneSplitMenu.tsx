@@ -1,4 +1,4 @@
-import { Columns2, PanelLeft, PanelRight, Square } from 'lucide-react'
+import { Columns2, PanelLeft, PanelRight, Square } from '@iii-workers/icons'
 import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
 import {
   DropdownMenu,

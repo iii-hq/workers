@@ -25,15 +25,6 @@
   min-width: 0;
 }
 
-[data-iii-ui='cron'] .cron-ui-search {
-  width: 220px;
-}
-
-@container (max-width: 640px) {
-  [data-iii-ui='cron'] .cron-ui-search {
-    display: none;
-  }
-}
 
 /* ── main column ────────────────────────────────────────────────────── */
 
@@ -57,42 +48,185 @@
   flex: 1;
 }
 
+/* One centred column: the composer, the tabs and the table share its
+   edges, so a wide pane reads as a page instead of a 1500px strip. */
+[data-iii-ui='cron'] .cron-ui-content > * {
+  width: 100%;
+  max-width: 1040px;
+  margin-inline: auto;
+}
+
+/* The composer: a card that is the field. Text on top, starting points
+   (or the key hint) and the Schedule button on the foot. */
 [data-iii-ui='cron'] .cron-ui-composer {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 48px;
-  padding: 6px 6px 6px 14px;
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
+  flex-direction: column;
+  gap: 8px;
   min-width: 0;
+  padding: 12px 12px 10px;
+  border: 1px solid var(--color-card-edge);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  cursor: text;
+  transition: border-color var(--motion-duration-control) var(--motion-ease-standard);
 }
 
+[data-iii-ui='cron'] .cron-ui-composer:focus-within {
+  border-color: var(--color-rule-focus);
+}
+
+[data-iii-ui='cron'] .cron-ui-composer[data-disabled] {
+  cursor: default;
+}
+
+[data-iii-ui='cron'] .cron-ui-composer-field {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding-inline-start: 2px;
+}
+
+/* Centred on the first line of text (24px line, 16px icon). */
 [data-iii-ui='cron'] .cron-ui-composer-icon {
-  color: var(--color-accent);
+  flex: none;
+  margin-block-start: 4px;
+  color: var(--color-accent-ink);
 }
 
-[data-iii-ui='cron'] .cron-ui-composer input {
+[data-iii-ui='cron'] .cron-ui-composer-input {
   flex: 1;
   min-width: 0;
-  background: transparent;
+  min-height: 48px;
+  max-height: 168px;
+  field-sizing: content;
+  resize: none;
+  padding: 0;
   border: none;
-  text-overflow: ellipsis;
+  outline: none;
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 15px;
+  line-height: 24px;
 }
 
-[data-iii-ui='cron'] .cron-ui-toolbar {
+[data-iii-ui='cron'] .cron-ui-composer-input::placeholder {
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui='cron'] .cron-ui-composer-input:disabled {
+  cursor: default;
+}
+
+[data-iii-ui='cron'] .cron-ui-composer-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
   min-width: 0;
+  min-height: var(--spacing-control-sm);
+  cursor: default;
+}
+
+/* Starting points: one row only; any that do not fit wrap out of sight
+   rather than growing the card. */
+[data-iii-ui='cron'] .cron-ui-composer-ideas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  height: var(--spacing-control-sm);
+  overflow: hidden;
+}
+
+[data-iii-ui='cron'] .cron-ui-composer-idea {
+  display: inline-flex;
+  align-items: center;
+  height: var(--spacing-control-sm);
+  padding-inline: 10px;
+  border: 1px solid var(--color-card-edge);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-duration-control) var(--motion-ease-standard),
+    color var(--motion-duration-control) var(--motion-ease-standard);
+}
+
+@media (hover: hover) {
+  [data-iii-ui='cron'] .cron-ui-composer-idea:hover:not(:disabled) {
+    background: var(--color-surface-hover);
+    color: var(--color-ink);
+  }
+}
+
+[data-iii-ui='cron'] .cron-ui-composer-idea:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+
+[data-iii-ui='cron'] .cron-ui-composer-idea:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+[data-iii-ui='cron'] .cron-ui-composer-hint {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-iii-ui='cron'] .cron-ui-composer-foot > button[type='submit'] {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+/* The tab strip: line tabs on the left sit on the strip's hairline;
+   search and refresh on the right act on the list below. */
+[data-iii-ui='cron'] .cron-ui-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  border-block-end: 1px solid var(--color-edge);
+}
+
+[data-iii-ui='cron'] .cron-ui-toolbar-tools {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding-block-end: 6px;
+}
+
+[data-iii-ui='cron'] .cron-ui-search {
+  width: 220px;
+  min-width: 120px;
+  flex: 0 1 auto;
+}
+
+/* With a mouse the strip's search matches its 32px tabs and refresh;
+   touch keeps the field's own larger target. */
+@media (pointer: fine) {
+  [data-iii-ui='cron'] .cron-ui-search [data-slot='input-group'] {
+    height: var(--spacing-control-md);
+  }
 }
 
 [data-iii-ui='cron'] .cron-ui-count {
   margin-inline-start: 6px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
   color: var(--color-ink-faint);
 }
@@ -110,7 +244,7 @@
 
 [data-iii-ui='cron'] .cron-ui-cell-strong {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 /* The chat an agent-made schedule came from, under its name. */
@@ -118,7 +252,7 @@
   display: block;
   margin-top: 2px;
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink-faint);
 }
 
@@ -141,10 +275,21 @@
   white-space: nowrap;
 }
 
+/* What a schedule wakes: Inter like the rest of the row. The badge keeps
+   its padding; the text inside is what truncates, so a long name ends in
+   an ellipsis instead of being clipped through the left edge. */
 [data-iii-ui='cron'] .cron-ui-target {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  max-width: 22ch;
+  justify-content: flex-start;
+  max-width: 100%;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: var(--font-weight-normal);
+  line-height: 20px;
+}
+
+[data-iii-ui='cron'] .cron-ui-target-text {
+  min-width: 0;
+  max-width: 28ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -205,7 +350,7 @@
 [data-iii-ui='cron'] .cron-ui-detail-title {
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
   overflow-wrap: anywhere;
 }
@@ -213,7 +358,7 @@
 [data-iii-ui='cron'] .cron-ui-detail-subtitle {
   margin: 0 0 6px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink-faint);
 }
 
@@ -334,6 +479,21 @@
     padding: 12px;
   }
 
+  /* Search and refresh take their own line above the tabs, so the field
+     never runs off the pane's edge. */
+  [data-iii-ui='cron'] .cron-ui-toolbar {
+    flex-wrap: wrap-reverse;
+  }
+
+  [data-iii-ui='cron'] .cron-ui-toolbar-tools {
+    flex: 1 1 100%;
+  }
+
+  [data-iii-ui='cron'] .cron-ui-search {
+    flex: 1 1 auto;
+    width: auto;
+  }
+
   [data-iii-ui='cron'] .cron-ui-detail {
     padding: 12px;
   }
@@ -393,7 +553,7 @@
 [data-iii-ui='cron'] .cron-observer-activity__schedule {
   min-width: 0;
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -402,7 +562,7 @@
   flex: none;
   color: var(--color-ink-faint);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: 0.02em;
 }
 

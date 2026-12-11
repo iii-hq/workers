@@ -1,6 +1,7 @@
+import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
-import type { ModelId } from '@/types/chat'
-import type { HarnessFileBlock, HarnessImageBlock } from './harness-send'
+import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
 /**
@@ -185,9 +186,11 @@ export interface ChatStreamOptions {
    * before the send (`session::put-attachment`). They ride BETWEEN the text
    * and the images and ADD to them: the harness strips `file` blocks before
    * the model sees the message, so the expansions above are still what it
-   * reads. Mock backends ignore this.
+   * reads. A reference whose chip sat inside the words carries that place
+   * (`offset`) and goes between the text blocks there instead. Mock
+   * backends ignore this.
    */
-  attachedFiles?: HarnessFileBlock[]
+  attachedFiles?: PlacedFileBlock[]
   /** mean delay between assistant tokens, in ms */
   meanDelayMs?: number
   /**
@@ -396,6 +399,16 @@ export interface ChatBackend {
    */
   removeQueued?(sessionId: string, entryId: string): Promise<boolean>
   /**
+   * Move a still-parked message to just before another one, or to the end
+   * with `null` (`harness::move_queued`): the strip's drag and its send
+   * next. Resolves `false` when it already went to the agent.
+   */
+  moveQueued?(
+    sessionId: string,
+    entryId: string,
+    beforeEntryId: string | null,
+  ): Promise<boolean>
+  /**
    * Edit a still-parked queued message in place (`harness::edit_queued`),
    * preserving its delivery position — unlike remove + re-queue, which moves
    * it to the tail. `prompt` + `attachedBlocks` rebuild the content exactly
@@ -408,7 +421,7 @@ export interface ChatBackend {
     opts?: {
       attachedBlocks?: string[]
       attachedImages?: HarnessImageBlock[]
-      attachedFiles?: HarnessFileBlock[]
+      attachedFiles?: PlacedFileBlock[]
     },
   ): Promise<void>
   /**
@@ -479,6 +492,17 @@ export interface ChatBackend {
    * Returns an unsubscribe.
    */
   onObserversChanged?(sessionId: string, onEvent: () => void): () => void
+  /**
+   * Every session a live observer will wake (`harness::observers::waiting`),
+   * keyed by session id: the chat list marks a finished chat with one as
+   * waiting on an observation. Rejects when the snapshot is unavailable.
+   */
+  listWaitingSessions?(): Promise<Map<string, ObserverWaiting>>
+  /**
+   * `harness::on-observers-changed` for every session (plus one catch-up call
+   * per reconnect) — the signal to refetch `listWaitingSessions`.
+   */
+  onAnyObserversChanged?(onEvent: () => void): () => void
   /**
    * Remove one observer via `harness::observers::dispose` (the engine
    * observer AND the durable record; an engine-only dispose would orphan

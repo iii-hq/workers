@@ -6,7 +6,7 @@
  */
 
 import { Button, Input, Selector, Toolbar } from '@iii-dev/console-ui'
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw } from '@iii-workers/icons'
 
 export interface DevicePreset {
   id: string

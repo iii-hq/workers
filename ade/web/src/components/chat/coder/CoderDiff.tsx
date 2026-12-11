@@ -46,7 +46,7 @@ export function CoderOverwritePreview({
 
   return (
     <div className="border-b border-border last:border-b-0">
-      <div className="bg-paper-2 border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="path">{path}</Chip>
         <Chip label="overwrite" className="bg-warn-muted text-warn">
           true

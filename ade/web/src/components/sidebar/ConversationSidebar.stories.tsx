@@ -2,6 +2,8 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
 import { fn } from 'storybook/test'
 import { PageSidebar } from '@/components/ui/PageChrome'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { setHarnessCatalogForTests } from '@/lib/harnesses'
 import type { Conversation } from '@/types/chat'
 import { ConversationSidebar } from './ConversationSidebar'
 
@@ -23,7 +25,7 @@ function conversation(
 }
 
 /* Mirrors the shapes the tree renders: profile-tinted roots, a root with
-   agent- and observer-spawned children, live/error status, a plain chat, and
+   agent- and observer-spawned children, live/error/waiting status, a plain chat, and
    a title long enough to truncate against the caret. */
 const CONVERSATIONS: Conversation[] = [
   conversation({
@@ -44,6 +46,9 @@ const CONVERSATIONS: Conversation[] = [
     workingDir: '/home/me/harness',
     title: 'Harness post launch',
     updatedAt: NOW - 25 * MIN,
+    // Its turn finished with a live observer armed: waiting, not idle.
+    status: 'done',
+    waitingOn: { observers: 1, labels: ['PR #2627 checks finish'] },
     agentProfile: {
       id: 'p-post',
       name: 'Post launch',
@@ -105,13 +110,40 @@ const CONVERSATIONS: Conversation[] = [
     parentId: 'documents',
     createdAt: NOW - 5 * HOUR,
     updatedAt: NOW - 5 * HOUR,
+    status: 'done',
+    waitingOn: { observers: 2, labels: ['roadmap.md changed', 'every Monday'] },
     spawnedBy: 'agent',
     subagentAppearance: { name: 'Planner', icon: 'docs', color: 'amber' },
   }),
   conversation({
+    id: 'functions',
+    title: 'Migrate the queue worker',
+    description: 'Moving the retry policy into config',
+    updatedAt: NOW - 1 * MIN,
+    status: 'working',
+    statusReason: 'running tools',
+  }),
+  conversation({
+    id: 'compacting',
+    title: 'Long research thread',
+    updatedAt: NOW - 3 * MIN,
+    status: 'working',
+    statusReason: 'compacting context',
+  }),
+  conversation({
     id: 'registry',
     title: 'Workers registry',
+    description: 'Draft PR #1942 open for review',
+    updatedAt: NOW - 40 * MIN,
+    // Finished while the reader was in another chat.
+    status: 'done',
+  }),
+  conversation({
+    id: 'stopped',
+    title: 'Rename the CLI flags',
     updatedAt: NOW - 2 * DAY,
+    status: 'done',
+    statusReason: 'stopped',
   }),
   /* Machine-made sessions: hidden by the default Type filter (User), shown
      with a mono tag once the filter admits their kind. */
@@ -143,10 +175,12 @@ const CONVERSATIONS: Conversation[] = [
   }),
 ]
 
+const FINISHED_UNSEEN: ReadonlySet<string> = new Set(['registry'])
+
 function Sidebar({ narrow, width }: { narrow?: boolean; width: number }) {
   const [activeId, setActiveId] = useState<string | null>('console')
   return (
-    <div className="flex h-[560px] overflow-hidden rounded-sm border border-edge">
+    <div className="flex h-[700px] overflow-hidden rounded-sm border border-edge">
       <PageSidebar style={{ width }} narrow={narrow}>
         <ConversationSidebar
           conversations={CONVERSATIONS}
@@ -155,6 +189,7 @@ function Sidebar({ narrow, width }: { narrow?: boolean; width: number }) {
           onSelect={setActiveId}
           onRename={fn()}
           onRemove={fn()}
+          finishedUnseen={FINISHED_UNSEEN}
         />
       </PageSidebar>
     </div>
@@ -177,4 +212,127 @@ export const Wide: Story = {
 /** The list as the whole phone-sized page: touch rows and visible actions. */
 export const Narrow: Story = {
   render: () => <Sidebar width={375} narrow />,
+}
+
+const HARNESS_CAPS = {
+  model: true,
+  effort: true,
+  profiles: false,
+  attachments: true,
+  compact: true,
+  stop: true,
+  switch_from: false,
+  switch_to: false,
+}
+const harness = (id: string, name: string) => ({
+  id,
+  name,
+  description: '',
+  worker: id,
+  state: 'ready' as const,
+  capabilities: HARNESS_CAPS,
+})
+
+/** Chats on several harnesses, grouped by the harness that runs them (the
+ *  view menu's Group by Harness): the logo once per section, the rows keep
+ *  only their state dots. */
+export const WithHarnesses: Story = {
+  beforeEach: () => {
+    localStorage.setItem('iii-chat-grouping-chosen', '1')
+    localStorage.setItem(
+      'iii-chat-list-view',
+      JSON.stringify({ kinds: ['user'], grouping: 'harness', sort: 'updated' }),
+    )
+    setChatCapabilitiesForTests({ harnesses: true })
+    setHarnessCatalogForTests({
+      default: 'iii',
+      harnesses: [
+        harness('iii', 'iii'),
+        harness('acp-claude', 'Claude Code'),
+        harness('codex', 'Codex'),
+        harness('acp-cursor', 'Cursor'),
+        harness('acp-gemini', 'Gemini CLI'),
+      ],
+    })
+    return () => {
+      setChatCapabilitiesForTests(null)
+      setHarnessCatalogForTests(null)
+      localStorage.removeItem('iii-chat-list-view')
+      localStorage.removeItem('iii-chat-grouping-chosen')
+    }
+  },
+  render: () => {
+    const list: Conversation[] = [
+      conversation({
+        id: 'h1',
+        title: 'Port the parser to Rust',
+        harness: 'acp-claude',
+        status: 'working',
+        updatedAt: NOW - MIN,
+      }),
+      conversation({
+        id: 'h2',
+        title: 'Fix flaky upload test',
+        harness: 'codex',
+        status: 'done',
+        statusReason: 'awaiting answer',
+        updatedAt: NOW - 4 * MIN,
+      }),
+      conversation({
+        id: 'h3',
+        title: 'Billing webhook retries',
+        updatedAt: NOW - 9 * MIN,
+        status: 'working',
+      }),
+      conversation({
+        id: 'h4',
+        title: 'Landing page copy pass',
+        harness: 'acp-claude',
+        updatedAt: NOW - 30 * MIN,
+      }),
+      conversation({
+        id: 'h5',
+        title: 'Refactor the auth hooks',
+        harness: 'acp-cursor',
+        updatedAt: NOW - 2 * HOUR,
+      }),
+      conversation({
+        id: 'h6',
+        title: 'Workers registry',
+        updatedAt: NOW - 3 * HOUR,
+      }),
+      conversation({
+        id: 'h7',
+        title: 'Go service benchmarks',
+        harness: 'acp-gemini',
+        updatedAt: NOW - 5 * HOUR,
+        status: 'error',
+        statusReason: 'model unavailable',
+      }),
+      conversation({
+        id: 'h8',
+        title: 'Release notes draft',
+        harness: 'codex',
+        updatedAt: NOW - 6 * HOUR,
+      }),
+      conversation({
+        id: 'h9',
+        title: 'Tech debts',
+        updatedAt: NOW - 8 * HOUR,
+      }),
+    ]
+    return (
+      <div className="flex h-[520px] overflow-hidden rounded-sm border border-edge">
+        <PageSidebar style={{ width: 280 }}>
+          <ConversationSidebar
+            conversations={list}
+            activeId="h5"
+            onSelect={fn()}
+            onRename={fn()}
+            onRemove={fn()}
+          />
+        </PageSidebar>
+      </div>
+    )
+  },
 }

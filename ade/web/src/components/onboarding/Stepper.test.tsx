@@ -39,7 +39,7 @@ describe('Stepper', () => {
     )
     // One button: Welcome. The current and upcoming steps are plain text.
     expect(html.match(/<button/g)).toHaveLength(1)
-    expect(html).not.toContain('disabled')
+    expect(html).not.toMatch(/\sdisabled(=|\s|>)/)
   })
 
   it('offers no way back once setup is recorded', () => {

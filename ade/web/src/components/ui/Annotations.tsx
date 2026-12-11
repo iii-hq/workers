@@ -9,8 +9,9 @@
  * list. State stays with the caller; both are pure views of one list.
  */
 
-import { Trash2 } from 'lucide-react'
+import { Trash2 } from '@iii-workers/icons'
 import {
+  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -228,11 +229,11 @@ export function AnnotationLayer({
                 top: box.top + y1 * box.height,
                 width: (x2 - x1) * box.width,
                 height: (y2 - y1) * box.height,
-                borderColor: color,
+                ...({ '--annotation-color': color } as CSSProperties),
               }}
               className={cn(
-                'absolute z-10 border-2 bg-transparent',
-                sel && 'ring-2 ring-white/70 ring-offset-1',
+                'absolute z-10 border-2 border-(--annotation-color) bg-transparent',
+                sel && 'ring-2 ring-accent-fg/70 ring-offset-1',
               )}
             />
           )
@@ -292,9 +293,9 @@ export function AnnotationLayer({
               top: pinTop(annotation),
             }}
             className={cn(
-              'absolute z-10 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-accent font-mono text-xs font-semibold text-accent-fg shadow-md transition-transform [transition-duration:var(--motion-duration-control)] [transition-timing-function:var(--motion-ease-standard)] hover:scale-110 focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50 active:scale-95',
+              'absolute z-10 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-accent-fg bg-accent font-mono text-xs font-semibold text-accent-fg shadow-md transition-transform [transition-duration:var(--motion-duration-control)] [transition-timing-function:var(--motion-ease-standard)] hover:scale-110 focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50 active:scale-95',
               isSelected &&
-                'ring-2 ring-white/80 ring-offset-2 ring-offset-accent',
+                'ring-2 ring-accent-fg/80 ring-offset-2 ring-offset-accent',
               active ? 'cursor-grab' : 'cursor-pointer',
             )}
             onPointerDown={(event) => {
@@ -366,7 +367,7 @@ export function AnnotationLayer({
               : calloutLeft,
             top: pinTop(selected),
           }}
-          className="absolute z-20 flex -translate-y-1/2 flex-col gap-1 rounded-sm border border-edge bg-panel p-2 shadow-md"
+          className="absolute z-20 flex -translate-y-1/2 flex-col gap-1 rounded-sm border border-edge bg-popover p-2 shadow-md"
           onPointerDown={(event) => event.stopPropagation()}
         >
           <div className="flex items-center gap-1.5">

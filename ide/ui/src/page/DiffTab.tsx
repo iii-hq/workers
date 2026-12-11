@@ -40,7 +40,7 @@ import {
   Undo2,
   WholeWord,
   WrapText,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Breadcrumbs } from './Breadcrumbs'
 import { diffLines, diffTotals } from './diff'

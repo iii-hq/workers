@@ -5,7 +5,7 @@
  * own, ordered from "anywhere" to "inside the palette".
  */
 
-import { Keyboard } from 'lucide-react'
+import { Keyboard } from '@iii-workers/icons'
 import { Fragment } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -38,7 +38,7 @@ const GROUPS: ReadonlyArray<{ group: string; detail: string }> = [
 
 /** A key cap: a flat hairline box, no shadow, so it reads as a label. */
 const KEYCAP =
-  'h-6 min-w-6 rounded-md border border-border bg-background px-1.5 font-inter text-meta font-medium text-foreground shadow-none'
+  'h-6 min-w-6 rounded-md border border-border bg-muted px-1.5 font-inter text-meta font-medium text-foreground shadow-none'
 
 export function orderedShortcutGroups(
   platform: Platform,

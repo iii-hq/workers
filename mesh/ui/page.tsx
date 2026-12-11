@@ -7,7 +7,7 @@ import {
 import { resolveConfigurationId } from '@iii-dev/console-ui/configuration'
 import { errorCode, errorMessage, formatRelative } from '@iii-dev/console-ui/format'
 import { useCopyFlash, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { Network, RefreshCw } from 'lucide-react'
+import { Network, RefreshCw } from '@iii-workers/icons'
 import { tunnelWorkerEntryId, tunnelWorkerPlan, type TunnelWorkerPlan } from './tunnel-worker'
 
 // functions: the worker's function ids, sorted; the hub holds them in the namespace named after the machine.

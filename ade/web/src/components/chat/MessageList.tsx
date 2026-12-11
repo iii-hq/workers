@@ -1,5 +1,5 @@
+import { ArrowDown, ChevronDown } from '@iii-workers/icons'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDown, ChevronDown } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   type CSSProperties,
@@ -47,10 +47,16 @@ import {
   registrationFromRow,
 } from '@/components/observer-activity/model'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import { Hint } from '@/components/ui/Hint'
+import { Button } from '@/components/shadcn/button'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { ImageViewer } from '@/components/ui/ImageViewer'
 import { JumpPill } from '@/components/ui/JumpPill'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
+import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -76,6 +82,7 @@ import type {
 } from '@/types/chat'
 import { useLiveBackgroundCalls } from './background/background-store'
 import { ConversationSkeleton } from './ConversationSkeleton'
+import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 import { functionCallGroups } from './function-call-groups'
@@ -268,7 +275,7 @@ const JUMP_FLASH_MS = 1200
 /** A fast open shows nothing rather than a flash of the loading line. */
 const OPEN_INDICATOR_DELAY_MS = 150
 const HISTORY_EDGE_BUTTON_CLASS =
-  'cursor-pointer underline decoration-dotted underline-offset-2 hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50'
+  'cursor-pointer underline decoration-dotted underline-offset-2 hover:text-ink'
 
 /**
  * Transcript entry ids a placeholder row needs fetched: its own entry and,
@@ -1727,7 +1734,10 @@ export function MessageList({
           // These live surfaces own their internal reveal; wrapping
           // them in a second translate/fade would compound motion.
           m.role !== 'thought' &&
-          !(m.role === 'assistant' && m.streaming)
+          !(m.role === 'assistant' && m.streaming) &&
+          // A sent message forms out of the composer (composer-handoff);
+          // a second rise under it would read as two arrivals.
+          !(m.role === 'user' && hasComposerHandoff(m.id))
         }
         staggerIndex={flat.staggerIndex}
         className={cn(m.role === 'thought' && 'chat-thought-row')}
@@ -1830,7 +1840,7 @@ export function MessageList({
       >
         <div
           ref={contentRef}
-          className="chat-message-stack mx-auto flex max-w-[720px] flex-col gap-y-6 @2xl:gap-y-8"
+          className="chat-message-stack mx-auto flex max-w-180 flex-col gap-y-6 @2xl:gap-y-8"
         >
           {header}
           {history && messages.length > 0 ? (
@@ -1893,7 +1903,7 @@ export function MessageList({
                 ? 'jump to action required'
                 : 'jump to latest message'
             }
-            icon={<ArrowDown aria-hidden="true" className="stroke-current" />}
+            icon={<ArrowDown aria-hidden="true" className="text-current" />}
           >
             {hasPendingApproval ? 'action required' : 'latest'}
           </JumpPill>
@@ -1948,13 +1958,12 @@ const HistoryEdgeRow = forwardRef<
         <span className="flex items-center gap-2">
           <span className="text-warn">earlier messages failed to load</span>
           {onLoadOlder ? (
-            <button
-              type="button"
+            <Pressable
               onClick={onLoadOlder}
               className={HISTORY_EDGE_BUTTON_CLASS}
             >
               retry
-            </button>
+            </Pressable>
           ) : null}
         </span>
       ) : state === 'beginning' ? (
@@ -1963,13 +1972,9 @@ const HistoryEdgeRow = forwardRef<
         // The explicit path to older history: the only one when the page is
         // too short to scroll, and a visible promise that nothing loads on
         // its own while the reader sits at the tail.
-        <button
-          type="button"
-          onClick={onLoadOlder}
-          className={HISTORY_EDGE_BUTTON_CLASS}
-        >
+        <Pressable onClick={onLoadOlder} className={HISTORY_EDGE_BUTTON_CLASS}>
           load earlier messages
-        </button>
+        </Pressable>
       ) : null}
     </div>
   )
@@ -2370,25 +2375,34 @@ function FunctionCallGroup({
         : names.join(', ')
     return (
       <section ref={sectionRef} data-observer-rollup="">
-        <Hint label="Show in Observers">
-          <button
-            type="button"
-            onClick={onShowObservers}
-            aria-label={`${label}${sources ? ` from ${sources}` : ''} · show in Observers`}
-            className="-ml-2 inline-flex h-8 max-w-full items-center gap-2 rounded-md px-2 font-sans text-sm text-ink-faint transition-colors hover:bg-surface hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50"
-          >
-            <ObserverIcon aria-hidden className="size-4 shrink-0 fill-warn" />
-            <span className="font-medium text-ink tabular-nums">
-              {row.items.length}
-            </span>
-            <span>{noun}</span>
-            {sources ? (
-              <span className="min-w-0 truncate" data-observer-sources="">
-                · {sources}
-              </span>
-            ) : null}
-          </button>
-        </Hint>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="quiet"
+                onClick={onShowObservers}
+                aria-label={`${label}${sources ? ` from ${sources}` : ''} · show in Observers`}
+                className="-ml-3 max-w-full"
+              >
+                <ObserverIcon
+                  aria-hidden
+                  className="size-4 shrink-0 fill-warn"
+                />
+                <span className="font-medium text-ink tabular-nums">
+                  {row.items.length}
+                </span>
+                <span>{noun}</span>
+                {sources ? (
+                  <span className="min-w-0 truncate" data-observer-sources="">
+                    · {sources}
+                  </span>
+                ) : null}
+              </Button>
+            }
+          />
+          <TooltipContent side="bottom">Show in Observers</TooltipContent>
+        </Tooltip>
       </section>
     )
   }
@@ -2416,8 +2430,7 @@ function FunctionCallGroup({
       data-can-collapse={canCollapse}
       data-live={live}
     >
-      <button
-        type="button"
+      <Pressable
         aria-expanded={expanded}
         aria-disabled={!canCollapse || undefined}
         aria-label={`${observedOnly ? 'Observed' : 'Agent called'} ${row.items.length} ${noun} · ${expanded ? 'show latest' : 'show all'}`}
@@ -2426,7 +2439,6 @@ function FunctionCallGroup({
         tabIndex={canCollapse ? undefined : -1}
         className="chat-tool-group__head"
       >
-        <ToolGroupIconStack items={row.items} />
         <span className="chat-tool-group__label">
           <span className="chat-call-disclosure-label">
             <span data-active={live} aria-hidden={!live}>
@@ -2455,7 +2467,7 @@ function FunctionCallGroup({
           aria-hidden="true"
           className="chat-tool-group__chevron size-4"
         />
-      </button>
+      </Pressable>
       <div
         id={contentId}
         className="chat-tool-group__list"
@@ -2518,55 +2530,6 @@ function FunctionCallGroup({
       </div>
     </section>
   )
-}
-
-/** The worker marks that open the header: one per worker, newest trailing. */
-function ToolGroupIconStack({
-  items,
-}: {
-  items: TimelineActivityGroupRow['items']
-}) {
-  const marks: Array<{
-    key: string
-    kind: 'worker' | 'observer'
-    label: string
-  }> = []
-  for (const item of items) {
-    const mark =
-      item.kind === 'function-call'
-        ? {
-            key: `worker:${workerOf(item.message.functionId)}`,
-            kind: 'worker' as const,
-            label: workerOf(item.message.functionId),
-          }
-        : { key: 'observer', kind: 'observer' as const, label: 'observer' }
-    if (!marks.some((m) => m.key === mark.key)) marks.push(mark)
-  }
-  const shown = marks.slice(-3)
-  return (
-    <span className="chat-tool-group__icons" aria-hidden="true">
-      {shown.map((mark) => (
-        <span
-          key={mark.key}
-          className="chat-tool-group__icon"
-          data-kind={mark.kind}
-          title={mark.label}
-        >
-          {mark.kind === 'observer' ? (
-            <ObserverIcon className="size-4 fill-warn" />
-          ) : (
-            mark.label.slice(0, 1).toUpperCase()
-          )}
-        </span>
-      ))}
-    </span>
-  )
-}
-
-/** `shell::exec` → `shell`; a bare `agent_call` placeholder stays itself. */
-function workerOf(functionId: string): string {
-  const split = functionId.indexOf('::')
-  return split > 0 ? functionId.slice(0, split) : functionId
 }
 
 /** The tool count rolls to its next value instead of being replaced. */

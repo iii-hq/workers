@@ -7,8 +7,8 @@
    button with its short label under the icon, within a thumb's reach: the
    primary actions, and More for the rest. */
 
-import { Toolbar, Tooltip } from '@iii-dev/console-ui'
-import { Ellipsis } from 'lucide-react'
+import { Toolbar, Tooltip, TooltipContent, TooltipTrigger } from '@iii-dev/console-ui'
+import { Ellipsis } from '@iii-workers/icons'
 import { Fragment, type KeyboardEvent, memo, type ReactNode } from 'react'
 import type { ContextMenuAnchor, ContextMenuItem } from './ContextMenu'
 
@@ -55,20 +55,25 @@ function RailButton({ action, bar }: { action: GitAction; bar: boolean }) {
   const blocked = action.blocked ?? null
   const hint = action.shortcut ? ` (${action.shortcut})` : ''
   return (
-    <Tooltip label={blocked === null ? `${action.label}${hint}` : `${action.label}: ${blocked}`}>
-      <button
-        type="button"
-        className="shui-git-rail-action"
-        aria-label={action.label}
-        aria-disabled={blocked !== null || undefined}
-        data-tone={action.danger ? 'alert' : undefined}
-        onClick={() => {
-          if (blocked === null) action.run()
-        }}
-      >
-        {action.icon}
-        {bar ? <span className="shui-git-rail-label">{action.short ?? action.label}</span> : null}
-      </button>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            className="shui-git-rail-action"
+            aria-label={action.label}
+            aria-disabled={blocked !== null || undefined}
+            data-tone={action.danger ? 'alert' : undefined}
+            onClick={() => {
+              if (blocked === null) action.run()
+            }}
+          >
+            {action.icon}
+            {bar ? <span className="shui-git-rail-label">{action.short ?? action.label}</span> : null}
+          </button>
+        }
+      />
+      <TooltipContent side={bar ? 'top' : 'right'}>{blocked === null ? `${action.label}${hint}` : `${action.label}: ${blocked}`}</TooltipContent>
     </Tooltip>
   )
 }

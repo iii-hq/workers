@@ -19,7 +19,7 @@ import {
   SettingsField,
   type SettingsFieldControlProps,
 } from '@iii-dev/console-ui'
-import { Upload } from 'lucide-react'
+import { Upload } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { errText } from '../lib/errors'
 import { getSecret, type SecretMeta, secretRefName, storeSecret } from '../lib/secrets'

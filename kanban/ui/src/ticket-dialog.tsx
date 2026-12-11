@@ -1,5 +1,5 @@
 import { type Host, type PageRenderProps, ShadcnDialog, ShadcnDialogContent, useConfirm } from '@iii-dev/console-ui'
-import { ChevronDown, ChevronUp } from 'lucide-react'
+import { ChevronDown, ChevronUp } from '@iii-workers/icons'
 import { type KeyboardEvent, useCallback, useRef } from 'react'
 import type { AgentProfile, Column } from './shared'
 import { TicketScreen } from './ticket'

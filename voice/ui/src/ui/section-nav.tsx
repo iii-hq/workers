@@ -5,7 +5,7 @@
  * border or a ring. Trailing meta (a count, a live dot) rides at the edge.
  */
 
-import type { LucideIcon } from 'lucide-react'
+import type { LucideIcon } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 
 export interface SectionNavItem<Id extends string> {

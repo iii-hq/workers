@@ -29,7 +29,7 @@ import {
   TableViewport,
 } from '@iii-dev/console-ui'
 import { formatRelative } from '@iii-dev/console-ui/format'
-import { ChevronRight, RotateCcw } from 'lucide-react'
+import { ChevronRight, RotateCcw } from '@iii-workers/icons'
 import { Fragment, useCallback, useState } from 'react'
 import { type CallRecord, listCalls, useLiveSignals, useResource } from './engine'
 import { pretty } from './schema'

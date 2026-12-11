@@ -1,4 +1,5 @@
-import { Check, LoaderCircle, X } from 'lucide-react'
+import { Check, LoaderCircle, X } from '@iii-workers/icons'
+import { IconButton } from '@/components/ui/IconButton'
 import { type AutoSetup, joinTitles } from '@/lib/onboarding/auto'
 import { servesUsableModels } from '@/lib/onboarding/plan'
 import { cn } from '@/lib/utils'
@@ -131,14 +132,15 @@ export function SetupNotice({
             )}
           </p>
         </div>
-        <button
-          type="button"
-          aria-label="Dismiss setup notice"
+        <IconButton
+          label="Dismiss setup notice"
+          tooltip="Dismiss"
+          size="sm"
           onClick={onDismiss}
-          className="-mt-1 -mr-1 flex size-7 shrink-0 items-center justify-center rounded-full text-ink-faint transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="-mt-1 -mr-1"
         >
           <X className="size-4" aria-hidden />
-        </button>
+        </IconButton>
       </header>
 
       {phase === 'running' && activity.length > 0 ? (

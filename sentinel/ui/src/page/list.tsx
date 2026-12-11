@@ -23,7 +23,7 @@ import {
   TableRow,
   TableViewport,
 } from '@iii-dev/console-ui'
-import { ChevronRight, Inbox } from 'lucide-react'
+import { ChevronRight, Inbox } from '@iii-workers/icons'
 import { useRef, useState } from 'react'
 import { InvestigateMany } from './InvestigateMany'
 import type { Client, GroupSummary, StatusResponse, InvestigationManyResult } from '../api'

@@ -31,6 +31,29 @@ export function isAwaitingAnswer(
   )
 }
 
+/**
+ * Whether the session finished its turn and a live observer will wake it
+ * (`harness::observers::waiting`): it waits on an observation, it is not
+ * idle. A working, failed or question-asking chat says that instead.
+ */
+export function isWaitingOnObserver(
+  conversation: Pick<Conversation, 'status' | 'statusReason' | 'waitingOn'>,
+): boolean {
+  return (
+    !!conversation.waitingOn &&
+    conversation.status !== 'working' &&
+    conversation.status !== 'error' &&
+    !isAwaitingAnswer(conversation)
+  )
+}
+
+/** The words for a chat waiting on its observers (the sidebar row's). */
+export function waitingOnObserverText(observers: number): string {
+  return observers === 1
+    ? 'Waiting on an observer'
+    : `Waiting on ${observers} observers`
+}
+
 /** The function id of the agent's question card. */
 const ASK_FUNCTION_ID = 'harness::ask'
 /** `details.status` of an ask the harness accepted and showed. */

@@ -85,7 +85,7 @@ export function Breadcrumb({
                     render={<button type="button" onClick={item.onClick} />}
                     className={cn(
                       segmentClassName,
-                      'cursor-pointer border-0 bg-transparent hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+                      'cursor-pointer border-0 bg-transparent hover:bg-surface-hover hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
                       emphasis
                         ? 'font-semibold text-foreground'
                         : 'text-muted-foreground',

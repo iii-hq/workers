@@ -7,7 +7,7 @@
 
 import { type Host, IconButton, ShadcnButton, StatusDot } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Copy, Mic, Send, Square, Trash2 } from 'lucide-react'
+import { Copy, Mic, Send, Square, Trash2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { DictationController } from '../lib/dictation'
 import { useDictation } from '../lib/dictation'

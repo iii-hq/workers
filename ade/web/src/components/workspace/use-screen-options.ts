@@ -1,5 +1,4 @@
 import {
-  Activity,
   Box,
   Brain,
   Clock,
@@ -25,7 +24,8 @@ import {
   SquareKanban,
   SquareTerminal,
   Ticket,
-} from 'lucide-react'
+  Traces,
+} from '@iii-workers/icons'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { buildViewOptions } from '@/lib/nav-options'
 import { useExtPages } from '@/lib/ui-slots'
@@ -186,7 +186,7 @@ export function useScreenOptions(): {
       if (option.value === 'traces') {
         return {
           ...option,
-          icon: Activity,
+          icon: Traces,
           description: 'Execution traces and spans.',
           keywords: ['observability', 'logs'],
         }

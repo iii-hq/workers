@@ -1,6 +1,6 @@
 import * as ConsoleUi from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { LoaderCircle } from 'lucide-react'
+import { LoaderCircle } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type BrowserClickOptions, type BrowserPickHint, elementLabel } from '../lib/browser'
 import { cn } from '../lib/cn'

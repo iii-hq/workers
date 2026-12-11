@@ -30,7 +30,7 @@ import {
   RotateCcw,
   Tag,
   Trash2,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Callout, Crumbs, Prop, Section } from './plan/parts'
 import { TicketRows } from './plan/ticket-rows'
@@ -181,7 +181,12 @@ export function ReleasesPage({
   let body: ReactNode
   if (!data) {
     body = error ? (
-      <Notice actionLabel="Retry" detail={error} onAction={() => void reload()} title="The releases could not be read" />
+      <Notice
+        actionLabel="Retry"
+        detail={error}
+        onAction={() => void reload()}
+        title="The releases could not be read"
+      />
     ) : (
       <div aria-busy={loading} aria-label="Loading releases" className="kb-plan-list">
         {[0, 1, 2, 3].map((index) => (
@@ -359,7 +364,10 @@ function ReleaseRow({ release, data, onOpen }: { release: ReleaseView; data: Boa
           {releaseStatusText(release)}
         </StatusBadge>
       </span>
-      <span className="kb-plan-row__when" data-none={!release.target_at && release.status !== 'released' ? 'true' : undefined}>
+      <span
+        className="kb-plan-row__when"
+        data-none={!release.target_at && release.status !== 'released' ? 'true' : undefined}
+      >
         {when}
       </span>
       <span className="kb-plan-row__counts" aria-label="Tickets by status">
@@ -559,7 +567,9 @@ function ReleaseDetail({
       )}
       <ShadcnDropdownMenu>
         <ShadcnDropdownMenuTrigger
-          render={<ShadcnButton aria-label="More actions for this release" size="icon-sm" type="button" variant="ghost" />}
+          render={
+            <ShadcnButton aria-label="More actions for this release" size="icon-sm" type="button" variant="ghost" />
+          }
         >
           <MoreHorizontal size={16} />
         </ShadcnDropdownMenuTrigger>
@@ -632,7 +642,13 @@ function ReleaseDetail({
             drift.length > 0 ? (
               <Callout
                 action={
-                  <ShadcnButton disabled={busy} onClick={() => void addDrift()} size="sm" type="button" variant="outline">
+                  <ShadcnButton
+                    disabled={busy}
+                    onClick={() => void addDrift()}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
                     Add {plural(drift.length, 'ticket')}
                   </ShadcnButton>
                 }
@@ -677,7 +693,14 @@ function ReleaseDetail({
 
           {open.length > 0 ? (
             <Section count={open.length} flush title="Not done">
-              <TicketRows agents={agents} canOpenPane={canOpenPane} data={data} host={host} label="Not done" tickets={open} />
+              <TicketRows
+                agents={agents}
+                canOpenPane={canOpenPane}
+                data={data}
+                host={host}
+                label="Not done"
+                tickets={open}
+              />
             </Section>
           ) : null}
           {done.length > 0 ? (
@@ -698,12 +721,21 @@ function ReleaseDetail({
               title={doneHeading}
             >
               {showDone ? (
-                <TicketRows agents={agents} canOpenPane={canOpenPane} data={data} host={host} label={doneHeading} tickets={done} />
+                <TicketRows
+                  agents={agents}
+                  canOpenPane={canOpenPane}
+                  data={data}
+                  host={host}
+                  label={doneHeading}
+                  tickets={done}
+                />
               ) : null}
             </Section>
           ) : null}
           {mine.length === 0 ? (
-            <p className="kb-plan-quiet">No ticket is in this release yet. Add them from the board or the List layout.</p>
+            <p className="kb-plan-quiet">
+              No ticket is in this release yet. Add them from the board or the List layout.
+            </p>
           ) : null}
         </div>
 

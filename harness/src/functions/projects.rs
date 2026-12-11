@@ -98,8 +98,8 @@ pub struct ProjectCreateRequest {
     pub color: String,
     /// 1-20 absolute folders; `~` is expanded on the engine's computer.
     pub folders: Vec<String>,
-    /// Stamp the root conversations already in these folders whose
-    /// `project_id` is missing or `"none"`.
+    /// Stamp the root conversations already in these folders that have no
+    /// `project_id`. One kept out on purpose (`"none"`) stays out.
     #[serde(default)]
     pub bring_existing: Option<bool>,
     /// The project's Claude Code account: `{mode: "global"}` (the default)
@@ -468,7 +468,7 @@ pub fn is_root(summary: &SessionSummary) -> bool {
 
 /// The root sessions `bring_existing` stamps: in `project`'s folders by the
 /// longest-prefix rule over every project, through one of `added` folders,
-/// with `project_id` missing or `"none"`.
+/// with no `project_id`. `"none"` is a choice (No project), so it stays.
 pub fn bring_candidates(
     sessions: &[SessionSummary],
     project: &Project,
@@ -478,7 +478,7 @@ pub fn bring_candidates(
     sessions
         .iter()
         .filter(|s| is_root(s))
-        .filter(|s| matches!(s.meta_str(METADATA_KEY), None | Some(NONE)))
+        .filter(|s| s.meta_str(METADATA_KEY).is_none())
         .filter(|s| {
             session_root(s)
                 .and_then(|root| projects::project_and_folder_of(root, all_projects))
@@ -624,6 +624,7 @@ mod tests {
         let sessions = vec![
             session("s_web", json!({ "fs_scope": { "root": "/w/web" } })),
             session("s_api_sub", json!({ "fs_scope": { "root": "/w/api/src" } })),
+            // Kept out on purpose (No project): a new project never takes it.
             session(
                 "s_none",
                 json!({ "fs_scope": { "root": "/w/web" }, "project_id": "none" }),
@@ -650,7 +651,7 @@ mod tests {
         ];
         assert_eq!(
             ids(bring_candidates(&sessions, &web, &all, &web.folders)),
-            ["s_web", "s_api_sub", "s_none"]
+            ["s_web", "s_api_sub"]
         );
         // With update, only the folders added in that call.
         assert_eq!(

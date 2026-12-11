@@ -15,7 +15,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@iii-dev/console-ui'
-import { ChevronRight, CircleAlert } from 'lucide-react'
+import { ChevronRight, CircleAlert } from '@iii-workers/icons'
 import { useState } from 'react'
 import type { ExplainResult, PlanNode } from '../lib/rpc'
 
@@ -133,12 +133,14 @@ function Node({
 
         {mine.map((w) => (
           <Tooltip key={w.kind}>
-            <TooltipTrigger asChild>
-              <span className="db-plan-warn">
-                <CircleAlert size={16} aria-label={w.kind} />
-              </span>
-            </TooltipTrigger>
-            <TooltipContent side="top">{w.message}</TooltipContent>
+            <TooltipTrigger
+              render={
+                <span className="db-plan-warn">
+                  <CircleAlert size={16} aria-label={w.kind} />
+                </span>
+              }
+            />
+            <TooltipContent>{w.message}</TooltipContent>
           </Tooltip>
         ))}
 

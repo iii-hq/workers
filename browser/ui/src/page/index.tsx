@@ -26,7 +26,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { Globe, HatGlasses, Plus } from 'lucide-react'
+import { Globe, HatGlasses, Plus } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   errorMessage,

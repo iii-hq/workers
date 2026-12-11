@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react'
+import { Plus } from '@iii-workers/icons'
 import {
   type CSSProperties,
   Fragment,
@@ -88,6 +88,7 @@ import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
 import { trackScreens } from '@/lib/telemetry'
 import { cn } from '@/lib/utils'
+import { scheduleVoiceAutoInstall } from '@/lib/voice-setup'
 import {
   clearTabDirty,
   dirtyReasonsForPane,
@@ -223,6 +224,9 @@ export function App({
   const [themePreference, setThemePreference] = useThemePreference()
   const [theme] = useTheme()
   useEffect(() => armCompletionBell(), [])
+  // A stack without the voice worker gets it once, in the background, so
+  // the composer's mic works for a new person (see lib/voice-setup).
+  useEffect(() => scheduleVoiceAutoInstall(), [])
   const { setDirty: setSettingsDirty, tryNavigate: trySettingsNavigation } =
     useUnsavedGuard({ guardHashNavigation: true })
   const [view] = useHashRoute()

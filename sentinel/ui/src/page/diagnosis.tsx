@@ -13,7 +13,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import type { ChipTone, Host } from '@iii-dev/console-ui'
-import { FileCode, MessageSquare, ScanSearch } from 'lucide-react'
+import { FileCode, MessageSquare, ScanSearch } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import type { Diagnosis, DiagnosisRecord, GroupSummary, Investigation } from '../api'
 import { Dot } from './marks'

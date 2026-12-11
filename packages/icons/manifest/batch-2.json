@@ -1,0 +1,242 @@
+{
+ "ChartColumn": {
+  "file": "chart-column",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Chart graph"
+ },
+ "CloudDownload": {
+  "file": "cloud-download",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Cloud download"
+ },
+ "CloudUpload": {
+  "file": "cloud-upload",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Cloud upload"
+ },
+ "Copy": {
+  "file": "copy",
+  "source": "iconly",
+  "style": "bulk",
+  "iconlyName": "Copy 2",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "CaseUpper": {
+  "file": "case-upper",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Cat": {
+  "file": "cat",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ChartNoAxesColumnIncreasing": {
+  "file": "chart-no-axes-column-increasing",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Check": {
+  "file": "check",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Checkmark"
+ },
+ "Cherry": {
+  "file": "cherry",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ChevronDown": {
+  "file": "chevron-down",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ChevronLeft": {
+  "file": "chevron-left",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ChevronRight": {
+  "file": "chevron-right",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ChevronUp": {
+  "file": "chevron-up",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ChevronsDown": {
+  "file": "chevrons-down",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ChevronsDownUp": {
+  "file": "chevrons-down-up",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ChevronsUp": {
+  "file": "chevrons-up",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ChevronsUpDown": {
+  "file": "chevrons-up-down",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Circle": {
+  "file": "circle",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "CircleAlert": {
+  "file": "circle-alert",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Danger Circle",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "CircleArrowUp": {
+  "file": "circle-arrow-up",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Arrow - Up Circle"
+ },
+ "CircleCheck": {
+  "file": "circle-check",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Check circle"
+ },
+ "CircleDashed": {
+  "file": "circle-dashed",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "CircleDot": {
+  "file": "circle-dot",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "CircleHelp": {
+  "file": "circle-help",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "question mark circle"
+ },
+ "CircleOff": {
+  "file": "circle-off",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "CirclePause": {
+  "file": "circle-pause",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Pause Circle"
+ },
+ "CirclePlus": {
+  "file": "circle-plus",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "CircleSmall": {
+  "file": "circle-small",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "CircleStop": {
+  "file": "circle-stop",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Stop Circle"
+ },
+ "CircleX": {
+  "file": "circle-x",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "remove circle"
+ },
+ "ClipboardCheck": {
+  "file": "clipboard-check",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Clipboard check"
+ },
+ "ClipboardCopy": {
+  "file": "clipboard-copy",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Clipboard"
+ },
+ "ClipboardPaste": {
+  "file": "clipboard-paste",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Clipboard download"
+ },
+ "Clock": {
+  "file": "clock",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Time Circle",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Cloud": {
+  "file": "cloud",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Clouds",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Code": {
+  "file": "code",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Code",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Coffee": {
+  "file": "coffee",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Columns2": {
+  "file": "columns-2",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Columns3": {
+  "file": "columns-3",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Compass": {
+  "file": "compass",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Discovery",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Container": {
+  "file": "container",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "CopyPlus": {
+  "file": "copy-plus",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "CornerDownLeft": {
+  "file": "corner-down-left",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ }
+}

@@ -1,8 +1,8 @@
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight } from '@iii-workers/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Caret } from '@/components/ui/Caret'
+import { Pressable } from '@/components/ui/Pressable'
 import { formatTurnDuration } from '@/lib/turn-summary'
-import { cn } from '@/lib/utils'
 import type { ThoughtMessage as ThoughtMessageType } from '@/types/chat'
 import './thinking-motion.css'
 
@@ -89,31 +89,53 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
   }, [explicitLineCount, open])
 
   const state = streaming ? 'streaming' : 'done'
+  const foldId = useId()
+  const doneLabel = thoughtLabel({ ...message, streaming: false })
 
   return (
     <div className="chat-thought" data-state={state}>
       <div className="chat-thought__presence-inner">
-        <details
-          className="iii-details group/thought"
-          open={open}
-          onToggle={(event) => setOpen(event.currentTarget.open)}
+        {/* The fold is a button over a height track, not a <details>: a
+            native details closes in one frame and everything under it
+            jumps up, while the track folds over its content and the rows
+            below ride up with it. The label swaps in place the same way
+            the tool card's "Calling" becomes "Called". */}
+        <Pressable
+          className="chat-thought__summary inline-flex items-center gap-1.5 select-none"
+          aria-expanded={open}
+          aria-controls={foldId}
+          data-open={open || undefined}
+          onClick={() => setOpen((value) => !value)}
         >
-          <summary className="chat-thought__summary inline-flex items-center gap-1.5 select-none">
-            <ChevronRight
-              aria-hidden
-              className="iii-chev size-4 shrink-0 text-ink-ghost"
-            />
-            <span className="flex items-center gap-1.5">
-              <span
-                className={cn(
-                  streaming ? 'thinking-shimmer' : 'text-ink-faint',
-                )}
-              >
-                {thoughtLabel(message)}
-              </span>
-              {streaming ? <Caret className="h-[10px] w-[5px]" /> : null}
+          <ChevronRight
+            aria-hidden
+            className="iii-chev size-4 shrink-0 text-ink-ghost"
+          />
+          <span className="chat-thought__label">
+            <span
+              className="chat-thought__label-layer thinking-shimmer"
+              data-active={streaming || undefined}
+              aria-hidden={!streaming}
+            >
+              Thinking
+              <Caret className="h-2.5 w-1.25" />
             </span>
-          </summary>
+            <span
+              className="chat-thought__label-layer text-ink-faint"
+              data-active={!streaming || undefined}
+              aria-hidden={streaming}
+            >
+              {doneLabel}
+            </span>
+          </span>
+        </Pressable>
+        <div
+          id={foldId}
+          className="chat-thought__fold"
+          data-open={open || undefined}
+          aria-hidden={!open}
+          inert={open ? undefined : true}
+        >
           <div className="chat-thought__body whitespace-pre-wrap break-words">
             <div
               ref={viewportRef}
@@ -125,24 +147,23 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
               <div ref={contentRef} className="chat-thought__content">
                 {message.content || (
                   <span className="text-ink-ghost not-italic">
-                    No content yet…
+                    No content yet
                   </span>
                 )}
               </div>
             </div>
             {hasOverflow ? (
-              <button
-                type="button"
+              <Pressable
                 className="chat-thought__disclosure"
                 aria-controls={contentId}
                 aria-expanded={expanded}
                 onClick={() => setExpanded((value) => !value)}
               >
                 {expanded ? 'Show latest 5 lines' : 'Show full thinking'}
-              </button>
+              </Pressable>
             ) : null}
           </div>
-        </details>
+        </div>
       </div>
     </div>
   )

@@ -1,4 +1,4 @@
-import { ChevronRight, EyeOff } from 'lucide-react'
+import { ChevronRight, EyeOff } from '@iii-workers/icons'
 import type { TraceListItem } from '../hooks/useTraceData'
 import { getWorkerColor } from '../lib/traceColors'
 import { type RowLabelConfig, resolveRowLabel } from '../lib/traceListItem'

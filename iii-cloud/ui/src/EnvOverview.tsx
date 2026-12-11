@@ -17,7 +17,7 @@ import {
   Plus,
   RotateCcw,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ReactNode, useEffect } from 'react'
 import { AutoButton } from './AutoButton'
 import { useCloud } from './api'

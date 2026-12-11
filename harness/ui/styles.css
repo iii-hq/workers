@@ -142,7 +142,7 @@
   color: var(--color-ink);
 }
 [data-iii-ui="harness"] .harness-ui-strong {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
   font-variant-numeric: tabular-nums;
 }
@@ -218,7 +218,7 @@
 }
 [data-iii-ui="harness"] .harness-ui-hero-num {
   font-size: 22px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 26px;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
@@ -247,7 +247,7 @@
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
   color: var(--color-ink);
 }
@@ -292,85 +292,6 @@
   background: var(--color-warn);
   pointer-events: none;
 }
-/* Before the first reply: a raised card in the live layout's shape. The
-   hero number is the window size; the badge sits where the share pill will;
-   the ghost bar is the stacked bar's own hues at low strength over the free
-   track, breathing on the shared pulse recipe so it reads as waiting, not
-   broken; then a legend of what will fill it. */
-[data-iii-ui="harness"] .harness-ui-empty {
-  gap: 12px;
-  padding: 14px 16px 16px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-xl);
-  background: var(--color-surface);
-}
-[data-iii-ui="harness"] .harness-ui-empty .harness-ui-hero {
-  margin-top: 0;
-}
-[data-iii-ui="harness"] .harness-ui-empty-badge {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-full);
-  background: var(--color-panel-raised);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 18px;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui="harness"] .harness-ui-empty-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--color-ok);
-}
-[data-iii-ui="harness"] .harness-ui-empty-track {
-  display: flex;
-  column-gap: 2px;
-  width: 100%;
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-active);
-  overflow: hidden;
-}
-[data-iii-ui="harness"] .harness-ui-empty-track > span {
-  display: block;
-  flex: 0 0 auto;
-  height: 100%;
-  border-radius: var(--radius-full);
-  opacity: 0.4;
-}
-/* Two columns of swatch + name: what each hue in the bar will stand for. */
-[data-iii-ui="harness"] .harness-ui-empty-legend {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 12px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-[data-iii-ui="harness"] .harness-ui-empty-legend > li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--color-ink-faint);
-  white-space: nowrap;
-}
-[data-iii-ui="harness"] .harness-ui-empty-text {
-  margin: 0;
-  padding-top: 12px;
-  border-top: 1px solid var(--color-edge);
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--color-ink-faint);
-  text-wrap: pretty;
-}
 /* Legend: 28px rows, no rules. Swatch, label, tokens, share. */
 [data-iii-ui="harness"] .harness-ui-legend {
   display: flex;
@@ -398,7 +319,7 @@
 }
 [data-iii-ui="harness"] .harness-ui-legend-val {
   flex: none;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
 }
 [data-iii-ui="harness"] .harness-ui-legend-pct {
@@ -576,7 +497,7 @@
 }
 [data-iii-ui="harness"] .harness-ui-table thead th {
   font-size: 11px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-ghost);
   white-space: nowrap;
 }
@@ -593,7 +514,7 @@
 /* The name takes what the value columns leave, and truncates there. */
 [data-iii-ui="harness"] .harness-ui-models tbody th {
   max-width: 0;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   text-align: left;
   color: var(--color-ink);
 }
@@ -643,7 +564,7 @@
   white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 /* The ListItem trailing slot is a block: cost and chevron sit side by side. */
 [data-iii-ui="harness"] .harness-ui-sub-trailing {
@@ -676,7 +597,7 @@
 /* A lower bound: some session left the counter unreported. */
 [data-iii-ui="harness"] .harness-ui-bound {
   color: var(--color-ink-faint);
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 [data-iii-ui="harness"] .harness-ui-footnote {
   display: flex;
@@ -736,7 +657,7 @@
 }
 [data-iii-ui="harness"] .harness-ui-cost-label {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui="harness"] .harness-ui-cost-share {
   flex: none;
@@ -954,7 +875,7 @@
   min-width: 0;
   padding: 12px;
   border-radius: var(--radius-xl);
-  background: var(--color-bg);
+  background: var(--color-panel-raised);
   font-family: var(--font-sans);
   color: var(--color-ink);
 }
@@ -991,7 +912,7 @@
   gap: 6px;
   min-width: 0;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 1.5;
   color: var(--color-ink-faint);
 }
@@ -1023,7 +944,7 @@
 [data-iii-ui="harness"] .harness-ui-ask-question {
   min-width: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -1092,7 +1013,7 @@
   background: none;
   font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 1.55;
   color: var(--color-ink);
   cursor: pointer;
@@ -1147,44 +1068,50 @@
   gap: 6px;
   transition: opacity var(--motion-duration-control) var(--motion-ease-standard);
 }
-/* Each option is a hairline card on the canvas: the lines do the grouping,
-   so no row needs a filled slab to read as a choice. Chosen = the edge
-   steps up to ink-ghost and the surface tone comes in underneath; hover
-   only lifts the edge. The row stays its 36px touch height on a phone. */
+/* Each option is the preset's choice card (shadcn Field): the border
+   hairline, a soft wash on hover, and when chosen a primary-tinted edge and
+   fill. The whole card is the control: the checkbox's label stretches over
+   it (below), so a click anywhere on the card ticks it, not only on the box.
+   The row stays a 36px touch height, 44px on a phone. */
 [data-iii-ui="harness"] .harness-ui-ask-option {
-  /* The row's two edges, both a step of ink-ghost over the hairline token:
-     the rest edge needs about a quarter to clear the discernible line
-     (edge alone measures Lc 10 in light), the chosen edge half, so the
-     chosen row reads as chosen without a hard ring (ink-ghost alone is
-     Lc 59 in light). Measured 2026-12-07, both appearances. */
-  --harness-ui-ask-edge: color-mix(in oklab, var(--color-edge), var(--color-ink-ghost) 25%);
-  --harness-ui-ask-edge-chosen: color-mix(in oklab, var(--color-edge), var(--color-ink-ghost) 50%);
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 2px;
   min-height: 36px;
-  padding: 7px 12px;
-  border: 1px solid var(--harness-ui-ask-edge);
-  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
   transition:
     background-color var(--motion-duration-control) var(--motion-ease-standard),
-    border-color var(--motion-duration-control) var(--motion-ease-standard);
+    border-color var(--motion-duration-control) var(--motion-ease-standard),
+    box-shadow var(--motion-duration-control) var(--motion-ease-standard);
+}
+/* The label covers the card. Not on the Other row once its field is open:
+   there the field takes the clicks. */
+[data-iii-ui="harness"] .harness-ui-ask-option:not([data-other]) .harness-ui-ask-choice::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+[data-iii-ui="harness"] .harness-ui-ask-option:not([data-other]):not(:has(input:disabled)) {
+  cursor: pointer;
 }
 /* Hover only where there is a pointer to hover with: a tap on a phone would
-   leave the lift behind. */
+   leave the wash behind. */
 @media (hover: hover) and (pointer: fine) {
-  [data-iii-ui="harness"] .harness-ui-ask-option:hover {
-    border-color: var(--harness-ui-ask-edge-chosen);
-  }
-  [data-iii-ui="harness"] .harness-ui-ask-option:hover .harness-ui-ask-choice [data-slot="checkbox"][data-unchecked] {
-    border-color: var(--color-ink-faint);
+  [data-iii-ui="harness"] .harness-ui-ask-option:not(:has(input:disabled)):hover {
+    background: var(--color-surface-hover);
   }
 }
-/* The chosen option: a stronger edge over the surface tone, never accent. */
-[data-iii-ui="harness"] .harness-ui-ask-option:has(input:checked) {
-  border-color: var(--harness-ui-ask-edge-chosen);
-  background: var(--color-surface);
+/* The chosen option keeps the card's own edge and surface: the blue
+   checkbox alone says which one is picked. */
+/* Keyboard focus rings the card, the preset's ring. */
+[data-iii-ui="harness"] .harness-ui-ask-option:has(input:focus-visible) {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px var(--color-rule-focus);
 }
 /* Press feedback on the box itself: it dips while the pointer is down and
    springs back on release, so the row answers the finger before the state
@@ -1221,13 +1148,18 @@
   align-items: center;
 }
 [data-iii-ui="harness"] .harness-ui-ask-choice .iii-ui-checkbox__label {
+  color: var(--color-ink);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }
 /* Under the label text: the box (1.125rem) plus the recipe's gap (0.5rem). */
 [data-iii-ui="harness"] .harness-ui-ask-desc {
   padding-left: calc(1.125rem + 0.5rem);
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1.5;
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink-faint);
   overflow-wrap: anywhere;
 }
@@ -1235,8 +1167,8 @@
    the label keeps its weight and the hint reads as a note, not a badge. */
 [data-iii-ui="harness"] .harness-ui-ask-reco {
   margin-inline-start: 6px;
-  font-size: 12px;
-  font-weight: 400;
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink-faint);
   white-space: nowrap;
 }
@@ -1244,33 +1176,30 @@
   content: "·";
   margin-inline-end: 6px;
 }
-/* Other is the last option row. Ticked, its field takes the label's place
-   on the same line: box, then a bare field, nothing nested. */
-[data-iii-ui="harness"] .harness-ui-ask-option[data-other] {
-  flex-direction: row;
-  align-items: center;
-  gap: 0;
-}
-[data-iii-ui="harness"] .harness-ui-ask-option[data-other] .harness-ui-ask-choice {
-  width: auto;
-  flex: none;
-}
+/* Other is the last option row, two lines in every state: the label, then
+   a slot that holds "Write your own answer" or, once ticked, the field. The
+   slot is one line tall either way (both are 14px on a 1.5 leading), so
+   ticking Other never changes the card's height; the field fades into the
+   slot where the hint was. */
 [data-iii-ui="harness"] .harness-ui-ask-other {
   display: flex;
-  flex: 1 1 auto;
   min-width: 0;
-  /* The field settles in from just above its place; unticking removes it
-     at once, so the exit is never slower than the enter. */
+  min-height: 21px;
+  align-items: center;
+}
+[data-iii-ui="harness"] .harness-ui-ask-other > .harness-ui-ask-other-input {
+  margin-left: calc(1.125rem + 0.5rem);
   opacity: 1;
-  transform: translateY(0);
-  transition:
-    opacity var(--motion-duration-control) var(--motion-ease-enter),
-    transform var(--motion-duration-control) var(--motion-ease-enter);
+  transition: opacity var(--motion-duration-control) var(--motion-ease-enter);
 }
 @starting-style {
-  [data-iii-ui="harness"] .harness-ui-ask-other {
+  [data-iii-ui="harness"] .harness-ui-ask-other > .harness-ui-ask-other-input {
     opacity: 0;
-    transform: translateY(-4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-iii-ui="harness"] .harness-ui-ask-other > .harness-ui-ask-other-input {
+    transition: none;
   }
 }
 /* A bare field: the row's own edge is its frame, and the row lifts that
@@ -1317,14 +1246,13 @@
 }
 /* The note keeps at least 12rem beside the buttons; with less, it takes its
    own line and the buttons stay at the end of the next one, instead of the
-   note squeezing into a column a word wide. An empty note claims nothing. */
+   note squeezing into a column a word wide.
 [data-iii-ui="harness"] .harness-ui-ask-foot .harness-ui-ask-note {
   flex: 1 1 12rem;
   min-width: 0;
 }
-[data-iii-ui="harness"] .harness-ui-ask-foot .harness-ui-ask-note:empty {
-  flex-basis: 0;
-}
+/* An emptied note keeps its slot: when "Pick an answer to send" clears on a
+   pick, the buttons stay on their line instead of jumping up one. */
 [data-iii-ui="harness"] .harness-ui-ask-foot .harness-ui-ask-note + * {
   margin-inline-start: auto;
 }
@@ -1397,4 +1325,9 @@
   [data-iii-ui="harness"] .harness-ui-ask-foot button {
     min-height: 44px;
   }
+}
+
+/* Before the first reply a category reads a faint "—", not a value. */
+[data-iii-ui="harness"] .harness-ui-legend-val[data-pending] {
+  color: var(--color-ink-ghost);
 }

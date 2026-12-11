@@ -25,8 +25,14 @@ export function sentenceStart(text: string): string {
   )
 }
 
+/** The harness's word for a Stop, as the chat says it. Older turns kept the
+ *  harness's original wording, so it is translated here rather than only
+ *  changed at the source. */
+const STOP_NOTICE = /^stopped by (the )?user\.?$/i
+
 export function splitNotice(content: string): NoticeCopy {
   const trimmed = content.trim()
+  if (STOP_NOTICE.test(trimmed)) return { headline: 'Interrupted by the user.' }
   const dash = /\s[—–]\s/.exec(trimmed)
   if (!dash || dash.index === 0 || dash.index > HEADLINE_LIMIT) {
     return { headline: sentenceStart(trimmed) }

@@ -30,7 +30,7 @@ export function MemoryList({
             key={item.key}
             className="grid grid-cols-1 items-baseline gap-x-4 @sm:grid-cols-[minmax(0,1fr)_auto]"
           >
-            <p className="text-pretty wrap-break-word font-sans text-[13px] leading-5 text-ink">
+            <p className="text-pretty wrap-break-word font-sans text-body leading-5 text-ink">
               {item.text}
             </p>
             <span className="font-mono text-meta leading-5 tabular-nums text-ink-ghost">

@@ -39,7 +39,7 @@ import {
   GitMerge,
   PenLine,
   Trash2,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionRail, type GitAction, menuItems } from './ActionRail'
 import { glyphColor, glyphOf } from './CommitGraph'

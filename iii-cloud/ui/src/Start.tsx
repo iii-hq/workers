@@ -4,7 +4,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog, EmptyState, PageMain, Panel, PanelHeader, Skeleton, Toolbar } from '@iii-dev/console-ui'
-import { ChevronRight, Cloud, ExternalLink, FolderGit2, Plus } from 'lucide-react'
+import { ChevronRight, Cloud, ExternalLink, FolderGit2, Plus } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'

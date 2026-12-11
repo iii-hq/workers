@@ -1,5 +1,5 @@
+import { ArrowRight, SquareFunction, TriangleAlert } from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { ArrowRight, SquareFunction, TriangleAlert } from 'lucide-react'
 import { ActionLine, ActivityMetadata, MetaRow } from './ActivityMetadata'
 import { Badge } from './Badge'
 import { Chip } from './Chip'

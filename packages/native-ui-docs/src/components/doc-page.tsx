@@ -1,4 +1,4 @@
-import { FileText } from 'lucide-react'
+import { FileText } from '@iii-workers/icons'
 import Link from 'next/link'
 import type { ReactNode } from 'react'
 import { groupOf, sinceOf } from '@/lib/catalog'

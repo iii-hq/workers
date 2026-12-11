@@ -13,7 +13,7 @@
  */
 
 import { ActionLine, Badge, Button, Card, type Host, MetaRow } from '@iii-dev/console-ui'
-import { ArrowUpCircle, Puzzle, ShieldAlert, TriangleAlert } from 'lucide-react'
+import { ArrowUpCircle, Puzzle, ShieldAlert, TriangleAlert } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { errorText, kitsApi, useKitsChange } from '../kits/api'
 import { functionsSummary, initialSteps, ownerLabel, workerLine } from '../kits/model'

@@ -27,7 +27,7 @@ import {
   SquareFunction,
   X,
   Zap,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -37,6 +37,8 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Button } from '@/components/shadcn/button'
+import { Dialog, DialogContent } from '@/components/shadcn/dialog'
 import {
   InputGroup,
   InputGroupAddon,
@@ -53,6 +55,8 @@ import {
 import { toggleVariants } from '@/components/shadcn/toggle'
 import { Kbd } from '@/components/ui/Kbd'
 import { KeyCombo } from '@/components/ui/KeyCombo'
+import { KeyHint } from '@/components/ui/KeyHint'
+import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useTypewriter } from '@/hooks/use-typewriter'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
@@ -135,7 +139,7 @@ const KIND_ACTION: Record<PaletteKind, string> = {
 /** Flat key caps: a hairline box, no fill and no shadow, so a row's
  *  shortcut reads as a label, not a button. */
 const CAP =
-  'h-5 min-w-5 rounded-[5px] border border-border bg-transparent px-1 font-inter text-meta font-medium text-muted-foreground shadow-none'
+  'h-5 min-w-5 rounded-sm border border-border bg-transparent px-1 font-inter text-meta font-medium text-muted-foreground shadow-none'
 
 /** The filter row's chips: a quiet label that fills when chosen. Tab
  *  cycles them from the keyboard; the pointer picks one outright. */
@@ -151,7 +155,9 @@ const ROW_TITLE = 'truncate text-base text-foreground sm:text-sm'
 const TILE =
   'relative flex size-7 shrink-0 items-center justify-center rounded-md border transition-colors duration-[var(--motion-duration-control)]'
 const TILE_IDLE = 'border-border bg-card text-muted-foreground'
-const TILE_ON = 'border-input/80 bg-card text-foreground'
+/** The picked row's tile: the same neutral highlight a menu item takes
+ *  (`bg-muted`, full ink), with the tile on the palette's own surface. */
+const TILE_ON = 'border-border bg-popover text-foreground'
 
 /** One glyph per kind, for rows that bring none of their own. They echo
  *  the rest of the app: a workspace is the tab strip's window, a command
@@ -320,10 +326,7 @@ function Highlighted({
     if (end <= start) continue
     if (start > cursor) parts.push(text.slice(cursor, start))
     parts.push(
-      <mark
-        key={start}
-        className="bg-transparent text-blue-600 dark:text-blue-400"
-      >
+      <mark key={start} className="bg-transparent font-medium text-foreground">
         {text.slice(start, end)}
       </mark>,
     )
@@ -387,6 +390,8 @@ export function CommandPalette({
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<PaletteKind | 'all'>('all')
   const [active, setActive] = useState(0)
+  // The lit row's id: see `select` and `restart` below.
+  const activeIdRef = useRef<string | null>(null)
   const [engineEntries, setEngineEntries] = useState<PaletteEntry[]>([])
   const [engineError, setEngineError] = useState<string | null>(null)
   const [sourceEntries, setSourceEntries] = useState<PaletteEntry[]>([])
@@ -436,6 +441,7 @@ export function CommandPalette({
     const opener = document.activeElement as HTMLElement | null
     setQuery(initialQuery)
     setFilter('all')
+    activeIdRef.current = null
     setActive(0)
     setRecents(loadRecents())
     inputRef.current?.focus()
@@ -627,10 +633,16 @@ export function CommandPalette({
   // Rows arrive on their own schedule (sources answer late, the engine
   // inventory lands), so the highlight follows the row, not its position:
   // Enter always runs what was lit a moment ago.
-  const activeIdRef = useRef<string | null>(null)
   const select = (index: number) => {
     activeIdRef.current = flat[index]?.id ?? null
     setActive(index)
+  }
+  // A new query or scope starts over on its best match: without dropping the
+  // remembered row, the effect below put the old pick back whenever it still
+  // matched, so typing never moved the highlight to what you were typing.
+  const restart = () => {
+    activeIdRef.current = null
+    setActive(0)
   }
   useEffect(() => {
     const at = flat.findIndex((entry) => entry.id === activeIdRef.current)
@@ -696,7 +708,7 @@ export function CommandPalette({
       const index = FILTERS.findIndex((option) => option.id === filter)
       const next = (index + step + FILTERS.length) % FILTERS.length
       setFilter(FILTERS[next].id)
-      setActive(0)
+      restart()
       return
     }
     if (matchesKeybinding('palette.choose', event, platform)) {
@@ -715,11 +727,11 @@ export function CommandPalette({
       if (mode) {
         event.preventDefault()
         setQuery('')
-        setActive(0)
+        restart()
       } else if (filter !== 'all') {
         event.preventDefault()
         setFilter('all')
-        setActive(0)
+        restart()
       }
     }
   }
@@ -735,36 +747,31 @@ export function CommandPalette({
   // to the field so the next keystroke still searches.
   const pickFilter = (id: PaletteKind | 'all') => {
     setFilter(id)
-    setActive(0)
+    restart()
     inputRef.current?.focus()
   }
 
+  // The shared Dialog: its scrim (no blur over the page), focus trap,
+  // Escape and scroll lock; the card keeps only the palette's own layout.
   return (
-    <div
-      style={viewportStyle}
-      className="command-palette-scrim fixed inset-0 z-50 flex items-start justify-center bg-scrim supports-backdrop-filter:backdrop-blur-sm sm:pt-[12vh]"
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
     >
-      {/* The scrim is a real button so dismissing by click is reachable
- without a mouse; the dialog below owns every other key. On a phone
- the dialog covers it, which is why that layout carries its own
- close affordance. */}
-      <button
-        type="button"
-        aria-label="Close command palette"
-        tabIndex={-1}
-        className="absolute inset-0 cursor-default"
-        onClick={onClose}
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
+      <DialogContent
+        showCloseButton={false}
         aria-label="Command palette"
-        className="command-palette-card relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-dialog-surface font-inter tracking-[-0.006em] antialiased shadow-[0_24px_56px_-12px_rgb(0_0_0/0.18),0_6px_16px_-6px_rgb(0_0_0/0.08)] ring-dialog-edge sm:h-[min(32rem,76vh)] sm:w-[min(42rem,92vw)] sm:rounded-xl sm:ring-1 dark:shadow-[0_24px_56px_-12px_rgb(0_0_0/0.6),0_6px_16px_-6px_rgb(0_0_0/0.4)]"
+        style={viewportStyle}
+        variant="palette"
         onKeyDown={onKeyDown}
       >
         {/* The field: a magnifier, the mode chip when a prefix is typed, the
  query, and on a phone the close button. */}
-        <InputGroup className="h-14 shrink-0 rounded-none border-0 bg-transparent pr-1 pl-4 shadow-none! has-[input:focus-visible]:ring-0 sm:pr-4 dark:bg-transparent">
+        {/* The field's focus ring is off (the whole card is the field): left
+            on, the 3px ring was clipped to a heavy grey bar under the input. */}
+        <InputGroup className="h-14 shrink-0 rounded-none border-0 border-b border-border bg-transparent pr-1 pl-4 shadow-none! has-[[data-slot=input-group-control]:focus-visible]:border-border has-[[data-slot=input-group-control]:focus-visible]:ring-0 sm:pr-4 dark:bg-transparent">
           <InputGroupAddon className="pl-0">
             <Search aria-hidden className="text-ink-ghost" />
             {scope ? (
@@ -787,7 +794,7 @@ export function CommandPalette({
                 // `>` + `>focus`, a query nothing matches.
                 const swapsMode = mode !== null && next[0] in MODE_LABEL
                 setQuery(swapsMode ? next : (mode ?? '') + next)
-                setActive(0)
+                restart()
               }}
               aria-label="Search the ADE"
               aria-describedby="command-palette-prompt"
@@ -849,10 +856,8 @@ export function CommandPalette({
                   ? (counts.get(option.id) ?? 0)
                   : null
               return (
-                // biome-ignore lint/a11y/useSemanticElements: a native radio cannot be a styled chip the palette's own Tab handler drives
-                <button
+                <Pressable
                   key={option.id}
-                  type="button"
                   role="radio"
                   aria-checked={on}
                   tabIndex={-1}
@@ -870,7 +875,7 @@ export function CommandPalette({
                       {count > 99 ? '99+' : count}
                     </span>
                   ) : null}
-                </button>
+                </Pressable>
               )
             })}
           </div>
@@ -900,18 +905,17 @@ export function CommandPalette({
                 // are offered outright rather than left for Tab to find.
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                   {hidden.map(([kind, count]) => (
-                    <button
+                    <Button
                       key={kind}
-                      type="button"
+                      variant="hairline"
                       tabIndex={-1}
                       onClick={() => pickFilter(kind)}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-3 text-sm text-muted-foreground transition-colors duration-[var(--motion-duration-control)] hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                     >
                       Show {count}{' '}
                       {FILTERS.find(
                         (option) => option.id === kind,
                       )?.label.toLowerCase()}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               ) : !searching && !mode ? (
@@ -944,7 +948,7 @@ export function CommandPalette({
                   return (
                     <Item
                       key={entry.id}
-                      render={<button type="button" />}
+                      render={<Pressable />}
                       tabIndex={-1}
                       data-palette-index={index}
                       data-selected={selected || undefined}
@@ -953,8 +957,11 @@ export function CommandPalette({
                       }}
                       onClick={() => choose(entry)}
                       className={cn(
-                        'min-h-12 scroll-my-1.5 gap-3 px-2.5 py-0 text-left sm:min-h-10',
-                        selected ? 'bg-muted' : 'hover:bg-muted',
+                        'min-h-12 scroll-my-1.5 gap-3 px-2.5 py-0 text-left transition-none sm:min-h-10',
+                        // One highlight only: the pointer moves the pick
+                        // (onMouseMove above), so a row never paints its own
+                        // hover beside the keyboard's pick.
+                        selected && 'bg-surface-hover',
                       )}
                     >
                       <ItemMedia
@@ -967,7 +974,7 @@ export function CommandPalette({
                         {entry.kind === 'worker' && entry.keywords?.[0] ? (
                           <span
                             className={`absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ${
-                              selected ? 'ring-border ' : 'ring-white '
+                              selected ? 'ring-popover ' : 'ring-card '
                             } ${statusTone(entry.keywords[0])}`}
                           />
                         ) : null}
@@ -1035,11 +1042,11 @@ export function CommandPalette({
                             {digit}
                           </Kbd>
                         ) : entry.shortcut ? (
-                          <KeyCombo
+                          <KeyHint
                             binding={entry.shortcut}
                             platform={platform}
+                            tone={selected ? 'pick' : 'outline'}
                             className="hidden shrink-0 sm:inline-flex"
-                            capClassName={CAP}
                           />
                         ) : entry.meta ? (
                           <span
@@ -1093,7 +1100,7 @@ export function CommandPalette({
             ) : null}
           </span>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

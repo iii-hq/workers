@@ -22,7 +22,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, ChevronRight, Clock, Info, MessageSquare } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Clock, Info, MessageSquare } from '@iii-workers/icons'
 import { type ReactNode, type Ref, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { formatAge, formatTokenCount } from './format'
 import { useControlPlaneHost } from './host'

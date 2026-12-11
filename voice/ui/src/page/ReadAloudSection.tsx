@@ -5,7 +5,7 @@
  */
 
 import { type Host, ShadcnButton, ShadcnTextarea, StatusPanel } from '@iii-dev/console-ui'
-import { Square, Volume2 } from 'lucide-react'
+import { Square, Volume2 } from '@iii-workers/icons'
 import { useState } from 'react'
 import { speak } from '../lib/client'
 import { useBrowserPlayback } from '../lib/playback'

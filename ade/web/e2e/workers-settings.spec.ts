@@ -1666,8 +1666,9 @@ test('reports native filtered log clipboard success and failure while preserving
       expect.soft(copyBox.width).toBeGreaterThanOrEqual(width < 640 ? 48 : 30)
       expect.soft(copyBox.height).toBeGreaterThanOrEqual(width < 640 ? 48 : 30)
       if (width === 1656) {
-        expect(copyBox.width).toBe(30)
-        expect(copyBox.height).toBe(30)
+        // The icon button's desktop size: `--spacing-control-md` (32px).
+        expect(copyBox.width).toBe(32)
+        expect(copyBox.height).toBe(32)
       } else {
         expect.soft(followBox.width).toBeGreaterThanOrEqual(48)
         expect.soft(followBox.height).toBeGreaterThanOrEqual(48)

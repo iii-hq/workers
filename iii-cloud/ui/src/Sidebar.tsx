@@ -32,7 +32,7 @@ import {
   Plus,
   Rocket,
   SlidersHorizontal,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from 'react'
 import { type Cloud, Feeds, useCloud } from './api'
 import { nextAction, servingOf } from './EnvOverview'

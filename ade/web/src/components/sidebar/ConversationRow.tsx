@@ -1,21 +1,16 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
-  ArrowDown,
-  ArrowUp,
   ChevronRight,
   Ellipsis,
   FolderInput,
-  type LucideProps,
   Pencil,
   Pin,
   PinOff,
   Trash2,
-} from 'lucide-react'
-import type { ComponentType, CSSProperties, DragEvent } from 'react'
+} from '@iii-workers/icons'
+import type { CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
-import { SUBAGENT_ICON_COMPONENTS } from '@/components/chat/ActiveSubagentChips'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
-import { HarnessMark } from '@/components/chat/HarnessMark'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   DropdownMenu,
@@ -25,18 +20,28 @@ import {
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
 import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
+import {
   ChatMenuContent,
   ChatMenuItem,
   ChatMenuRadioItem,
   ChatMenuSubContent,
   ChatMenuSubTrigger,
 } from '@/components/ui/ChatMenu'
-import { Hint } from '@/components/ui/Hint'
-import { ObserverIcon } from '@/components/ui/ObserverIcon'
-import { StatusDot } from '@/components/ui/StatusDot'
+import { DotMatrix } from '@/components/ui/DotMatrix'
+import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
+import { Pressable } from '@/components/ui/Pressable'
+import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { type ChatProject, NO_PROJECT, tildePath } from '@/lib/backend/projects'
-import { isAwaitingAnswer } from '@/lib/chat-activity'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import {
+  isAttentionActivity,
+  rowActivity,
+  rowActivityLabel,
+} from '@/lib/chat-row-activity'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
 import {
@@ -47,21 +52,9 @@ import {
 } from '@/lib/harnesses'
 import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
-import type {
-  Conversation,
-  ConversationKind,
-  SubagentColor,
-} from '@/types/chat'
+import type { Conversation, ConversationKind } from '@/types/chat'
+import { ArrangeMenuItems } from './ArrangeMenu'
 import { MarqueeLabel } from './MarqueeLabel'
-
-/* The menu trigger is the one action that survives on touch, so it carries
- the 48px coarse-pointer target the tree recipe is built around. */
-const menuActionClassName = `${uiClasses.treeItemAction} pointer-coarse:min-h-12 pointer-coarse:min-w-12`
-
-/* The pin shortcut is a hover affordance for a pointer; touch reaches Pin
- through the menu, so the shortcut drops off coarse pointers. A pinned
- chat's pin stays on show in the same place, hovered or not. */
-const pinActionClassName = `${uiClasses.treeItemAction} conversation-row__pin`
 
 interface ConversationRowProps {
   conversation: Conversation
@@ -116,113 +109,29 @@ interface ConversationRowProps {
   agentSwitch?: boolean
   /** The listed conversations: Details reads a sub-agent's account from its parent. */
   conversations?: readonly Conversation[]
+  /** Its last turn finished while the reader was elsewhere (finished-unseen). */
+  finishedUnseen?: boolean
+  /** Filed under Archived. */
+  archived?: boolean
+  /** Archive or unarchive from the row's menu. */
+  onToggleArchive?: () => void
   /**
-   * The row's second line (chat-projects §1.3.1): `full` always draws it
-   * (status, else description, else folder); `status` only when there is a
-   * status line or a description. Sub-agent rows never draw it.
+   * The chat's folder, for a chat with a folder but no project (under No
+   * project): a small mono line above the title, the one place it shows.
    */
-  secondLine?: 'full' | 'status'
-  /** A "No project" row ends its second line with the folder, in mono. */
-  folderTail?: boolean
-}
-
-/** What the second line says, by rule: the status line when the chat needs
- *  the reader, else the description, else the folder. */
-export function rowSecondLine(
-  conversation: Pick<
-    Conversation,
-    'status' | 'statusReason' | 'description' | 'workingDir'
-  >,
-  mode: 'full' | 'status',
-): { kind: 'status' | 'description' | 'folder'; text: string } | null {
-  if (isAwaitingAnswer(conversation)) {
-    return { kind: 'status', text: 'Waiting for you' }
-  }
-  if (conversation.status === 'error') {
-    return {
-      kind: 'status',
-      text: conversation.statusReason
-        ? `Error: ${conversation.statusReason}`
-        : 'Error',
-    }
-  }
-  if (conversation.description) {
-    return { kind: 'description', text: conversation.description }
-  }
-  if (mode === 'full' && conversation.workingDir) {
-    return { kind: 'folder', text: tildePath(conversation.workingDir) }
-  }
-  return null
-}
-
-interface RowGlyph {
-  /** The mark; absent, the row has no leading slot and the title sits flush. */
-  Icon?: ComponentType<LucideProps>
-  /** Glyph tone; `neutral`/absent keeps the ghost ink. */
-  color?: SubagentColor
-  /** Native tooltip naming the session's origin or profile. */
-  title?: string
+  folder?: string
 }
 
 /**
- * Which mark opens the row. A sub-agent whose spawn picked an icon shows
- * it, so phases run on one profile stay apart (the harness already falls
- * back to the profile's icon when the spawn named none); otherwise a
- * selected agent profile owns the glyph at every depth; a spawned child
- * shows its origin (observer bolt or the spawning agent's appearance); a
- * plain chat has no mark at all, so its title starts at the row's edge and
- * the list reads as a list of names.
- */
-function resolveGlyph(conversation: Conversation, depth: number): RowGlyph {
-  const profile = conversation.agentProfile
-  const appearance = conversation.subagentAppearance
-  if (depth > 0 && conversation.spawnedBy === 'agent' && appearance?.icon) {
-    return {
-      Icon: SUBAGENT_ICON_COMPONENTS[appearance.icon],
-      color: appearance.color ?? profile?.color,
-      title: profile?.name ?? appearance.name,
-    }
-  }
-  if (profile) {
-    const chosen = profile.icon && SUBAGENT_ICON_COMPONENTS[profile.icon]
-    // A root chat on a profile that picked no glyph keeps the quiet chat
-    // mark: the robot fallback is for spawned agents, and a column of them
-    // on the stock profile reads as noise, not identity.
-    if (!chosen && depth === 0) {
-      return { title: profile.name }
-    }
-    return {
-      Icon: chosen || SUBAGENT_ICON_COMPONENTS.agent,
-      color: profile.color,
-      title: profile.name,
-    }
-  }
-  if (depth > 0 && conversation.spawnedBy === 'observer') {
-    return { Icon: ObserverIcon, title: 'spawned by an observer' }
-  }
-  if (depth > 0 && conversation.spawnedBy === 'agent') {
-    return {
-      Icon:
-        (appearance?.icon && SUBAGENT_ICON_COMPONENTS[appearance.icon]) ||
-        SUBAGENT_ICON_COMPONENTS.agent,
-      color: appearance?.color,
-      title: appearance?.name ?? 'spawned by an agent',
-    }
-  }
-  return {}
-}
-
-/**
- * The harness's mark in the glyph's place (chat harnesses D7), on an engine
- * with the catalogue: a conversation another harness runs always shows its
- * harness; an iii one shows iii where it has no mark of its own (a plain
- * chat), and keeps its profile's or sub-agent's glyph, which only iii has
- * (profiles and kits hold only on iii, D2).
+ * The harness that runs a chat, when it is one to name (chat harnesses D7):
+ * any harness but iii, the default (whose own mark is the dot grid every
+ * row already wears). A sub-agent names its harness only when it differs
+ * from its parent's, so a Claude Code chat's children do not repeat it.
  */
 function useHarnessMark(
   conversation: Conversation,
   depth: number,
-  hasGlyph: boolean,
+  conversations: readonly Conversation[] | undefined,
 ): HarnessEntry | null {
   const caps = useKnownChatCapabilities()
   const catalog = useHarnessCatalog(caps.harnesses)
@@ -230,7 +139,11 @@ function useHarnessMark(
   const id =
     conversation.harness ??
     (conversation.draft ? catalog.default : DEFAULT_HARNESS_ID)
-  if (id === DEFAULT_HARNESS_ID && (hasGlyph || depth > 0)) return null
+  if (id === DEFAULT_HARNESS_ID) return null
+  if (depth > 0) {
+    const parent = conversations?.find((c) => c.id === conversation.parentId)
+    if ((parent?.harness ?? DEFAULT_HARNESS_ID) === id) return null
+  }
   return harnessEntry(catalog, id)
 }
 
@@ -255,8 +168,10 @@ export function ConversationRow({
   onMoveToProject,
   agentSwitch = false,
   conversations,
-  secondLine,
-  folderTail = false,
+  finishedUnseen = false,
+  archived = false,
+  onToggleArchive,
+  folder,
 }: ConversationRowProps) {
   // "Conversation details" opens a centred dialog (the row is too narrow to
   // edit a whole title in place); the dialog hands focus back to the row.
@@ -264,27 +179,25 @@ export function ConversationRow({
   const [menuOpen, setMenuOpen] = useState(false)
   const rowRef = useRef<HTMLDivElement>(null)
 
-  const glyph = resolveGlyph(conversation, depth)
-  const harnessMark = useHarnessMark(conversation, depth, !!glyph.Icon)
-  // An inactive sub-agent (done for now; an observation or the main agent
-  // can start it again): a hollow mark and a quieter title, so the live ones
-  // above it read first. A main chat at rest is not "done".
-  const inactive =
-    depth > 0 &&
-    conversation.status === 'done' &&
-    !isAwaitingAnswer(conversation)
+  // The lead says what the chat is doing (the dot matrix, chat-row-activity).
+  // Who runs it is named in the lead's tooltip and shown once per section
+  // when the list is grouped by harness; a mark on every row was noise.
+  const activity = rowActivity(conversation, { depth, finishedUnseen })
+  const activityLabel = rowActivityLabel(activity, conversation)
+  const attention = isAttentionActivity(activity)
+  const harnessMark = useHarnessMark(conversation, depth, conversations)
+  const glyphTitle = [
+    activityLabel,
+    harnessMark ? `${harnessMark.name} runs this chat` : null,
+    conversation.agentProfile?.name,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  // An inactive sub-agent (done for now; the main agent can start it
+  // again) reads quieter, so the live ones above it read first.
+  const inactive = activity === 'inactive'
   const kindTag = kind ? CONVERSATION_KIND_TAGS[kind] : undefined
   const PinIcon = pinned ? PinOff : Pin
-  const line2 =
-    secondLine && depth === 0 ? rowSecondLine(conversation, secondLine) : null
-  const tail =
-    folderTail &&
-    depth === 0 &&
-    line2?.kind !== 'folder' &&
-    conversation.workingDir
-      ? tildePath(conversation.workingDir)
-      : null
-  const twoLines = line2 !== null || tail !== null
   const currentProject = conversation.projectId ?? NO_PROJECT
   const saveDetails = (draft: ConversationDetailsDraft) =>
     onSaveDetails
@@ -300,17 +213,23 @@ export function ConversationRow({
       role="button"
       tabIndex={0}
       aria-current={active ? 'page' : undefined}
+      // The name stays `open <title>` (how people and tests find a chat);
+      // a state that needs them is its description, read after the name.
       aria-label={`open ${conversation.title}`}
+      aria-description={attention ? activityLabel.toLowerCase() : undefined}
       // The title is a heading the model writes after the first ask, so
       // tests (the published quickstart) find a chat by its session id.
       data-conversation-id={conversation.id}
       className={uiClasses.treeItem}
       style={{ '--iii-ui-tree-depth': depth } as CSSProperties}
-      // A second line stands the row taller (conversation-tree.css).
-      data-two-line={twoLines || undefined}
       data-menu-open={menuOpen || undefined}
       data-pinned={pinned || undefined}
       data-inactive={inactive || undefined}
+      data-archived={archived || undefined}
+      data-folder={folder ? '' : undefined}
+      data-depth={depth}
+      data-activity={activity}
+      data-attention={attention || undefined}
       data-dragging={reorder?.dragging || undefined}
       data-drop={reorder?.dropEdge}
       draggable={reorder ? !renaming : undefined}
@@ -324,6 +243,21 @@ export function ConversationRow({
       }}
       onKeyDown={(e) => {
         if (renaming || e.target !== e.currentTarget) return
+        // ⌥↑ / ⌥↓ moves the chat, as Move up / Move down in its menu do.
+        if (
+          reorder &&
+          e.altKey &&
+          (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+        ) {
+          e.preventDefault()
+          const step = e.key === 'ArrowUp' ? -1 : 1
+          if (step < 0 ? reorder.canMoveUp : reorder.canMoveDown) {
+            reorder.onMove(step)
+            // The row re-renders in its new place; keep the focus on it.
+            requestAnimationFrame(() => rowRef.current?.focus())
+          }
+          return
+        }
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
           onSelect()
@@ -333,85 +267,28 @@ export function ConversationRow({
         }
       }}
     >
-      {harnessMark ? (
-        <span
-          className={uiClasses.treeItemIcon}
-          title={`${harnessMark.name} runs this chat`}
-          data-harness-mark={harnessMark.id}
-        >
-          <HarnessMark harnessId={harnessMark.id} name={harnessMark.name} />
-        </span>
-      ) : glyph.Icon ? (
-        <span
-          className={uiClasses.treeItemIcon}
-          data-color={glyph.color}
-          title={glyph.title}
-        >
-          <glyph.Icon aria-hidden />
-        </span>
-      ) : null}
-      {/* The live state leads the title, where the eye starts reading the
- row: a pulsing dot while the agent works, an amber one while it
- waits on the reader's answer to its question, red on error, and a
- hollow ring while a sub-agent is inactive. */}
-      {conversation.status === 'working' ? (
-        <span className="conversation-row__status">
-          <StatusDot tone="accent" pulse title="working" />
-        </span>
-      ) : isAwaitingAnswer(conversation) ? (
-        <span
-          className="conversation-row__status"
-          data-awaiting-answer=""
-          title="waiting for your answer"
-        >
-          <StatusDot tone="warn" />
-          <span className="sr-only">waiting for your answer</span>
-        </span>
-      ) : conversation.status === 'error' ? (
-        <span className="conversation-row__status">
-          <StatusDot
-            tone="alert"
-            title={conversation.statusReason ?? 'error'}
-          />
-        </span>
-      ) : inactive ? (
-        <span
-          className="conversation-row__status"
-          data-inactive-mark=""
-          title="inactive"
-        >
-          <span
-            aria-hidden
-            className="inline-block size-1.5 shrink-0 rounded-full ring-1 ring-ink-ghost"
-          />
-          <span className="sr-only">inactive</span>
-        </span>
-      ) : null}
+      {reorder ? <span aria-hidden className="reorder-grip" /> : null}
+      {/* The lead, where the eye starts reading the row: the state, as a dot
+ matrix in its colour, moving while the agent works. */}
+      <span className="conversation-row__status" title={glyphTitle}>
+        <DotMatrix activity={activity} />
+      </span>
       {/* A long title fades at its right edge and slides into view while the
  row is hovered (MarqueeLabel), so the whole name is readable
  without widening the sidebar. */}
-      {twoLines ? (
+      {folder ? (
+        /* A chat with a folder but no project says where it lives: the
+ folder, shortened in the middle, in a small mono line above the title. */
         <span className="conversation-row__text">
+          <MiddleTruncatePath
+            keepMono
+            path={tildePath(folder)}
+            title={folder}
+            variant="caption"
+          />
           <MarqueeLabel className={uiClasses.treeItemLabel}>
             {conversation.title}
           </MarqueeLabel>
-          <span
-            className="conversation-row__line2"
-            data-kind={line2?.kind}
-            title={line2?.kind === 'description' ? line2.text : undefined}
-          >
-            {line2 ? (
-              <span className="conversation-row__line2-text">{line2.text}</span>
-            ) : null}
-            {tail ? (
-              <span
-                className="conversation-row__folder"
-                title={conversation.workingDir ?? undefined}
-              >
-                {tail}
-              </span>
-            ) : null}
-          </span>
         </span>
       ) : (
         <MarqueeLabel className={uiClasses.treeItemLabel}>
@@ -436,23 +313,32 @@ export function ConversationRow({
         ) : null}
         {/* Each control stops its click so the row does not also open. */}
         {onTogglePin ? (
-          <Hint label={pinned ? 'Unpin' : 'Pin'}>
-            <button
-              type="button"
-              className={pinActionClassName}
-              data-pointer={pinned ? undefined : 'fine'}
-              data-pinned-mark={pinned ? '' : undefined}
-              aria-label={`${pinned ? 'unpin' : 'pin'} ${conversation.title}`}
-              onClick={(e) => {
-                e.stopPropagation()
-                onTogglePin()
-              }}
-              onDoubleClick={(e) => e.stopPropagation()}
-              onKeyDown={(e) => e.stopPropagation()}
-            >
-              <Pin aria-hidden />
-            </button>
-          </Hint>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                /* The pin shortcut is a hover affordance for a pointer; touch
+                 reaches Pin through the menu, so the shortcut drops off coarse
+                 pointers. A pinned chat's pin stays on show, hovered or not. */
+                <TreeItemAction
+                  data-row-pin=""
+                  data-pointer={pinned ? undefined : 'fine'}
+                  data-pinned-mark={pinned ? '' : undefined}
+                  aria-label={`${pinned ? 'unpin' : 'pin'} ${conversation.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onTogglePin()
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => e.stopPropagation()}
+                >
+                  <Pin aria-hidden />
+                </TreeItemAction>
+              }
+            />
+            <TooltipContent side="bottom">
+              {pinned ? 'Unpin' : 'Pin'}
+            </TooltipContent>
+          </Tooltip>
         ) : pinned ? (
           <Pin
             aria-hidden
@@ -472,14 +358,21 @@ export function ConversationRow({
             onKeyDown={(e) => e.stopPropagation()}
           >
             <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-              <Hint label="More">
-                <DropdownMenuTrigger
-                  className={menuActionClassName}
-                  aria-label={`more actions for ${conversation.title}`}
-                >
-                  <Ellipsis aria-hidden />
-                </DropdownMenuTrigger>
-              </Hint>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    /* The menu trigger is the one action that survives on
+                     touch, so it carries the 48px coarse-pointer target. */
+                    <DropdownMenuTrigger
+                      render={<TreeItemAction touch />}
+                      aria-label={`more actions for ${conversation.title}`}
+                    >
+                      <Ellipsis aria-hidden />
+                    </DropdownMenuTrigger>
+                  }
+                />
+                <TooltipContent side="bottom">More</TooltipContent>
+              </Tooltip>
               <ChatMenuContent
                 align="end"
                 sideOffset={6}
@@ -488,7 +381,7 @@ export function ConversationRow({
               >
                 <ChatMenuItem onClick={() => setRenaming(true)}>
                   <Pencil aria-hidden />
-                  Conversation details…
+                  Conversation details
                 </ChatMenuItem>
                 {projects && onMoveToProject && depth === 0 ? (
                   <DropdownMenuSub>
@@ -531,24 +424,11 @@ export function ConversationRow({
                   <PinIcon aria-hidden />
                   {pinned ? 'Unpin' : 'Pin'}
                 </ChatMenuItem>
-                {reorder ? (
-                  <>
-                    <ChatMenuItem
-                      disabled={!reorder.canMoveUp}
-                      onClick={() => reorder.onMove(-1)}
-                    >
-                      <ArrowUp aria-hidden />
-                      Move up
-                    </ChatMenuItem>
-                    <ChatMenuItem
-                      disabled={!reorder.canMoveDown}
-                      onClick={() => reorder.onMove(1)}
-                    >
-                      <ArrowDown aria-hidden />
-                      Move down
-                    </ChatMenuItem>
-                  </>
-                ) : null}
+                <ArrangeMenuItems
+                  move={reorder}
+                  archived={archived}
+                  onToggleArchive={onToggleArchive}
+                />
                 <DropdownMenuSeparator className="my-1.5" />
                 <ChatMenuItem variant="destructive" onClick={onRemove}>
                   <Trash2 aria-hidden />
@@ -562,8 +442,7 @@ export function ConversationRow({
       {/* Last in the row, after the trailing cluster, so nothing that
  appears on hover can slide into the caret's place. */}
       {hasChildren ? (
-        <button
-          type="button"
+        <Pressable
           className={uiClasses.treeItemCaret}
           aria-expanded={!treeCollapsed}
           aria-label={
@@ -575,7 +454,7 @@ export function ConversationRow({
           }}
         >
           <ChevronRight aria-hidden />
-        </button>
+        </Pressable>
       ) : caretColumn ? (
         <span aria-hidden className={uiClasses.treeItemCaret} data-slot="" />
       ) : null}

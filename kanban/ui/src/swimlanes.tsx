@@ -1,5 +1,16 @@
 import { ShadcnBadge, ShadcnButton, ShadcnKbd, ShadcnProgress } from '@iii-dev/console-ui'
-import { Archive, Ban, ChevronDown, ChevronRight, FolderOpen, Inbox, ListTree, Milestone, Move, Plus } from 'lucide-react'
+import {
+  Archive,
+  Ban,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  Inbox,
+  ListTree,
+  Milestone,
+  Move,
+  Plus,
+} from '@iii-workers/icons'
 import { type CSSProperties, type DragEvent, memo, type ReactNode, useLayoutEffect, useRef } from 'react'
 import { DropSlot } from './board/board-column'
 import { cellWindow, type Swimlane, shortDay } from './board-state'
@@ -62,7 +73,7 @@ function LaneGlyph({ lane }: { lane: Swimlane }) {
   if (lane.facet === 'parent') return <ListTree size={16} />
   return (
     <span className="kb-project-dot" data-tone={lane.color ?? undefined}>
-      <FolderOpen size={16} />
+      <Folder size={16} />
     </span>
   )
 }
@@ -79,7 +90,14 @@ function LaneName({ lane, onOpenLane }: { lane: Swimlane; onOpenLane?: (lane: Sw
     )
   if (lane.kind !== 'entity' || !onOpenLane) return <span className="kb-swim__name">{text}</span>
   return (
-    <ShadcnButton className="kb-swim__name" data-link="true" onClick={() => onOpenLane(lane)} size="sm" type="button" variant="ghost">
+    <ShadcnButton
+      className="kb-swim__name"
+      data-link="true"
+      onClick={() => onOpenLane(lane)}
+      size="sm"
+      type="button"
+      variant="ghost"
+    >
       {text}
     </ShadcnButton>
   )
@@ -311,7 +329,12 @@ const LaneRows = memo(function LaneRows({
       >
         <div className="kb-swim__head">
           <div className="kb-swim__id">
-            <IconAction expanded={!isCollapsed} label={`${isCollapsed ? 'Expand' : 'Collapse'} ${lane.name}`} onClick={() => p.onToggle(lane)} size="icon-xs">
+            <IconAction
+              expanded={!isCollapsed}
+              label={`${isCollapsed ? 'Expand' : 'Collapse'} ${lane.name}`}
+              onClick={() => p.onToggle(lane)}
+              size="icon-xs"
+            >
               {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
             </IconAction>
             <span aria-hidden="true" className="kb-swim__glyph">
@@ -406,12 +429,7 @@ const Section = memo(function Section({
         data-refuse={refuse ? 'true' : undefined}
       >
         <h3 className="kb-sec__h">
-          <button
-            aria-expanded={!isCollapsed}
-            className="kb-sec__head"
-            onClick={() => p.onToggle(lane)}
-            type="button"
-          >
+          <button aria-expanded={!isCollapsed} className="kb-sec__head" onClick={() => p.onToggle(lane)} type="button">
             {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
             <span aria-hidden="true" className="kb-swim__glyph">
               <LaneGlyph lane={lane} />

@@ -29,7 +29,7 @@ import {
   ScanSearch,
   Square,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   Client,

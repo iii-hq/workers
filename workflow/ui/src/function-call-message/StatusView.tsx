@@ -1,6 +1,6 @@
 import { ActionLine, MetaRow } from '@iii-dev/console-ui'
 import { uiClasses } from '@iii-dev/console-ui/ui-classes'
-import { X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import {
   type NodeState,
   safeParseRequest,

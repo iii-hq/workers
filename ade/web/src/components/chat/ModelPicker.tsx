@@ -6,7 +6,7 @@ import {
   Plus,
   RefreshCw,
   Zap,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type KeyboardEvent,
   type RefObject,
@@ -16,13 +16,15 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
-import { Hint } from '@/components/ui/Hint'
+import { IconButton } from '@/components/ui/IconButton'
+import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
@@ -155,20 +157,20 @@ function PickerSubpageHeader({
   return (
     <div className="flex shrink-0 items-start gap-2 px-4 py-3 pr-12">
       {onBack ? (
-        <button
+        <IconButton
           ref={backButtonRef}
-          type="button"
-          aria-label="back to models"
+          label="back to models"
+          tooltip="Back to models"
           disabled={backDisabled}
           onClick={onBack}
-          className="relative flex size-8 shrink-0 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
+          className="relative"
         >
           <span
             className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
             aria-hidden="true"
           />
           <ArrowLeft className="size-4 shrink-0" aria-hidden />
-        </button>
+        </IconButton>
       ) : null}
       <div className={cn('min-w-0 flex-1', onBack && 'pt-0.5')}>
         <h2 className="font-inter text-lg font-semibold text-ink">{title}</h2>
@@ -545,9 +547,8 @@ export function ModelPicker({
           : 'Provider configuration'
 
   const pickerTrigger = (
-    <button
+    <Pressable
       ref={triggerRef}
-      type="button"
       aria-label={
         loading
           ? 'model (loading catalog)'
@@ -570,8 +571,8 @@ export function ModelPicker({
         subtle
           ? // Quiet text that reads as part of the composer surface; the
             // hover/open chip is background only, with a disclosure chevron.
-            'flex h-10 min-w-0 items-center gap-x-1.5 rounded-lg px-2 font-inter text-sm text-ink hover:bg-surface-hover focus:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-surface-hover sm:h-8'
-          : 'flex h-12 min-w-0 flex-1 items-center justify-between gap-x-2 rounded-lg px-3 font-inter text-base text-ink hover:bg-surface-hover focus:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-surface sm:h-9 sm:text-sm',
+            'flex h-10 min-w-0 items-center gap-x-1.5 rounded-md px-2 font-inter text-sm text-ink hover:bg-surface-hover focus:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-surface-selected sm:h-8'
+          : 'flex h-12 min-w-0 flex-1 items-center justify-between gap-x-2 rounded-md px-3 font-inter text-base text-ink hover:bg-surface-hover focus:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-surface-selected sm:h-9 sm:text-sm',
         pickerDisabled && 'pointer-events-none opacity-40',
         triggerClassName,
       )}
@@ -618,7 +619,7 @@ export function ModelPicker({
           open && 'rotate-180',
         )}
       />
-    </button>
+    </Pressable>
   )
 
   // The models page: the sheet lists the whole catalog on one page; the
@@ -853,11 +854,14 @@ export function ModelPicker({
               fallbackAxisSide: 'none',
             }}
             sideOffset={6}
-            align="start"
+            // The model chip ends the composer's row: the menu lines up
+            // with its right edge and opens over the composer, instead of
+            // running past the pane and being shoved against the window.
+            align="end"
             collisionPadding={12}
             className={cn(
               NEUTRAL_SURFACE,
-              'flex w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl p-0',
+              'flex w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-lg p-0',
               // Sized to its rows around the favorites (an open All
               // models fills it and scrolls inside); the provider pages
               // take the full height so their lists scroll inside. Never
@@ -885,25 +889,24 @@ export function ModelPicker({
       />
 
       {ctx && showRefresh ? (
-        <Hint label="Refresh model list from providers">
-          <button
-            type="button"
-            aria-label="refresh model list"
-            disabled={ctx.refreshingModels || disabled}
-            onClick={() => {
-              void ctx.refreshModels()
-            }}
-            className="inline-flex size-12 shrink-0 items-center justify-center text-ink-ghost hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50 sm:size-9"
-          >
-            <RefreshCw
-              className={cn(
-                'size-4 shrink-0',
-                ctx.refreshingModels && 'animate-spin',
-              )}
-              aria-hidden
-            />
-          </button>
-        </Hint>
+        <IconButton
+          label="refresh model list"
+          tooltip="Refresh model list from providers"
+          size="lg"
+          disabled={ctx.refreshingModels || disabled}
+          onClick={() => {
+            void ctx.refreshModels()
+          }}
+          className="max-sm:size-control-touch"
+        >
+          <RefreshCw
+            className={cn(
+              'size-4 shrink-0',
+              ctx.refreshingModels && 'animate-spin',
+            )}
+            aria-hidden
+          />
+        </IconButton>
       ) : null}
     </span>
   )
@@ -1103,7 +1106,7 @@ export function ModelPickerPanel({
           autoCorrect="off"
           autoComplete="off"
           spellCheck={false}
-          className="h-9 w-full rounded-lg bg-surface px-3 font-inter text-sm text-ink outline-none placeholder:text-ink-faint focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+          className="h-9 w-full rounded-md bg-surface px-3 font-inter text-sm text-ink outline-none placeholder:text-ink-faint focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
         />
       </div>
       <div
@@ -1115,10 +1118,9 @@ export function ModelPickerPanel({
         )}
       >
         {automaticRow ? (
-          <button
+          <Pressable
             id={`model-option-${AUTOMATIC_ROW}`}
             data-model-option={AUTOMATIC_ROW}
-            type="button"
             disabled={disabled}
             onClick={selectAutomatic}
             onMouseEnter={() => setActiveIndex(0)}
@@ -1126,7 +1128,7 @@ export function ModelPickerPanel({
             className={cn(
               'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left font-inter text-base text-ink hover:bg-surface-hover active:bg-surface-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:min-h-8 sm:text-sm',
               automaticSelected
-                ? 'bg-surface-selected hover:bg-surface-selected'
+                ? 'bg-surface-selected hover:bg-surface-active'
                 : activeId === AUTOMATIC_ROW && 'bg-surface-hover',
               groups.length > 0 && 'mb-2',
             )}
@@ -1137,7 +1139,7 @@ export function ModelPickerPanel({
             {automaticSelected ? (
               <Check className="size-4 shrink-0 text-ink" aria-hidden />
             ) : null}
-          </button>
+          </Pressable>
         ) : null}
         {loading ? (
           <div className="px-2 py-3 font-inter text-sm text-ink-faint">
@@ -1179,13 +1181,15 @@ export function ModelPickerPanel({
                     <span className="min-w-0 truncate">{providerLabel}</span>
                   </h3>
                   {(configured || catalogIsUsable) && onConfigureProvider ? (
-                    <button
+                    <Button
                       type="button"
+                      variant="quiet"
+                      size="xs"
                       onClick={() => onConfigureProvider(group.label)}
-                      className="shrink-0 rounded-sm font-inter text-xs font-medium text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                      className="-mr-2"
                     >
                       Configure
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
                 {group.label === 'xai' && provider?.discovery ? (
@@ -1196,8 +1200,7 @@ export function ModelPickerPanel({
                   />
                 ) : null}
                 {!catalogIsUsable && !configured && onConfigureProvider ? (
-                  <button
-                    type="button"
+                  <Pressable
                     disabled={disabled}
                     onClick={() => onConfigureProvider(group.label)}
                     className="flex min-h-14 w-full min-w-0 items-center gap-3 rounded-md px-2 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:min-h-12 sm:text-sm"
@@ -1212,17 +1215,16 @@ export function ModelPickerPanel({
                       className="size-4 shrink-0 text-ink-faint"
                       aria-hidden
                     />
-                  </button>
+                  </Pressable>
                 ) : catalogIsUsable ? (
                   group.options.map((option) => {
                     const selectedOption = option.id === safeValue
                     const highlighted = option.id === activeId
                     return (
-                      <button
+                      <Pressable
                         key={option.id}
                         id={`model-option-${option.id}`}
                         data-model-option={option.id}
-                        type="button"
                         disabled={disabled || unavailable}
                         onClick={() => selectModel(option.id)}
                         onMouseEnter={() =>
@@ -1235,7 +1237,7 @@ export function ModelPickerPanel({
                           // choice stays legible while the pointer roams.
                           'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left font-inter text-base text-ink hover:bg-surface-hover active:bg-surface-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:min-h-8 sm:text-sm',
                           selectedOption
-                            ? 'bg-surface-selected hover:bg-surface-selected'
+                            ? 'bg-surface-selected hover:bg-surface-active'
                             : highlighted && 'bg-surface-hover',
                         )}
                       >
@@ -1248,7 +1250,7 @@ export function ModelPickerPanel({
                             aria-hidden
                           />
                         ) : null}
-                      </button>
+                      </Pressable>
                     )
                   })
                 ) : group.label === 'xai' && provider?.discovery ? null : (
@@ -1266,8 +1268,7 @@ export function ModelPickerPanel({
           })
         )}
         {onAddProvider ? (
-          <button
-            type="button"
+          <Pressable
             aria-label="Add a provider"
             disabled={disabled}
             onClick={onAddProvider}
@@ -1278,7 +1279,7 @@ export function ModelPickerPanel({
           >
             <Plus className="size-4 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 truncate">Add a provider</span>
-          </button>
+          </Pressable>
         ) : null}
       </div>
 

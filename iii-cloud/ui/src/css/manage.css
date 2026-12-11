@@ -47,7 +47,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-head-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }
 /* "project / env": the ancestor faint and a link, the current one ink. */
@@ -89,7 +89,7 @@
   padding: 0 12px;
   background: var(--color-surface);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
   white-space: normal;
   vertical-align: middle;
@@ -119,7 +119,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-panel-end .iii-cloud-linkbtn,
 [data-iii-ui='iii-cloud'] .iii-cloud-linkbtn.iii-cloud-small {
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 /* A card's title that opens it. */
 [data-iii-ui='iii-cloud'] .iii-cloud-titlelink {
@@ -171,7 +171,7 @@
   padding: 0 16px;
   border-radius: var(--radius-sm);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next-row > :not(.iii-cloud-next-text) {
   flex-shrink: 0;
@@ -219,7 +219,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-next-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 17px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next-text > .iii-cloud-desc {
@@ -262,7 +262,7 @@
   }
   [data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-next > .iii-cloud-next-head > .iii-cloud-next-label {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
     color: var(--color-ink-faint);
   }
   [data-iii-ui='iii-cloud'] .iii-cloud-next-row {
@@ -388,7 +388,7 @@
   border-radius: var(--radius-full);
   background: var(--color-surface);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-bar {
   display: grid;
@@ -398,7 +398,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next-so {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next-left {
@@ -430,7 +430,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-warncard-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-warncard-detail {
   margin: 0;
@@ -526,7 +526,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-num {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-sha {
   font-size: 12px;
@@ -560,7 +560,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-this {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-lists {
   display: grid;
@@ -584,7 +584,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-label {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-item {
@@ -610,7 +610,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-rb .iii-cloud-rb-head h2 {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.4;
 }
 
@@ -653,7 +653,7 @@
 
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-text {
   color: var(--color-alert);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 /* The deployments, and beside them Workers, Data, Address or Activity; one column below 960 px. */
@@ -805,7 +805,7 @@
   padding: 8px 14px;
   background: var(--color-surface);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-commit {
@@ -890,7 +890,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-ovtitle {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-ovhead .iii-cloud-ovtitle {
   font-size: 24px;
@@ -917,7 +917,7 @@
   background: var(--color-panel-raised);
   color: var(--color-ink);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 /* Its two buttons: 36 tall, 14 in, 10 round, 8 between icon and word. */
 [data-iii-ui='iii-cloud'] .iii-cloud-ovhead > .iii-cloud-ovlink {
@@ -945,7 +945,7 @@
   color: var(--color-ink);
   font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-decoration: none;
   cursor: pointer;
   flex-shrink: 0;
@@ -1014,7 +1014,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-deptile-host {
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   overflow-wrap: anywhere;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-depfacts {
@@ -1141,7 +1141,7 @@
   gap: 4px;
   color: color-mix(in oklch, var(--color-ink) 25%, var(--color-ink-faint));
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 16px;
   text-decoration: none;
 }
@@ -1203,7 +1203,7 @@
   justify-content: space-between;
   gap: 8px;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 17px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-wgroup > .iii-cloud-desc {
@@ -1246,7 +1246,7 @@
   font-size: 14px;
 }
 [data-iii-ui='iii-cloud'] :is(.iii-cloud-datarow, .iii-cloud-otherenv) .iii-cloud-twolines > :first-child {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 17px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-acttext {
@@ -1259,7 +1259,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-datarow > .iii-cloud-row {
   gap: 6px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-datarow + .iii-cloud-datarow {
   border-top: 1px solid var(--color-edge);
@@ -1303,7 +1303,7 @@
   font-size: 14px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-acttext > .iii-cloud-strong {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-actrow + .iii-cloud-actrow {
   border-top: 1px solid var(--color-edge);
@@ -1387,7 +1387,7 @@
   font-size: 14px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-notdeployed > :first-child {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-notdeployed > .iii-cloud-desc {
   font-size: 13px;

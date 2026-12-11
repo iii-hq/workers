@@ -584,6 +584,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Console controls that name any session: removing another session's
         // queued message, or disposing a whole session tree's observers.
         || function_id == crate::functions::UNQUEUE_ID
+        || function_id == crate::functions::MOVE_QUEUED_ID
         || function_id == crate::functions::TEARDOWN_ID
         // `harness::function::call` takes the session lock a running step
         // already holds: an agent calling it for its own session deadlocks,

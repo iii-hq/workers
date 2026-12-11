@@ -1,0 +1,128 @@
+import {
+  isAwaitingAnswer,
+  isWaitingOnObserver,
+  waitingOnObserverText,
+} from '@/lib/chat-activity'
+import type { Conversation } from '@/types/chat'
+
+/**
+ * What a chat is doing right now, as the chat list draws it: one dot-matrix
+ * glyph per row (`DotMatrix`), one meaning per state. Blue is the agent at
+ * work, amber is waiting, red is an error, green is a finished reply nobody
+ * has read yet, violet is housekeeping, grey is at rest.
+ */
+export type RowActivity =
+  /** Working: the model is thinking or writing (the default working phase). */
+  | 'thinking'
+  /** Working: the turn's function calls are running. */
+  | 'functions'
+  /** Working: building context or queueing the next step. */
+  | 'preparing'
+  /** Working: parked on function calls that have not come back. */
+  | 'pending'
+  /** Working: compacting the context window. */
+  | 'compacting'
+  /** Working: a stop was asked for and the turn is winding down. */
+  | 'stopping'
+  /** Done: the agent asked a question and waits on the reader. */
+  | 'question'
+  /** Done: a live observer will wake it. */
+  | 'observer'
+  /** The last turn failed. */
+  | 'error'
+  /** Done: finished while the reader was elsewhere, not opened since. */
+  | 'finished'
+  /** Done: the reader stopped it. */
+  | 'stopped'
+  /** A sub-agent that is done for now. */
+  | 'inactive'
+  /** At rest. */
+  | 'idle'
+
+/** The harness's live phases (`harness/src/session_status.rs`, `turn_loop.rs`). */
+function workingActivity(reason: string | undefined): RowActivity {
+  if (!reason) return 'thinking'
+  if (reason === 'running tools') return 'functions'
+  if (reason === 'waiting for pending calls') return 'pending'
+  if (reason === 'compacting context') return 'compacting'
+  if (reason === 'stopping') return 'stopping'
+  if (reason === 'preparing context' || reason === 'queueing next step') {
+    return 'preparing'
+  }
+  // "waiting for <model>" and anything an agent worker writes of its own.
+  return 'thinking'
+}
+
+/**
+ * The row's activity, strongest first: a live turn, then an error, then a
+ * question for the reader, then an observer's pending wake, then a stop,
+ * then an unread finish; otherwise at rest (a sub-agent reads as inactive).
+ */
+export function rowActivity(
+  conversation: Pick<
+    Conversation,
+    'status' | 'statusReason' | 'waitingOn' | 'parentId'
+  >,
+  options: { depth?: number; finishedUnseen?: boolean } = {},
+): RowActivity {
+  const { status, statusReason } = conversation
+  if (status === 'working') return workingActivity(statusReason)
+  if (status === 'error') return 'error'
+  if (isAwaitingAnswer(conversation)) return 'question'
+  if (isWaitingOnObserver(conversation)) return 'observer'
+  if (status === 'done' && statusReason === 'stopped') return 'stopped'
+  if (options.finishedUnseen) return 'finished'
+  const child = (options.depth ?? 0) > 0 || !!conversation.parentId
+  if (child && status === 'done') return 'inactive'
+  return 'idle'
+}
+
+/** The states that ask for a look: their titles keep full ink. A stop the
+ *  reader made is at rest, like idle. */
+export function isAttentionActivity(activity: RowActivity): boolean {
+  return (
+    activity !== 'idle' && activity !== 'inactive' && activity !== 'stopped'
+  )
+}
+
+/** The words for an activity: the glyph's tooltip and screen-reader label. */
+export function rowActivityLabel(
+  activity: RowActivity,
+  conversation: Pick<Conversation, 'statusReason' | 'waitingOn'>,
+): string {
+  switch (activity) {
+    case 'thinking':
+      return 'Thinking'
+    case 'functions':
+      return 'Running functions'
+    case 'preparing':
+      return 'Preparing the next step'
+    case 'pending':
+      return 'Waiting on function calls'
+    case 'compacting':
+      return 'Compacting context'
+    case 'stopping':
+      return 'Stopping'
+    case 'question':
+      return 'Waiting for your answer'
+    case 'observer': {
+      const waitingOn = conversation.waitingOn
+      const head = waitingOnObserverText(waitingOn?.observers ?? 1)
+      return waitingOn?.labels.length
+        ? `${head}: ${waitingOn.labels.join(', ')}`
+        : head
+    }
+    case 'error':
+      return conversation.statusReason
+        ? `Error: ${conversation.statusReason}`
+        : 'Error'
+    case 'finished':
+      return 'Finished, not read yet'
+    case 'stopped':
+      return 'Stopped'
+    case 'inactive':
+      return 'Inactive'
+    case 'idle':
+      return 'Idle'
+  }
+}

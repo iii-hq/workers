@@ -3,7 +3,7 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import { registerExtContextSection } from '@/lib/ui-slots'
@@ -155,7 +155,7 @@ async function render(
   root = createRoot(container)
   await act(async () => {
     root?.render(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <ChatContextPanel
           conversation={main}
           conversations={conversations}
@@ -229,6 +229,27 @@ describe('ChatContextPanel', () => {
     expect(mocks.requestPanelOpen).toHaveBeenCalledWith({
       pageId: 'ide',
       context: { type: 'source-control', cwd: '/work/repo' },
+    })
+  })
+
+  it('lists each changed file in Changes and opens it in the IDE', async () => {
+    const view = await render(chat('main', { workingDir: '/work/repo' }))
+    const changes =
+      view.querySelector<HTMLElement>('[data-section="changes"]') ??
+      [...view.querySelectorAll<HTMLElement>('section, div')].find((el) =>
+        el.textContent?.startsWith('Changes'),
+      )
+    expect(changes?.textContent).toContain('a.ts')
+    expect(changes?.textContent).toContain('b.ts')
+    const modified = view.querySelector('[aria-label="a.ts, modified"]')
+    const created = view.querySelector('[aria-label="b.ts, created"]')
+    expect(modified?.textContent).toContain('M')
+    expect(modified?.textContent).toContain('+5')
+    expect(created?.textContent).toContain('A')
+    act(() => (modified as HTMLElement | null)?.click())
+    expect(mocks.requestPanelOpen).toHaveBeenCalledWith({
+      pageId: 'ide',
+      context: { type: 'file', path: '/work/repo/a.ts' },
     })
   })
 

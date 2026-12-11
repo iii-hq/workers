@@ -35,7 +35,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-val-dtext > :first-child {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-dtext > :nth-child(2) {
   margin: 0;
@@ -85,7 +85,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-val-ghead h3 {
   margin: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-gnote {
   flex: 1;
@@ -139,7 +139,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-key {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   overflow-wrap: break-word;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-reads {
@@ -251,7 +251,7 @@
   color: var(--color-alert);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-err b {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-filled {
   grid-column: 1 / -1;
@@ -282,7 +282,7 @@
   font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-kept b {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-chips {
   display: flex;

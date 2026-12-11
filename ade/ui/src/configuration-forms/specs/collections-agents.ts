@@ -334,8 +334,8 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           select(
             'call_reconciliation',
             'Argument reconciliation',
-            [choice('off', 'Off'), choice('coerce', 'Coerce'), choice('judge', 'Judge')],
-            'Repairs malformed call arguments before dispatch. Coerce parses stringified JSON the schema rejects (lossless); Judge also asks judge::evaluate about renamed keys, enum values and stray fields when it is deployed. Unset uses Judge.',
+            [choice('off', 'Off'), choice('coerce', 'Coerce'), choice('judge', 'Decision model')],
+            'Repairs malformed call arguments before dispatch. Coerce parses stringified JSON the schema rejects (lossless); Decision model also asks judge::evaluate about renamed keys, enum values and stray fields when it is deployed. Unset uses Decision model.',
             { optional: true },
           ),
         ],

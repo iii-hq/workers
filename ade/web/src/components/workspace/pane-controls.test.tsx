@@ -54,7 +54,7 @@ describe('EdgeAddZone', () => {
     // …it rests tucked and still: no shake.
     expect(markup).not.toContain('data-awake')
     expect(markup).not.toContain('data-nudge')
-    expect(markup).toContain('lucide-plus')
+    expect(markup).toContain('data-iii-icon="plus"')
     expect(markup).toContain('rounded-l-sm border-r-0')
     // Focus wakes it too, in accent.
     expect(markup).toContain('group-focus-visible/edge:border-accent')

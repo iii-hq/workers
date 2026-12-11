@@ -21,7 +21,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { formatDuration } from '@iii-dev/console-ui/format'
-import { Bot, Plus, Trash2 } from 'lucide-react'
+import { Bot, Plus, Trash2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import {
   type AgentModel,

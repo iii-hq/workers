@@ -1,7 +1,7 @@
 import type { Host, PageRenderProps } from '@iii-dev/console-ui'
 import { EmptyState, PageBody, PageHeader, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { Cloud } from 'lucide-react'
+import { Cloud } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
 import { clearRefusal } from './asked'

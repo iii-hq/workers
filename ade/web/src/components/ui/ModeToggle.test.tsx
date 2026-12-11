@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { SegmentedControl } from './ModeToggle'
-import { TooltipProvider } from './Tooltip'
 
 describe('SegmentedControl', () => {
   it('uses shared line tabs and semantic icons by default', () => {
@@ -64,7 +64,7 @@ describe('SegmentedControl', () => {
 
   it('renders icon-only tabs with accessible labels and tooltip triggers', () => {
     const html = renderToStaticMarkup(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <SegmentedControl
           value="skills"
           onChange={() => undefined}

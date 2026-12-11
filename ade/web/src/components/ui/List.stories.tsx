@@ -1,5 +1,11 @@
+import {
+  Bot,
+  FileText,
+  Globe,
+  type LucideIcon,
+  Terminal,
+} from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { Bot, FileText, Globe, type LucideIcon, Terminal } from 'lucide-react'
 import { useState } from 'react'
 import { List, ListGroup, ListGroupLabel, ListItem } from './List'
 

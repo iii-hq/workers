@@ -1,7 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, IconButton, Input } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, ChevronDown, ChevronRight, Copy } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Copy } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { useActions } from './hub'
 import { deviceLabel, getSwitchedFrom, parseEnvironmentIds, setSwitchedFrom } from './model'

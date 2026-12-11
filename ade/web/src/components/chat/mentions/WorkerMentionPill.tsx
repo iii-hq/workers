@@ -4,6 +4,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
+import { Pressable } from '@/components/ui/Pressable'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import { useMentionView } from '@/lib/mentions/views'
 import { cn } from '@/lib/utils'
@@ -66,11 +67,10 @@ export function WorkerMentionPill({
           : undefined
 
   const pillClass = cn(
-    'inline-flex min-w-0 max-w-[24rem] items-center gap-1 overflow-hidden px-1.5 h-[20px] -mt-[2px] rounded-xs align-middle text-body text-ink select-none transition-colors',
+    'inline-flex min-w-0 max-w-[24rem] items-center gap-1 overflow-hidden px-1.5 h-5 -mt-0.5 rounded-xs align-middle text-body text-ink select-none transition-colors',
     selected ? 'bg-surface-selected' : 'bg-surface',
     (pillRef || clickable) && 'cursor-pointer',
-    clickable &&
-      'hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+    clickable && 'hover:bg-surface-active',
   )
   const pillData = {
     'data-worker-mention': name,
@@ -108,9 +108,8 @@ export function WorkerMentionPill({
  composer a click selects it (the decorator owns that), so it stays a
  plain inline element there. */
   const pill = clickable ? (
-    <button
+    <Pressable
       {...pillData}
-      type="button"
       title={title}
       onClick={(event) => {
         event.preventDefault()
@@ -119,7 +118,7 @@ export function WorkerMentionPill({
       className={pillClass}
     >
       {content}
-    </button>
+    </Pressable>
   ) : (
     <span
       {...pillData}

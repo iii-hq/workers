@@ -14,7 +14,18 @@ export type AgentSymbolKey =
   | 'deepwork'
   | 'workflow'
 
-/** Path data per mark: the Iconly "Light" icon for each token, on its 24-unit grid. */
+/** One filled path of a mark, with its fill rule when it has one. */
+export interface AgentSymbolPath {
+  d: string
+  fillRule?: 'evenodd' | 'nonzero'
+}
+
+/** Shape data per mark: the Iconly Bold icon for each token, and its frame. */
+export declare const AGENT_SYMBOL_MARKS: Readonly<
+  Record<AgentSymbolKey, { viewBox?: string; transform?: string; paths: readonly AgentSymbolPath[] }>
+>
+
+/** Path data per mark (the `d` strings of AGENT_SYMBOL_MARKS). */
 export declare const AGENT_SYMBOL_PATHS: Readonly<Record<AgentSymbolKey, readonly string[]>>
 
 /** The tokens a profile may pick (`icon:` frontmatter), in picker order, with labels. */
@@ -30,8 +41,9 @@ export interface AgentSymbolProps extends Omit<SVGProps<SVGSVGElement>, 'ref'> {
   profileId?: string | null
   /** Rendered width and height (default 24). */
   size?: number | string
+  /** Accepted for a Lucide-shaped API and ignored: the marks are filled. */
   strokeWidth?: number | string
 }
 
-/** One mark with a Lucide-shaped API (`size`, `strokeWidth`, `className`, `color`, aria props). */
+/** One filled mark with a Lucide-shaped API (`size`, `className`, `color`, aria props). */
 export declare const AgentSymbol: ForwardRefExoticComponent<AgentSymbolProps & RefAttributes<SVGSVGElement>>

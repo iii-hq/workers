@@ -146,7 +146,7 @@ describe('DirectoryConfigForm function search settings', () => {
   it('renders judge controls with defaults, numeric bounds and hot-reload guidance', () => {
     const html = renderConfiguration({})
 
-    expect(html).toContain('judge options apply without restarting')
+    expect(html).toContain('decision model options apply without restarting')
     for (const [field, placeholder, bounds] of [
       ['function_search_judge_timeout_ms', '3000', ['min="1"', 'max="30000"', 'step="1"']],
       ['function_search_judge_min_relevance', '0.5', ['min="0"', 'max="1"', 'step="any"', 'inputMode="decimal"']],
@@ -166,7 +166,7 @@ describe('DirectoryConfigForm function search settings', () => {
   it('renders the judge question as one choice per capability by default', () => {
     const html = renderConfiguration({})
 
-    expect(html).toContain('Judge question')
+    expect(html).toContain('Decision model question')
     expect(html).toContain('<option value="choice" selected="">')
     expect(html).toContain('<option value="noul">')
   })

@@ -8,6 +8,7 @@ import {
   connectionStatusLabel,
   EngineIndicator,
   engineAddress,
+  engineDisplay,
   engineHostLabel,
 } from './EngineIndicator'
 
@@ -44,6 +45,22 @@ describe('engineHostLabel', () => {
     expect(connectionStatusLabel('connecting')).toBe('Connecting…')
     expect(connectionStatusLabel('reconnecting')).toBe('Reconnecting…')
     expect(connectionStatusLabel('failed')).toBe('Unable to connect')
+  })
+})
+
+describe('engineDisplay', () => {
+  it('calls an engine on this machine local and keeps its port', () => {
+    expect(engineDisplay('ws://127.0.0.1:49150')).toEqual({
+      name: 'Local engine',
+      port: '49150',
+      local: true,
+    })
+    expect(engineDisplay('ws://localhost:49150').local).toBe(true)
+    expect(engineDisplay('wss://iii.example.com/ws')).toEqual({
+      name: 'iii.example.com',
+      port: null,
+      local: false,
+    })
   })
 })
 
@@ -84,12 +101,14 @@ describe('EngineIndicator', () => {
       root.render(<EngineIndicator />)
     })
     const trigger = host.querySelector('button')
-    expect(trigger?.textContent).toContain('127.0.0.1:49134')
+    // A local engine reads as one, by its port; not yet connected, it says so.
+    expect(trigger?.textContent).toBe('Local engine · 49134 · Connecting…')
     expect(trigger?.getAttribute('aria-label')).toBe(
       'Engine: 127.0.0.1:49134, Connecting…',
     )
 
     await act(async () => changeConnection('connected'))
+    expect(trigger?.textContent).toBe('Local engine · 49134')
     expect(trigger?.getAttribute('aria-label')).toBe(
       'Engine: 127.0.0.1:49134, Connected',
     )

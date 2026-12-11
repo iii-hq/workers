@@ -44,7 +44,7 @@ import {
   Search,
   Trash2,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AGENT_STARTERS, type AgentStarter, applyStarter, matchedStarter } from './agent-starters'

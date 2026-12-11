@@ -30,7 +30,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { formatBytes, formatDuration } from '@iii-dev/console-ui/format'
-import { CircleAlert, RefreshCw } from 'lucide-react'
+import { CircleAlert, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useState } from 'react'
 import { type HealthReport, health } from '../lib/rpc'
 import { driverLabel } from './db-data'

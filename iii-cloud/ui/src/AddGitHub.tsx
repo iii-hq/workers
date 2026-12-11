@@ -3,7 +3,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Select } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { ExternalLink, Lock, RefreshCw } from 'lucide-react'
+import { ExternalLink, Lock, RefreshCw } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { AddPage } from './AddParts'
 import { cloudWrite } from './api'

@@ -1,22 +1,25 @@
 import {
   type Host,
+  type LiveAnnouncement,
+  LiveRegion,
   PageHeader,
-  PageMain,
   type PageHeaderMenuItem,
+  PageMain,
   type PageRenderProps,
   PageShell,
   ShadcnButton,
   ShadcnTabs,
   ShadcnTabsList,
   ShadcnTabsTrigger,
-  type LiveAnnouncement,
-  LiveRegion,
   useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { Bookmark, Columns3, FolderOpen, Layers, Plus, RefreshCw, Tag, Trash2, X } from 'lucide-react'
+import { Bookmark, Columns3, Folder, Layers, Plus, RefreshCw, Tag, Trash2, X } from '@iii-workers/icons'
 import { type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { BoardColumnView, BoardSkeleton, COLUMNS } from './board/board-column'
+import { TicketCard } from './board/ticket-card'
+import { useBoardScroll } from './board/use-board-scroll'
 import {
   applyRead,
   applyWrite,
@@ -52,11 +55,11 @@ import {
   sameFilters,
   validVisit,
 } from './filters'
+import { coerceView, HubTabs, type HubView, ProjectSwitcher } from './hub'
 import { TicketList } from './list'
 import { CreateTicketDialog } from './overlays'
-import { BoardColumnView, BoardSkeleton, COLUMNS } from './board/board-column'
-import { TicketCard } from './board/ticket-card'
-import { useBoardScroll } from './board/use-board-scroll'
+import { resolveEntity } from './plan-rules'
+import { ConvertDialog, NewProjectDialog, ProjectsOverview } from './projects'
 import {
   type AgentProfile,
   api,
@@ -78,9 +81,6 @@ import {
   useOwnWritesVersion,
 } from './shared'
 import { cellKey, DragLine, type DropTarget, SwimlaneGrid, SwimlaneSections } from './swimlanes'
-import { coerceView, type HubView, HubTabs, ProjectSwitcher } from './hub'
-import { ConvertDialog, NewProjectDialog, ProjectsOverview } from './projects'
-import { resolveEntity } from './plan-rules'
 import { TicketDialog } from './ticket-dialog'
 import { TreeView } from './tree/tree-view'
 import { Empty, Notice } from './ui/feedback'
@@ -311,15 +311,15 @@ export function BoardPage({
       group === 'none'
         ? []
         : buildSwimlanes({
-          by: group,
-          columns: shownColumns,
-          shownIds,
-          releases,
-          projects,
-          doneStatus,
-          canceledStatus,
-          showEmpty,
-        }),
+            by: group,
+            columns: shownColumns,
+            shownIds,
+            releases,
+            projects,
+            doneStatus,
+            canceledStatus,
+            showEmpty,
+          }),
     [group, shownColumns, shownIds, releases, projects, doneStatus, canceledStatus, showEmpty],
   )
   const laneById = useMemo(() => new Map(flattenLanes(lanes).map((lane) => [lane.id, lane])), [lanes])
@@ -647,10 +647,10 @@ export function BoardPage({
           .then(() =>
             facet
               ? api.update(host.iii, { id, [facet.key]: facet.value, actor: 'user' }).then((updated) => {
-                relocated = updated
-                noteOwnWrite(updated)
-                return move()
-              })
+                  relocated = updated
+                  noteOwnWrite(updated)
+                  return move()
+                })
               : move(),
           )
           .then((ticket) => {
@@ -741,11 +741,11 @@ export function BoardPage({
     }
     setDropTarget((current) =>
       current &&
-        current.lane === lane &&
-        current.status === status &&
-        current.index === index &&
-        current.at === at &&
-        current.ids.join() === ids.join()
+      current.lane === lane &&
+      current.status === status &&
+      current.index === index &&
+      current.at === at &&
+      current.ids.join() === ids.join()
         ? current
         : { lane, status, index, ids, at },
     )
@@ -783,8 +783,6 @@ export function BoardPage({
     if (lane !== null) setOpenCells((cells) => new Set(cells).add(cellKey(lane, status)))
     applyMove(ticket.id, status, index, facet)
   })
-
-
 
   const priorities = useMemo(() => data?.priorities ?? [], [data?.priorities])
   const dragged = useMemo(() => (drag ? tickets.find((ticket) => ticket.id === drag.id) : undefined), [drag, tickets])
@@ -904,24 +902,24 @@ export function BoardPage({
   const renderLane = (full: BoardColumn, head: boolean) => {
     const column = shownColumn(full)
     return (
-    <BoardColumnView
-      canceledStatus={canceledStatus}
-      cards={visibleCards(column)}
-      column={column}
-      columns={columns}
-      count={laneCount(column)}
-      doneStatus={doneStatus}
-      drag={drag}
-      dropTarget={dropTarget}
-      filtering={filtering}
-      head={head}
-      key={column.id}
-      onAdd={() => setCreating({ status: column.id })}
-      onDragLeave={handleDragLeave}
-      onDragOver={(event) => handleDragOver(null, column.id, event)}
-      onDrop={(event) => handleDrop(null, column.id, event)}
-      renderCard={renderCard}
-    />
+      <BoardColumnView
+        canceledStatus={canceledStatus}
+        cards={visibleCards(column)}
+        column={column}
+        columns={columns}
+        count={laneCount(column)}
+        doneStatus={doneStatus}
+        drag={drag}
+        dropTarget={dropTarget}
+        filtering={filtering}
+        head={head}
+        key={column.id}
+        onAdd={() => setCreating({ status: column.id })}
+        onDragLeave={handleDragLeave}
+        onDragOver={(event) => handleDragOver(null, column.id, event)}
+        onDrop={(event) => handleDrop(null, column.id, event)}
+        renderCard={renderCard}
+      />
     )
   }
 
@@ -971,11 +969,27 @@ export function BoardPage({
       onSelect: () => selectView(view),
     })),
     ...(edited && filtering
-      ? [{ id: 'save-view', label: 'Save filters as a view', icon: <Bookmark size={16} />, onSelect: () => setSavingView(true) }]
+      ? [
+          {
+            id: 'save-view',
+            label: 'Save filters as a view',
+            icon: <Bookmark size={16} />,
+            onSelect: () => setSavingView(true),
+          },
+        ]
       : []),
-    ...(filtering ? [{ id: 'clear', label: 'Clear filters', icon: <X size={16} />, onSelect: () => setFilters(EMPTY_FILTERS) }] : []),
+    ...(filtering
+      ? [{ id: 'clear', label: 'Clear filters', icon: <X size={16} />, onSelect: () => setFilters(EMPTY_FILTERS) }]
+      : []),
     ...(activeView.id !== ALL_VIEW.id
-      ? [{ id: 'delete-view', label: 'Delete this view', icon: <Trash2 size={16} />, onSelect: () => void removeView(activeView) }]
+      ? [
+          {
+            id: 'delete-view',
+            label: 'Delete this view',
+            icon: <Trash2 size={16} />,
+            onSelect: () => void removeView(activeView),
+          },
+        ]
       : []),
   ]
 
@@ -992,7 +1006,8 @@ export function BoardPage({
     } else {
       setScope(project)
       // The No project shortcut's filter would leave a named project's board empty.
-      if (filters.projects.includes('')) setFilters({ ...filters, projects: filters.projects.filter((id) => id !== '') })
+      if (filters.projects.includes(''))
+        setFilters({ ...filters, projects: filters.projects.filter((id) => id !== '') })
     }
     if (list) setLayout('list')
     setView('board')
@@ -1007,30 +1022,33 @@ export function BoardPage({
       New ticket
     </ShadcnButton>
   )
-  const projectActions =
-    narrow ? (
-      <IconAction label="New project" onClick={() => setCreatingProject(true)} variant="default">
+  const projectActions = narrow ? (
+    <IconAction label="New project" onClick={() => setCreatingProject(true)} variant="default">
+      <Plus size={16} />
+    </IconAction>
+  ) : (
+    <>
+      <ShadcnButton disabled={!data} onClick={() => setConverting(true)} size="sm" type="button" variant="ghost">
+        <Tag size={16} />
+        Create from a label
+      </ShadcnButton>
+      <ShadcnButton onClick={() => setCreatingProject(true)} size="sm" type="button">
         <Plus size={16} />
-      </IconAction>
-    ) : (
-      <>
-        <ShadcnButton disabled={!data} onClick={() => setConverting(true)} size="sm" type="button" variant="ghost">
-          <Tag size={16} />
-          Create from a label
-        </ShadcnButton>
-        <ShadcnButton onClick={() => setCreatingProject(true)} size="sm" type="button">
-          <Plus size={16} />
-          New project
-        </ShadcnButton>
-      </>
-    )
+        New project
+      </ShadcnButton>
+    </>
+  )
 
   return (
     <PageShell className="kb kb-shell kb-hub" data-narrow={narrow ? 'true' : undefined} ref={narrowRef}>
       <PageHeader
         actions={view === 'overview' && !scope ? projectActions : newTicketButton}
-        icon={view === 'overview' && !scope ? <FolderOpen size={16} /> : <Columns3 size={16} />}
-        menu={view === 'board' ? headerMenu : [{ id: 'refresh', label: 'Refresh', icon: <RefreshCw size={16} />, onSelect: () => void load() }]}
+        icon={view === 'overview' && !scope ? <Folder size={16} /> : <Columns3 size={16} />}
+        menu={
+          view === 'board'
+            ? headerMenu
+            : [{ id: 'refresh', label: 'Refresh', icon: <RefreshCw size={16} />, onSelect: () => void load() }]
+        }
         onClose={onRequestClose}
         title={
           <ProjectSwitcher
@@ -1080,22 +1098,32 @@ export function BoardPage({
               screen={`ext:${entry === 'projects' ? PROJECTS_PAGE_ID : BOARD_PAGE_ID}`}
             />
           ) : loadError ? (
-            <Notice actionLabel="Retry" detail={loadError} onAction={() => void load()} title="The board could not be read" />
+            <Notice
+              actionLabel="Retry"
+              detail={loadError}
+              onAction={() => void load()}
+              title="The board could not be read"
+            />
           ) : (
             <BoardSkeleton />
           )
         ) : null}
         {view === 'board' ? (
-        <div
+          <div
             className="kb-board tw:bg-neutral-100 tw:dark:bg-black"
             data-autofocus=""
             data-narrow={narrow ? 'true' : undefined}
-                      tabIndex={-1}
+            tabIndex={-1}
           >
             {loadError ? (
-              <Notice actionLabel="Retry" detail={loadError} onAction={() => void load()} title="The board could not be read" />
+              <Notice
+                actionLabel="Retry"
+                detail={loadError}
+                onAction={() => void load()}
+                title="The board could not be read"
+              />
             ) : null}
-  
+
             {notice ? (
               <Notice
                 actionLabel="Dismiss"
@@ -1104,9 +1132,9 @@ export function BoardPage({
                 title={notice.headline}
               />
             ) : null}
-  
+
             {loading && !data ? <BoardSkeleton /> : null}
-  
+
             {data && columns.length === 0 ? (
               <Empty
                 action={
@@ -1120,16 +1148,22 @@ export function BoardPage({
                 title="No columns configured"
               />
             ) : null}
-  
+
             {data && columns.length > 0 ? (
               <>
                 <div aria-label="Board controls" className={SUBBAR} role="toolbar">
-                  <ViewTabs activeId={activeView.id} counts={viewCounts} edited={edited} onSelect={selectView} views={views} />
+                  <ViewTabs
+                    activeId={activeView.id}
+                    counts={viewCounts}
+                    edited={edited}
+                    onSelect={selectView}
+                    views={views}
+                  />
                   {controls}
                 </div>
               </>
             ) : null}
-  
+
             {data && columns.length > 0 && layout === 'list' ? (
               <TicketList
                 agents={agents}
@@ -1158,10 +1192,14 @@ export function BoardPage({
                 tickets={shown}
               />
             ) : null}
-  
+
             {data && columns.length > 0 && layout === 'board' && narrow ? (
               <>
-                <ShadcnTabs className="kb-lane-tabs" onValueChange={setActiveLane} value={visibleLane?.id ?? columns[0].id}>
+                <ShadcnTabs
+                  className="kb-lane-tabs"
+                  onValueChange={setActiveLane}
+                  value={visibleLane?.id ?? columns[0].id}
+                >
                   <ShadcnTabsList variant="line">
                     {columns.map((column) => (
                       <ShadcnTabsTrigger key={column.id} value={column.id}>
@@ -1181,7 +1219,7 @@ export function BoardPage({
                 ) : null}
               </>
             ) : null}
-  
+
             {data && columns.length > 0 && layout === 'board' && !narrow && group === 'none' ? (
               <div
                 className={`kb-columns ${COLUMNS}`}
@@ -1192,7 +1230,7 @@ export function BoardPage({
                 {columns.map((column) => renderLane(column, true))}
               </div>
             ) : null}
-  
+
             {data && columns.length > 0 && layout === 'board' && !narrow && group !== 'none' ? (
               <>
                 {drag ? <DragLine message={dragMessage} /> : null}
@@ -1217,7 +1255,13 @@ export function BoardPage({
         defaultStatus={creating?.status ?? data?.default_status ?? 'backlog'}
         doneStatus={doneStatus}
         canceledStatus={canceledStatus}
-        defaults={creating ? (scopeId && creating.project === undefined ? { ...creating, project: scopeId } : creating) : undefined}
+        defaults={
+          creating
+            ? scopeId && creating.project === undefined
+              ? { ...creating, project: scopeId }
+              : creating
+            : undefined
+        }
         host={host}
         onCreated={(ticket, options) => {
           setActionError(null)

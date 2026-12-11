@@ -5,7 +5,7 @@
  */
 
 import { uiClasses } from '@iii-dev/console-ui/ui-classes'
-import { Plus } from 'lucide-react'
+import { Plus } from '@iii-workers/icons'
 import { normaliseEnv } from './format'
 import { createRequestSchema, createResponseSchema, safeParseResponse } from './parsers'
 import { Chip, SandboxIdChip } from './shared'

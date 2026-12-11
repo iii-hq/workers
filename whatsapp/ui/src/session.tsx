@@ -1,7 +1,7 @@
 import { Badge, Button, EmptyState, Input, List, ListItem, LiveRegion, SettingsField, SettingsList, Skeleton, StatusPanel, type Host, type PageCommandsApi, type LiveAnnouncement } from '@iii-dev/console-ui'
 import { errorMessage, formatDuration, formatRelative } from '@iii-dev/console-ui/format'
 import { useEffect, useId, useRef, useState } from 'react'
-import { ChevronDown, MessageCircle, Play, Square } from 'lucide-react'
+import { ChevronDown, MessageCircle, Play, Square } from '@iii-workers/icons'
 import QRCode from 'qrcode'
 import { eventDetail, pairingIsCurrent, pairingPhone, requestScope, STATUS_LABEL, type PairingCode, type SessionStatus } from './model'
 import { useSession } from './use-session'

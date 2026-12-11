@@ -1,0 +1,86 @@
+{
+ "CheckIcon": {
+  "alias": "Check"
+ },
+ "ChevronDownIcon": {
+  "alias": "ChevronDown"
+ },
+ "ChevronLeftIcon": {
+  "alias": "ChevronLeft"
+ },
+ "ChevronRightIcon": {
+  "alias": "ChevronRight"
+ },
+ "ChevronUpIcon": {
+  "alias": "ChevronUp"
+ },
+ "FileIcon": {
+  "alias": "File"
+ },
+ "ImageIcon": {
+  "alias": "Image"
+ },
+ "MinusIcon": {
+  "alias": "Minus"
+ },
+ "MoreHorizontalIcon": {
+  "alias": "Ellipsis"
+ },
+ "MoreHorizontal": {
+  "alias": "Ellipsis"
+ },
+ "XIcon": {
+  "alias": "X"
+ },
+ "AlertCircle": {
+  "alias": "CircleAlert"
+ },
+ "AlertTriangle": {
+  "alias": "TriangleAlert"
+ },
+ "CheckCircle2": {
+  "alias": "CircleCheck"
+ },
+ "XCircle": {
+  "alias": "CircleX"
+ },
+ "Loader2": {
+  "alias": "LoaderCircle"
+ },
+ "CircleQuestionMark": {
+  "alias": "CircleHelp"
+ },
+ "FileQuestionMark": {
+  "alias": "FileQuestion"
+ },
+ "Globe2": {
+  "alias": "Globe"
+ },
+ "Code2": {
+  "alias": "Code"
+ },
+ "Funnel": {
+  "alias": "Filter"
+ },
+ "FolderClosed": {
+  "alias": "Folder"
+ },
+ "Clock3": {
+  "alias": "Clock"
+ },
+ "ArrowUpCircle": {
+  "alias": "CircleArrowUp"
+ },
+ "Pencil": {
+  "alias": "PenLine"
+ },
+ "PencilLine": {
+  "alias": "PenLine"
+ },
+ "FilePenLine": {
+  "alias": "FilePen"
+ },
+ "Maximize": {
+  "alias": "Expand"
+ }
+}

@@ -4,7 +4,7 @@
    side with the working copy. */
 
 import { EmptyState, Skeleton } from '@iii-dev/console-ui'
-import { X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import { GitFileList } from './GitFileList'
 import type { CommitFile } from './git-log-window'
 import type { WorkingDiffState } from './use-git-log'

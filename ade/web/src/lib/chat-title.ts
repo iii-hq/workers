@@ -68,7 +68,9 @@ type CompleteAnswer = {
 
 /** The reply's text, or why there is none: a router error comes back as a
  *  message with `stop_reason: "error"`, its text the provider's error. */
-function readAnswer(answer: unknown): { text: string } | { error: string } {
+export function readAnswer(
+  answer: unknown,
+): { text: string } | { error: string } {
   const message = (answer as CompleteAnswer)?.message
   if (!message) return { error: 'no message in the reply' }
   if (message.stop_reason === 'error') {

@@ -9,7 +9,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Copy, ExternalLink } from 'lucide-react'
+import { Copy, ExternalLink } from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { Api } from './api'
 import { countdown, signInControls, signInStatus } from './presentation'

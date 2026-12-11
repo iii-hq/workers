@@ -6,7 +6,6 @@ import {
   Copy,
   FilePen,
   FileText,
-  FolderOpen,
   FolderX,
   Globe,
   Info,
@@ -21,7 +20,7 @@ import {
   SquareTerminal,
   TriangleAlert,
   Wrench,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -30,6 +29,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
@@ -37,9 +37,14 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/shadcn/dialog'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { Checkbox } from '@/components/ui/Checkbox'
-import { Hint } from '@/components/ui/Hint'
 import { Input } from '@/components/ui/Input'
+import { Pressable } from '@/components/ui/Pressable'
 import { SearchField } from '@/components/ui/SearchField'
 import { Select, type SelectOption } from '@/components/ui/Select'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -477,8 +482,8 @@ export function HistoryRow({
       data-open={open || undefined}
       data-status={status}
       className={cn(
-        'iii-ui-motion-control group/row flex items-start gap-3 rounded-lg px-3 py-2.5 transition-[background-color] hover:bg-surface-hover has-[[data-row-button]:focus-visible]:ring-3 has-[[data-row-button]:focus-visible]:ring-ring/50',
-        open && 'bg-surface-selected hover:bg-surface-selected',
+        'iii-ui-motion-control group/row flex items-start gap-3 rounded-md px-3 py-2.5 transition-[background-color] hover:bg-surface-hover has-[[data-row-button]:focus-visible]:ring-3 has-[[data-row-button]:focus-visible]:ring-ring/50',
+        open && 'bg-surface-selected hover:bg-surface-active',
       )}
     >
       {/* The box only selects; the rest of the row opens the preview. */}
@@ -489,15 +494,15 @@ export function HistoryRow({
         aria-label={`Select ${title}`}
         onChange={onToggle}
       />
-      <button
-        type="button"
+      {/* The row draws the focus ring around the whole row. */}
+      <Pressable
         data-row-button
         tabIndex={open ? 0 : -1}
         onClick={onOpen}
         onKeyDown={onKeyDown}
         aria-current={listed ? undefined : open || undefined}
         aria-pressed={listed ? selected : undefined}
-        className="min-w-0 flex-1 text-left outline-none"
+        className="min-w-0 flex-1 text-left focus-visible:ring-0"
       >
         <span className="block truncate font-inter text-sm leading-5 text-ink">
           {title}
@@ -513,7 +518,7 @@ export function HistoryRow({
             {failure}
           </span>
         ) : null}
-      </button>
+      </Pressable>
       {status ? (
         <span className="mt-0.5 shrink-0">
           <RowStatusLabel status={status} listed={listed} />
@@ -533,13 +538,13 @@ function SkeletonRows() {
           className="flex items-start gap-3 px-3 py-2.5"
           style={{ opacity: 1 - index * 0.16 }}
         >
-          <Skeleton className="size-[18px] rounded-[5px]" />
+          <Skeleton className="size-4.5 rounded-sm" />
           <div className="min-w-0 flex-1 pt-0.5">
             <Skeleton
-              className="block h-[12px] rounded-sm"
+              className="block h-3 rounded-sm"
               style={{ width: `${width * 100}%` }}
             />
-            <Skeleton className="mt-2 block h-[10px] w-2/5 rounded-sm opacity-70" />
+            <Skeleton className="mt-2 block h-2.5 w-2/5 rounded-sm opacity-70" />
           </div>
         </div>
       ))}
@@ -551,17 +556,17 @@ function PreviewSkeleton() {
   return (
     <div aria-hidden className="flex flex-col gap-5">
       <div className="ml-auto w-3/5 rounded-xl bg-surface px-3.5 py-3">
-        <Skeleton className="block h-[10px] w-full rounded-sm" />
-        <Skeleton className="mt-2 block h-[10px] w-2/3 rounded-sm" />
+        <Skeleton className="block h-2.5 w-full rounded-sm" />
+        <Skeleton className="mt-2 block h-2.5 w-2/3 rounded-sm" />
       </div>
       <div className="flex flex-col gap-2">
-        <Skeleton className="block h-[10px] w-full rounded-sm" />
-        <Skeleton className="block h-[10px] w-11/12 rounded-sm" />
-        <Skeleton className="block h-[10px] w-3/5 rounded-sm" />
+        <Skeleton className="block h-2.5 w-full rounded-sm" />
+        <Skeleton className="block h-2.5 w-11/12 rounded-sm" />
+        <Skeleton className="block w-3/5 h-2.5 rounded-sm" />
       </div>
       <div className="flex flex-col gap-2.5">
-        <Skeleton className="block h-[10px] w-1/2 rounded-sm opacity-70" />
-        <Skeleton className="block h-[10px] w-2/5 rounded-sm opacity-70" />
+        <Skeleton className="block h-2.5 w-1/2 rounded-sm opacity-70" />
+        <Skeleton className="block h-2.5 w-2/5 rounded-sm opacity-70" />
       </div>
     </div>
   )
@@ -590,7 +595,7 @@ function Placeholder({
     >
       <span
         className={cn(
-          'mb-3 flex size-10 items-center justify-center rounded-xl',
+          'mb-3 flex size-10 items-center justify-center rounded-lg',
           tone === 'alert'
             ? 'bg-alert-muted text-alert'
             : 'bg-muted text-ink-faint',
@@ -739,19 +744,24 @@ export function PreviewPane({
         <header className="shrink-0 border-b border-border px-4 pt-3.5 pb-3">
           <div className="flex items-start gap-2">
             {onBack ? (
-              <Hint label="Back to chats">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="-mt-0.5 -ml-1.5 shrink-0 @2xl:hidden"
-                  aria-label="Back to chats"
-                  onClick={onBack}
-                >
-                  <ArrowLeft />
-                </Button>
-              </Hint>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="-mt-0.5 -ml-1.5 shrink-0 @2xl:hidden"
+                      aria-label="Back to chats"
+                      onClick={onBack}
+                    >
+                      <ArrowLeft />
+                    </Button>
+                  }
+                />
+                <TooltipContent side="bottom">Back to chats</TooltipContent>
+              </Tooltip>
             ) : null}
-            <h3 className="line-clamp-2 min-w-0 flex-1 font-inter text-[15px] font-semibold leading-6 tracking-[-0.01em] text-ink">
+            <h3 className="line-clamp-2 min-w-0 flex-1 font-inter text-sm font-semibold leading-6 tracking-[-0.01em] text-ink">
               {title}
             </h3>
             {onToggle ? (
@@ -767,20 +777,23 @@ export function PreviewPane({
             ) : null}
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-inter text-body leading-5 text-ink-faint">
-            <Hint
-              label={
-                launchCwd
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span className="inline-flex max-w-[16rem] items-center gap-1.5 rounded-md bg-surface px-1.5 py-0.5 text-xs font-medium text-ink-faint">
+                    <FolderGlyph />
+                    <span className="truncate">{project ?? 'No project'}</span>
+                  </span>
+                }
+              />
+              <TooltipContent side="bottom">
+                {launchCwd
                   ? `Continues in ${launchCwd}`
                   : continuing
                     ? 'This history does not name the folder it started in, so it cannot be continued: turn off Continue to import a copy'
-                    : (conversation.cwd ?? 'No project recorded')
-              }
-            >
-              <span className="inline-flex max-w-[16rem] items-center gap-1.5 rounded-md bg-surface px-1.5 py-0.5 text-xs font-medium text-ink-faint">
-                <FolderOpen className="size-4 shrink-0" aria-hidden />
-                <span className="truncate">{project ?? 'No project'}</span>
-              </span>
-            </Hint>
+                    : (conversation.cwd ?? 'No project recorded')}
+              </TooltipContent>
+            </Tooltip>
             <span className="tabular-nums">
               {new Date(conversation.updated_at).toLocaleString(undefined, {
                 month: 'short',
@@ -1525,7 +1538,7 @@ export function ImportConversationsDialog({
         if (!busy) onOpenChange(next)
       }}
     >
-      <DialogContent className="flex h-[min(720px,calc(100dvh-2rem))] w-[calc(100%-2rem)] max-w-[1000px] [--dialog-max-width:1000px] flex-col gap-0 overflow-hidden p-0">
+      <DialogContent className="flex h-[min(720px,calc(100dvh-2rem))] w-[calc(100%-2rem)] max-w-250 [--dialog-max-width:1000px] flex-col gap-0 overflow-hidden p-0">
         <div className="shrink-0 px-5 pt-5 pr-12">
           <DialogTitle className="font-inter text-base font-semibold tracking-[-0.01em] text-ink">
             Import chats
@@ -1677,7 +1690,7 @@ export function ImportConversationsDialog({
                 <div className="flex h-9 shrink-0 items-center gap-3 px-3 font-inter">
                   {showSkeleton ? (
                     <>
-                      <Skeleton className="size-[18px] rounded-[5px]" />
+                      <Skeleton className="size-4.5 rounded-sm" />
                       <span
                         role={listedAgent ? 'status' : undefined}
                         className="flex items-center gap-1.5 text-body text-ink-faint"
@@ -1712,9 +1725,9 @@ export function ImportConversationsDialog({
                       </span>
                       {selectedIds.length > 0 && !busy ? (
                         <Button
-                          variant="ghost"
+                          variant="quiet"
                           size="xs"
-                          className="-mr-1.5 text-ink-faint"
+                          className="-mr-1.5"
                           onClick={() => setSelected(new Set())}
                         >
                           Clear
@@ -1761,8 +1774,8 @@ export function ImportConversationsDialog({
                   ))}
                   {discovery?.next_cursor && conversations.length > 0 ? (
                     <Button
-                      variant="ghost"
-                      className="mt-1 w-full text-ink-faint"
+                      variant="quiet"
+                      className="mt-1 w-full"
                       disabled={loading || busy}
                       onClick={() => void loadMore()}
                     >
@@ -1790,20 +1803,33 @@ export function ImportConversationsDialog({
                 </section>
                 {discovery ? (
                   <p className="flex h-8 shrink-0 items-center gap-1.5 border-t border-border px-3 font-inter text-xs text-ink-faint">
-                    <Hint label={`${discovery.directory} on the ADE host`}>
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <FolderOpen className="size-4 shrink-0" aria-hidden />
-                        <span className="truncate font-geist-mono">
-                          {homePath(discovery.directory)}
-                        </span>
-                      </span>
-                    </Hint>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <FolderGlyph />
+                            <span className="truncate font-geist-mono">
+                              {homePath(discovery.directory)}
+                            </span>
+                          </span>
+                        }
+                      />
+                      <TooltipContent side="bottom">{`${discovery.directory} on the ADE host`}</TooltipContent>
+                    </Tooltip>
                     {notices && notices.skipped > 0 ? (
-                      <Hint label="Empty, unsupported or unreadable histories are left out">
-                        <span className="shrink-0 tabular-nums">
-                          · {notices.skipped} skipped
-                        </span>
-                      </Hint>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <span className="shrink-0 tabular-nums">
+                              · {notices.skipped} skipped
+                            </span>
+                          }
+                        />
+                        <TooltipContent side="bottom">
+                          Empty, unsupported or unreadable histories are left
+                          out
+                        </TooltipContent>
+                      </Tooltip>
                     ) : null}
                   </p>
                 ) : listedAgent &&

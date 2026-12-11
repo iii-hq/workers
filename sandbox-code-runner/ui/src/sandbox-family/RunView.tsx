@@ -8,7 +8,7 @@
 
 import { Badge, CodeHighlight, TerminalCommandLine } from '@iii-dev/console-ui'
 import { uiClasses } from '@iii-dev/console-ui/ui-classes'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight } from '@iii-workers/icons'
 import { useState } from 'react'
 import { exitReason, langFromRunLang } from './format'
 import { type RunRequest, type RunResponse, runRequestSchema, runResponseSchema, safeParseResponse } from './parsers'

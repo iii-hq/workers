@@ -218,9 +218,9 @@ export function InfoView({ input, output, running, preview }: InfoViewProps) {
       : null
 
   return (
-    <div className="border-t border-border bg-bg">
-      <div className="bg-paper-2 border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
-        <span className="font-mono text-[12.5px] text-ink">
+    <div className="border-t border-border">
+      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+        <span className="font-mono text-body text-ink">
           <span className="text-ink-faint">Coder </span>
           <span>info</span>
         </span>

@@ -1,4 +1,4 @@
-import { ArrowUpRight } from 'lucide-react'
+import { ArrowUpRight } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AutocompactDialog } from '@/components/chat/AutocompactDialog'
 import { ClaudeAccountsDialog } from '@/components/chat/ClaudeAccountsDialog'
@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { Switch } from '@/components/shadcn/switch'
+import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
@@ -118,7 +119,7 @@ const PERMISSION_MODE_OPTIONS: { value: PermissionMode; label: string }[] = [
 /* A row's dropdown: the shadcn trigger at Linear's width, white on the
  card so it reads as a control and not a chip. */
 const ROW_SELECT_TRIGGER =
-  'h-9 min-w-40 border-border bg-card text-[15px] hover:bg-muted'
+  'h-9 min-w-40 border-border bg-card text-sm hover:bg-surface-hover'
 
 interface ConsoleSettingsTabProps {
   theme: ThemePreference
@@ -429,11 +430,10 @@ export function ConsoleSettingsTab({
                 <ul className="flex w-full flex-col gap-0.5">
                   {chatProjects.projects.map((project) => (
                     <li key={project.id}>
-                      <button
-                        type="button"
+                      <Pressable
                         onClick={() => setProjectDialog({ project })}
                         aria-label={`Edit project ${project.name}`}
-                        className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 text-left hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+                        className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 text-left hover:bg-surface-hover"
                       >
                         <ProjectDot color={project.color} />
                         <span className="shrink-0 text-sm font-medium text-ink">
@@ -442,7 +442,7 @@ export function ConsoleSettingsTab({
                         <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink-faint">
                           {project.folders.map(tildePath).join(', ')}
                         </span>
-                      </button>
+                      </Pressable>
                     </li>
                   ))}
                   <li className="pt-1">
@@ -629,7 +629,7 @@ export function ConsoleSettingsTab({
       />
 
       <Dialog open={allowlistOpen} onOpenChange={setAllowlistOpen}>
-        <DialogContent className="flex max-h-[80vh] flex-col overflow-hidden [--dialog-max-width:36rem]">
+        <DialogContent className="flex max-h-[80dvh] flex-col overflow-hidden [--dialog-max-width:36rem]">
           <DialogHeader>
             <DialogTitle>Auto-mode allowlist</DialogTitle>
             <DialogDescription>
@@ -638,7 +638,7 @@ export function ConsoleSettingsTab({
               selected function runs automatically in every namespace.
             </DialogDescription>
           </DialogHeader>
-          <div className="min-h-[280px] flex-1 overflow-y-auto overscroll-contain rounded-xl border border-border p-2">
+          <div className="min-h-70 flex-1 overflow-y-auto overscroll-contain rounded-xl border border-border p-2">
             <FunctionAllowlistTree
               functions={allowlistCandidates}
               allowlist={allowlistSet}

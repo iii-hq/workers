@@ -1,13 +1,20 @@
 import { ShadcnButton } from '@iii-dev/console-ui'
-import { ChevronDown, CircleDashed, FolderOpen, GitBranch, Milestone, Tag, Trash2, X } from 'lucide-react'
+import { ChevronDown, CircleDashed, Folder, GitBranch, Milestone, Tag, Trash2, UserRound, X } from '@iii-workers/icons'
 import { forwardRef, type ReactNode, useEffect, useRef } from 'react'
-import { type AgentProfile, type Column, priorityLabel, type ProjectView, type ReleaseView, type TicketSummary } from '../shared'
-import { AssigneeAvatar, assigneeName } from '../ui/avatar'
+import { statusStep } from '../board-state'
+import {
+  type AgentProfile,
+  type Column,
+  type ProjectView,
+  priorityLabel,
+  type ReleaseView,
+  type TicketSummary,
+} from '../shared'
+import { assigneeName } from '../ui/avatar'
 import { PriorityIcon, StatusIcon } from '../ui/glyphs'
 import { IconAction } from '../ui/icon-action'
 import { OptionMenu } from '../ui/option-menu'
 import { type PickerOption, SearchPicker } from '../ui/search-picker'
-import { statusStep } from '../board-state'
 import { fold, LabelsPicker } from './labels-picker'
 
 export type Field = 'status' | 'priority' | 'assignee'
@@ -127,11 +134,11 @@ export function BulkBar({
     icon: <PriorityIcon priorities={priorities} priority={priority} />,
   }))
   const assigneeOpts: PickerOption[] = [
-    { value: '', label: 'Unassigned', icon: <AssigneeAvatar agents={agents} id={null} /> },
+    { value: '', label: 'Unassigned' },
     ...[...agents]
       .sort((a, b) => a.name.localeCompare(b.name))
-      .map((agent) => ({ value: agent.id, label: agent.name, icon: <AssigneeAvatar agents={agents} id={agent.id} /> })),
-    ...strayAssignees.map((id) => ({ value: id, label: assigneeName(id, agents), icon: <AssigneeAvatar agents={agents} id={id} /> })),
+      .map((agent) => ({ value: agent.id, label: agent.name })),
+    ...strayAssignees.map((id) => ({ value: id, label: assigneeName(id, agents) })),
   ]
   // Released releases and archived projects are not offered: the board does not move tickets into them from here.
   const releaseOpts: PickerOption[] = [
@@ -149,7 +156,7 @@ export function BulkBar({
         label: candidate.name,
         icon: (
           <span className="kb-project-dot" data-tone={candidate.color ?? undefined}>
-            <FolderOpen size={16} />
+            <Folder size={16} />
           </span>
         ),
       })),
@@ -170,7 +177,8 @@ export function BulkBar({
       })),
   ]
 
-  const coverage = (label: string) => picked.filter((ticket) => ticket.labels.some((l) => fold(l) === fold(label))).length
+  const coverage = (label: string) =>
+    picked.filter((ticket) => ticket.labels.some((l) => fold(l) === fold(label))).length
 
   return (
     <div
@@ -199,7 +207,11 @@ export function BulkBar({
         label="Set priority"
         onChange={(value) => onField('priority', value)}
         options={priorityOpts}
-        trigger={<Action icon={<PriorityIcon priorities={priorities} priority={priorities[priorities.length - 2] ?? ''} />}>Priority</Action>}
+        trigger={
+          <Action icon={<PriorityIcon priorities={priorities} priority={priorities[priorities.length - 2] ?? ''} />}>
+            Priority
+          </Action>
+        }
         value={shared((ticket) => ticket.priority) ?? ''}
       />
       <SearchPicker
@@ -208,7 +220,7 @@ export function BulkBar({
         onChange={(value) => onField('assignee', value)}
         options={assigneeOpts}
         searchPlaceholder="Assign to…"
-        trigger={<Action icon={<AssigneeAvatar agents={agents} id={null} />}>Assignee</Action>}
+        trigger={<Action icon={<UserRound size={16} />}>Assignee</Action>}
         value={shared((ticket) => ticket.assignee) ?? null}
       />
       <LabelsPicker
@@ -234,7 +246,7 @@ export function BulkBar({
         note={PROJECT_HINT}
         onChange={(id) => onFacet('project', id)}
         options={projectOpts}
-        trigger={<Action icon={<FolderOpen size={16} />}>Project</Action>}
+        trigger={<Action icon={<Folder size={16} />}>Project</Action>}
         value={shared((ticket) => ticket.project_id) ?? null}
       />
       <SearchPicker
@@ -251,7 +263,14 @@ export function BulkBar({
         value={shared((ticket) => ticket.parent_id) ?? null}
       />
       <span aria-hidden="true" className="kb-bulk__rule" />
-      <ShadcnButton className="kb-bulk__delete" disabled={busy} onClick={onDelete} size="sm" type="button" variant="ghost">
+      <ShadcnButton
+        className="kb-bulk__delete"
+        disabled={busy}
+        onClick={onDelete}
+        size="sm"
+        type="button"
+        variant="ghost"
+      >
         <Trash2 size={16} />
         Delete…
       </ShadcnButton>

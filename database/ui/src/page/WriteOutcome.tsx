@@ -10,7 +10,7 @@
  */
 
 import { Button } from '@iii-dev/console-ui'
-import { CircleCheck, CircleDashed, Table2 } from 'lucide-react'
+import { CircleCheck, CircleDashed, Table2 } from '@iii-workers/icons'
 import { type AdhocResult, type DbDriver, writeHeadline } from './db-data'
 
 /** Which drivers take `RETURNING` on INSERT/UPDATE/DELETE. */

@@ -9,7 +9,7 @@ import {
   useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ChevronLeft, ChevronRight, CornerLeftUp, Link2, Plus, TriangleAlert, Unlink } from 'lucide-react'
+import { ChevronLeft, ChevronRight, CornerLeftUp, Link2, Plus, TriangleAlert, Unlink } from '@iii-workers/icons'
 import { useId, useMemo, useState } from 'react'
 import { statusStep } from './board-state'
 import {
@@ -18,8 +18,8 @@ import {
   type Brief,
   type Column,
   noteOwnWrite,
-  priorityLabel,
   type ProjectView,
+  priorityLabel,
   type ReleaseView,
   statusLabel,
   type Ticket,
@@ -37,7 +37,7 @@ import {
   siblings,
   subtaskDefaults,
 } from './subtask-rules'
-import { AssigneeAvatar } from './ui/avatar'
+import { AssigneeName } from './ui/avatar'
 import { PriorityIcon, StatusIcon } from './ui/glyphs'
 import { IconAction } from './ui/icon-action'
 import { SearchPicker } from './ui/search-picker'
@@ -425,18 +425,13 @@ export function SubtasksSection({
         <ul className="kb-rows">
           {visible.map((child) => (
             <li className="kb-row" key={child.id}>
-              <button
-                className="kb-row__main"
-                disabled={!canOpen}
-                onClick={() => onOpen(child.key)}
-                type="button"
-              >
+              <button className="kb-row__main" disabled={!canOpen} onClick={() => onOpen(child.key)} type="button">
                 <StatusIcon step={statusStep(columns, child.status, doneStatus, canceledStatus)} />
                 <span className="kb-mono kb-row__key">{child.key}</span>
                 <span className="kb-row__title">{child.title}</span>
                 <span className="kb-row__meta">
                   <PriorityIcon priorities={priorities} priority={child.priority} />
-                  <AssigneeAvatar agents={agents} id={child.assignee} />
+                  <AssigneeName agents={agents} id={child.assignee} />
                 </span>
               </button>
               <span className="kb-row__action">
@@ -454,7 +449,13 @@ export function SubtasksSection({
         </ul>
       )}
       {shown.length > LIMIT && !expanded ? (
-        <ShadcnButton className="kb-rows__more" onClick={() => setExpanded(true)} size="sm" type="button" variant="ghost">
+        <ShadcnButton
+          className="kb-rows__more"
+          onClick={() => setExpanded(true)}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
           Show {shown.length - LIMIT} more
         </ShadcnButton>
       ) : null}
@@ -501,8 +502,8 @@ export function SubtasksSection({
             />
           </div>
           <p className="kb-muted kb-subadd__hint">
-            {prefillHint(firstColumn?.label ?? 'the first column', 'project' in prefill, 'release' in prefill)}{' '}
-            One level only: a ticket with subtasks can't become a subtask.
+            {prefillHint(firstColumn?.label ?? 'the first column', 'project' in prefill, 'release' in prefill)} One
+            level only: a ticket with subtasks can't become a subtask.
           </p>
           {notice ? (
             <p className="kb-muted kb-subadd__hint" role="status">

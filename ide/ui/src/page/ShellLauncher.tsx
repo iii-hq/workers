@@ -10,8 +10,8 @@
  */
 
 import { DirectoryPicker, Wordmark } from '@iii-dev/console-ui'
-import { FileSearch, FolderOpen, GitCompareArrows, GitGraph, History, Search, SquareTerminal } from 'lucide-react'
-import type { CSSProperties, ComponentType } from 'react'
+import { FileSearch, FolderOpen, GitCompareArrows, GitGraph, History, Search, SquareTerminal } from '@iii-workers/icons'
+import { type CSSProperties, type ComponentType, useLayoutEffect, useRef, useState } from 'react'
 import { FileTypeIcon } from './file-type-icon'
 import type { GitState } from './git'
 import { basename, dirname } from './paths'
@@ -22,6 +22,8 @@ interface LauncherRow {
   id: string
   title: string
   detail: string
+  /** Only makes sense once a folder is chosen: disabled until then. */
+  needsFolder?: boolean
   Icon: ComponentType<{ 'aria-hidden'?: boolean; className?: string }>
   onSelect: () => void
 }
@@ -55,12 +57,63 @@ interface ShellLauncherProps {
   onOpenFiles: () => void
 }
 
+/** Grouped the English way, whatever the browser locale: the copy is English. */
+const countFormat = new Intl.NumberFormat('en-US')
+
 function plural(count: number, noun: string): string {
-  return `${count} ${count === 1 ? noun : `${noun}s`}`
+  return `${countFormat.format(count)} ${count === 1 ? noun : `${noun}s`}`
+}
+
+/**
+ * A long name split for middle truncation: the head gives way first (it
+ * ellipsizes), the tail keeps the end, where file names and paths differ
+ * (`AccountRecon…Table.stories.tsx`, `/Users/…/infrastructure-modules`).
+ */
+let measureContext: CanvasRenderingContext2D | null = null
+
+function MiddleTruncate({ head, tail, className }: { head: string; tail: string; className?: string }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  const [narrow, setNarrow] = useState(false)
+  useLayoutEffect(() => {
+    const box = ref.current
+    const room = box?.parentElement
+    if (!box || !room || !head) {
+      setNarrow(false)
+      return
+    }
+    const measure = () => {
+      // The end plus a two-letter head ("A…") must fit, or the head goes.
+      measureContext ??= document.createElement('canvas').getContext('2d')
+      if (!measureContext) return
+      const style = getComputedStyle(box)
+      measureContext.font = style.font
+      const font = Number.parseFloat(style.fontSize) || 14
+      setNarrow(measureContext.measureText(tail).width + font * 1.2 > room.clientWidth + 0.5)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(room)
+    return () => observer.disconnect()
+  }, [head, tail])
+  return (
+    <span ref={ref} className={`shui-launcher-middle ${className ?? ''}`.trim()} data-narrow={narrow ? '' : undefined}>
+      {head && !narrow ? <span className="shui-launcher-middle-head">{head}</span> : null}
+      <span className="shui-launcher-middle-tail">
+        <bdi>{narrow ? head + tail : tail}</bdi>
+      </span>
+    </span>
+  )
+}
+
+/** Keep the last characters of a file name whole: the extension and the
+    end of the stem, where versions and suffixes live. */
+function splitName(name: string, keep = 12): { head: string; tail: string } {
+  return name.length <= keep ? { head: '', tail: name } : { head: name.slice(0, -keep), tail: name.slice(-keep) }
 }
 
 /** One line on the state of the index, for the Source control row. */
-export function sourceControlDetail(git: GitState | null): string {
+export function sourceControlDetail(git: GitState | null, hasFolder = true): string {
+  if (!hasFolder) return 'Choose a folder first'
   if (git === null) return 'Reading the repository'
   if (git.kind === 'not-a-repo') return 'Not a git repository'
   if (git.kind === 'error') return 'Git is unavailable here'
@@ -68,7 +121,9 @@ export function sourceControlDetail(git: GitState | null): string {
   // chip's dot can still mark changes elsewhere in the worktree.
   if (git.changes.length === 0) return git.status.prefix ? 'No changes in this folder' : 'Working tree clean'
   const staged = git.changes.filter((change) => change.staged).length
-  return staged === 0 ? `${plural(git.changes.length, 'change')}, nothing staged` : `${plural(git.changes.length, 'change')}, ${staged} staged`
+  return staged === 0
+    ? `${plural(git.changes.length, 'change')}, nothing staged`
+    : `${plural(git.changes.length, 'change')}, ${countFormat.format(staged)} staged`
 }
 
 /** One line on the chat's turns, for the Timeline row. */
@@ -113,22 +168,25 @@ export function ShellLauncher({
       rows: [
         {
           id: 'open',
+          needsFolder: true,
           title: 'Go to file',
-          detail: `Any part of a path, ${quickOpenKey} from anywhere`,
+          detail: root ? `Any part of a path, ${quickOpenKey} from anywhere` : 'Choose a folder first',
           Icon: FileSearch,
           onSelect: onQuickOpen,
         },
         {
           id: 'search',
+          needsFolder: true,
           title: 'Search in files',
-          detail: 'Text across the folder, in context',
+          detail: root ? 'Text across the folder, in context' : 'Choose a folder first',
           Icon: Search,
           onSelect: onSearch,
         },
         {
           id: 'browse',
+          needsFolder: true,
           title: 'Browse the folder',
-          detail: 'The tree, with a menu on every entry',
+          detail: root ? 'The tree, with a menu on every entry' : 'Choose a folder first',
           Icon: FolderOpen,
           onSelect: onOpenFiles,
         },
@@ -140,15 +198,17 @@ export function ShellLauncher({
       rows: [
         {
           id: 'scm',
+          needsFolder: true,
           title: 'Source control',
-          detail: sourceControlDetail(git),
+          detail: sourceControlDetail(git, root !== null),
           Icon: GitCompareArrows,
           onSelect: onOpenChanges,
         },
         {
           id: 'git',
+          needsFolder: true,
           title: 'Git',
-          detail: 'Log, branches and worktrees',
+          detail: root ? 'Log, branches and worktrees' : 'Choose a folder first',
           Icon: GitGraph,
           onSelect: onOpenGit,
         },
@@ -167,8 +227,9 @@ export function ShellLauncher({
       rows: [
         {
           id: 'terminal',
+          needsFolder: true,
           title: 'Terminal',
-          detail: `A shell in ${folder}`,
+          detail: root ? `A shell in ${folder}` : 'Choose a folder first',
           Icon: SquareTerminal,
           onSelect: onOpenTerminal,
         },
@@ -195,7 +256,9 @@ export function ShellLauncher({
             />
             {root ? (
               <span className="shui-launcher-path" title={pendingRoot ?? root}>
-                {pendingRoot !== null ? `Opening ${pendingRoot}` : root}
+                <MiddleTruncate
+                  {...splitName(`${pendingRoot !== null ? 'Opening ' : ''}${pendingRoot ?? root}`, 28)}
+                />
               </span>
             ) : null}
           </div>
@@ -210,8 +273,15 @@ export function ShellLauncher({
             >
               <h3 className="shui-launcher-group-label">{label}</h3>
               <div className="shui-launcher-list">
-                {rows.map(({ id: rowId, title, detail, Icon, onSelect }) => (
-                  <button key={rowId} type="button" className="shui-launcher-row" style={staggerStyle(order++)} onClick={onSelect}>
+                {rows.map(({ id: rowId, title, detail, Icon, onSelect, needsFolder }) => (
+                  <button
+                    key={rowId}
+                    type="button"
+                    className="shui-launcher-row"
+                    style={staggerStyle(order++)}
+                    disabled={needsFolder === true && root === null}
+                    onClick={onSelect}
+                  >
                     <Icon aria-hidden className="shui-launcher-icon" />
                     <span className="shui-launcher-row-text">
                       <span className="shui-launcher-row-title">{title}</span>
@@ -237,8 +307,12 @@ export function ShellLauncher({
                     onClick={() => onOpenFile(path)}
                   >
                     <FileTypeIcon path={path} className="file-icon" />
-                    <span className="name">{basename(path)}</span>
-                    {dirname(path) ? <span className="dir">{dirname(path)}</span> : null}
+                    <span className="shui-launcher-recent-text">
+                      <MiddleTruncate className="name" {...splitName(basename(path))} />
+                      {dirname(path) ? (
+                        <MiddleTruncate className="dir" {...splitName(dirname(path), 20)} />
+                      ) : null}
+                    </span>
                   </button>
                 ))}
               </div>

@@ -234,7 +234,7 @@ describe('BackgroundList', () => {
     expect(status('b4')?.className ?? '').not.toContain('text-alert')
   })
 
-  it('Stop asks; a stopping row says "Stopping…" on a busy button that ignores clicks; a refused one says why', async () => {
+  it('Stop asks; a stopping row says "Stopping" on a busy button that ignores clicks; a refused one says why', async () => {
     const onStop = vi.fn()
     await act(() =>
       root.render(
@@ -256,7 +256,7 @@ describe('BackgroundList', () => {
     const stopping = container.querySelector<HTMLButtonElement>(
       '[data-background-stop="b2"]',
     )
-    expect(stopping?.getAttribute('aria-label')).toBe('Stopping shell 2…')
+    expect(stopping?.getAttribute('aria-label')).toBe('Stopping shell 2')
     expect(stopping?.getAttribute('aria-disabled')).toBe('true')
     expect(stopping?.getAttribute('aria-busy')).toBe('true')
     expect(stopping?.hasAttribute('data-background-stopping')).toBe(true)
@@ -265,7 +265,7 @@ describe('BackgroundList', () => {
     expect(onStop).toHaveBeenCalledTimes(1)
     expect(
       container.querySelector('[data-background-row="b2"]')?.textContent,
-    ).toContain('npm run dev · Stopping… · 4:12')
+    ).toContain('npm run dev · Stopping · 4:12')
     expect(
       container.querySelector('[data-background-row="b1"] [role="alert"]')
         ?.textContent,
@@ -403,7 +403,7 @@ describe('BackgroundCallAttachment', () => {
     )
     expect(busy).toBe(button)
     expect(document.activeElement).toBe(button)
-    expect(busy?.textContent).toBe('Stopping…')
+    expect(busy?.textContent).toBe('Stopping')
     expect(busy?.getAttribute('aria-disabled')).toBe('true')
     await act(() => busy?.click())
     expect(stop).not.toHaveBeenCalled()

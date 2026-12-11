@@ -41,30 +41,155 @@ describe('ConversationRow row actions', () => {
     expect(html.indexOf('Mobile chat')).toBeGreaterThan(0)
   })
 
-  it('leads the title with the working dot while the agent generates', () => {
-    const html = renderRow('Hotel queue', { status: 'working' })
-    const dot = html.indexOf('conversation-row__status')
-    expect(dot).toBeGreaterThan(0)
-    expect(dot).toBeLessThan(html.indexOf('Hotel queue</'))
-    expect(html).toContain('title="working"')
+  it('leads every title with one state glyph, so titles share a column', () => {
+    const html = renderRow('Mobile chat')
+    const glyph = html.indexOf('class="dot-matrix"')
+    expect(glyph).toBeGreaterThan(0)
+    expect(glyph).toBeLessThan(html.indexOf('Mobile chat</'))
+    expect(html).toContain('data-activity="idle"')
+    expect(html).not.toContain('data-attention')
+    // At rest the row's name is just the title.
+    expect(html).toContain('aria-label="open Mobile chat"')
   })
 
-  it('marks a chat waiting on the reader’s answer to its question', () => {
-    const html = renderRow('Pick a stack', {
-      status: 'done',
-      statusReason: 'awaiting answer',
-    })
-    const mark = html.indexOf('data-awaiting-answer')
-    expect(mark).toBeGreaterThan(0)
-    expect(mark).toBeLessThan(html.indexOf('Pick a stack</'))
-    expect(html).toContain('bg-warn')
-    expect(html).toContain('waiting for your answer')
+  it('draws no profile or spawn icon, only the state glyph', () => {
+    const html = renderToStaticMarkup(
+      <ConversationRow
+        conversation={conversation('Child', {
+          agentProfile: {
+            id: 'p',
+            name: 'Design',
+            icon: 'design',
+            color: 'blue',
+          },
+          spawnedBy: 'observer',
+        })}
+        active={false}
+        onSelect={vi.fn()}
+        onRename={vi.fn()}
+        onRemove={vi.fn()}
+        depth={1}
+      />,
+    )
+    expect(html).not.toContain('iii-ui-tree-item__icon')
+    expect(html).not.toContain('data-icon=')
+    // The profile is still named, in the glyph's tooltip.
+    expect(html).toContain('title="Idle · Design"')
   })
 
-  it('draws no waiting mark once a chat is just done', () => {
-    const html = renderRow('Shipped', { status: 'done' })
-    expect(html).not.toContain('data-awaiting-answer')
-    expect(html).not.toContain('conversation-row__status')
+  it('runs a blue pattern per working phase and names it', () => {
+    for (const [reason, activity, label] of [
+      [undefined, 'thinking', 'thinking'],
+      ['waiting for claude-opus-5-5', 'thinking', 'thinking'],
+      ['running tools', 'functions', 'running functions'],
+      ['compacting context', 'compacting', 'compacting context'],
+    ] as const) {
+      const html = renderRow('Hotel queue', {
+        status: 'working',
+        statusReason: reason,
+      })
+      expect(html).toContain(`data-activity="${activity}"`)
+      expect(html).toContain('data-attention="true"')
+      expect(html).toContain('aria-label="open Hotel queue"')
+      expect(html).toContain(`aria-description="${label}"`)
+    }
+  })
+
+  it('marks a chat waiting on the reader’s answer in amber', () => {
+    const html = renderToStaticMarkup(
+      <ConversationRow
+        conversation={conversation('Pick a stack', {
+          status: 'done',
+          statusReason: 'awaiting answer',
+        })}
+        active={false}
+        onSelect={vi.fn()}
+        onRename={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    )
+    expect(html).toContain('data-activity="question"')
+    expect(html).toContain('data-tone="amber"')
+    // One line: the glyph says it, no status text under the title.
+    expect(html).not.toContain('Waiting for you<')
+    expect(html).toContain('aria-label="open Pick a stack"')
+    expect(html).toContain('aria-description="waiting for your answer"')
+  })
+
+  it('marks a finished chat a live observer will wake as waiting, not idle', () => {
+    const html = renderToStaticMarkup(
+      <ConversationRow
+        conversation={conversation('Watch PR checks', {
+          status: 'done',
+          description: 'Draft PR open',
+          waitingOn: { observers: 2, labels: ['checks finish', 'PR merged'] },
+        })}
+        active={false}
+        onSelect={vi.fn()}
+        onRename={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    )
+    expect(html).toContain('data-activity="observer"')
+    expect(html).toContain(
+      'title="Waiting on 2 observers: checks finish, PR merged"',
+    )
+    // One line: no status words and no description under the title.
+    expect(html).not.toContain('Waiting on 2 observers</span>')
+    expect(html).not.toContain('Draft PR open')
+  })
+
+  it('lets working, error and question states win over a waiting observer', () => {
+    const waitingOn = { observers: 1, labels: [] }
+    for (const extra of [
+      { status: 'working' as const },
+      { status: 'error' as const },
+      { status: 'done' as const, statusReason: 'awaiting answer' },
+    ]) {
+      const html = renderRow('Busy', { ...extra, waitingOn })
+      expect(html).not.toContain('data-activity="observer"')
+    }
+  })
+
+  it('keeps a waiting sub-agent out of the inactive look', () => {
+    const row = (extra: Partial<Conversation>) =>
+      renderToStaticMarkup(
+        <ConversationRow
+          conversation={conversation('Child', { status: 'done', ...extra })}
+          active={false}
+          onSelect={vi.fn()}
+          onRename={vi.fn()}
+          onRemove={vi.fn()}
+          depth={1}
+        />,
+      )
+    const waiting = row({ waitingOn: { observers: 1, labels: [] } })
+    expect(waiting).toContain('data-activity="observer"')
+    expect(waiting).not.toContain('data-inactive')
+    const resting = row({})
+    expect(resting).toContain('data-activity="inactive"')
+    expect(resting).toContain('data-inactive="true"')
+  })
+
+  it('shows red on error, grey on a stop, green on a finish not read yet', () => {
+    expect(renderRow('A', { status: 'error' })).toContain('data-tone="red"')
+    const stopped = renderRow('B', { status: 'done', statusReason: 'stopped' })
+    expect(stopped).toContain('data-activity="stopped"')
+    const finished = renderToStaticMarkup(
+      <ConversationRow
+        conversation={conversation('C', { status: 'done' })}
+        active={false}
+        onSelect={vi.fn()}
+        onRename={vi.fn()}
+        onRemove={vi.fn()}
+        finishedUnseen
+      />,
+    )
+    expect(finished).toContain('data-tone="green"')
+    expect(finished).toContain('aria-label="open C"')
+    expect(finished).toContain('aria-description="finished, not read yet"')
+    // A plain finish that was seen rests.
+    expect(renderRow('D', { status: 'done' })).toContain('data-activity="idle"')
   })
 
   it('exposes a named menu trigger and a pin shortcut', () => {
@@ -262,14 +387,15 @@ describe('ConversationRow menu', () => {
 
   const items = () =>
     [...document.querySelectorAll('[data-slot="dropdown-menu-item"]')].map(
-      (el) => el.textContent?.trim(),
+      // The item's name, without its keyboard shortcut (⌥↑).
+      (el) => el.textContent?.replace(/⌥.$/, '').trim(),
     )
 
   it('lists Conversation details, Pin and Delete, each with an icon', () => {
     const onSelect = vi.fn()
     mount({ onRemove: vi.fn(), onTogglePin: vi.fn(), onSelect })
     open()
-    expect(items()).toEqual(['Conversation details…', 'Pin', 'Delete'])
+    expect(items()).toEqual(['Conversation details', 'Pin', 'Delete'])
     for (const item of document.querySelectorAll(
       '[data-slot="dropdown-menu-item"]',
     )) {
@@ -302,7 +428,7 @@ describe('ConversationRow menu', () => {
     const onTogglePin = vi.fn()
     mount({ onRemove, onTogglePin, onSelect: vi.fn(), pinned: true })
     open()
-    expect(items()).toEqual(['Conversation details…', 'Unpin', 'Delete'])
+    expect(items()).toEqual(['Conversation details', 'Unpin', 'Delete'])
     const del = [
       ...document.querySelectorAll<HTMLElement>(
         '[data-slot="dropdown-menu-item"]',
@@ -337,7 +463,7 @@ describe('ConversationRow menu', () => {
         ...document.querySelectorAll<HTMLElement>(
           '[data-slot="dropdown-menu-item"]',
         ),
-      ].find((el) => el.textContent?.trim() === text)
+      ].find((el) => el.textContent?.replace(/⌥.$/, '').trim() === text)
     expect(item('Move down')?.hasAttribute('data-disabled')).toBe(true)
     act(() => item('Move up')?.click())
     expect(onMove).toHaveBeenCalledWith(-1)
@@ -380,40 +506,31 @@ describe('ConversationRow harness mark (chat harnesses D7)', () => {
     expect(renderRow('Plain chat')).not.toContain('data-harness-mark')
   })
 
-  it('marks a plain chat with iii, where it had no glyph', () => {
+  it('shows no harness mark on an iii chat: iii is the default', () => {
     withHarnesses()
-    const html = renderRow('Plain chat')
-    expect(html).toContain('data-harness-mark="iii"')
-    expect(html).toContain('iii runs this chat')
+    expect(renderRow('Plain chat')).not.toContain('data-harness-mark')
   })
 
-  it('keeps a profile’s glyph on an iii chat (profiles are iii’s, D2)', () => {
+  it('names a profile in the state glyph’s tooltip, with no icon of its own', () => {
     withHarnesses()
     const html = renderRow('Reviewing', {
       agentProfile: { id: 'reviewer', name: 'Reviewer', icon: 'search' },
     })
     expect(html).not.toContain('data-harness-mark')
-    expect(html).toContain('iii-ui-tree-item__icon')
+    expect(html).not.toContain('iii-ui-tree-item__icon')
+    expect(html).toContain('title="Idle · Reviewer"')
   })
 
-  it('marks a conversation another harness runs with that harness, even a child', () => {
+  it('draws no harness mark on a row: the state leads, the harness is in the tooltip', () => {
     withHarnesses()
-    const html = renderToStaticMarkup(
-      <ConversationRow
-        conversation={conversation('Write the tests', {
-          harness: 'claude-code',
-          parentId: 'parent',
-          spawnedBy: 'agent',
-        })}
-        depth={1}
-        active={false}
-        onSelect={vi.fn()}
-        onRename={vi.fn()}
-        onRemove={vi.fn()}
-        onTogglePin={vi.fn()}
-      />,
-    )
-    expect(html).toContain('data-harness-mark="claude-code"')
-    expect(html).toContain('claude-code runs this chat')
+    for (const status of [undefined, 'working'] as const) {
+      const html = renderRow('Port the parser', {
+        harness: 'claude-code',
+        status,
+      })
+      expect(html).not.toContain('data-harness-mark')
+      expect(html).toContain('class="dot-matrix"')
+      expect(html).toContain('claude-code runs this chat')
+    }
   })
 })

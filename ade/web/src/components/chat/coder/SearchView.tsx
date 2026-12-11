@@ -39,8 +39,8 @@ export function SearchView({ input, output, running }: SearchViewProps) {
   const ignoreCase = !!req.ignore_case
 
   return (
-    <div className="border-t border-border bg-bg">
-      <div className="bg-paper-2 border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-border">
+      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="query">{`"${req.query}"`}</Chip>
         <RequestChips req={req} />
         {resp ? (
@@ -91,7 +91,7 @@ export function SearchView({ input, output, running }: SearchViewProps) {
             ) : null}
           </>
         ) : (
-          <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost">
+          <div className="px-3 py-3 font-mono text-body text-ink-ghost">
             · no matches
           </div>
         )
@@ -135,7 +135,7 @@ function RequestChips({ req }: { req: SearchRequest }) {
 
 function SectionLabel({ children }: { children: ReactNode }) {
   return (
-    <div className="bg-paper-2 border-b border-border px-3 py-1 iii-ui-eyebrow">
+    <div className=" border-b border-border px-3 py-1 iii-ui-eyebrow">
       {children}
     </div>
   )
@@ -161,7 +161,9 @@ function ContentSection({
           key={group.path}
           className="border-b border-border last:border-b-0"
         >
-          <div className="px-3 pt-1.5 text-accent break-all">{group.path}</div>
+          <div className="px-3 pt-1.5 text-accent-ink break-all">
+            {group.path}
+          </div>
           {/* 3-col grid: line | column | text — auto-sized gutters keep
  line numbers aligned per file group. */}
           <div className="grid grid-cols-[auto_auto_1fr] px-3 pb-1.5">
@@ -240,7 +242,7 @@ function PathSection({
       {paths.map((p) => (
         <div
           key={p.path}
-          className="border-b border-border last:border-b-0 px-3 py-1 text-accent break-all"
+          className="border-b border-border last:border-b-0 px-3 py-1 text-accent-ink break-all"
         >
           {renderWithHighlight(p.path, query, { isRegex, ignoreCase })}
         </div>

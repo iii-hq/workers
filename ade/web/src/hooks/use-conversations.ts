@@ -53,7 +53,12 @@ import {
 import { uploadAttachments } from '@/lib/attachments/store'
 import { setConversationAccount } from '@/lib/backend/claude-accounts'
 import { upsertSavedFolder } from '@/lib/backend/folders'
-import { assignProject, projectOf } from '@/lib/backend/projects'
+import {
+  assignProject,
+  type ChatProject,
+  NO_PROJECT,
+  projectOf,
+} from '@/lib/backend/projects'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { summarizeChatTitle } from '@/lib/chat-title'
@@ -128,6 +133,7 @@ import {
   loadLastSpeed,
   loadLastThinkingLevel,
   loadNewChatDraft,
+  loadNewChatNoProject,
   saveActiveId,
   saveDraftText,
   saveLastModel,
@@ -328,7 +334,10 @@ export function emptyConversation(
     // folder (harness::filesystem::info) when none was ever picked — both
     // validated against the live shell and always visible in the picker chip,
     // so the folder a chat operates in is never hidden from the user.
+    // Unless the last new chat was set to "No project": then this one
+    // starts unscoped too, and is never pre-filled.
     workingDir: null,
+    ...(loadNewChatNoProject() ? { noProject: true } : {}),
     messages: [],
     started: false,
     status: 'idle',
@@ -770,6 +779,22 @@ export function consoleMetadataPatch(
     else unset.push(key)
   }
   return { set, unset }
+}
+
+/**
+ * The `project_id` a new session is created with (chat-projects D8): the
+ * one it was given (a project's "+"), else the project holding its folder.
+ * A chat with no folder ("No project") gets `none`: the harness scopes it
+ * to the stack's launch folder, and without the mark a project holding that
+ * folder would take it on its first send or on "Bring".
+ */
+export function newSessionProjectId(
+  conv: Pick<Conversation, 'projectId' | 'workingDir'>,
+  projects: readonly Pick<ChatProject, 'id' | 'folders'>[],
+): string | undefined {
+  if (conv.projectId) return conv.projectId
+  if (!conv.workingDir) return NO_PROJECT
+  return projectOf(conv.workingDir, projects)?.id
 }
 
 /** The chat-projects keys (spec §0.4) read onto a conversation. */
@@ -1480,6 +1505,11 @@ export interface ConversationsApi {
    * list and the re-scope transcript notice — it is a default, not a choice.
    */
   prefillWorkingDir: (id: string, dir: string) => void
+  /**
+   * Start a draft with no project: clears its folder and keeps the
+   * last-used one from being pre-filled. Ignored once the chat has started.
+   */
+  chooseNoProject: (id: string) => void
   appendMessage: (id: string, message: Message) => void
   updateMessage: (id: string, messageId: string, patch: MessagePatch) => void
   compactConversation: (id: string, marker: Message) => void
@@ -3562,9 +3592,11 @@ export function useConversations(
           ?.read_only === true
       )
         return
-      editMeta(id, (c) =>
-        applyConversationMetadataPatch(c, { workingDir: dir }),
-      )
+      editMeta(id, (c) => {
+        const next = applyConversationMetadataPatch(c, { workingDir: dir })
+        // A folder picked for a "No project" draft ends its no-project state.
+        return dir && next.noProject ? { ...next, noProject: undefined } : next
+      })
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
       if (dir && serverEnabled)
@@ -3580,10 +3612,30 @@ export function useConversations(
   const prefillWorkingDir = useCallback(
     (id: string, dir: string) => {
       patchConversation(id, (c) =>
-        c.draft && c.workingDir == null ? { ...c, workingDir: dir } : c,
+        c.draft && c.workingDir == null && !c.noProject
+          ? { ...c, workingDir: dir }
+          : c,
       )
     },
     [patchConversation],
+  )
+
+  const chooseNoProject = useCallback(
+    (id: string) => {
+      const current = conversationsRef.current.find((c) => c.id === id)
+      if (!current?.draft) return
+      // Through setWorkingDir so a claimed worktree is released as well.
+      if (current.workingDir != null) setWorkingDir(id, null)
+      conversationsRef.current = conversationsRef.current.map((c) =>
+        c.id === id && c.draft
+          ? { ...c, workingDir: null, noProject: true }
+          : c,
+      )
+      patchConversation(id, (c) =>
+        c.draft ? { ...c, workingDir: null, noProject: true } : c,
+      )
+    },
+    [setWorkingDir, patchConversation],
   )
 
   /* The first ask names the chat twice: at once with its opening words
@@ -3831,13 +3883,9 @@ export function useConversations(
           ? deriveTitle(titleHint)
           : conv.title
       try {
-        // A chat started in one of a project's folders (or from the
-        // project's "+") is stamped with it at creation (chat-projects D8).
-        const projectId =
-          conv.projectId ??
-          (getChatCapabilities().projects
-            ? projectOf(conv.workingDir, getChatProjectsState().projects)?.id
-            : undefined)
+        const projectId = getChatCapabilities().projects
+          ? newSessionProjectId(conv, getChatProjectsState().projects)
+          : conv.projectId
         const resp = await ensureSessionApi({
           session_id: id,
           title,
@@ -4145,6 +4193,7 @@ export function useConversations(
     setHarness,
     setWorkingDir,
     prefillWorkingDir,
+    chooseNoProject,
     appendMessage,
     updateMessage,
     compactConversation,

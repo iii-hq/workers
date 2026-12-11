@@ -24,7 +24,7 @@ import {
   Terminal,
   User,
   Wrench,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ReactNode, useMemo, useState } from 'react'
 import {
   formatCost,

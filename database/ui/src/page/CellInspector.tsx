@@ -15,7 +15,7 @@
 import { Button, MetaRow, ShadcnBadge } from '@iii-dev/console-ui'
 import { copyText } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, Copy, Link2 } from 'lucide-react'
+import { Check, Copy, Link2 } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { cellText } from '../lib/grid-cursor'
 import type { ForeignKeyRef } from '../lib/rpc'

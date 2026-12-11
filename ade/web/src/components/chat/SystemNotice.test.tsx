@@ -29,7 +29,7 @@ describe('SystemNotice · working directory', () => {
     const out = html(changed)
     expect(out).toContain('data-message-role="working-dir"')
     expect(out).toContain('data-timeline-activity-kind="working-dir"')
-    expect(out).toContain('stroke-workdir')
+    expect(out).toContain('text-workdir')
     // The noun is a separate span so phones can drop it for the folder glyph.
     expect(out).toContain('Working directory </span>changed to')
     expect(out).toContain('/work/harness')
@@ -160,7 +160,6 @@ describe('SystemNotice · turn failure', () => {
     try {
       const out = html(overflow)
       expect(out).toContain('data-failure-category="context"')
-      expect(out).toContain('What you can do')
       expect(out).toContain('data-provider-hint')
       expect(out).toContain('Raise --ctx-size on the server.')
     } finally {
@@ -192,8 +191,7 @@ describe('SystemNotice · turn failure', () => {
     expect(out).toContain('data-failure-owner="user"')
     expect(out).toContain('OpenAI didn’t accept your API key')
     expect(out).toContain('Action needed')
-    expect(out).toContain('Nothing is broken in iii')
-    expect(out).toContain('What you can do')
+    expect(out).toContain('The key is wrong, expired or missing.')
     expect(out).toContain('Technical details')
     expect(out).toContain('router/provider_auth_expired')
     expect(out).toContain('Incorrect API key provided')
@@ -229,7 +227,7 @@ describe('SystemNotice · turn failure', () => {
     expect(out).toContain('Temporary')
     expect(out).toContain('stopped partway')
     expect(out).toContain('retried automatically 1 of 1 time')
-    expect(out).toContain('bg-warn-muted')
+    expect(out).toContain('text-warn')
   })
 
   it('renders the durable provider-family failure the Console e2e asserts on', () => {
@@ -262,10 +260,8 @@ describe('SystemNotice · turn failure', () => {
     expect(out).toMatch(
       /data-technical-detail="message"[^>]*>The provider rejected this request\.</,
     )
-    expect(out).toMatch(
-      /data-failure-ownership[^>]*>[^<]*not an iii or ADE failure/,
-    )
-    expect(out.match(/data-step/g)).toHaveLength(2)
+    expect(out).toMatch(/data-failure-ownership[^>]*>[^<]*no credit left/)
+    expect(out.match(/data-step/g)).toHaveLength(1)
     expect(out).toMatch(/data-step[^>]*>Add credit/)
     expect(out).toMatch(/data-technical-detail="code"[^>]*>invocation_failed</)
     expect(out).toMatch(/data-technical-detail="class"[^>]*>llm\.permanent</)
@@ -355,9 +351,8 @@ describe('SystemNotice · a Claude Code usage limit', () => {
   it('points at the limit card in the conversation', () => {
     const out = html(limit)
     expect(out).toContain(
-      'Another account can take over from the limit card above the composer.',
+      'Switch accounts from the card above the composer, or wait for the reset.',
     )
-    expect(out).toContain('Or wait until the limit resets, then try again.')
   })
 
   const inLocked = (

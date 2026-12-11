@@ -1,7 +1,7 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
-import { Check, Circle, ExternalLink } from 'lucide-react'
+import { Check, Circle, ExternalLink } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
@@ -130,7 +130,7 @@ export function ContextTrackingBody({
           headline="Tracking could not be loaded"
           detail="Previously loaded snapshots may be out of date."
           action={
-            <Button variant="ghost" size="sm" onClick={retry}>
+            <Button variant="quiet" onClick={retry}>
               Retry
             </Button>
           }
@@ -238,9 +238,8 @@ export function ContextTrackingBody({
             {onAskAgent ? (
               <div className="flex flex-wrap gap-1">
                 <Button
-                  variant="ghost"
-                  size="sm"
-                  className="min-h-11"
+                  variant="quiet"
+                  size="lg"
                   onClick={() =>
                     onAskAgent(
                       `Update Context tracking ${JSON.stringify(item.id)} (${JSON.stringify(item.title)}) from its source. Keep the previous snapshot if the source is unavailable.`,
@@ -251,9 +250,8 @@ export function ContextTrackingBody({
                   Update in chat
                 </Button>
                 <Button
-                  variant="ghost"
-                  size="sm"
-                  className="min-h-11"
+                  variant="quiet"
+                  size="lg"
                   onClick={() =>
                     onAskAgent(
                       `Remove Context tracking ${JSON.stringify(item.id)} (${JSON.stringify(item.title)}).`,

@@ -214,33 +214,52 @@ interface Copy {
   actions: string[]
 }
 
+/**
+ * Providers people sign in to with a subscription (Claude Code, Codex,
+ * Copilot, Antigravity) rather than paste an API key into: their rejected
+ * credential is an authorization, and the fix is signing in again.
+ */
+const SUBSCRIPTION_PROVIDER = /claude-code|codex|copilot|antigravity/i
+
+/**
+ * The card says what happened and what to do, in a line each. Why it is not
+ * iii's fault, and the raw error, stay out of the way (the latter under
+ * Technical details).
+ */
 function copyFor(
   category: TurnFailureCategory,
   code: string,
   provider: string | undefined,
   unreachable: boolean,
   locked: LockedAccount,
+  subscription: boolean,
 ): Copy {
   const name = provider ?? 'The provider'
   const lower = provider ?? 'the provider'
   switch (category) {
     case 'auth':
-      return {
-        title: `${name} didn’t accept your API key`,
-        ownership: `${name} says the API key is wrong, expired or missing. Nothing is broken in iii; the key needs updating.`,
-        actions: [
-          `Update the API key for ${lower} in the model picker (Configure provider).`,
-          'Then try again.',
-        ],
-      }
+      return subscription
+        ? {
+            title: `${name} didn’t accept the authorization`,
+            ownership: 'The sign-in expired or was revoked.',
+            actions: [
+              `Sign in to ${lower} again in the model picker (Configure provider), then try again.`,
+            ],
+          }
+        : {
+            title: `${name} didn’t accept your API key`,
+            ownership: 'The key is wrong, expired or missing.',
+            actions: [
+              `Update the key for ${lower} in the model picker (Configure provider), then try again.`,
+            ],
+          }
     case 'usage-limit':
       return {
         title: 'This Claude Code account reached its usage limit',
-        ownership:
-          'The account’s plan takes no more messages until its limit resets. This is the plan’s limit, not an iii or ADE failure.',
+        ownership: 'No more messages until the limit resets.',
         // The notice stays in the transcript after the turn ran again in
-        // another account: step 1 still holds then. A side chat's or a
-        // sub-agent's card offers no other account (its account is locked).
+        // another account. A side chat's or a sub-agent's card offers no
+        // other account (its account is locked).
         actions: locked
           ? [
               LIMIT_WAIT_STEP,
@@ -249,15 +268,13 @@ function copyFor(
                 : SUB_AGENT_LIMIT_HINT,
             ]
           : [
-              'Another account can take over from the limit card above the composer.',
-              'Or wait until the limit resets, then try again.',
+              'Switch accounts from the card above the composer, or wait for the reset.',
             ],
       }
     case 'account':
       return {
         title: 'This conversation’s Claude Code account is gone',
-        ownership:
-          'The conversation or its project is pinned to an account that was removed from tmux.',
+        ownership: 'Its account was removed from tmux.',
         actions: locked
           ? [lockedAccountRemoved(locked)]
           : [
@@ -267,20 +284,18 @@ function copyFor(
     case 'billing':
       return {
         title: `Your ${provider ?? 'provider'} account is out of credit`,
-        ownership: `${name} stopped the request because the account has no credit left or hit its usage limit. This is a billing limit on the provider’s side, not an iii or ADE failure.`,
+        ownership: 'The account has no credit left.',
         actions: [
-          `Add credit or raise the usage limit in your ${provider ?? 'provider'} account.`,
-          'Or switch to a model from another provider.',
+          `Add credit in your ${provider ?? 'provider'} account, or switch to another provider.`,
         ],
       }
     case 'configuration': {
       if (code === 'router/stream_timeout') {
         return {
           title: 'The reply ran past the stream time limit',
-          ownership: `${name} hadn’t finished the reply when LLM Router’s stream time limit ran out. Trying again unchanged will hit the same limit.`,
+          ownership: 'The reply took longer than LLM Router allows.',
           actions: [
-            'Raise the stream timeout in LLM Router settings.',
-            'Or lower the reasoning effort or split the task, then try again.',
+            'Raise the stream timeout in LLM Router settings, or lower the reasoning effort.',
           ],
         }
       }
@@ -298,43 +313,32 @@ function copyFor(
                   : `${name} isn’t set up yet`
       return {
         title,
-        ownership:
-          'The model you picked doesn’t have a working provider behind it yet.',
+        ownership: 'The model has no working provider yet.',
         actions: [
-          'Open the model picker and finish setting up the provider.',
-          'Then try again.',
+          'Finish setting up the provider in the model picker, then try again.',
         ],
       }
     }
     case 'context':
       return {
         title: 'This conversation is too long for the model',
-        ownership:
-          'The conversation has grown past what the selected model can read at once, and it couldn’t be shortened enough to send.',
+        ownership: 'It’s past what the model can read at once.',
         actions: [
-          'Send /compact to shorten the conversation.',
-          'If that fails, switch to a model with a larger context window, compact there, then switch back before switching again.',
-          'Or start a new conversation.',
+          'Send /compact, switch to a model with a larger context, or start a new conversation.',
         ],
       }
     case 'rate-limit':
       return {
         title: `${name} is busy right now`,
-        ownership: `${name} is getting too many requests. This usually clears up within a minute and isn’t caused by you.`,
-        actions: [
-          'Wait a minute, then try again.',
-          'Or switch to another model or provider.',
-        ],
+        ownership: 'Too many requests at the moment.',
+        actions: ['Wait a minute, then try again.'],
       }
     case 'connection':
       if (unreachable) {
         return {
           title: `Couldn’t reach ${name}`,
-          ownership: `Your computer couldn’t connect to ${lower}. This is usually the internet connection, a VPN or a firewall, not ${lower} itself.`,
-          actions: [
-            'Check that you’re online and any VPN or proxy is working.',
-            'Then try again; anything already written above is kept.',
-          ],
+          ownership: 'Your computer couldn’t connect.',
+          actions: ['Check your connection, VPN or proxy, then try again.'],
         }
       }
       return {
@@ -346,50 +350,32 @@ function copyFor(
               : code === 'router/stream_setup_failed'
                 ? `Couldn’t start a reply from ${lower}`
                 : `Lost the connection to ${lower}`,
-        ownership: `The connection to ${lower} broke before the reply finished. It’s usually a short network or provider hiccup, not caused by anything you did.`,
-        actions: [
-          'Try again; anything already written above is kept.',
-          `If it keeps happening, check ${lower}’s status page.`,
-        ],
+        ownership: 'The connection dropped before the reply finished.',
+        actions: ['Try again; what was already written is kept.'],
       }
     case 'rejected':
       return {
         title: `${name} rejected the request`,
-        ownership: `${name} refused this request. The selected model or one of its settings may not be supported there.`,
-        actions: [
-          'Check the model and its provider settings, then try again.',
-          'Technical details has the provider’s exact message.',
-        ],
+        ownership: 'The model or one of its settings isn’t supported there.',
+        actions: ['Check the model and its settings, then try again.'],
       }
     case 'send':
       return {
         title: 'Your message didn’t send',
-        ownership:
-          'The app lost its connection to iii while sending. Nothing is wrong with your message.',
-        actions: [
-          'Make sure iii and the harness worker are running.',
-          'Then send the message again.',
-        ],
+        ownership: 'The app lost its connection to iii.',
+        actions: ['Check that iii is running, then send it again.'],
       }
     case 'internal':
       return {
         title: 'iii failed while running this turn',
-        ownership:
-          'iii hit an error while running this turn. It isn’t caused by your provider or your message.',
-        actions: [
-          'Try again.',
-          'If it happens again, check the harness worker logs.',
-        ],
+        ownership: 'iii hit an error running this turn.',
+        actions: ['Try again. If it repeats, check the harness worker logs.'],
       }
     case 'unknown':
       return {
         title: 'The reply didn’t finish',
-        ownership:
-          'The reply stopped before it was complete. Technical details shows what was reported.',
-        actions: [
-          'Look at Technical details for the cause.',
-          'Fix the request or the provider setup, then try again.',
-        ],
+        ownership: 'The reply stopped early.',
+        actions: ['See Technical details for the cause, then try again.'],
       }
   }
 }
@@ -406,11 +392,11 @@ function providerLimitCopy(
 ): Copy {
   return {
     title: limitTitle(provider, usage?.window ?? null),
-    ownership: `Your ${provider} plan takes no more messages until its limit resets. This is the plan’s limit, not an iii or ADE failure.`,
+    ownership: 'No more messages until the plan’s limit resets.',
     // A side chat or a sub-agent keeps its model: waiting is its only step.
     actions: locked
       ? [LIMIT_WAIT_STEP]
-      : [LIMIT_WAIT_STEP, 'Or switch to a model from another provider.'],
+      : ['Wait for the reset, or switch to another provider.'],
   }
 }
 
@@ -475,6 +461,9 @@ export function classifyTurnFailure(
           provider,
           UNREACHABLE_PATTERN.test(text),
           options.lockedAccount ?? null,
+          SUBSCRIPTION_PROVIDER.test(
+            `${details?.provider ?? ''} ${options.providerName ?? ''}`,
+          ),
         )
   const harnessActions = message.nextActions?.filter(
     (action) => action.trim().length > 0,

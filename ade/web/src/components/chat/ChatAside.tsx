@@ -16,7 +16,7 @@ import {
   Timer,
   Trash2,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Badge } from '@/components/shadcn/badge'
@@ -30,9 +30,9 @@ import {
 } from '@/components/shadcn/tooltip'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { Hint } from '@/components/ui/Hint'
 import { IconButton } from '@/components/ui/IconButton'
 import { PageSidebar } from '@/components/ui/PageChrome'
+import { Pressable } from '@/components/ui/Pressable'
 import { SheetScrim } from '@/components/ui/SheetScrim'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
@@ -932,7 +932,8 @@ export function ChatAside({
   const foldAll = (engine ? !sideOpen : tab === 'context') ? (
     <IconButton
       label={allFolded ? 'Expand all groups' : 'Collapse all groups'}
-      className="size-7 shrink-0"
+      size="sm"
+      className="shrink-0"
       onClick={() => foldAllGroups(!allFolded, sectionIds)}
     >
       {allFolded ? (
@@ -1183,7 +1184,7 @@ export function ChatAside({
       onSummarize={() => void summarizeSide(id)}
       onKeep={() => void keepSide(id)}
       onDelete={() => deleteSide(id)}
-      size={phone ? 'page' : 'default'}
+      size={phone ? 'icon-touch' : 'icon-sm'}
     />
   )
   const sideErrorPanel = sideError ? (
@@ -1430,7 +1431,7 @@ export function ChatAside({
             <IconButton
               label="Context"
               tooltipSide={side === 'right' ? 'left' : 'right'}
-              className="size-7"
+              size="sm"
               onClick={() => show('context')}
             >
               <Layers aria-hidden />
@@ -1439,7 +1440,8 @@ export function ChatAside({
               <IconButton
                 label={unread ? 'Side chat, new reply' : 'Side chat'}
                 tooltipSide={side === 'right' ? 'left' : 'right'}
-                className="relative size-7"
+                size="sm"
+                className="relative"
                 onClick={() => show('side-chat')}
               >
                 <MessagesSquare aria-hidden />
@@ -1488,7 +1490,7 @@ function SideChatBar({
           render={
             <Badge
               variant="outline"
-              render={<button type="button" />}
+              render={<Pressable />}
               className="h-6 cursor-default gap-1.5 rounded-md px-1.5 text-xs text-foreground [&>svg]:size-4!"
             />
           }
@@ -1507,29 +1509,38 @@ function SideChatBar({
           {clockTime(since)}
         </time>
       </span>
-      <Hint label="Keep as conversation">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Keep as conversation"
-          className="text-muted-foreground"
-          disabled={keeping}
-          onClick={onKeep}
-        >
-          <BookmarkPlus aria-hidden />
-        </Button>
-      </Hint>
-      <Hint label="Discard side chat">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Discard side chat"
-          className="text-muted-foreground hover:text-destructive"
-          onClick={onDiscard}
-        >
-          <Trash2 aria-hidden />
-        </Button>
-      </Hint>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              variant="quiet"
+              size="icon-sm"
+              aria-label="Keep as conversation"
+              disabled={keeping}
+              onClick={onKeep}
+            >
+              <BookmarkPlus aria-hidden />
+            </Button>
+          }
+        />
+        <TooltipContent side="bottom">Keep as conversation</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              variant="quiet"
+              size="icon-sm"
+              aria-label="Discard side chat"
+              className="hover:text-destructive"
+              onClick={onDiscard}
+            >
+              <Trash2 aria-hidden />
+            </Button>
+          }
+        />
+        <TooltipContent side="bottom">Discard side chat</TooltipContent>
+      </Tooltip>
     </div>
   )
 }
@@ -1586,7 +1597,7 @@ function SideChatIntro({
       </span>
       <h2
         id="side-chat-intro-title"
-        className="mt-4 text-[15px] font-medium tracking-[-0.01em] text-foreground"
+        className="mt-4 text-sm font-medium tracking-[-0.01em] text-foreground"
       >
         Ask on the side
       </h2>
@@ -1649,7 +1660,8 @@ export function QuoteChip({
         {onRemove ? (
           <IconButton
             label="Remove quote"
-            className="size-10 shrink-0"
+            size="touch"
+            className="shrink-0"
             onClick={onRemove}
           >
             <X aria-hidden />
@@ -1671,16 +1683,16 @@ export function QuoteChip({
         <span className="text-xs font-medium text-muted-foreground">
           Quoted · {quote.agent || 'Agent'}
         </span>
-        <span className="line-clamp-2 text-body leading-[18px] text-foreground">
+        <span className="line-clamp-2 text-body leading-4.5 text-foreground">
           {quote.text}
         </span>
       </div>
       {onRemove ? (
         <Button
-          variant="ghost"
+          variant="quiet"
           size="icon-sm"
           aria-label="Remove quote"
-          className="-my-0.5 shrink-0 text-muted-foreground"
+          className="-my-0.5 shrink-0"
           onClick={onRemove}
         >
           <X aria-hidden />
@@ -1692,9 +1704,6 @@ export function QuoteChip({
 
 /** Half the toolbar's width, to keep it on screen near the edges. */
 const TOOLBAR_HALF = 112
-const toolbarButton =
-  'inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-sans text-body text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 [&>svg]:size-4 [&>svg]:shrink-0'
-
 /** What a selection toolbar points at: the quote, where it is, and the
  *  transcript box it must stay inside. */
 export interface SelectedQuote {
@@ -1806,9 +1815,9 @@ export function SelectionToolbar({
       // Keep the selection: a press on a button would collapse it.
       onMouseDown={(event) => event.preventDefault()}
     >
-      <button
-        type="button"
-        className={toolbarButton}
+      <Button
+        variant="quiet"
+        size="sm"
         onClick={() => {
           void copyTextToClipboard(quote.text).then((ok) => {
             if (ok) setCopied(true)
@@ -1817,10 +1826,10 @@ export function SelectionToolbar({
       >
         {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
         {copied ? 'Copied' : 'Copy'}
-      </button>
-      <button
-        type="button"
-        className={toolbarButton}
+      </Button>
+      <Button
+        variant="quiet"
+        size="sm"
         onClick={() => {
           setShown(null)
           window.getSelection()?.removeAllRanges()
@@ -1829,7 +1838,7 @@ export function SelectionToolbar({
       >
         <MessageSquareQuote aria-hidden />
         Ask in side chat
-      </button>
+      </Button>
     </div>,
     document.body,
   )
@@ -1953,7 +1962,8 @@ function PhonePanelContent({
           render={
             <IconButton
               label="Close the context pane"
-              className="size-11 shrink-0"
+              size="touch"
+              className="shrink-0"
             >
               <X aria-hidden />
             </IconButton>
@@ -1986,12 +1996,13 @@ function SideChatOptions({
 }) {
   const [open, setOpen] = useState(false)
   const row =
-    'flex h-12 w-full items-center gap-3 rounded-md px-3 text-left text-base hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 disabled:opacity-50 [&>svg]:size-[18px] [&>svg]:shrink-0'
+    'flex h-12 w-full items-center gap-3 rounded-md px-3 text-left text-base hover:bg-surface-hover [&>svg]:size-4.5 [&>svg]:shrink-0'
   return (
     <>
       <IconButton
         label="Side chat options"
-        className="size-11 shrink-0"
+        size="touch"
+        className="shrink-0"
         onClick={() => setOpen(true)}
       >
         <EllipsisVertical aria-hidden />
@@ -2000,11 +2011,10 @@ function SideChatOptions({
         <BottomSheetContent
           heading="Temporary side chat"
           description={`Sees the chat up to ${clockTime(since)}. ${SIDE_CHAT_LIFETIME}`}
-          className="mx-auto max-w-[460px] font-sans"
+          className="mx-auto max-w-115 font-sans"
         >
           <div className="flex flex-col gap-1 px-2 pb-1">
-            <button
-              type="button"
+            <Pressable
               className={row}
               disabled={keeping}
               onClick={() => {
@@ -2014,9 +2024,8 @@ function SideChatOptions({
             >
               <BookmarkPlus aria-hidden className="text-ink-faint" />
               Keep as conversation
-            </button>
-            <button
-              type="button"
+            </Pressable>
+            <Pressable
               className={`${row} text-alert`}
               onClick={() => {
                 setOpen(false)
@@ -2025,7 +2034,7 @@ function SideChatOptions({
             >
               <Trash2 aria-hidden />
               Discard side chat…
-            </button>
+            </Pressable>
           </div>
         </BottomSheetContent>
       </BottomSheet>

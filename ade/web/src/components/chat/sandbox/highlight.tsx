@@ -44,7 +44,7 @@ function highlightRegex(line: string, re: RegExp): ReactNode {
     if (text.length === 0) continue
     if (start > last) parts.push(line.slice(last, start))
     parts.push(
-      <span key={`m:${n}`} className="bg-accent/15 text-accent">
+      <span key={`m:${n}`} className="bg-accent/15 text-accent-ink">
         {text}
       </span>,
     )
@@ -75,7 +75,7 @@ function highlightSubstring(
     }
     if (j > i) parts.push(line.slice(i, j))
     parts.push(
-      <span key={`s:${n++}`} className="bg-accent/15 text-accent">
+      <span key={`s:${n++}`} className="bg-accent/15 text-accent-ink">
         {line.slice(j, j + query.length)}
       </span>,
     )

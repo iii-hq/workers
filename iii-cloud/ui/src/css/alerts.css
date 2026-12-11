@@ -49,7 +49,7 @@
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-title {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-meta {
   font-size: 12px;

@@ -124,7 +124,7 @@ const ACTION_COPY: Record<
 
 // One heading and one body style for every variant, the welcome hero's.
 const HEADING_CLASS =
-  'text-balance font-inter text-2xl font-medium tracking-tight text-ink @2xl:text-[28px]'
+  'text-balance font-inter text-2xl font-normal tracking-tight text-ink @2xl:text-3xl'
 const BODY_CLASS =
   'max-w-md text-pretty font-inter text-sm leading-relaxed text-ink-faint'
 
@@ -156,8 +156,8 @@ export function EmptyState({
         className={cn(
           'my-auto flex w-full flex-col py-6',
           variant === 'ready'
-            ? 'max-w-[680px] items-center gap-5 text-center'
-            : 'max-w-[520px] gap-6',
+            ? 'max-w-170 items-center gap-5 text-center'
+            : 'max-w-130 gap-6',
         )}
       >
         {variant === 'ready' ? (
@@ -334,7 +334,7 @@ function InstallingBody({
       {failed ? (
         <div className="flex flex-col gap-3">
           {errorMessage ? (
-            <span className="font-mono text-[12.5px] text-alert break-all">
+            <span className="font-mono text-xs text-alert break-all">
               {errorMessage}
             </span>
           ) : null}
@@ -366,7 +366,7 @@ function InstallConsole({
   const copy = ACTION_COPY[action]
   return (
     <CommandCard command={copy.command}>
-      <div className="flex flex-col gap-0.5 text-[12.5px]">
+      <div className="flex flex-col gap-0.5 text-xs">
         {running ? (
           <div className="text-ink-faint italic animate-pulse">
             {note ? `· ${note.toLowerCase()}…` : copy.running.line}

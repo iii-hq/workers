@@ -17,6 +17,7 @@
 import {
   Button,
   IconButton,
+  LiveBadge,
   PageBody,
   PageMain,
   PageShell,
@@ -55,9 +56,10 @@ import {
   Waves,
   Webhook,
   Zap,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type FocusEvent,
+  Fragment,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
@@ -336,12 +338,7 @@ export function ChoiceFilter<T extends string>({
 
 /** "This page is live": every catalogue page follows engine signals. */
 export function LiveDot() {
-  return (
-    <span className="console-catalog-live" title="Updates live from the engine" role="status" aria-label="Updates live">
-      <span className="pip" aria-hidden />
-      Live
-    </span>
-  )
+  return <LiveBadge live title="Updates live from the engine" className="console-catalog-live" />
 }
 
 /**
@@ -803,9 +800,75 @@ export function DocHead({
           {menu?.length ? <DocMenu items={menu} label={menuLabel} /> : null}
         </div>
       </div>
-      {description ? <p className="head-desc">{description}</p> : null}
+      {typeof description === 'string' ? (
+        <DocDescription text={description} />
+      ) : description ? (
+        <p className="head-desc">{description}</p>
+      ) : null}
       {stats?.length ? <StatStrip items={stats} /> : null}
     </header>
+  )
+}
+
+/** Code-like runs inside a worker's prose description: `backticks`, ids
+ * with `::`, snake_case fields, dotted paths, `$operators` and inline
+ * `{ … }` JSON. Order matters: backticks and braces first, as whole spans. */
+const CODE_TOKEN =
+  /(`[^`]+`)|(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})|([A-Za-z0-9_.-]+::[A-Za-z0-9_:.-]*[A-Za-z0-9_])|(\$[a-z]+)|(\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?:\.[a-z0-9_]+)*\b)|(\b[a-z][a-z0-9_]{1,}(?:\.[a-z][a-z0-9_]{1,})+\b)/g
+
+export function describeSegments(text: string): { code: boolean; text: string }[] {
+  const out: { code: boolean; text: string }[] = []
+  let last = 0
+  for (const match of text.matchAll(CODE_TOKEN)) {
+    const at = match.index ?? 0
+    let token = match[0]
+    // Braces only count as code when they hold JSON-ish pairs.
+    if (match[2] && !/[:"]/.test(token)) continue
+    if (at > last) out.push({ code: false, text: text.slice(last, at) })
+    if (match[1]) token = token.slice(1, -1)
+    out.push({ code: true, text: token })
+    last = at + match[0].length
+  }
+  if (last < text.length) out.push({ code: false, text: text.slice(last) })
+  return out
+}
+
+/** Long enough to fold: about three lines of the 76ch column. */
+const FOLD_AT = 240
+
+/** A worker's description, set for reading: code-like runs in mono chips,
+ * long text folded to three lines with a toggle. */
+function DocDescription({ text }: { text: string }) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  const long = text.length > FOLD_AT
+  return (
+    <div className="head-desc-block">
+      <p id={id} className="head-desc" data-folded={long && !open ? '' : undefined}>
+        {describeSegments(text).map((segment, i) =>
+          segment.code ? (
+            // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional and never reorder.
+            <code key={i} className="head-code">
+              {segment.text}
+            </code>
+          ) : (
+            // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional and never reorder.
+            <Fragment key={i}>{segment.text}</Fragment>
+          ),
+        )}
+      </p>
+      {long ? (
+        <button
+          type="button"
+          className="head-desc-toggle"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? 'Show less' : 'Show more'}
+        </button>
+      ) : null}
+    </div>
   )
 }
 

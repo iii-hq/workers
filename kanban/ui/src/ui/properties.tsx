@@ -1,10 +1,19 @@
 import { ShadcnButton } from '@iii-dev/console-ui'
-import { CircleDashed, FolderOpen, GitBranch, Milestone } from 'lucide-react'
+import { CircleDashed, Folder, GitBranch, Milestone } from '@iii-workers/icons'
 import { forwardRef, type ReactNode, useMemo } from 'react'
 import { statusStep } from '../board-state'
-import { type AgentProfile, type Brief, type Column, priorityLabel, type ProjectView, type ReleaseView, statusLabel, type TicketSummary } from '../shared'
+import {
+  type AgentProfile,
+  type Brief,
+  type Column,
+  type ProjectView,
+  priorityLabel,
+  type ReleaseView,
+  statusLabel,
+  type TicketSummary,
+} from '../shared'
 import { parentOptions, projectOptions, releaseGroups } from '../subtask-rules'
-import { AssigneeAvatar, assigneeName } from './avatar'
+import { AssigneeName, assigneeName } from './avatar'
 import { PriorityIcon, StatusIcon } from './glyphs'
 import { OptionMenu } from './option-menu'
 import { type PickerOption, SearchPicker } from './search-picker'
@@ -55,11 +64,21 @@ export function StatusMenu({
   const step = (id: string) => statusStep(columns, id, doneStatus, canceledStatus)
   const known = columns.some((column) => column.id === status)
   const options = [
-    ...columns.map((column) => ({ value: column.id, label: column.label, icon: <StatusIcon step={step(column.id)} /> })),
+    ...columns.map((column) => ({
+      value: column.id,
+      label: column.label,
+      icon: <StatusIcon step={step(column.id)} />,
+    })),
     ...(known ? [] : [{ value: status, label: status, icon: <StatusIcon step="unknown" />, disabled: true }]),
   ]
   const trigger = iconOnly ? (
-    <ShadcnButton aria-label={`Status: ${statusLabel(columns, status)}`} className="kb-status-trigger" size="icon-xs" type="button" variant="ghost">
+    <ShadcnButton
+      aria-label={`Status: ${statusLabel(columns, status)}`}
+      className="kb-status-trigger"
+      size="icon-xs"
+      type="button"
+      variant="ghost"
+    >
       <StatusIcon step={step(status)} />
     </ShadcnButton>
   ) : (
@@ -68,7 +87,16 @@ export function StatusMenu({
       {statusLabel(columns, status)}
     </PropertyButton>
   )
-  return <OptionMenu disabled={disabled} label="Status" onChange={onChange} options={options} trigger={trigger} value={status} />
+  return (
+    <OptionMenu
+      disabled={disabled}
+      label="Status"
+      onChange={onChange}
+      options={options}
+      trigger={trigger}
+      value={status}
+    />
+  )
 }
 
 /** Priority: signal bars and the word, most urgent first. */
@@ -94,7 +122,13 @@ export function PriorityMenu({
     icon: <PriorityIcon priorities={priorities} priority={value} />,
   }))
   const trigger = iconOnly ? (
-    <ShadcnButton aria-label={`Priority: ${priorityLabel(priority) || 'none'}`} className="kb-priority-trigger" size="icon-xs" type="button" variant="ghost">
+    <ShadcnButton
+      aria-label={`Priority: ${priorityLabel(priority) || 'none'}`}
+      className="kb-priority-trigger"
+      size="icon-xs"
+      type="button"
+      variant="ghost"
+    >
       <PriorityIcon priorities={priorities} priority={priority} />
     </ShadcnButton>
   ) : (
@@ -103,7 +137,16 @@ export function PriorityMenu({
       {priorityLabel(priority) || 'No priority'}
     </PropertyButton>
   )
-  return <OptionMenu disabled={disabled} label="Priority" onChange={onChange} options={options} trigger={trigger} value={priority} />
+  return (
+    <OptionMenu
+      disabled={disabled}
+      label="Priority"
+      onChange={onChange}
+      options={options}
+      trigger={trigger}
+      value={priority}
+    />
+  )
 }
 
 /** The assignee picker: agent profiles A–Z with their avatars, "Unassigned" first; `''` means nobody. */
@@ -125,21 +168,26 @@ export function AssigneePicker({
   const options = useMemo<PickerOption[]>(() => {
     const known = new Set(agents.map((agent) => agent.id))
     return [
-      { value: '', label: 'Unassigned', icon: <AssigneeAvatar agents={agents} id={null} /> },
+      { value: '', label: 'Unassigned' },
       ...[...agents]
         .sort((a, b) => a.name.localeCompare(b.name))
-        .map((agent) => ({ value: agent.id, label: agent.name, icon: <AssigneeAvatar agents={agents} id={agent.id} /> })),
+        .map((agent) => ({ value: agent.id, label: agent.name })),
       // An assignee with no profile (a removed agent, `user`) still shows, so it can be seen and changed.
-      ...(value && !known.has(value) ? [{ value, label: assigneeName(value, agents), icon: <AssigneeAvatar agents={agents} id={value} /> }] : []),
+      ...(value && !known.has(value) ? [{ value, label: assigneeName(value, agents) }] : []),
     ]
   }, [agents, value])
   const trigger = iconOnly ? (
-    <ShadcnButton aria-label={`Assignee: ${assigneeName(value, agents)}`} className="kb-assignee-trigger" size="icon-xs" type="button" variant="ghost">
-      <AssigneeAvatar agents={agents} id={value} />
+    <ShadcnButton
+      aria-label={`Assignee: ${assigneeName(value, agents)}`}
+      className="kb-assignee-trigger"
+      size="xs"
+      type="button"
+      variant="ghost"
+    >
+      <AssigneeName agents={agents} id={value} />
     </ShadcnButton>
   ) : (
     <PropertyButton empty={!value} quiet={quiet}>
-      <AssigneeAvatar agents={agents} id={value} />
       {assigneeName(value, agents)}
     </PropertyButton>
   )
@@ -178,7 +226,7 @@ export function ProjectPicker({
         ...option,
         icon: (
           <span className="kb-project-dot" data-tone={projects?.find((p) => p.id === option.value)?.color ?? undefined}>
-            <FolderOpen size={16} />
+            <Folder size={16} />
           </span>
         ),
       })),
@@ -196,7 +244,7 @@ export function ProjectPicker({
       trigger={
         <PropertyButton empty={!value} quiet={quiet}>
           <span className="kb-project-dot" data-tone={current?.color ?? undefined}>
-            <FolderOpen size={16} />
+            <Folder size={16} />
           </span>
           {projects ? (current?.name ?? (value ? 'Unknown project' : 'Project')) : 'Loading…'}
         </PropertyButton>
@@ -270,7 +318,10 @@ export function ParentPicker({
   const options = useMemo<PickerOption[]>(
     () => [
       { value: '', label: 'No parent', icon: <CircleDashed size={16} /> },
-      ...(tickets ? parentOptions(tickets, selfId, current) : []).map((option) => ({ ...option, icon: <GitBranch size={16} /> })),
+      ...(tickets ? parentOptions(tickets, selfId, current) : []).map((option) => ({
+        ...option,
+        icon: <GitBranch size={16} />,
+      })),
     ],
     [tickets, selfId, current],
   )
@@ -286,7 +337,9 @@ export function ParentPicker({
       trigger={
         <PropertyButton empty={!value} quiet={quiet}>
           <GitBranch size={16} />
-          <span className="kb-prop__text">{tickets ? (value ? (chosen?.label ?? current?.key ?? 'Parent') : 'Parent') : 'Loading…'}</span>
+          <span className="kb-prop__text">
+            {tickets ? (value ? (chosen?.label ?? current?.key ?? 'Parent') : 'Parent') : 'Loading…'}
+          </span>
         </PropertyButton>
       }
       value={value ?? ''}

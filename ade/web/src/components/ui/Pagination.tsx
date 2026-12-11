@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight } from '@iii-workers/icons'
 import { Button } from '@/components/shadcn/button'
 import {
   Pagination as BasePagination,

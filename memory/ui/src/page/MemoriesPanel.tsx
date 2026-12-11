@@ -19,7 +19,7 @@ import {
   Search,
   Trash2,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { type MemoryItem, pinTitle, recall } from './memory-data'
 import { useDirtyDelta } from './widgets'

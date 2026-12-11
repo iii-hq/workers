@@ -109,7 +109,7 @@ describe('AttachmentChip · lazy image', () => {
     expect(html).toContain('data-lazy-image="pending"')
     expect(html).toContain('shot.png')
     expect(html).toContain('4kb')
-    expect(html).toContain('lucide-image')
+    expect(html).toContain('data-iii-icon="image"')
     expect(html).not.toContain('<img')
     // The download arrow is there: the original is in the store either way.
     expect(html).toContain('aria-label="download shot.png"')

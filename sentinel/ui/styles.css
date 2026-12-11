@@ -8,7 +8,7 @@
 [data-iii-ui="sentinel"] .sentinel-ui-profile-option[aria-selected="true"] { background: var(--color-surface-selected); }
 [data-iii-ui="sentinel"] .sentinel-ui-profile-option:focus-visible { outline: 2px solid var(--color-rule-focus); outline-offset: -2px; }
 [data-iii-ui="sentinel"] .sentinel-ui-profile-option:disabled { color: var(--color-ink-disabled); cursor: not-allowed; }
-[data-iii-ui="sentinel"] .sentinel-ui-profile-name { display: block; font-weight: 600; overflow-wrap: anywhere; }
+[data-iii-ui="sentinel"] .sentinel-ui-profile-name { display: block; font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
 [data-iii-ui="sentinel"] .sentinel-ui-profile-description { display: block; margin-top: 4px; color: var(--color-ink-faint); font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
 
 [data-iii-ui="sentinel"] .sentinel-ui-group-dialog { display: flex; flex-direction: column; gap: 12px; }
@@ -278,7 +278,7 @@
   white-space: nowrap;
 }
 
-[data-iii-ui="sentinel"] .sentinel-ui-issue-title b { font-weight: 600; }
+[data-iii-ui="sentinel"] .sentinel-ui-issue-title b { font-weight: var(--font-weight-semibold); }
 
 [data-iii-ui="sentinel"] .sentinel-ui-source {
   margin-left: 4px;
@@ -358,7 +358,7 @@
   margin: 0;
   color: var(--color-ink);
   font-size: 18px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.01em;
   line-height: 1.3;
   overflow-wrap: anywhere;
@@ -426,7 +426,7 @@
 
 [data-iii-ui="sentinel"] .sentinel-ui-facts dd b {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="sentinel"] .sentinel-ui-tab-count {
@@ -434,7 +434,7 @@
   color: var(--color-ink-ghost);
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="sentinel"] .sentinel-ui-tab {
@@ -514,7 +514,7 @@
 [data-iii-ui="sentinel"] .sentinel-ui-card-note {
   color: var(--color-ink-ghost);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 
 [data-iii-ui="sentinel"] .sentinel-ui-card-note.sentinel-ui-mono { font-size: 11px; }
@@ -648,7 +648,7 @@
   min-height: 40px;
   padding: 10px 12px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 [data-iii-ui="sentinel"] .sentinel-ui-disclosure-chevron {
@@ -693,7 +693,7 @@
   font-size: 13px;
 }
 
-[data-iii-ui="sentinel"] .sentinel-ui-provenance-line b { font-weight: 600; }
+[data-iii-ui="sentinel"] .sentinel-ui-provenance-line b { font-weight: var(--font-weight-semibold); }
 
 [data-iii-ui="sentinel"] .sentinel-ui-provenance-line.sentinel-ui-quiet { font-size: 12px; }
 
@@ -818,7 +818,7 @@
 
 [data-iii-ui="sentinel"] .sentinel-ui-history-when { width: 110px; }
 
-[data-iii-ui="sentinel"] .sentinel-ui-history b { font-weight: 500; }
+[data-iii-ui="sentinel"] .sentinel-ui-history b { font-weight: var(--font-weight-medium); }
 
 [data-iii-ui="sentinel"] .sentinel-ui-history .sentinel-ui-quiet { font-size: 12px; }
 
@@ -918,7 +918,7 @@
   color: var(--color-ink-faint);
   font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 
 [data-iii-ui="sentinel"] .sentinel-ui-repo-workers {

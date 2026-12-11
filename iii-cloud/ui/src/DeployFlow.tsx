@@ -15,7 +15,17 @@ import {
   Skeleton,
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, ChevronDown, ChevronUp, Circle, CircleCheck, CircleDot, Copy, TriangleAlert, X } from 'lucide-react'
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Circle,
+  CircleCheck,
+  CircleDot,
+  Copy,
+  TriangleAlert,
+  X,
+} from '@iii-workers/icons'
 import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
 import { AgentBar } from './AgentRow'
 import { inlineFailureBar } from './agentView'

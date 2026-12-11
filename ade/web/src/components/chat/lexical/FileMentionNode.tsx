@@ -1,3 +1,4 @@
+import { File, FolderOpen } from '@iii-workers/icons'
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { useLexicalNodeSelection } from '@lexical/react/useLexicalNodeSelection'
 import {
@@ -18,7 +19,6 @@ import {
   type SerializedLexicalNode,
   type Spread,
 } from 'lexical'
-import { File, FolderOpen } from 'lucide-react'
 import { type JSX, type RefObject, useContext, useEffect, useRef } from 'react'
 import {
   formatFileMention,
@@ -213,16 +213,16 @@ export function FileMentionPill({
       data-file-path={formatFileMentionInner({ path, range })}
       title={openable ? `open ${path} in the IDE` : path}
       className={cn(
-        'inline-flex items-center gap-1 px-1.5 h-[20px] -mt-[2px] rounded-xs align-middle font-mono text-body text-ink select-none transition-colors',
+        'inline-flex items-center gap-1 px-1.5 h-5 -mt-0.5 rounded-xs align-middle font-mono text-body text-ink select-none transition-colors',
         selected ? 'bg-surface-selected cursor-pointer' : 'bg-surface',
         pillRef && 'cursor-pointer',
-        openable && 'hover:bg-surface-hover',
+        openable && 'hover:bg-surface-active',
       )}
     >
-      <span aria-hidden className="text-accent leading-none shrink-0">
+      <span aria-hidden className="text-accent-ink leading-none shrink-0">
         <PathGlyph path={path} />
       </span>
-      <span className="leading-none truncate max-w-[280px]">
+      <span className="leading-none truncate max-w-70">
         {mentionDisplayPath(path)}
       </span>
       {range ? (

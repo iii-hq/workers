@@ -1,5 +1,5 @@
-import { PanelLeft, PanelRight, SquarePen } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { PanelLeft, PanelRight, SquarePen } from '@iii-workers/icons'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   NewChatDialog,
   type NewChatDraft,
@@ -16,7 +16,12 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
+import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import {
+  useConversationsWithWaiting,
+  useObserverWaiting,
+} from '@/hooks/use-observer-waiting'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -42,12 +47,14 @@ import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
 import { sendDraftWhenReady } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
+import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { useNewChatMode } from '@/lib/new-chat-mode'
 import {
   getRemovalPreview,
   type RemovalPreview,
 } from '@/lib/sessions/removal-preview'
+import { saveNewChatNoProject } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 import { ChatView } from './ChatView'
@@ -131,6 +138,7 @@ export function ChatPanel({
     setThinkingLevel,
     setSpeed,
     setWorkingDir,
+    chooseNoProject,
     setSystemPrompt,
     setAgentProfile,
     setDraftAttachments,
@@ -153,6 +161,10 @@ export function ChatPanel({
   // Chat projects (chat-projects §1.3): only on an engine that has them.
   const realBackend = backend.id === 'real'
   const chatProjects = useChatProjects(realBackend)
+  // The launch folder: under No project, a chat there shows no folder line.
+  const defaultFolder = useDefaultWorkingDir(
+    chatProjects.available && chatProjects.loaded,
+  )
   const chatCaps = useChatCapabilities(realBackend)
   const chatSettings = useChatSettings(realBackend)
   const agentSwitch = chatCaps.setDescription && chatSettings.agentWrites
@@ -447,7 +459,7 @@ export function ChatPanel({
   // left in a blank chat's composer for the person to finish.
   const handleNewChat = useCallback(
     (draft: NewChatDraft, { send = true }: { send?: boolean } = {}) => {
-      const id = createNew({ text: draft.text })
+      const id = createNew({ text: draft.text, title: draft.title })
       showInPane(id)
       setSystemPrompt(id, draft.systemPrompt)
       // The profile first: it sets its own model and effort, and the
@@ -455,7 +467,14 @@ export function ChatPanel({
       if (draft.agentProfile) setAgentProfile(id, draft.agentProfile)
       if (draft.model) setModel(id, draft.model)
       setThinkingLevel(id, draft.thinkingLevel)
-      if (draft.workingDir) setWorkingDir(id, draft.workingDir)
+      // The dialog's folder choice is the default for the next new chat.
+      if (draft.workingDir) {
+        setWorkingDir(id, draft.workingDir)
+        saveNewChatNoProject(false)
+      } else if (draft.noProject) {
+        chooseNoProject(id)
+        saveNewChatNoProject(true)
+      }
       // The chips ride in the chat's draft, so the composer opens holding
       // them and a decided send carries them with the text.
       if (draft.attachments.length > 0) {
@@ -472,6 +491,7 @@ export function ChatPanel({
       setModel,
       setThinkingLevel,
       setWorkingDir,
+      chooseNoProject,
       setDraftAttachments,
     ],
   )
@@ -609,6 +629,19 @@ export function ChatPanel({
   // With no active conversation the list is the only meaningful page.
   const showList =
     !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
+  // A finished chat a live observer will wake reads as waiting, not idle.
+  const observerWaiting = useObserverWaiting(backend, showList)
+  const listedConversations = useConversationsWithWaiting(
+    conversations,
+    observerWaiting,
+  )
+  // A reply that landed while the reader was elsewhere stays marked until
+  // they open the chat (the list's green check).
+  const onScreen = useMemo(
+    () => new Set(displayedId ? [displayedId] : []),
+    [displayedId],
+  )
+  const finishedUnseen = useFinishedUnseen(conversations, onScreen)
   const showChat =
     pinned ||
     !narrow ||
@@ -669,9 +702,8 @@ export function ChatPanel({
           <PageSidebar
             // learn-iii-conversations: tour anchor (workers/learn-iii). Do not remove.
             className={cn(
-              'learn-iii-conversations bg-card',
-              /* An edge where the list meets the chat: neutral-200 in
- light, neutral-900 in dark. */
+              'learn-iii-conversations bg-sidebar',
+              /* The hairline where the list meets the chat. */
               'border-border',
               panelSide === 'right' ? 'border-l' : 'border-r',
             )}
@@ -684,9 +716,11 @@ export function ChatPanel({
             collapsible
             resizable
             narrow={narrow}
-            /* The toggle leads the top row from the outer edge; New chat,
- search and import are navigation rows inside the sidebar. */
-            togglePlacement="outer"
+            /* The toggle ends the top row on the edge facing the chat;
+ New chat, search and import are navigation rows inside the sidebar. */
+            togglePlacement="inner"
+            /* Level with New chat, which sits 6px lower than the default row. */
+            toggleClassName="top-3.5"
             /* The shadcn sidebar trigger: one panel glyph for both states,
  on the edge the pane hugs, at the nav rows' 16px stroke. */
             toggleIcons={
@@ -694,22 +728,26 @@ export function ChatPanel({
                 ? { expanded: PanelRight, collapsed: PanelRight }
                 : { expanded: PanelLeft, collapsed: PanelLeft }
             }
-            header={<span className="sr-only">Chats</span>}
+            /* No title row: New chat shares the toggle's row, so the list
+               starts at the top instead of under an empty band. */
+            headerRow={false}
             collapsedActions={
               <IconButton
                 label="New chat"
                 tooltipSide={panelSide === 'left' ? 'right' : 'left'}
                 onClick={openNewChat}
-                className="size-7"
+                size="sm"
               >
                 <SquarePen aria-hidden />
               </IconButton>
             }
           >
             <ConversationSidebar
-              conversations={conversations}
+              conversations={listedConversations}
+              finishedUnseen={finishedUnseen}
               activeId={displayedId ?? null}
               narrow={narrow}
+              toggleGutter={!narrow}
               onCreate={openNewChat}
               onAddProject={() => setAddProjectOpen(true)}
               onCreateInProject={handleProjectAdded}
@@ -722,6 +760,7 @@ export function ChatPanel({
                   ? chatProjects.projects
                   : undefined
               }
+              defaultFolder={defaultFolder}
               onSaveDetails={saveDetails}
               onMoveToProject={moveToProject}
               agentSwitch={agentSwitch}
@@ -751,6 +790,7 @@ export function ChatPanel({
             onUpdateThinkingLevel={setThinkingLevel}
             onUpdateSpeed={setSpeed}
             onUpdateWorkingDir={setWorkingDir}
+            onStartNewChat={handleNewChat}
             onAppendMessage={appendMessage}
             onPatchMessage={updateMessage}
             onCompactConversation={compactConversation}

@@ -10,7 +10,7 @@ import {
   DropdownMenuTrigger,
   IconButton,
 } from '@iii-dev/console-ui'
-import { Ban, ChevronLeft, Ellipsis, ExternalLink, RefreshCw, Trash2 } from 'lucide-react'
+import { Ban, ChevronLeft, Ellipsis, ExternalLink, RefreshCw, Trash2 } from '@iii-workers/icons'
 import { isActive, statusPresentation } from '../../../model'
 import type { AnalysisRecord, Snapshot } from '../../../types'
 import { dayClock } from '../time'

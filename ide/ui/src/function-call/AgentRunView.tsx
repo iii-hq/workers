@@ -12,7 +12,7 @@
  */
 
 import { Button, type FunctionCallMessage, type FunctionCallRenderer, type Host } from '@iii-dev/console-ui'
-import { SquareTerminal } from 'lucide-react'
+import { SquareTerminal } from '@iii-workers/icons'
 
 /** Agent function id → the CLI that agent is, for the hint on the control. */
 const AGENT_CLI: Record<string, string> = {

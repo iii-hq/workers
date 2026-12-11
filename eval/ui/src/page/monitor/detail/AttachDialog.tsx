@@ -25,7 +25,7 @@ import {
   Plug,
   RefreshCw,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { EvalApi } from '../../../api'
 import type { E2eExecution, ValidationLink } from '../../../types'

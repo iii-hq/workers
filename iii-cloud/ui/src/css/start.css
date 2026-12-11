@@ -38,7 +38,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-start-title {
   margin: 0;
   font-size: 24px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 29px;
   letter-spacing: -0.02em;
 }
@@ -51,7 +51,7 @@
   border-radius: var(--radius-full);
   background: var(--color-panel-raised);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 /* The Home's body keeps its own 24 above and a 16-around phone; the cards take the place skin (shell.css). */
 [data-iii-ui='iii-cloud'] .iii-cloud-body.iii-cloud-start {
@@ -113,7 +113,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-needs-reading {
   margin-left: auto;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 /* A calm Home says it where the panel would be. */
 [data-iii-ui='iii-cloud'] .iii-cloud-start-calm {
@@ -182,7 +182,7 @@
   border-radius: var(--radius-full);
   background: var(--color-warn-muted);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start-headlink {
   display: inline-flex;
@@ -190,7 +190,7 @@
   gap: 4px;
   margin-left: auto;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: color-mix(in oklch, var(--color-ink) 25%, var(--color-ink-faint));
   text-decoration: none;
 }
@@ -250,7 +250,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-name {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 17px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-id > .iii-cloud-mono {
@@ -286,7 +286,7 @@
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-now {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-last {
@@ -311,7 +311,7 @@
   background: none;
   color: inherit;
   font: inherit;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -354,7 +354,7 @@
   white-space: normal;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-msg .iii-cloud-home-now > .iii-cloud-desc {
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   overflow-wrap: anywhere;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-msg .iii-cloud-home-last {
@@ -509,7 +509,7 @@
 }
 /* The age in the Needs you panel is not clamped away with the sentence. */
 [data-iii-ui='iii-cloud'] .iii-cloud-needs-age {
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   white-space: nowrap;
 }
 /* A side list's item that can't be pressed (a project is opening, signed out) looks it. */

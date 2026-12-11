@@ -65,6 +65,11 @@ export function useModelPickerSource(
   const [catalogLoading, setCatalogLoading] = useState(
     backendId === 'real' && harnessAvailable,
   )
+  // Whether a first read has finished (either way). Between the harness
+  // turning available and the read's effect starting there is one render
+  // where `catalogLoading` is still false: the chat would take "no models"
+  // for that frame and dock its welcome composer, then centre it again.
+  const [catalogSettled, setCatalogSettled] = useState(false)
 
   const refresh = useCallback(async () => {
     const version = ++providerEventVersion.current
@@ -111,7 +116,10 @@ export function useModelPickerSource(
         setCatalogKeys([])
       }
     } finally {
-      if (version === providerEventVersion.current) setCatalogLoading(false)
+      if (version === providerEventVersion.current) {
+        setCatalogLoading(false)
+        setCatalogSettled(true)
+      }
     }
   }, [backendId, harnessAvailable, viaHarness, harness])
 
@@ -217,7 +225,9 @@ export function useModelPickerSource(
   return {
     modelOptions,
     catalogKeys,
-    catalogLoading,
+    catalogLoading:
+      catalogLoading ||
+      (backendId === 'real' && harnessAvailable && !catalogSettled),
     presentProviders,
     listHarness,
     refresh,

@@ -15,7 +15,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { copyText, errorMessage, formatRelative } from '@iii-dev/console-ui/format'
-import { CircleAlert, Copy, GitBranch, RefreshCw, Tag } from 'lucide-react'
+import { CircleAlert, Copy, GitBranch, RefreshCw, Tag } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DiffSource } from './diff-source'
 import { gitCreateBranch, gitRevert } from './git-actions'

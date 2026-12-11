@@ -201,7 +201,7 @@ export const SUMMARY: Record<string, string> = {
   Spacer: 'Empty space of a fixed size, or with a weight, the space left in a Row or a Column.',
   Divider: 'A hairline between blocks, horizontal or vertical, with an optional inset.',
   Text: "Text in one of the app's type roles and tones, with a line limit, an overflow style, an alignment and taps.",
-  Icon: "A Lucide icon from the catalogue's list, in a tone or a named hue.",
+  Icon: "An icon from the catalogue's list, in a tone or a named hue.",
   Badge: 'A small pill: a state, a count or a label, in a variant or a named hue, with an optional icon.',
   StatusDot: 'A dot that says how something is: idle, ok, warning, alert or accent, steady or pulsing.',
   Spinner: 'An indeterminate spinner for work in progress, in a tone.',

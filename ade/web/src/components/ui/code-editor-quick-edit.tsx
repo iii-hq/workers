@@ -10,7 +10,13 @@
  * `CodeEditor`.
  */
 
-import { ArrowUp, ChevronDown, LoaderCircle, Square, X } from 'lucide-react'
+import {
+  ArrowUp,
+  ChevronDown,
+  LoaderCircle,
+  Square,
+  X,
+} from '@iii-workers/icons'
 import * as React from 'react'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { Button } from '@/components/shadcn/button'
@@ -21,7 +27,11 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
-import { Hint } from '@/components/ui/Hint'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { formatBinding } from '@/lib/keybindings/bindings'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
@@ -290,7 +300,7 @@ export function QuickEditCard({
       data-quick-edit=""
       className={cn(
         NEUTRAL_SURFACE,
-        'w-full rounded-xl bg-popover font-inter text-sm text-popover-foreground shadow-md ring-1 ring-card-edge outline-none',
+        'w-full rounded-lg bg-popover font-inter text-sm text-popover-foreground shadow-md ring-1 ring-card-edge outline-none',
       )}
     >
       <div className="flex items-start gap-2 px-3 pt-2.5">
@@ -316,16 +326,23 @@ export function QuickEditCard({
             className="block min-h-6 min-w-0 flex-1 resize-none bg-transparent py-0.5 text-sm leading-5 text-ink outline-none placeholder:text-ink-faint read-only:text-ink-faint"
           />
         )}
-        <Hint label="Close (Esc)">
-          <button
-            type="button"
-            aria-label="Close quick edit"
-            onClick={phase === 'review' ? onReject : running ? onStop : onClose}
-            className="-mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-          >
-            <X aria-hidden className="size-4" />
-          </button>
-        </Hint>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-label="Close quick edit"
+                onClick={
+                  phase === 'review' ? onReject : running ? onStop : onClose
+                }
+                className="-mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                <X aria-hidden className="size-4" />
+              </button>
+            }
+          />
+          <TooltipContent side="bottom">Close (Esc)</TooltipContent>
+        </Tooltip>
       </div>
       {error ? (
         <p role="alert" className="px-3 pt-1 text-sm text-alert">
@@ -409,33 +426,43 @@ export function QuickEditCard({
               </DropdownMenuContent>
             </DropdownMenu>
             {running ? (
-              <Hint label="Stop (Esc)">
-                <button
-                  type="button"
-                  aria-label="Stop"
-                  onClick={onStop}
-                  className="inline-flex size-7 items-center justify-center rounded-full bg-surface-hover text-ink hover:bg-surface-selected focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                >
-                  <Square aria-hidden className="size-4 fill-current" />
-                </button>
-              </Hint>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label="Stop"
+                      onClick={onStop}
+                      className="inline-flex size-7 items-center justify-center rounded-md bg-muted text-ink hover:bg-surface-active focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                    >
+                      <Square aria-hidden className="size-4 fill-current" />
+                    </button>
+                  }
+                />
+                <TooltipContent side="bottom">Stop (Esc)</TooltipContent>
+              </Tooltip>
             ) : (
-              <Hint label="Submit (⏎)">
-                <button
-                  type="button"
-                  aria-label="Submit edit"
-                  disabled={!canSend}
-                  onClick={onSubmit}
-                  className={cn(
-                    'inline-flex size-7 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
-                    canSend
-                      ? 'bg-foreground text-background hover:opacity-90'
-                      : 'bg-surface-hover text-ink-faint',
-                  )}
-                >
-                  <ArrowUp aria-hidden className="size-4" />
-                </button>
-              </Hint>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label="Submit edit"
+                      disabled={!canSend}
+                      onClick={onSubmit}
+                      className={cn(
+                        'inline-flex size-7 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+                        canSend
+                          ? 'bg-foreground text-background hover:opacity-90'
+                          : 'bg-muted text-ink-faint',
+                      )}
+                    >
+                      <ArrowUp aria-hidden className="size-4" />
+                    </button>
+                  }
+                />
+                <TooltipContent side="bottom">Submit (⏎)</TooltipContent>
+              </Tooltip>
             )}
           </>
         )}

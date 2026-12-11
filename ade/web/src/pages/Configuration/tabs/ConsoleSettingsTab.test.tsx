@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
@@ -48,7 +48,7 @@ beforeEach(() => {
   act(() => {
     root?.render(
       <QueryClientProvider client={queries}>
-        <TooltipProvider delayDuration={0}>
+        <TooltipProvider delay={0}>
           <ConsoleSettingsTab theme="system" onThemeChange={vi.fn()} />
         </TooltipProvider>
       </QueryClientProvider>,

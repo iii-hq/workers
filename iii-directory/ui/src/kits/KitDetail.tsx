@@ -19,7 +19,7 @@ import {
   TabsTrigger,
 } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { ArrowUpCircle, Cpu, FileText } from 'lucide-react'
+import { ArrowUpCircle, Cpu, FileText } from '@iii-workers/icons'
 import { useCallback, useEffect, useState } from 'react'
 import { ago } from '../lib/format'
 import { TokenIcon } from '../page/agent-fields'

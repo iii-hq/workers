@@ -33,7 +33,7 @@ import {
 import { MAX_FONT_SIZE, MIN_FONT_SIZE, stepFontSize, useTerminalFontSize } from '@iii-workers/terminal-font'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
-import { Minus, Plus } from 'lucide-react'
+import { Minus, Plus } from '@iii-workers/icons'
 import { type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { FolderPill } from './folder-pill'
 import {

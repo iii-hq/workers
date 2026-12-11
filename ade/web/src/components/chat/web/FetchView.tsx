@@ -1,4 +1,4 @@
-import { ArrowRight, TriangleAlert } from 'lucide-react'
+import { ArrowRight, TriangleAlert } from '@iii-workers/icons'
 import { useState } from 'react'
 import {
   ActionLine,
@@ -7,6 +7,7 @@ import {
   StatusPill,
 } from '@/components/chat/sandbox/shared'
 import { Eyebrow } from '@/components/ui/Eyebrow'
+import { Pressable } from '@/components/ui/Pressable'
 import {
   Table,
   TableBody,
@@ -43,7 +44,7 @@ export function FetchView({ input, output, running }: FetchViewProps) {
 
   if (running) {
     return (
-      <div className="border-t border-border bg-bg">
+      <div className="border-t border-border">
         <MetaRow>
           <StatusPill label="fetching…" variant="default" />
           <Chip>{method}</Chip>
@@ -51,7 +52,7 @@ export function FetchView({ input, output, running }: FetchViewProps) {
         <ActionLine icon={<ArrowRight />} tone="ink">
           <span className="break-all">{req.url}</span>
         </ActionLine>
-        <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost animate-pulse">
+        <div className="px-3 py-3 font-mono text-body text-ink-ghost animate-pulse">
           · waiting for response…
         </div>
       </div>
@@ -76,7 +77,7 @@ export function FetchPreview({ input }: { input: unknown }) {
   const headerCount = req.headers ? Object.keys(req.headers).length : 0
   const hasBody = req.body != null || req.json !== undefined
   return (
-    <div className="border-b border-border bg-bg">
+    <div className="border-b border-border">
       <MetaRow>
         <StatusPill label="permission to fetch" variant="warn" />
         <Chip>{method}</Chip>
@@ -90,7 +91,7 @@ export function FetchPreview({ input }: { input: unknown }) {
       <ActionLine icon={<ArrowRight />} tone="ink">
         <span className="break-all">{req.url}</span>
       </ActionLine>
-      <div className="px-3 py-1.5 flex flex-wrap items-center gap-1.5 border-b border-border bg-paper-2">
+      <div className="px-3 py-1.5 flex flex-wrap items-center gap-1.5 border-b border-border">
         <Chip>
           <span className="iii-ui-eyebrow">headers</span>
           <span className="ml-1 text-ink tabular-nums">{headerCount}</span>
@@ -133,7 +134,7 @@ function FetchSuccessPane({ req, method, result }: FetchSuccessPaneProps) {
   const contentType = result.headers['content-type']
   const statusVariant = statusToVariant(result.status)
   return (
-    <div className="border-t border-border bg-bg">
+    <div className="border-t border-border">
       <MetaRow>
         <StatusPill
           label={`${result.status} ${result.status_text}`}
@@ -183,13 +184,10 @@ function FetchSuccessPane({ req, method, result }: FetchSuccessPaneProps) {
 
 function RedirectChain({ chain }: { chain: string[] }) {
   return (
-    <div className="px-3 py-1.5 border-b border-border bg-paper-2 flex flex-col gap-0.5">
+    <div className="px-3 py-1.5 border-b border-border flex flex-col gap-0.5">
       <div className="iii-ui-eyebrow">redirect chain</div>
       {chain.map((url) => (
-        <div
-          key={url}
-          className="font-mono text-[11.5px] text-ink-faint break-all"
-        >
+        <div key={url} className="font-mono text-xs text-ink-faint break-all">
           → {url}
         </div>
       ))}
@@ -202,24 +200,23 @@ function ResponseHeaders({ headers }: { headers: Record<string, string> }) {
   const entries = Object.entries(headers)
   if (entries.length === 0) return null
   return (
-    <div className="border-b border-border bg-paper-2">
-      <button
-        type="button"
+    <div className="border-b border-border">
+      <Pressable
         onClick={() => setOpen((v) => !v)}
-        className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-paper-3 cursor-pointer"
+        className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-surface-hover cursor-pointer"
         aria-expanded={open}
       >
         <span className="iii-ui-eyebrow">headers · {entries.length}</span>
         <span
           aria-hidden
           className={cn(
-            'text-ink-ghost transition-transform duration-[var(--motion-duration-control)] inline-block text-meta',
+            'text-ink-ghost transition-transform duration-(--motion-duration-control) inline-block text-meta',
             open && 'rotate-90',
           )}
         >
           ▸
         </span>
-      </button>
+      </Pressable>
       {open ? (
         <TableViewport className="border-t border-border">
           <TableFrame className="px-3">
@@ -262,7 +259,7 @@ function Body({ result }: { result: Extract<FetchResult, { ok: true }> }) {
             {result.body.length} chars
           </span>
         </div>
-        <pre className="font-mono text-[11.5px] leading-[1.5] text-ink-faint whitespace-pre-wrap break-all m-0">
+        <pre className="font-mono text-xs leading-[1.5] text-ink-faint whitespace-pre-wrap break-all m-0">
           <code>{truncateString(result.body, 600)}</code>
         </pre>
       </div>
@@ -276,14 +273,14 @@ function Body({ result }: { result: Extract<FetchResult, { ok: true }> }) {
 
   if (result.body.length === 0) {
     return (
-      <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost">
+      <div className="px-3 py-3 font-mono text-body text-ink-ghost">
         · empty body
       </div>
     )
   }
 
   return (
-    <pre className="font-mono text-[12.5px] leading-[1.55] text-ink whitespace-pre-wrap break-words m-0 px-3 py-2 bg-bg">
+    <pre className="font-mono text-body leading-[1.55] text-ink whitespace-pre-wrap break-words m-0 px-3 py-2">
       <code>{result.body}</code>
     </pre>
   )
@@ -335,7 +332,7 @@ interface FetchErrorPaneProps {
 
 function FetchErrorPane({ req, method, error }: FetchErrorPaneProps) {
   return (
-    <div className="border-t border-border bg-bg">
+    <div className="border-t border-border">
       <MetaRow>
         <StatusPill
           label={fetchErrorVariantLabel(error.error)}
@@ -357,7 +354,7 @@ function FetchErrorPane({ req, method, error }: FetchErrorPaneProps) {
         <span className="break-all">{req.url}</span>
       </ActionLine>
       <div className="px-3 py-3 flex flex-col gap-2 bg-warn-muted ml-0">
-        <pre className="font-mono text-[12.5px] leading-[1.55] text-ink whitespace-pre-wrap break-words m-0">
+        <pre className="font-mono text-body leading-[1.55] text-ink whitespace-pre-wrap break-words m-0">
           <code>{error.message}</code>
         </pre>
       </div>

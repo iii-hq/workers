@@ -1,7 +1,7 @@
 // What Jev, the triage judge, answered, and why the session was or was not
 // sent to the analyst. Confidence is a spread of answers, not a verdict.
 import { StatusPanel } from '@iii-dev/console-ui'
-import { CircleAlert } from 'lucide-react'
+import { CircleAlert } from '@iii-workers/icons'
 import { useId } from 'react'
 import { formatTokens, shortHash } from '../../../model'
 import type { AnalysisAssets, AnalysisRecord, TriageFailure } from '../../../types'

@@ -13,17 +13,6 @@
   font-family: var(--font-sans, system-ui, sans-serif);
 }
 
-/* live/polling chip in the page header's actions */
-[data-iii-ui="memory"] .mem-ui-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 11px;
-  color: var(--color-ink-faint);
-  white-space: nowrap;
-}
-
 /* ── body: bank rail + workspace ────────────────────────────────────── */
 
 [data-iii-ui="memory"] .mem-ui-body {
@@ -146,7 +135,7 @@
   min-width: 0;
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
 }
 /* The text needs its own box — ellipsis doesn't reach into a flex row. */
@@ -258,7 +247,7 @@
   font-size: 11px;
   padding: 2px 8px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-ink-faint);
   cursor: pointer;
@@ -288,7 +277,7 @@
   align-items: center;
   gap: 12px;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   padding: 8px 12px;
 }
@@ -321,7 +310,7 @@
   margin: 0;
   padding: 0;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 [data-iii-ui="memory"] .mem-ui-fact-list > li + li {
@@ -389,7 +378,7 @@
 [data-iii-ui="memory"] .mem-ui-rule-name {
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -443,7 +432,7 @@
 [data-iii-ui="memory"] .mem-ui-scorebar {
   height: 6px;
   flex-shrink: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-edge);
 }
 [data-iii-ui="memory"] .mem-ui-scorebar.on {
@@ -464,7 +453,7 @@
   flex: 1;
   min-height: 0;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 [data-iii-ui="memory"] .mem-ui-graph-svg {
@@ -503,7 +492,7 @@
   color: var(--color-ink-ghost);
   background: color-mix(in srgb, var(--color-panel) 90%, transparent);
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 [data-iii-ui="memory"] .mem-ui-legend-item {
   display: flex;

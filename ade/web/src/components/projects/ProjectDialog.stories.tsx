@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { fn } from 'storybook/test'
 import type { ChatProject } from '@/lib/backend/projects'
-import type { ProjectDialog } from './ProjectDialog'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { ProjectDialog } from './ProjectDialog'
 
 const NOW = Date.now()
 
@@ -36,6 +37,7 @@ const CONVERSATIONS = [
    sections (phases 4 and 3). Saving is a no-op here. */
 const meta = {
   title: 'Chat/ProjectDialog',
+  component: ProjectDialog,
   parameters: { layout: 'centered' },
   args: {
     open: true,
@@ -64,5 +66,14 @@ export const EditProject: Story = {
   args: {
     project: ACME,
     projects: [ACME, BILLING],
+  },
+}
+
+/** "New project" with the auto-compact section, as on an engine that has it. */
+export const NewProjectWithAutocompact: Story = {
+  args: { initialFolders: ACME.folders },
+  beforeEach: () => {
+    setChatCapabilitiesForTests({ autocompact: true })
+    return () => setChatCapabilitiesForTests(null)
   },
 }

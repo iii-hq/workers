@@ -96,7 +96,7 @@ function FunctionIdLabel() {
   return (
     <>
       <span style={{ color: 'var(--color-ink-faint)' }}>ade::</span>
-      <span style={{ color: 'var(--color-ink)', fontWeight: 500 }}>
+      <span style={{ color: 'var(--color-ink)' }}>
         working-directory::propose
       </span>
     </>

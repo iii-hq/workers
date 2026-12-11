@@ -4,13 +4,25 @@ After changing anything under `src/`, run `pnpm lint:design` and fix every
 error. CI runs the same command (the `ade-web` job), so a red local run is a
 red PR.
 
-- **Colours** come from tokens in `src/index.css` (`bg-card`, `text-ink-faint`,
+- **Colours** come from the shadcn preset `b1YmqwEoy` (nova, neutral, blue)
+  variables in `src/index.css`, through tokens (`bg-card`, `text-ink-faint`,
   `border-border`, `bg-scrim`, …). No Tailwind palette (`neutral-*`, `zinc-*`,
   `white`, `black`), no hex, no `bg-[#…]`.
 - **Sizes** are on the scale: `text-meta` 11 / `text-xs` 12 / `text-body` 13 /
   `text-sm` 14 / `text-base` 16, spacing in 0.25 steps (`p-1.75`, not
-  `p-[7px]`). Theme variables use the shorthand `duration-(--motion-duration-control)`,
+  `p-[7px]`), control heights `h-control-xs` 24 / `-sm` 28 / `-md` 32 /
+  `-lg` 36 / `-touch` 44, corners from the preset's one `--radius` (0.625rem):
+  `rounded-sm` 6 / `-md` 8 / `-lg` 10 / `-xl` 14 / `-2xl` 18.
+  All of them are set once in `src/index.css`: change the token there, never
+  the value at a call site. Theme variables use the shorthand `duration-(--motion-duration-control)`,
   never `duration-[var(--…)]`.
+- **Buttons**: anything that looks like a button is `Button`
+  (`src/components/shadcn/button.tsx`) with a `variant` (default, secondary,
+  destructive, ghost, quiet, link) and a `size` (xs, sm, default, lg, touch,
+  icon-xs … icon-touch); icon-only is `IconButton` (label + tooltip). A
+  toggle is the same Button with `aria-pressed`. A clickable row, card, tab
+  or chip is `Pressable` (an unstyled button with the shared focus ring).
+  Never a raw `<button>`: `src/lib/control-conformance.test.ts` fails on one.
 - **Components** come from `src/components/shadcn` and `src/components/ui`.
   Callers pass layout only (width, margin, flex). A new look is a variant or a
   component in `components/ui`, not a `className` on someone else's component.

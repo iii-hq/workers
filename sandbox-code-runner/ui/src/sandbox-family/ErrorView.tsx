@@ -8,7 +8,7 @@
 
 import { Badge, Chip, StatusPanel } from '@iii-dev/console-ui'
 import { uiClasses } from '@iii-dev/console-ui/ui-classes'
-import { ExternalLink } from 'lucide-react'
+import { ExternalLink } from '@iii-workers/icons'
 import {
   execResponseSchema,
   type SandboxDispatchDenial,

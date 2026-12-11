@@ -15,8 +15,8 @@ export const FUNCTION_SEARCH_MODE_OPTIONS = [
   },
   {
     value: 'judge',
-    label: 'Judge',
-    description: 'Rank with the judge worker; falls back to Hybrid while it is not running.',
+    label: 'Decision model',
+    description: 'Rank with the decision model; falls back to Hybrid while it is not running.',
   },
 ] as const
 
@@ -37,12 +37,12 @@ export const JUDGE_QUESTION_OPTIONS = [
   {
     value: 'choice',
     label: 'One choice per capability',
-    description: 'Let the shortlisted functions compete in a single question; needed by local judges. A judge with a small context window (laya) plays a tournament instead.',
+    description: 'Let the shortlisted functions compete in a single question; needed by local decision models. One with a small context window (Laya) plays a tournament instead.',
   },
   {
     value: 'tournament',
     label: 'Tournament over the whole catalog',
-    description: 'Skip the Hybrid shortlist: all functions compete in groups of 16, winners go on to a final choice. Automatic under Choice for small-window judges (laya); several questions per capability.',
+    description: 'Skip the Hybrid shortlist: all functions compete in groups of 16, winners go on to a final choice. Automatic under Choice for small-window decision models (Laya); several questions per capability.',
   },
 ] as const
 

@@ -13,6 +13,10 @@
  */
 
 import { errorCode } from '@iii-dev/console-ui/format'
+import {
+  type PlacedFileBlock,
+  placeFileBlocks,
+} from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
@@ -32,7 +36,6 @@ import { onTurnAutocompact } from './autocompact'
 import { compactionWindow, latestCompactionAnchor } from './compaction-window'
 import {
   getTurnStatus,
-  type HarnessFileBlock,
   type HarnessFunctionPolicy,
   type HarnessImageBlock,
   type HarnessSendRequest,
@@ -46,6 +49,7 @@ import {
 import {
   disposeSessionObserver,
   listSessionObservers,
+  listWaitingSessions,
   type SessionObserverInfo,
 } from './observers'
 import { parseProjectError } from './projects'
@@ -55,6 +59,7 @@ import {
   translateTurnSource,
 } from './translate'
 import {
+  startAnyObserversChangedSubscription,
   startAskEventsSubscription,
   startObserversChangedSubscription,
   startQueuedEventsSubscription,
@@ -198,7 +203,7 @@ export function buildMessageInput(
   prompt: string,
   attachedBlocks: string[],
   attachedImages: HarnessImageBlock[] = [],
-  attachedFiles: HarnessFileBlock[] = [],
+  attachedFiles: PlacedFileBlock[] = [],
 ) {
   if (
     attachedBlocks.length === 0 &&
@@ -207,18 +212,21 @@ export function buildMessageInput(
   ) {
     return prompt
   }
+  // A reference whose chip sat inside the words goes between the text blocks
+  // at that point, so the transcript keeps where it was (placement.ts); the
+  // harness turns each into its `<attachment>` note in place.
+  const { lead, rest } = placeFileBlocks(prompt, attachedFiles)
   return {
     role: 'user' as const,
     content: [
       // Images last: the text says what was asked, and a provider that trims
       // content to fit its own window should drop pixels before the question.
-      // File references sit between: they cost the model nothing (the harness
-      // strips them) and belong with the text that describes the same files.
-      ...[prompt, ...attachedBlocks].map((text) => ({
-        type: 'text' as const,
-        text,
-      })),
-      ...attachedFiles,
+      // The other file references sit between: they cost the model nothing
+      // (the harness strips them) and belong with the text that describes
+      // the same files.
+      ...lead,
+      ...attachedBlocks.map((text) => ({ type: 'text' as const, text })),
+      ...rest,
       ...attachedImages,
     ],
     timestamp: Date.now(),
@@ -614,6 +622,25 @@ async function realRemoveQueued(
   return res?.removed !== false
 }
 
+/** `harness::move_queued` — reorder a still-parked message (before another
+ *  row, or to the end). `false` when it was no longer parked. */
+async function realMoveQueued(
+  sessionId: string,
+  entryId: string,
+  beforeEntryId: string | null,
+): Promise<boolean> {
+  const client = await getIiiClient()
+  const res = await client.call<{ moved?: boolean } | null>(
+    'harness::move_queued',
+    {
+      session_id: sessionId,
+      entry_id: entryId,
+      ...(beforeEntryId ? { before_entry_id: beforeEntryId } : {}),
+    },
+  )
+  return res?.moved === true
+}
+
 /**
  * `harness::edit_queued` — replace a still-parked message's content in place,
  * preserving its queue position. Rebuilds the message the same way a send
@@ -626,7 +653,7 @@ async function realEditQueued(
   opts?: {
     attachedBlocks?: string[]
     attachedImages?: HarnessImageBlock[]
-    attachedFiles?: HarnessFileBlock[]
+    attachedFiles?: PlacedFileBlock[]
   },
 ): Promise<void> {
   const client = await getIiiClient()
@@ -696,6 +723,32 @@ function realOnObserversChanged(
     off?.()
     offConn?.()
   }
+}
+
+/** `harness::on-observers-changed` for every session, with the same
+ *  reconnect catch-up as `realOnObserversChanged`. */
+function realOnAnyObserversChanged(onEvent: () => void): () => void {
+  let disposed = false
+  let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
+  getIiiClient()
+    .then((client) => {
+      if (disposed) return
+      off = startAnyObserversChangedSubscription(client, onEvent)
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
+    })
+    .catch(() => {})
+  return () => {
+    disposed = true
+    off?.()
+    offConn?.()
+  }
+}
+
+async function realListWaitingSessions() {
+  return listWaitingSessions(await getIiiClient())
 }
 
 /** States of a `harness::ask` entry that still wait on the person. */
@@ -1094,11 +1147,14 @@ export const realBackend: ChatBackend = {
   listQueued: realListQueued,
   contextUsage: realContextUsage,
   removeQueued: realRemoveQueued,
+  moveQueued: realMoveQueued,
   editQueued: realEditQueued,
   onQueuedMessage: realOnQueuedMessage,
   onTurnAutocompact,
   listObservers: realListObservers,
   onObserversChanged: realOnObserversChanged,
+  listWaitingSessions: realListWaitingSessions,
+  onAnyObserversChanged: realOnAnyObserversChanged,
   askStates: realAskStates,
   onAskChanged: realOnAskChanged,
   dismissAsk: realDismissAsk,

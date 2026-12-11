@@ -1079,8 +1079,11 @@ declare global {
       ReactDOM: unknown
       ReactDOMClient: unknown
       JsxRuntime: unknown
-      /** The `lucide-react` namespace, served as /vendor/lucide-react.js. */
+      /** `lucide-react`, served as /vendor/lucide-react.js for worker pages
+       *  built outside this repo. Nothing in this repo imports it. */
       Lucide: unknown
+      /** `@iii-workers/icons`, served as /vendor/icons.js. */
+      Icons: unknown
       api: ConsoleApi | null
     }
   }

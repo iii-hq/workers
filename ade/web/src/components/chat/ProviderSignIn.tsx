@@ -1,4 +1,4 @@
-import { SquareTerminal } from 'lucide-react'
+import { SquareTerminal } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { Chip } from '@/components/ui/Chip'
 import { scanMachine } from '@/lib/onboarding/api'
@@ -61,7 +61,7 @@ function CliSignIn({ providerId }: { providerId: string }) {
   return (
     <section
       aria-label="Sign-in"
-      className="flex flex-col gap-3 rounded-xl bg-surface p-5 font-inter text-[15px] text-ink ring-1 ring-inset ring-edge"
+      className="flex flex-col gap-3 rounded-xl bg-surface p-5 font-inter text-sm text-ink ring-1 ring-inset ring-edge"
     >
       <header className="flex items-center justify-between gap-3">
         <span className="flex min-w-0 items-center gap-2.5">
@@ -69,7 +69,7 @@ function CliSignIn({ providerId }: { providerId: string }) {
             className="size-4 shrink-0 text-ink-faint"
             aria-hidden
           />
-          <span className="text-[15px] font-medium text-ink">Sign-in</span>
+          <span className="text-sm font-medium text-ink">Sign-in</span>
         </span>
         {subscription && tool !== undefined ? (
           <Chip tone={tool?.signed_in ? 'success' : 'warning'}>
@@ -77,7 +77,7 @@ function CliSignIn({ providerId }: { providerId: string }) {
           </Chip>
         ) : null}
       </header>
-      <p className="text-[15px] leading-relaxed text-ink-faint">
+      <p className="text-sm leading-relaxed text-ink-faint">
         {subscription
           ? tool?.signed_in
             ? `Uses your ${subscription.title} sign-in on this machine — ${subscription.plan}, no API key.`

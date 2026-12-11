@@ -2,7 +2,7 @@
 // are more than a few), one fold per group (what locks Deploy first, or a quiet row saying nothing does), five of a group then "Show more", the list
 // scrolling with its group heads pinned, and the one in evidence beside it.
 import { SearchField, SegmentedControl } from '@iii-dev/console-ui'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { type Mark, MarkIcon } from './marks'
 import { plural } from './model'

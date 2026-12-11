@@ -7,7 +7,7 @@ import {
   Info,
   RadioTower,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { FilterChip } from '@/components/chat/engine/shared'
 import {
@@ -74,14 +74,14 @@ function ObserverActivityOutcomeIcon({
       <span data-activity-status-layer="pending">
         <CircleDashed
           strokeWidth={2}
-          className="size-4 stroke-muted-foreground"
+          className="size-4 text-muted-foreground"
         />
       </span>
       <span data-activity-status-layer="error">
-        <X strokeWidth={2.5} className="size-4 stroke-alert" />
+        <X strokeWidth={2.5} className="size-4 text-alert" />
       </span>
       <span data-activity-status-layer="done">
-        <Check strokeWidth={2.5} className="size-4 stroke-muted-foreground" />
+        <Check strokeWidth={2.5} className="size-4 text-muted-foreground" />
       </span>
     </span>
   )

@@ -1,4 +1,4 @@
-import type { LucideIcon } from 'lucide-react'
+import type { LucideIcon } from '@iii-workers/icons'
 import type * as React from 'react'
 import { Badge, type BadgeVariant } from '@/components/ui/Badge'
 import { cn } from '@/lib/utils'
@@ -22,7 +22,7 @@ const toneClasses: Record<
 > = {
   positive: {
     badge: 'ok',
-    icon: 'stroke-ok',
+    icon: 'text-ok',
   },
   neutral: {
     badge: 'default',
@@ -30,15 +30,15 @@ const toneClasses: Record<
   },
   accent: {
     badge: 'accent',
-    icon: 'stroke-accent',
+    icon: 'text-accent-ink',
   },
   warning: {
     badge: 'warn',
-    icon: 'stroke-warn',
+    icon: 'text-warn',
   },
   danger: {
     badge: 'alert',
-    icon: 'stroke-alert',
+    icon: 'text-alert',
   },
 }
 

@@ -12,7 +12,7 @@
    shared List (its rows take the focus themselves). */
 
 import { Dialog, DialogContent, DialogTitle, type Host, StatusPanel } from '@iii-dev/console-ui'
-import { CornerDownLeft, Search } from 'lucide-react'
+import { CornerDownLeft, Search } from '@iii-workers/icons'
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { coderSearch } from './coder'

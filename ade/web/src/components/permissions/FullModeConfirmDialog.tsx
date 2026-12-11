@@ -44,22 +44,10 @@ export function FullModeConfirmContent({
         Switch back to manual or auto from the mode picker at any time.
       </p>
       <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        <Button
-          type="button"
-          variant="secondary"
-          size="lg"
-          onClick={onCancel}
-          className="min-h-12 sm:min-h-9"
-        >
+        <Button size="lg" type="button" variant="secondary" onClick={onCancel}>
           Cancel
         </Button>
-        <Button
-          type="button"
-          variant="default"
-          size="lg"
-          onClick={onConfirm}
-          className="min-h-12 sm:min-h-9"
-        >
+        <Button size="lg" type="button" onClick={onConfirm}>
           Enable full
         </Button>
       </div>

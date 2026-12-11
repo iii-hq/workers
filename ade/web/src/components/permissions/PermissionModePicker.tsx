@@ -1,5 +1,6 @@
-import { Settings2, ShieldCheck } from 'lucide-react'
+import { Settings2, ShieldCheck } from '@iii-workers/icons'
 import { useState } from 'react'
+import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
 import { SheetOptionList } from '@/components/ui/SheetNavigation'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
@@ -71,10 +72,8 @@ export function PermissionModePicker({
           ]}
         />
         {value === 'auto' ? (
-          <button
-            type="button"
-            aria-label="Configure the Auto mode allowlist"
-            title="Configure the Auto mode allowlist"
+          <IconButton
+            label="Configure the Auto mode allowlist"
             disabled={disabled}
             onClick={() =>
               openGeneralSettingsRow([
@@ -82,10 +81,9 @@ export function PermissionModePicker({
                 GENERAL_ANCHOR.permissions,
               ])
             }
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
           >
             <Settings2 aria-hidden className="size-4" />
-          </button>
+          </IconButton>
         ) : null}
       </span>
       <FullModeConfirmDialog

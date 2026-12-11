@@ -9,7 +9,11 @@
  */
 import { formatBytes } from '@/components/chat/sandbox/format'
 import { Chip } from '@/components/chat/sandbox/terminal/Terminal'
-import { Hint } from '@/components/ui/Hint'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { iconForEntry, LockedBadge } from './entryShared'
 import {
   joinEntryPath,
@@ -35,8 +39,8 @@ export function TreeView({ input, output, running }: TreeViewProps) {
   const summary = resp ? summariseTree(resp.root) : null
 
   return (
-    <div className="border-t border-border bg-bg">
-      <div className="bg-paper-2 border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-border">
+      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="path">{resp?.path ?? req.path ?? '.'}</Chip>
         {req.max_depth != null ? (
           <Chip label="depth">{req.max_depth}</Chip>
@@ -72,7 +76,7 @@ export function TreeView({ input, output, running }: TreeViewProps) {
           <TreeRows node={resp.root} path={resp.path} depth={0} />
         </div>
       ) : (
-        <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost">
+        <div className="px-3 py-3 font-mono text-body text-ink-ghost">
           {running ? '· scanning…' : '· no tree data'}
         </div>
       )}
@@ -147,11 +151,16 @@ function TruncationStub({
   return (
     <div className="flex items-center gap-1.5 px-3 py-0.5">
       <Indent depth={depth} />
-      <Hint label={info.hint}>
-        <span className="text-ink-ghost cursor-help">
-          ⋯ {truncationLabel(info)}
-        </span>
-      </Hint>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <span className="text-ink-ghost cursor-help">
+              ⋯ {truncationLabel(info)}
+            </span>
+          }
+        />
+        <TooltipContent side="bottom">{info.hint}</TooltipContent>
+      </Tooltip>
     </div>
   )
 }

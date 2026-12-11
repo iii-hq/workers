@@ -40,7 +40,7 @@ export type BackgroundClient = Pick<
 /**
  * How long after a stop the tray lists again if nothing ended it: acp-client
  * gives a stop nothing answered back as `running` after 120 s, and a lost
- * notice must not leave "Stopping…" on screen.
+ * notice must not leave "Stopping" on screen.
  */
 export const STOP_CHECK_MS = 125_000
 /** A failing `list` is tried this many times, then waits for a reconnect. */
@@ -186,7 +186,7 @@ export class BackgroundStore {
   /** Stops whose call is still out. */
   private readonly stopsOut = new Set<string>()
   /**
-   * Stops this tab asked for: "Stopping…" holds against a `list` that says
+   * Stops this tab asked for: "Stopping" holds against a `list` that says
    * running until a `state` notice with another state, the stop's refusal,
    * a `list` that tells its outcome, or the check two minutes on.
    */
@@ -447,7 +447,7 @@ export class BackgroundStore {
       else this.applied.set(item.id, { rev: item.rev, nowMs: listedAt })
     }
     let items = mergeListed(this.snapshot.items, answer.items, kept)
-    // A stop this tab asked for keeps its "Stopping…" over a list that
+    // A stop this tab asked for keeps its "Stopping" over a list that
     // still says running (answered before the worker took it); an ending
     // ends the hold, and so does a list asked after the worker took it that
     // has the item running with a stop error: the stop failed (the worker
@@ -631,7 +631,7 @@ export class BackgroundStore {
   /* ── what the person does ─────────────────────────────────────────── */
 
   /**
-   * Asks the agent to stop `id` (D7). "Stopping…" shows before the call goes
+   * Asks the agent to stop `id` (D7). "Stopping" shows before the call goes
    * out, so a second click finds it stopping and asks nothing; the end comes
    * as a notice, and a list two minutes on catches one that never came.
    */

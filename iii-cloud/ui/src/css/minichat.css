@@ -1,4 +1,6 @@
-/* The mini chat (canvas MC1-MC12): one small window over the lower right of the pane, on every project place; made small
+/* One surface inside the window (the overlay's own): its lines, the
+   question, the cards and the field are set off by hairlines, not fills.
+   The mini chat (canvas MC1-MC12): one small window over the lower right of the pane, on every project place; made small
    it is a pill. Its slot is as tall as nothing and pinned 24 px from the pane's foot; on a phone the window is a bottom
    sheet and the pill sits at the bottom edge, above the page's own bar when it has one. */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell {
@@ -19,8 +21,10 @@
   right: 0;
   bottom: 0;
   box-sizing: border-box;
-  border: 1px solid var(--color-edge);
-  background: var(--color-panel-raised);
+  /* An overlay, not one more card: the floating surface, its stronger edge
+     and its drop, so it stands clear of the page under it. */
+  border: 1px solid var(--color-popover-edge);
+  background: var(--color-popover-surface);
   box-shadow: var(--shadow-floating);
   color: var(--color-ink);
 }
@@ -42,7 +46,7 @@
   gap: 8px;
   height: 40px;
   padding: 0 6px 0 12px;
-  background: var(--color-panel);
+  border-bottom: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-head > svg {
   width: 16px;
@@ -50,7 +54,7 @@
   flex-shrink: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-head > b {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-dot {
   width: 8px;
@@ -109,7 +113,7 @@
   height: 28px;
   padding: 0 10px;
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 /* The steps sit in the body's gutter, not in the list's own; the going-on one is 600, the next ones faint. */
 [data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps {
@@ -117,10 +121,10 @@
   padding: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li > .iii-cloud-steps-text > span:first-child {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li[data-state='now'] > .iii-cloud-steps-text > span:first-child {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li[data-state='next'] > .iii-cloud-steps-text > span:first-child {
   color: var(--color-ink-faint);
@@ -152,7 +156,7 @@
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  background: var(--color-panel);
+  background: transparent;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-say {
   max-width: 92%;
@@ -165,7 +169,7 @@
   padding: 6px 10px;
   border: 1px solid var(--color-edge);
   border-radius: var(--radius-lg);
-  background: var(--color-panel-raised);
+  background: transparent;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-tool {
   display: flex;
@@ -194,11 +198,11 @@
   padding: 12px;
   border: 1px solid var(--color-edge);
   border-radius: var(--radius-xl);
-  background: var(--color-panel-raised);
+  background: transparent;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-ask > p {
   margin: 0;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 1.5;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-asklead {
@@ -226,7 +230,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-choice > small {
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   opacity: 0.75;
 }
 /* A long question is clamped; "Show all" opens it. */
@@ -258,8 +262,9 @@
   gap: 10px;
   min-height: 48px;
   padding: 8px 12px;
+  border: 1px solid var(--color-edge);
   border-radius: var(--radius-lg);
-  background: var(--color-panel);
+  background: transparent;
   color: var(--color-ink);
   text-decoration: none;
 }
@@ -304,8 +309,9 @@
   gap: 4px;
   min-height: 36px;
   padding: 0 4px 0 12px;
+  border: 1px solid var(--color-edge);
   border-radius: var(--radius-lg);
-  background: var(--color-panel);
+  background: transparent;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-field > textarea {
   flex: 1;
@@ -391,7 +397,7 @@
   border-radius: var(--radius-xl);
   font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
   cursor: pointer;
 }

@@ -51,36 +51,24 @@
   line-height: 20px;
 }
 
+/* The agent's logo on its own: no disc or ring behind it. */
 .chat-agent-mark {
   display: grid;
   width: 24px;
   height: 24px;
   flex-shrink: 0;
   place-items: center;
-  border-radius: 999px;
-  background: var(--color-surface);
-  box-shadow: inset 0 0 0 1px var(--color-edge);
 }
 
 .chat-agent-name {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
 }
 
 .chat-agent-model {
+  display: inline-flex;
   min-width: 0;
   max-width: 50%;
-  overflow: hidden;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--color-surface);
-  font-family: var(--font-geist-mono);
-  font-size: 11.5px;
-  line-height: 18px;
-  font-weight: 400;
-  color: var(--color-ink-faint);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* The person's message is the bubble; its copy sits on the bubble's top
@@ -104,8 +92,29 @@
 
 .chat-user-bubble {
   padding: 10px 16px;
-  border-radius: 20px 20px 6px 20px;
+  border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm)
+    var(--radius-xl);
   background: var(--color-surface);
+}
+
+/* The bubble forms out of the composer (composer-handoff): it starts over
+   the draft's words with no fill, travels to its place on the thread's
+   curve, and the fill and edge come in over the last part of the trip, so
+   the words are what move and the bubble is what lands. */
+.chat-user-bubble[data-forming] {
+  transform: translate(var(--chat-handoff-x, 0), var(--chat-handoff-y, 0));
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1px transparent;
+  transition: none;
+}
+
+.chat-user-bubble[data-landing] {
+  transform: translate(0, 0);
+  will-change: transform;
+  transition:
+    transform 520ms cubic-bezier(0.45, 0, 0.1, 1),
+    background-color 300ms ease-out 180ms,
+    box-shadow 300ms ease-out 180ms;
 }
 
 /* The bubble's padding is the whole inset: the prose's paragraph margins
@@ -126,11 +135,10 @@
   line-height: 1.5;
 }
 
-/* Dark: what you sent is the one raised shape in the chat — a `card`
-   bubble with a `border` edge that keeps it crisp against the canvas. */
+/* Dark: the bubble is a wash on the canvas, a fill shape like the light
+   one (neither theme draws a line around it). */
 [data-theme="dark"] .chat-user-bubble {
-  background: var(--card);
-  box-shadow: inset 0 0 0 1px var(--border);
+  background: var(--muted);
   color: var(--color-ink);
 }
 
@@ -141,18 +149,20 @@
   z-index: 1;
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--color-bg);
   box-shadow: 0 0 0 1px var(--color-rule);
   color: var(--color-ink-faint);
 }
 
-.chat-user-copy:hover {
-  color: var(--color-ink);
+@media (hover: hover) and (pointer: fine) {
+  .chat-user-copy:hover {
+    color: var(--color-ink);
+  }
 }
 
 [data-theme="dark"] .chat-user-copy {
-  background: var(--background);
+  background: var(--popover);
   box-shadow: 0 0 0 1px var(--border);
 }
 
@@ -201,7 +211,7 @@
   margin: 28px 0 10px;
   font-size: 22px;
   line-height: 1.3;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.02em;
 }
 
@@ -209,7 +219,7 @@
   margin: 26px 0 8px;
   font-size: 17px;
   line-height: 1.35;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.012em;
 }
 
@@ -217,14 +227,14 @@
   margin: 22px 0 6px;
   font-size: 15px;
   line-height: 1.4;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .chat-prose .chat-prose-h4 {
   margin: 18px 0 6px;
   font-size: 14px;
   line-height: 1.4;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink-faint);
 }
 
@@ -256,23 +266,20 @@
 }
 
 .chat-prose strong {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
+/* Inline code, the shadcn typography recipe: a muted fill and a small
+   corner, no border, in both themes. Medium, not shadcn's semibold: the
+   console's weights stop at medium for running text. */
 .chat-prose :not(pre) > code {
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: var(--color-surface);
-  box-shadow: inset 0 0 0 1px var(--color-edge);
+  padding: 0.2em 0.3rem;
+  border-radius: var(--radius-sm);
+  background: var(--muted);
   font-family: var(--font-geist-mono);
-  font-size: 13px;
+  font-size: 0.875em;
+  font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
-}
-
-/* Dark: inline code sits on the canvas with a `border` line, like the code blocks. */
-[data-theme="dark"] .chat-prose :not(pre) > code {
-  background: var(--background);
-  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .chat-prose .chat-prose-link {
@@ -302,14 +309,10 @@
   .chat-prose .chat-inline-code-link:hover {
     text-decoration-color: var(--color-ink);
   }
+  /* The chip already rests on a fill, so hover takes the next step. */
   .chat-prose .chat-inline-code-link:hover code,
   .chat-prose .chat-inline-file-button:hover code {
-    background: var(--color-surface-hover);
-  }
-
-  [data-theme="dark"] .chat-prose .chat-inline-code-link:hover code,
-  [data-theme="dark"] .chat-prose .chat-inline-file-button:hover code {
-    background: var(--muted);
+    background: var(--color-surface-active);
   }
 }
 
@@ -382,7 +385,7 @@
   display: block;
   max-width: 100%;
   margin: 12px 0;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   box-shadow: inset 0 0 0 1px var(--color-edge);
 }
 
@@ -394,7 +397,7 @@
   align-items: center;
   gap: 6px;
   padding: 3px 10px 3px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   box-shadow: inset 0 0 0 1px var(--color-edge);
   font-family: var(--font-inter);
@@ -431,7 +434,7 @@
   display: block;
   max-width: 100%;
   max-height: 320px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   object-fit: contain;
 }
 
@@ -447,7 +450,7 @@
 /* Tables sit in a rounded hairline frame with a tinted header row. */
 .chat-prose .iii-ui-table-viewport {
   margin: 14px 0;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   box-shadow: inset 0 0 0 1px var(--color-edge);
 }
 
@@ -466,7 +469,7 @@
 .chat-prose .iii-ui-table .iii-ui-table__head {
   background: var(--color-surface);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
 }
 
@@ -477,7 +480,7 @@
 /* ── reply actions ────────────────────────────────────────────────── */
 
 .chat-message-action {
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   transition:
     color 150ms ease-out,
     background-color 150ms ease-out;
@@ -500,6 +503,51 @@
 /* A reply closes with its facts and its tools on one always-visible line:
    how long the turn took and when it landed, then copy and the more menu,
    then a chip per file the turn wrote. */
+
+/* Under a reply the list watched being written, the line arrives once the
+   last word has landed: its room opens and it rises into it, instead of
+   the line and its height appearing in one frame. */
+.chat-reply-footer-slot {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.chat-reply-footer-slot > .chat-reply-footer {
+  min-height: 0;
+}
+
+.chat-reply-footer-slot[data-arrived] {
+  animation: chat-reply-footer-in 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes chat-reply-footer-in {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  40% {
+    opacity: 0;
+  }
+  to {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-reply-footer-slot[data-arrived] {
+    animation: none;
+  }
+
+  .chat-user-bubble[data-forming],
+  .chat-user-bubble[data-landing] {
+    transform: none;
+    transition: none;
+  }
+}
+
 .chat-reply-footer {
   display: flex;
   min-width: 0;
@@ -533,7 +581,7 @@
   align-items: center;
   gap: 6px;
   padding: 0 9px 0 8px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   box-shadow: inset 0 0 0 1px var(--color-edge);
   font-family: var(--font-inter);
   font-size: 13px;
@@ -547,7 +595,7 @@
 
 @media (hover: hover) {
   .chat-reply-chip:hover {
-    background: var(--color-surface);
+    background: var(--color-surface-hover);
   }
 }
 
@@ -586,7 +634,7 @@
 .chat-message .chat-message-action {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   color: var(--color-ink-faint);
 }
 
@@ -600,8 +648,10 @@
   transition: color 160ms ease-out;
 }
 
-.chat-thought__summary:hover {
-  color: var(--color-ink);
+@media (hover: hover) and (pointer: fine) {
+  .chat-thought__summary:hover {
+    color: var(--color-ink);
+  }
 }
 
 .chat-thought__body {
@@ -640,7 +690,7 @@
 }
 
 .conversation-transcript [data-message-action="toggle"] {
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   min-height: 32px;
 }
 
@@ -652,7 +702,7 @@
 /* Worker-owned file cards inherit the chat materials without changing data or actions. */
 .conversation-transcript [data-iii-ui] .shui-file-changes {
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--color-panel-raised);
   box-shadow: inset 0 0 0 1px var(--color-edge);
 }
@@ -665,7 +715,7 @@
 .conversation-transcript [data-iii-ui] .shui-file-changes-title {
   font-family: var(--font-inter);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .conversation-transcript [data-iii-ui] .shui-file-change-row {
@@ -679,35 +729,101 @@
 }
 
 .composer-shell .composer-card {
-  border-radius: 20px;
-  background: var(--color-panel-raised);
+  border-radius: var(--radius-composer);
+  background: var(--popover);
+  /* No edge line: the card stands on its shadow alone. A tight contact
+     shadow under the rim plus a wide, soft ambient one, both a clear
+     neutral so the white card doesn't sit in a grey smudge. */
   box-shadow:
-    inset 0 0 0 1px var(--color-edge),
-    0 4px 20px -8px rgb(0 0 0 / 12%);
-  transition: box-shadow 180ms ease-out;
+    0 0 14px -2px oklch(0 0 0 / 0.06),
+    0 1px 2px -1px oklch(0 0 0 / 0.08),
+    0 4px 10px -4px oklch(0 0 0 / 0.06),
+    0 16px 36px -14px oklch(0 0 0 / 0.14);
+  transition: box-shadow 150ms ease-out;
 }
 
-.composer-shell .composer-card:focus-within {
-  box-shadow:
-    inset 0 0 0 1px var(--border),
-    0 0 0 3px color-mix(in oklab, var(--ring) 14%, transparent),
-    0 5px 24px -8px rgb(0 0 0 / 16%);
-}
-
-/* Dark: a `card` on a `border` line, the line one step brighter while you
-   type in it. */
+/* No focus state: the composer is focused most of the time, so the
+   resting shadow stays put rather than lighting up on every click. The
+   dark card lifts on its own fill; the shadow only deepens the drop. */
 [data-theme="dark"] .composer-shell .composer-card {
-  background: var(--card);
   box-shadow:
-    inset 0 0 0 1px var(--border),
-    0 4px 20px -8px rgb(0 0 0 / 12%);
+    0 1px 2px oklch(0 0 0 / 0.4),
+    0 16px 36px -14px oklch(0 0 0 / 0.6);
 }
 
-[data-theme="dark"] .composer-shell .composer-card:focus-within {
+/* The tray above the card (wider panes): a quieter band inset from the
+   card's sides, its bottom tucked under the card's rounded top, holding
+   the folder, the branch and the agent's settings. */
+.composer-shell .composer-card {
+  z-index: 1;
+}
+
+.composer-shell .composer-tray {
+  position: relative;
+  z-index: 0;
+  min-height: calc(var(--spacing-control-sm) + 1.25rem + 0.75rem);
+  margin: 0 0.875rem -1.25rem;
+  padding: 0.25rem 0.5rem calc(1.25rem + 0.25rem);
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  /* A faint wash rather than an edge line marks the tray off the page. */
+  background: color-mix(in oklab, var(--foreground) 4%, var(--background));
+  /* Its pickers fold against the tray's own width (`.composer-fold`). */
+  container-type: inline-size;
+}
+
+/* The queued messages: one more layer on top of the stack, inset further
+   than the folder tray and tucked under it the same way (under the card
+   when there is no tray, as on a phone). */
+.composer-queue-layer {
+  position: relative;
+  z-index: 0;
+  display: flex;
+  flex-direction: column;
+  /* As wide as the folder tray under it, on the tray's own fill, outlined
+     on top and sides: the queue and the tray read as one surface, and the
+     outline runs on down the tray's sides (below) to the card. */
+  margin: 0 0.875rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  background: color-mix(in oklab, var(--foreground) 4%, var(--background));
+}
+
+/* With the queue above it the tray is the surface's lower half: square on
+   top, the same side lines, no gap between them. */
+.composer-queue-layer + .composer-shell .composer-tray {
+  border-radius: 0;
   box-shadow:
-    inset 0 0 0 1px var(--border),
-    0 0 0 3px color-mix(in oklab, var(--ring) 14%, transparent),
-    0 5px 24px -8px rgb(0 0 0 / 16%);
+    inset 1px 0 0 var(--border),
+    inset -1px 0 0 var(--border);
+}
+
+/* No tray (a narrow pane): the queue tucks under the card itself. */
+.composer-queue-layer:has(+ .composer-shell:not(:has(> .composer-tray))) {
+  margin-bottom: -1.25rem;
+  padding-bottom: 1.25rem;
+}
+
+/* Where a dragged row would land: a 2px line on that edge of the row. */
+.composer-queue-row[data-dragging] {
+  opacity: 0.5;
+}
+
+.composer-queue-row[data-drop]::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--primary);
+}
+
+.composer-queue-row[data-drop="before"]::before {
+  top: -1px;
+}
+
+.composer-queue-row[data-drop="after"]::before {
+  bottom: -1px;
 }
 
 /* The pickers' row is one 32px control tall whatever a worker injects: a
@@ -751,7 +867,10 @@
   }
 
   .composer-fold[data-fold="agent"]
-    :is(.composer-agent-label, .composer-agent-trigger > .lucide-chevron-down) {
+    :is(
+      .composer-agent-label,
+      .composer-agent-trigger > [data-iii-icon="chevron-down"]
+    ) {
     display: none;
   }
 
@@ -771,7 +890,7 @@
   .composer-desktop-toolbar
   [data-iii-ui="voice"]
   .voice-recording-bar {
-  inset: 0 10px 10px;
+  inset: 0 8px 8px;
 }
 
 .composer-shell
@@ -785,15 +904,15 @@
    inside its 12px padding, on the dialog's own surface. */
 .new-chat-dialog-toolbar [data-iii-ui="voice"] .voice-recording-bar {
   inset: 0 12px;
-  background: var(--background);
+  background: var(--popover);
 }
 
 :where([data-theme="dark"])
   .new-chat-dialog-toolbar
   [data-iii-ui="voice"]
   .voice-recording-bar {
-  background: var(--background);
-  box-shadow: inset 0 0 0 1px var(--border);
+  background: var(--muted);
+  box-shadow: none;
 }
 
 @container (max-width: 480px) {
@@ -837,6 +956,11 @@
   opacity: 0;
 }
 
+/* Three across while each keeps 10rem, else as many as fit. */
+.composer-starters {
+  grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
+}
+
 /* The same mounted composer moves into the reading flow after the first turn. */
 .chat-conversation-body[data-welcome] {
   justify-content: safe center;
@@ -868,7 +992,7 @@
      window): the agent picker drops to its icon, the model name truncates,
      and attach/send never wrap below. */
   .composer-agent-label,
-  .composer-agent-trigger > .lucide-chevron-down {
+  .composer-agent-trigger > [data-iii-icon="chevron-down"] {
     display: none;
   }
 
@@ -900,7 +1024,7 @@
 }
 
 .composer-shell[data-composer-welcome] .composer-editor {
-  min-height: 72px;
+  min-height: 76px;
 }
 
 /* A narrow pane (a side panel, a split): a compact composer, so the card
@@ -912,7 +1036,7 @@
    the top (the keyboard takes the bottom half). */
 @container (max-width: 480px) {
   .composer-shell .composer-card {
-    border-radius: 16px;
+    border-radius: var(--radius-2xl);
   }
 
   .composer-shell .composer-card .composer-placeholder {
@@ -955,6 +1079,12 @@
 
 /* A full-height phone panel (the context drawer, a side chat's page) keeps
    its header and composer clear of the notch and the home indicator. */
+/* The composer's foot clears the phone's home indicator (the inset is 0
+   everywhere else, so desktop spacing is unchanged). */
+.chat-footer-safe {
+  margin-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 .side-panel-safe-area {
   padding-top: env(safe-area-inset-top);
   padding-bottom: env(safe-area-inset-bottom);

@@ -239,23 +239,21 @@ export function formatReplyClock(ts: number, now = Date.now()): string {
 }
 
 /**
- * The assistant replies that open with the agent / model header: the first
- * reply after each user message, and any later reply in the same turn whose
- * agent or model differs from the one before it. A turn that streams prose,
- * calls tools, then writes more names its author once instead of above
- * every segment.
+ * The assistant replies that open with the agent / model header: the chat's
+ * first reply, and any later reply whose agent or model differs from the
+ * reply before it. A model switched mid-chat names itself on its first
+ * reply; otherwise the header is not repeated on every turn.
  */
 export function assistantHeaderIds(
   messages: readonly Message[],
   agentName?: string,
 ): Set<string> {
   const ids = new Set<string>()
+  // The header (mark, agent, model) names who answers once: on the chat's
+  // first reply, and again only when the agent or the model changes. A turn
+  // the person starts no longer repeats it on every reply.
   let author: string | null = null
   for (const message of messages) {
-    if (message.role === 'user') {
-      author = null
-      continue
-    }
     if (message.role !== 'assistant') continue
     const next = `${message.agent || agentName || ''}\u0000${message.model ?? ''}`
     if (next !== author) ids.add(message.id)
