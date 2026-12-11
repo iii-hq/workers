@@ -675,7 +675,7 @@ export function PreviewPane({
   loading: boolean
   selected?: boolean
   busy?: boolean
-  /** The import continues the agent's session, so the chat runs in the folder it was started in. */
+  /** The import continues the agent's session, so the chat runs in the session's own folder. */
   continuing?: boolean
   onToggle?: () => void
   onBack?: () => void
@@ -1035,7 +1035,7 @@ export function ImportFooter({
         <p className="flex items-start gap-2 text-body leading-5 text-ink-faint">
           <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
           {continueIn?.checked
-            ? `${continueIn.name} picks each session up with everything it remembers. Close the session in your terminal first, or the two will drift apart.`
+            ? `${continueIn.name} picks each session up with everything it remembers. Close the session where it is open first.`
             : LEFT_BEHIND}
         </p>
       </div>

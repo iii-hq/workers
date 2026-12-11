@@ -50,13 +50,21 @@ it('asks the import to continue in the agent only when told to', async () => {
   ])
 })
 
-it('offers to continue only in a ready Claude Code harness that has adopt', () => {
+it("offers to continue only in the source's own ready harness that has adopt", () => {
   const catalog = (state: 'ready' | 'sign_in'): HarnessCatalog => ({
     default: 'iii',
     harnesses: [
       {
         id: 'acp-claude',
         name: 'Claude Code',
+        description: '',
+        worker: 'acp-client',
+        state,
+        capabilities: ALL_HARNESS_CAPABILITIES,
+      },
+      {
+        id: 'acp-codex',
+        name: 'Codex',
         description: '',
         worker: 'acp-client',
         state,
@@ -77,7 +85,15 @@ it('offers to continue only in a ready Claude Code harness that has adopt', () =
       'acp-claude',
     ]),
   ).toBeNull()
+  expect(
+    continueHarness('codex', catalog('ready'), ['acp-claude', 'acp-codex'])?.id,
+  ).toBe('acp-codex')
+  // Adopt on the other agent only.
   expect(continueHarness('codex', catalog('ready'), ['acp-claude'])).toBeNull()
+  expect(continueHarness('codex', catalog('sign_in'), ['acp-codex'])).toBeNull()
+  expect(
+    continueHarness('claude-code', catalog('ready'), ['acp-codex']),
+  ).toBeNull()
 })
 
 it('keeps separate server IDs when importing the same source twice', async () => {
