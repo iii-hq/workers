@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { DrawnCheck } from '@/components/chat/ChatGlyphs'
 import { CopyMessageButton } from '@/components/chat/CopyMessageButton'
+import { ResultPictures } from '@/components/chat/MessagePicture'
 import { SandboxErrorView } from '@/components/chat/sandbox/ErrorView'
 import { parseSandboxErrorDisplay } from '@/components/chat/sandbox/parsers'
 import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
@@ -989,6 +990,12 @@ export function FunctionCallCard({
             ) : (
               <ValuePane label="response" value={rawOutput} stacked />
             )
+          ) : null}
+          {!pending && !running ? (
+            <ResultPictures
+              output={message.output}
+              sessionId={message.sessionId}
+            />
           ) : null}
           {!pending && !running ? (
             hasCustomTerminal ? (

@@ -179,6 +179,14 @@ export interface AssistantMessage extends BaseMessage {
   role: 'assistant'
   content: string
   /**
+   * The pictures that follow this segment's prose in the reply (an `image`
+   * block of the assistant message: an ACP agent's picture). Each is drawn
+   * under the prose, in order; one with an `attachmentId` and no `dataUrl`
+   * was read without its bytes and is fetched when it scrolls into view.
+   * A reply that opens with a picture has a segment with empty `content`.
+   */
+  pictures?: Attachment[]
+  /**
    * The agent worker that produced the turn (`claude-code`, `pi`), when it
    * says so. A model id alone does not identify an agent: two agents can run
    * the same model, and one agent's model can be anything its provider serves.

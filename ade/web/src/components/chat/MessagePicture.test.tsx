@@ -1,0 +1,180 @@
+/**
+ * Render assertions go through `renderToStaticMarkup` (no jsdom — ade/web's
+ * convention), as in AttachmentChip.test.tsx.
+ */
+
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  clearAttachmentCache,
+  loadAttachment,
+} from '@/lib/attachments/attachment-cache'
+import type { AssistantMessage, Attachment } from '@/types/chat'
+import { imageZoomTarget } from './image-zoom-target'
+import { Message } from './Message'
+import {
+  MessagePicture,
+  ResultPictures,
+  resultPictures,
+} from './MessagePicture'
+
+const lazy: Attachment = {
+  id: 'a_1',
+  name: 'image 1',
+  size: 0,
+  type: 'image/png',
+  attachmentId: 'a_1',
+}
+
+const inline: Attachment = {
+  id: 'image-1',
+  name: 'image 1',
+  size: 3,
+  type: 'image/png',
+  dataUrl: 'data:image/png;base64,QUJD',
+}
+
+function stored(data: string) {
+  return {
+    attachment: {
+      attachment_id: 'a_1',
+      session_id: 's-1',
+      name: 'image-1.png',
+      mime: 'image/png',
+      size: 3,
+      sha256: 'deadbeef',
+      created_at: 1,
+    },
+    data,
+  }
+}
+
+describe('MessagePicture', () => {
+  afterEach(() => clearAttachmentCache())
+
+  it('draws a picture whose bytes came with the read, outside any control', () => {
+    const html = renderToStaticMarkup(
+      <MessagePicture picture={inline} sessionId="s-1" />,
+    )
+    expect(html).toContain('data-message-picture="ready"')
+    expect(html).toContain(
+      '<img src="data:image/png;base64,QUJD" alt="image 1"',
+    )
+    expect(html).toContain('max-h-80')
+    // The transcript's viewer opens any content-sized image not in a control.
+    expect(html).not.toContain('<button')
+  })
+
+  it('holds a box with a spinner while the bytes of an elided picture load', () => {
+    const html = renderToStaticMarkup(
+      <MessagePicture picture={lazy} sessionId="s-1" />,
+    )
+    expect(html).toContain('data-message-picture="loading"')
+    expect(html).toContain('aria-busy="true"')
+    expect(html).not.toContain('<img')
+  })
+
+  it('draws the cached bytes on the first paint, with no request', async () => {
+    const call = vi.fn(async () => stored('REVG'))
+    await loadAttachment('s-1', 'a_1', call)
+    const html = renderToStaticMarkup(
+      <MessagePicture picture={lazy} sessionId="s-1" />,
+    )
+    expect(html).toContain('<img src="data:image/png;base64,REVG"')
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+
+  it("says it can't load a picture with neither bytes nor an id", () => {
+    const html = renderToStaticMarkup(
+      <MessagePicture
+        picture={{ ...lazy, attachmentId: undefined }}
+        sessionId="s-1"
+      />,
+    )
+    expect(html).toContain('data-message-picture="failed"')
+    expect(html).toContain('Can&#x27;t load this image')
+  })
+
+  it('is a picture the viewer opens', () => {
+    const image = {
+      tagName: 'IMG',
+      src: 'data:image/png;base64,QUJD',
+      alt: 'image 1',
+      closest: () => null,
+      getBoundingClientRect: () => ({ width: 320, height: 200 }),
+    }
+    expect(imageZoomTarget(image as unknown as EventTarget)).toEqual({
+      src: 'data:image/png;base64,QUJD',
+      alt: 'image 1',
+    })
+  })
+})
+
+describe('a reply with pictures', () => {
+  const reply: AssistantMessage = {
+    id: 'e_r:0',
+    role: 'assistant',
+    content: 'Here is the p95:',
+    pictures: [inline],
+    createdAt: 1,
+  }
+
+  it('draws its pictures under the prose', () => {
+    const html = renderToStaticMarkup(<Message message={reply} />)
+    const prose = html.indexOf('Here is the p95:')
+    const picture = html.indexOf('data-reply-pictures')
+    expect(prose).toBeGreaterThan(-1)
+    expect(picture).toBeGreaterThan(prose)
+  })
+
+  it('is no "thinking…" when a segment holds only a picture', () => {
+    const html = renderToStaticMarkup(
+      <Message message={{ ...reply, content: '' }} />,
+    )
+    expect(html).toContain('data-reply-pictures')
+    expect(html).not.toContain('thinking…')
+  })
+})
+
+describe('resultPictures', () => {
+  it("reads the image blocks of a settled call's content, in order", () => {
+    const pictures = resultPictures({
+      content: [
+        { type: 'text', text: 'a screenshot' },
+        { type: 'image', mime: 'image/png', data: '', attachment_id: 'a_2' },
+        { type: 'image', mime: 'image/jpeg', data: 'QUJD' },
+      ],
+      details: null,
+    })
+    expect(pictures).toMatchObject([
+      { id: 'a_2', attachmentId: 'a_2', type: 'image/png' },
+      {
+        id: 'image-2',
+        type: 'image/jpeg',
+        dataUrl: 'data:image/jpeg;base64,QUJD',
+      },
+    ])
+  })
+
+  it('finds none in an error or another shape', () => {
+    expect(resultPictures({ error: { kind: 'function_error' } })).toEqual([])
+    expect(resultPictures('done')).toEqual([])
+    expect(resultPictures(null)).toEqual([])
+  })
+
+  it('draws them as thumbnails', () => {
+    const html = renderToStaticMarkup(
+      <ResultPictures
+        output={{
+          content: [{ type: 'image', mime: 'image/png', data: 'QUJD' }],
+        }}
+        sessionId="s-1"
+      />,
+    )
+    expect(html).toContain('data-result-pictures')
+    expect(html).toContain('max-h-40 max-w-40')
+    expect(
+      renderToStaticMarkup(<ResultPictures output={{ content: [] }} />),
+    ).toBe('')
+  })
+})

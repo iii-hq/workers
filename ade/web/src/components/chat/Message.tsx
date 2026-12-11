@@ -60,6 +60,7 @@ import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
 import { MemoryChip } from './MemoryChip'
+import { ReplyPictures } from './MessagePicture'
 import { ModelMark } from './ModelMark'
 import { ReplyHarnessContext, replyRunsLabel } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
@@ -199,6 +200,7 @@ function MessageBody({
       return (
         <AssistantMessage
           message={message}
+          sessionId={sessionId}
           copyText={copyText}
           agentName={agentName}
           showHeader={showHeader}
@@ -670,6 +672,7 @@ function UserMessage({
 
 function AssistantMessage({
   message,
+  sessionId,
   copyText,
   agentName,
   showHeader = true,
@@ -678,6 +681,7 @@ function AssistantMessage({
   changedFiles,
 }: {
   message: AssistantMessageType
+  sessionId?: string
   copyText?: string | (() => string)
   agentName?: string
   showHeader?: boolean
@@ -686,6 +690,7 @@ function AssistantMessage({
   changedFiles?: ChangedFile[]
 }) {
   const generating = !!message.streaming
+  const pictures = message.pictures ?? []
   // The prose surface mounts only once text arrives, which for a worker
   // that sends its reply in one piece is the whole reply. Decide here, when
   // the turn's row first appears, whether this list watched it being
@@ -767,20 +772,25 @@ function AssistantMessage({
           ) : null}
         </header>
       ) : null}
-      <div className="chat-prose min-w-0 pr-1">
-        {message.content ? (
-          <StreamingMarkdown
-            content={message.content}
-            streaming={generating}
-            revealOnMount={watched}
-            onRevealingChange={setRevealing}
-          />
-        ) : (
-          <div className="font-sans text-body text-ink-faint thinking-shimmer">
-            thinking…
-          </div>
-        )}
-      </div>
+      {message.content || !pictures.length ? (
+        <div className="chat-prose min-w-0 pr-1">
+          {message.content ? (
+            <StreamingMarkdown
+              content={message.content}
+              streaming={generating}
+              revealOnMount={watched}
+              onRevealingChange={setRevealing}
+            />
+          ) : (
+            <div className="font-sans text-body text-ink-faint thinking-shimmer">
+              thinking…
+            </div>
+          )}
+        </div>
+      ) : null}
+      {pictures.length ? (
+        <ReplyPictures pictures={pictures} sessionId={sessionId} />
+      ) : null}
       {!message.streaming && !(revealing && message.content) ? (
         <ReplyFooter
           message={message}
