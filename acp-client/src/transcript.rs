@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::media::blank_images;
+use crate::media::{blank_images, not_shown};
 use crate::permission::single_line;
 
 /// Tool results are capped like iii's own.
@@ -346,12 +346,22 @@ impl Mapper {
     /// (a reader fetches it by `attachment_id`, as with
     /// `include_image_data: false`), so each streamed write stays small; the
     /// close writes its bytes inline.
+    ///
+    /// One that couldn't be parked streams with its bytes, so it counts
+    /// against the message's [`INLINE_BUDGET`] at once: past it, it is the
+    /// line `[image: <type>, not shown]`.
     fn picture(&mut self, mut block: Value) -> Vec<Write> {
         let mut out = Vec::new();
         if self.open.as_ref().is_some_and(|m| !m.calls.is_empty()) {
             out.extend(self.close(StopReason::FunctionCall));
         }
         self.stash(&mut block);
+        let streamed = self.open.as_ref().map_or(0, |m| inline_len(&m.blocks));
+        if inline_len(std::slice::from_ref(&block)) + streamed > INLINE_BUDGET {
+            let line = not_shown(block["mime"].as_str().unwrap_or("image"));
+            out.extend(self.chunk(&json!({"content": {"text": line}}), "text"));
+            return out;
+        }
         out.push(self.edit(|m| m.blocks.push(block)));
         out
     }
@@ -368,30 +378,48 @@ impl Mapper {
         }
     }
 
-    /// `blocks` with the stashed bytes of their pictures inline again, as
-    /// long as the message's inline base64 stays within [`INLINE_BUDGET`]; a
-    /// picture past it keeps empty `data` and is read by its `attachment_id`.
+    /// `blocks` with their pictures' bytes inline within [`INLINE_BUDGET`]
+    /// of base64, so the written message stays under the engine's frame. A
+    /// picture with its bytes and no `attachment_id` (it couldn't be
+    /// parked) comes first, since nothing else can read it, and past the
+    /// budget is the line `[image: <type>, not shown]`; a parked one then
+    /// gets its stashed bytes back while they fit, else keeps empty `data`
+    /// and is read by its `attachment_id`.
     fn filled(&self, blocks: &[Value]) -> Vec<Value> {
-        let mut blocks = blocks.to_vec();
-        let mut inline: usize = blocks
+        let mut inline: usize = 0;
+        let mut blocks: Vec<Value> = blocks
             .iter()
-            .filter(|block| block["type"] == "image")
-            .filter_map(|block| block["data"].as_str())
-            .map(str::len)
-            .sum();
+            .map(|block| {
+                let unparked = block["attachment_id"].as_str().is_none();
+                let len = inline_len(std::slice::from_ref(block));
+                if !unparked || len == 0 {
+                    return block.clone();
+                }
+                if inline + len > INLINE_BUDGET {
+                    return text(&not_shown(block["mime"].as_str().unwrap_or("image")));
+                }
+                inline += len;
+                block.clone()
+            })
+            .collect();
         for block in &mut blocks {
-            if block["type"] != "image" || block["data"] != "" {
+            if block["type"] != "image" {
                 continue;
             }
-            let data = block["attachment_id"]
-                .as_str()
-                .and_then(|id| self.images.get(id));
-            if let Some(data) = data
-                && inline + data.len() <= INLINE_BUDGET
-            {
-                inline += data.len();
-                block["data"] = json!(data);
-            }
+            let Some(id) = block["attachment_id"].as_str() else {
+                continue;
+            };
+            let data = match block["data"].as_str() {
+                Some(data) if !data.is_empty() => Some(data.to_string()),
+                _ => self.images.get(id).cloned(),
+            };
+            block["data"] = match data {
+                Some(data) if inline + data.len() <= INLINE_BUDGET => {
+                    inline += data.len();
+                    json!(data)
+                }
+                _ => json!(""),
+            };
         }
         blocks
     }
@@ -704,6 +732,16 @@ impl Mapper {
         self.held.push((m, stop_reason));
         Some(write)
     }
+}
+
+/// The base64 the pictures of `blocks` carry inline.
+fn inline_len(blocks: &[Value]) -> usize {
+    blocks
+        .iter()
+        .filter(|block| block["type"] == "image")
+        .filter_map(|block| block["data"].as_str())
+        .map(str::len)
+        .sum()
 }
 
 fn running(calls: &[Call], id: &str) -> bool {
@@ -1466,6 +1504,56 @@ mod tests {
         assert_eq!(content[1], image("a_2", ""));
         assert_eq!(content[2], image("a_3", "QUJD"));
         assert!(m.images.is_empty());
+    }
+
+    #[test]
+    fn a_picture_that_could_not_be_parked_counts_against_the_budget_at_once() {
+        let big = "A".repeat(INLINE_BUDGET / 2 + 1);
+        let unparked = |data: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mime": "image/png", "data": data}});
+        let mut m = Mapper::new("t1");
+        m.update_prepared(&unparked(&big));
+        // The second would carry the streamed message past the frame.
+        let writes = m.update_prepared(&unparked(&big));
+        let [Write::Stream { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content[1], text("[image: image/png, not shown]"));
+        m.update_prepared(&picture("a_1", "QUJD"));
+        let writes = m.finish(End::Stop(StopReason::End));
+        let [Write::CloseAssistant { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content.len(), 3);
+        assert_eq!(content[0]["data"].as_str().map(str::len), Some(big.len()));
+        assert_eq!(content[1], text("[image: image/png, not shown]"));
+        assert_eq!(content[2], image("a_1", "QUJD"));
+    }
+
+    #[test]
+    fn a_tool_results_unparked_pictures_stay_within_the_budget() {
+        let big = "A".repeat(INLINE_BUDGET / 2 + 1);
+        let unparked = json!({"type": "image", "mime": "image/png", "data": big});
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        let update = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "completed",
+            "content": [
+                {"type": "content", "content": unparked},
+                {"type": "content", "content": unparked},
+                {"type": "content", "content": image("a_1", "QUJD")},
+            ],
+        });
+        let writes = m.update_prepared(&update);
+        let Write::AppendResult { content, .. } = &writes[1] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content.len(), 3);
+        assert_eq!(content[0]["data"].as_str().map(str::len), Some(big.len()));
+        assert_eq!(content[1], text("[image: image/png, not shown]"));
+        // The parked one still fits beside the first.
+        assert_eq!(content[2], image("a_1", "QUJD"));
     }
 
     #[test]
