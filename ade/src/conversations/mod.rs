@@ -388,12 +388,16 @@ async fn import_transcript(
     })
 }
 
+/// acp-client's `MAX_TITLE_CHARS`: the list cuts titles to this many characters.
+const MAX_TITLE_CHARS: usize = 300;
+
 /// The `session::create` request of an attach; a blank title is refused here, before anything exists.
 fn attach_payload(req: &AttachRequest, imported_at: i64) -> Result<Value> {
     let title = req.title.trim();
     anyhow::ensure!(!title.is_empty(), "A chat needs a title.");
+    let title: String = title.chars().take(MAX_TITLE_CHARS).collect();
     Ok(create_payload(
-        title,
+        &title,
         &req.harness,
         &req.agent_session_id,
         Some(req.cwd.as_str()),
@@ -626,6 +630,15 @@ mod tests {
                 "A chat needs a title."
             );
         }
+    }
+
+    #[test]
+    fn a_long_title_is_cut_to_the_lists_limit() {
+        let title = format!(" {} ", "é".repeat(400));
+        assert_eq!(
+            attach_payload(&attach_request(&title), 7).unwrap()["title"],
+            "é".repeat(300)
+        );
     }
 
     #[test]
