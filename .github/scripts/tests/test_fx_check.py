@@ -470,7 +470,7 @@ def test_the_fx_check_runs_vm_on_x86_and_jail_on_arm64_with_the_alpha() -> None:
     assert fx["env"]["III_RELEASE_TAG"] == "iii-alpha/v0.27.1-alpha.3"
     vm, jail = fx["jobs"]["fx-check"], fx["jobs"]["fx-check-jail"]
     assert vm["runs-on"] == "ubuntu-24.04" and jail["runs-on"] == "ubuntu-24.04-arm"
-    assert vm["if"] == "inputs.targets != '[]' || inputs.relink != '[]'"
+    assert vm["if"] == "inputs.targets != '[]' || inputs.relink != '[]' || inputs.publish != ''"
     assert jail["if"] == "inputs.jail != '[]'"
     vm_steps, jail_steps = str(vm["steps"]), str(jail["steps"])
     assert "/dev/kvm" in vm_steps and "--sandbox vm" in vm_steps
@@ -482,4 +482,5 @@ def test_the_fx_check_runs_vm_on_x86_and_jail_on_arm64_with_the_alpha() -> None:
         assert "cargo build --locked --release" in steps
         assert "https://install.iii.dev/iii/main/install.sh" in steps
     # The inputs reach the shell through the env, never as source.
-    assert "${{ inputs." not in vm_steps + jail_steps
+    commands = [step.get("run", "") for step in vm["steps"] + jail["steps"]]
+    assert all("${{ inputs." not in command for command in commands)

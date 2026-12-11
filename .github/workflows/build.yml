@@ -37,7 +37,9 @@ on:
 
 env:
   # Interface collection boots the built worker and needs atomic configuration initialization.
-  III_RELEASE_TAG: 'iii/v0.27.0'
+  # iii fx, feat/effects only: the alpha whose engine takes the effects of each
+  # registration. Back to the stable release before this branch goes to main.
+  III_RELEASE_TAG: 'iii-alpha/v0.27.1-alpha.3'
   WORKER: ${{ inputs.worker }}
   SOURCE_SHA: ${{ inputs.source_sha }}
   DESCRIPTOR_RUN_ID: ${{ inputs.descriptor_run_id }}
@@ -68,6 +70,8 @@ jobs:
       frontend_artifact: ${{ steps.descriptor.outputs.frontend_artifact }}
       artifact_kind: ${{ steps.descriptor.outputs.artifact_kind }}
       package_manifest_version: ${{ steps.descriptor.outputs.package_manifest_version }}
+      fx_interface: ${{ steps.fx.outputs.fx_interface }}
+      fx_path: ${{ steps.fx.outputs.fx_path }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -153,6 +157,25 @@ jobs:
             echo "frontend_artifact=build-frontend-$WORKER"
           } >> "$GITHUB_OUTPUT"
 
+      # iii fx: a worker with interface.json and an archive package gets the
+      # fx-check job; every other worker skips it. The tooling follows the
+      # workflow implementation selected by this run, checked out after the
+      # frontend build so that nothing of it reaches the source tree before.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: run-tooling
+          sparse-checkout: .github/scripts
+
+      - name: Find interface.json of the worker
+        id: fx
+        run: >-
+          python3 run-tooling/.github/scripts/fx_publish.py detect
+          --descriptor deployment-input/deployment-descriptor.json
+          --source-root .
+          --github-output "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: build-descriptor-${{ inputs.worker }}
@@ -168,8 +191,26 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
-  build:
+  # iii fx: fx::check on the source commit (ubuntu-24.04, KVM). Its
+  # interface.json goes beside the binary in each archive and into the capture;
+  # when the check cannot run, the file of git with each grade self-declared.
+  fx-check:
     needs: resolve
+    if: needs.resolve.outputs.fx_interface == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_fx-check.yml
+    with:
+      ref: ${{ inputs.source_sha }}
+      publish: ${{ needs.resolve.outputs.fx_path }}
+      artifact: build-fx-${{ inputs.worker }}
+
+  # fx-check is skipped for a worker without interface.json, and a skip passes
+  # down the needs chain: from here on each job runs unless a job before it
+  # failed or the run was cancelled.
+  build:
+    needs: [resolve, fx-check]
+    if: ${{ !cancelled() && !failure() }}
     permissions:
       actions: read
       contents: read
@@ -189,9 +230,11 @@ jobs:
       unit: ${{ matrix.unit }}
       kind: ${{ matrix.kind }}
       runner: ${{ matrix.runner }}
+      interface_artifact: ${{ needs.resolve.outputs.fx_interface == 'true' && format('build-fx-{0}', inputs.worker) || '' }}
 
   assemble:
     needs: [resolve, build]
+    if: ${{ !cancelled() && !failure() }}
     runs-on: workers-release-linux-8core
     timeout-minutes: 20
     permissions:
@@ -224,6 +267,12 @@ jobs:
           pattern: release-build-${{ inputs.worker }}-*
           path: release-builds
 
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: needs.resolve.outputs.fx_interface == 'true'
+        with:
+          name: build-fx-${{ inputs.worker }}
+          path: build-fx
+
       # This step runs the source SHA's own tooling, so it takes no option an
       # older source would not know. A descriptor that lists screenshots has its
       # images copied from this checkout into deploy-prepared/screenshots/,
@@ -237,15 +286,30 @@ jobs:
             --artifacts-dir release-builds \
             --out deploy-prepared
 
+      # iii fx: each archive holds the fx-check job's interface.json with the
+      # same bytes, or none does (an older source: a warning).
+      - name: Check interface.json in each archive
+        if: needs.resolve.outputs.fx_interface == 'true'
+        run: >-
+          python3 run-tooling/.github/scripts/fx_publish.py archives
+          --prepared deploy-prepared/prepared-artifacts.json
+          --interface build-fx/interface.json
+
+      # iii fx: the capture gives the worker the fx-check job's interface.json
+      # (III_INTERFACE); without fx-check, the committed file.
       - name: Stage immutable bytes for interface capture
         id: interface
-        run: >-
-          python3 run-tooling/.github/scripts/deployment_interface.py stage
-          --descriptor deploy-prepared/deployment-descriptor.json
-          --prepared deploy-prepared/prepared-artifacts.json
-          --source-root .
-          --out interface-work/stage.json
-          --github-output "$GITHUB_OUTPUT"
+        env:
+          FX_INTERFACE: ${{ needs.resolve.outputs.fx_interface == 'true' && 'build-fx/interface.json' || '' }}
+        run: |
+          set -euo pipefail
+          python3 run-tooling/.github/scripts/deployment_interface.py stage \
+            --descriptor deploy-prepared/deployment-descriptor.json \
+            --prepared deploy-prepared/prepared-artifacts.json \
+            --source-root . \
+            --out interface-work/stage.json \
+            --github-output "$GITHUB_OUTPUT" \
+            ${FX_INTERFACE:+--interface "$FX_INTERFACE"}
 
       - name: Install current iii runtime
         if: steps.interface.outputs.interface_capture == 'required'
@@ -377,6 +441,7 @@ jobs:
 
   upload:
     needs: [resolve, assemble]
+    if: ${{ !cancelled() && !failure() }}
     runs-on: workers-release-linux-8core
     timeout-minutes: 20
     permissions:
@@ -611,6 +676,7 @@ jobs:
 
   manifest:
     needs: [resolve, assemble, upload]
+    if: ${{ !cancelled() && !failure() }}
     runs-on: workers-release-linux-8core
     timeout-minutes: 20
     permissions:
@@ -635,10 +701,17 @@ jobs:
           name: build-upload-receipt-${{ inputs.worker }}
           path: upload-receipt
 
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: needs.resolve.outputs.fx_interface == 'true'
+        with:
+          name: build-fx-${{ inputs.worker }}
+          path: build-fx
+
       - name: Write the build manifest
         env:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          FX_DIR: ${{ needs.resolve.outputs.fx_interface == 'true' && 'build-fx' || '' }}
         run: |
           set -euo pipefail
           python3 .github/scripts/deployment_train.py verify-prepared \
@@ -657,7 +730,8 @@ jobs:
             --run-attempt "$RUN_ATTEMPT" \
             --prepared-dir deploy-prepared \
             --receipt upload-receipt/upload-receipt.json \
-            --out manifest.json
+            --out manifest.json \
+            ${FX_DIR:+--fx-dir "$FX_DIR"}
           {
             echo "### Build manifest"
             echo
@@ -666,6 +740,7 @@ jobs:
             echo "- assets: $(jq '.artifacts | length' manifest.json)"
             echo "- screenshots: $(jq -r 'if has("screenshots") then (.screenshots | length | tostring) else "not listed (inherits the previous version)" end' manifest.json)"
             echo "- image: \`$(jq -r '.image.digest // "none"' manifest.json)\`"
+            echo "- iii fx: $(jq -r 'if has("fx") then "check \(.fx.check), the file of git: \(.fx.same_as_git), in each archive: \(.fx.packed), \(.fx.warnings | length) warnings" else "no interface.json" end' manifest.json)"
             echo "- correlation: \`${CORRELATION_ID:-none}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 

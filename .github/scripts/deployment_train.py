@@ -22,6 +22,8 @@ import worker_screenshots
 
 # Where the prepared directory carries the descriptor's screenshots, by name.
 PREPARED_SCREENSHOTS = "screenshots"
+# iii fx: the archive member of the pipeline's interface.json, beside the binary.
+INTERFACE_MEMBER = "interface.json"
 
 def run(*command: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
     print("+", " ".join(command))
@@ -492,6 +494,32 @@ def matrix(args: argparse.Namespace) -> int:
     return 0
 
 
+def _interface_entry(path: Path | None) -> tuple[Path, str] | None:
+    """iii fx: the `--interface` file as an archive entry, after a check of its shape."""
+    if path is None:
+        return None
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        raise SystemExit(f"--interface is not a file: {path}") from None
+    if not stat.S_ISREG(mode):
+        raise SystemExit(f"--interface must be a regular file: {path}")
+    try:
+        value = json.loads(path.read_bytes())
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SystemExit(f"--interface is not JSON: {error}") from None
+    if not isinstance(value, dict) or not isinstance(value.get("functions"), list):
+        raise SystemExit("--interface is not an interface.json: it has no functions array")
+    return path, INTERFACE_MEMBER
+
+
+def _with_interface(entries: list[tuple[Path, str]], interface: tuple[Path, str] | None) -> list[tuple[Path, str]]:
+    """The pipeline's file replaces an `interface.json` that the entries already carry."""
+    if interface is None:
+        return entries
+    return [entry for entry in entries if entry[1] != INTERFACE_MEMBER] + [interface]
+
+
 def build(args: argparse.Namespace) -> int:
     descriptor = verify_descriptor(json.loads(args.descriptor.read_text(encoding="utf-8")))
     actual = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
@@ -507,6 +535,9 @@ def build(args: argparse.Namespace) -> int:
     source_dir = Path(str(source["path"]))
     args.out.mkdir(parents=True, exist_ok=True)
     kind = str(artifact["kind"])
+    interface = _interface_entry(getattr(args, "interface", None))
+    if interface is not None and kind == "oci-image":
+        raise SystemExit("an OCI image build has no archive for --interface")
 
     if kind in {"rust-binary", "go-binary"}:
         target = str(unit.get("target") or "")
@@ -556,6 +587,7 @@ def build(args: argparse.Namespace) -> int:
                     if path.is_file() and not path.is_symlink() and path != binary_path:
                         if all(path.name != name for _, name in entries):
                             entries.append((path, path.name))
+            entries = _with_interface(entries, interface)
             if is_windows:
                 archive = args.out / f"{binary}-{target}.zip"
                 normalized_zip(entries, archive, executables={binary_filename})
@@ -576,7 +608,7 @@ def build(args: argparse.Namespace) -> int:
         includes = artifact.get("include")
         if not isinstance(includes, list) or not includes:
             raise SystemExit("bundle include must be non-empty")
-        entries = [(source_dir / str(relative), str(relative)) for relative in includes]
+        entries = _with_interface([(source_dir / str(relative), str(relative)) for relative in includes], interface)
         archive = args.out / f"{descriptor['worker']}.tar.gz"
         normalized_tar(entries, archive)
         role = "bundle"
@@ -785,6 +817,11 @@ def make_parser() -> argparse.ArgumentParser:
     build_parser.add_argument("--descriptor", type=Path, required=True)
     build_parser.add_argument("--unit", required=True)
     build_parser.add_argument("--out", type=Path, required=True)
+    # iii fx: build.yml feature-detects this option in `build --help`.
+    build_parser.add_argument(
+        "--interface", type=Path,
+        help="the pipeline's interface.json, packed beside the binary (at the root of a bundle)",
+    )
     assemble_parser = sub.add_parser("assemble")
     assemble_parser.set_defaults(handler=assemble)
     assemble_parser.add_argument("--descriptor", type=Path, required=True)

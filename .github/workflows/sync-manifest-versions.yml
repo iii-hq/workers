@@ -9,6 +9,10 @@ name: Sync Manifest Versions
 # A release event runs this file as it exists at the tagged commit, so a
 # release of a commit that predates this workflow does not trigger it; the
 # next release (or a manual dispatch) catches up.
+#
+# A `<worker>/v<version>` release whose version is outside the release grammar
+# of main (a test version `X.Y.Z-fx.N` of a feat/effects commit) writes nothing
+# into main: the job stops after the checkout.
 
 on:
   release:
@@ -34,14 +38,30 @@ jobs:
           # The sync commit is pushed with the job token.
           persist-credentials: true
 
+      # main's own grammar decides (manifest_version.py of the checkout). Tags
+      # of another shape (build-<worker>-<sha>) and dispatches go on.
+      - name: Skip a release outside the version grammar
+        id: gate
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$TAG" == */v* ]] && ! python3 .github/scripts/manifest_version.py maturity "${TAG#*/v}" >/dev/null 2>&1; then
+            echo "::notice title=Sync skipped::$TAG is outside the release grammar of main (a test version): nothing to write into main"
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: steps.gate.outputs.skip != 'true'
         with:
           python-version: '3.12'
 
       - name: Install catalog reader
+        if: steps.gate.outputs.skip != 'true'
         run: python -m pip install --disable-pip-version-check --quiet pyyaml
 
       - name: Write published versions and push
+        if: steps.gate.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

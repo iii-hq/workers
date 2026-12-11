@@ -635,3 +635,100 @@ def test_required_capture_refuses_a_linked_interface_file(tmp_path: Path) -> Non
             out=tmp_path / "interface" / "stage.json",
             github_output=None,
         ))
+
+
+# iii fx: the capture registers the effects of the pipeline's interface.json.
+
+PIPELINE = '{"worker": "smoke", "functions": [{"id": "smoke::get", "grade": "confirmed"}]}\n'
+
+
+def _packed_binary(tmp_path: Path, packed: bytes | None) -> tuple[Path, Path]:
+    descriptor_path = tmp_path / "deployment-descriptor.json"
+    descriptor_path.write_text(json.dumps(_binary_selection("smoke")), encoding="utf-8")
+    members = []
+    binary = tmp_path / "member-smoke"
+    binary.write_bytes(b"prepared executable")
+    members.append((binary, "smoke"))
+    if packed is not None:
+        (tmp_path / "member-interface.json").write_bytes(packed)
+        members.append((tmp_path / "member-interface.json", "interface.json"))
+    archive = tmp_path / "smoke-x86_64-unknown-linux-gnu.tar.gz"
+    normalized_tar(members, archive, executables={"smoke"})
+    prepared_path = tmp_path / "prepared-artifacts.json"
+    prepared_path.write_text(json.dumps({
+        "contract": "prepared-artifacts",
+        "worker": "smoke",
+        "source_sha": "a" * 40,
+        "descriptor_sha256": "b" * 64,
+        "artifacts": [{
+            "unit": "rust-x86_64-unknown-linux-gnu",
+            "name": archive.name,
+            "role": "binary",
+            "size": archive.stat().st_size,
+            "sha256": deployment_interface.sha256(archive),
+        }],
+    }), encoding="utf-8")
+    return descriptor_path, prepared_path
+
+
+@pytest.mark.parametrize("packed", [True, False])
+def test_capture_runs_the_worker_with_the_pipeline_interface(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packed: bool
+) -> None:
+    descriptor, prepared = _packed_binary(tmp_path, PIPELINE.encode() if packed else None)
+    # The committed file differs: the capture takes the pipeline's.
+    (tmp_path / "source" / "smoke").mkdir(parents=True)
+    (tmp_path / "source" / "smoke" / "interface.json").write_text('{"functions": []}\n', encoding="utf-8")
+    pipeline = tmp_path / "build-fx" / "interface.json"
+    pipeline.parent.mkdir()
+    pipeline.write_text(PIPELINE, encoding="utf-8")
+    stage_path = tmp_path / "interface" / "stage.json"
+
+    assert deployment_interface.stage(argparse.Namespace(
+        descriptor=descriptor, prepared=prepared, source_root=tmp_path / "source",
+        out=stage_path, github_output=None, interface=pipeline,
+    )) == 0
+
+    stage = json.loads(stage_path.read_text(encoding="utf-8"))
+    assert stage["interface_file"] == str(pipeline.resolve())
+
+    # run-worker gives that file to the SDK as III_INTERFACE.
+    monkeypatch.delenv("III_INTERFACE", raising=False)
+    check = f"import os; assert os.environ['III_INTERFACE'] == {str(pipeline.resolve())!r}"
+    stage["command"] = ["python3", "-c", check]
+    stage_path.write_text(json.dumps(stage), encoding="utf-8")
+    assert deployment_interface.run_worker(argparse.Namespace(
+        metadata=stage_path, engine_url="ws://127.0.0.1:1234", log=tmp_path / "worker.log",
+    )) == 0, (tmp_path / "worker.log").read_text(encoding="utf-8")
+
+
+def test_capture_refuses_an_archive_whose_interface_is_not_the_pipeline_file(tmp_path: Path) -> None:
+    descriptor, prepared = _packed_binary(tmp_path, b'{"functions": []}\n')
+    pipeline = tmp_path / "interface.json"
+    pipeline.write_text(PIPELINE, encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="differs from the pipeline"):
+        deployment_interface.stage(argparse.Namespace(
+            descriptor=descriptor, prepared=prepared, source_root=None,
+            out=tmp_path / "interface" / "stage.json", github_output=None, interface=pipeline,
+        ))
+
+
+def test_oci_capture_refuses_the_pipeline_interface(tmp_path: Path) -> None:
+    selected = {
+        **_binary_selection("smoke"),
+        "artifact": {"kind": "oci-image"},
+        "build_units": [{"id": "oci-amd64", "kind": "oci-image", "platform": "linux/amd64"}],
+    }
+    descriptor, prepared = write_archive_prepared_inputs(
+        tmp_path, selected=selected, member_name="index.json", member_bytes=b"{}",
+        unit="oci-amd64", role="oci-platform",
+    )
+    pipeline = tmp_path / "interface.json"
+    pipeline.write_text(PIPELINE, encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="OCI"):
+        deployment_interface.stage(argparse.Namespace(
+            descriptor=descriptor, prepared=prepared, source_root=None,
+            out=tmp_path / "interface" / "stage.json", github_output=None, interface=pipeline,
+        ))

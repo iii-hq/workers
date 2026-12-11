@@ -9,6 +9,12 @@ name: fx check
 #   fx-check        ubuntu-24.04, x86 with KVM   targets in VMs; relinks with no sandbox
 #   fx-check-jail   ubuntu-24.04-arm, no KVM     the `jail` workers in a jail
 #
+# Publication (build.yml, `publish`): the same fx-check job on the source commit
+# (`ref`), with the tooling of the run (fx_publish.py). The check writes
+# interface.json; when it cannot run, the file of git with each grade
+# self-declared. Nothing fails the job: the artifact (`artifact`) always holds
+# interface.json and fx-check.json.
+#
 # iii comes from the alpha below (fx::check verify, sandbox=jail). The sandbox
 # adapter comes from this source: the registry's sandbox-libkrun has no
 # network.policy yet.
@@ -28,6 +34,18 @@ on:
         description: JSON array of worker folders, each with the run of its cases in a jail
         type: string
         default: '[]'
+      ref:
+        description: The commit to check out (default, the commit of the event)
+        type: string
+        default: ''
+      publish:
+        description: Publication, the worker folder whose interface.json the package ships
+        type: string
+        default: ''
+      artifact:
+        description: With publish, the artifact of interface.json and fx-check.json
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -39,20 +57,34 @@ env:
 jobs:
   fx-check:
     name: fx-check (x86, vm)
-    if: inputs.targets != '[]' || inputs.relink != '[]'
+    if: inputs.targets != '[]' || inputs.relink != '[]' || inputs.publish != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       TARGETS: ${{ inputs.targets }}
       RELINK: ${{ inputs.relink }}
+      PUBLISH: ${{ inputs.publish }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          ref: ${{ inputs.ref }}
 
-      # A relink starts no sandbox: these steps are for the targets only.
+      # Publication: the source commit may predate fx_publish.py; the tooling
+      # comes from the commit of the run.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: inputs.publish != ''
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: run-tooling
+          sparse-checkout: .github/scripts
+
+      # A relink starts no sandbox: these steps are for the targets only. At
+      # publication a failed step gives the fallback, never a failed job.
       - name: Enable KVM
-        if: inputs.targets != '[]'
+        if: inputs.targets != '[]' || inputs.publish != ''
+        continue-on-error: ${{ inputs.publish != '' }}
         run: |
           test -e /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -62,22 +94,26 @@ jobs:
           ls -l /dev/kvm
 
       - name: Install libcap-ng
-        if: inputs.targets != '[]'
+        if: inputs.targets != '[]' || inputs.publish != ''
+        continue-on-error: ${{ inputs.publish != '' }}
         run: |
           sudo apt-get install -y libcap-ng-dev \
             || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
 
       - name: Rewrite SSH to HTTPS for public deps
-        if: inputs.targets != '[]'
+        if: inputs.targets != '[]' || inputs.publish != ''
+        continue-on-error: ${{ inputs.publish != '' }}
         run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
 
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
-        if: inputs.targets != '[]'
+        if: inputs.targets != '[]' || inputs.publish != ''
+        continue-on-error: ${{ inputs.publish != '' }}
         with:
           toolchain: 1.97.1
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: inputs.targets != '[]'
+        if: inputs.targets != '[]' || inputs.publish != ''
+        continue-on-error: ${{ inputs.publish != '' }}
         with:
           shared-key: fx-check-sandbox-libkrun-x86
           save-if: ${{ github.event_name == 'push' }}
@@ -86,7 +122,8 @@ jobs:
       # A release build: a debug adapter can take more than the 60 s idle
       # limit of the check's engine to unpack an image, and the engine drops it.
       - name: Build the sandbox adapter
-        if: inputs.targets != '[]'
+        if: inputs.targets != '[]' || inputs.publish != ''
+        continue-on-error: ${{ inputs.publish != '' }}
         working-directory: sandbox-libkrun
         run: |
           BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-init.sh
@@ -94,6 +131,7 @@ jobs:
           echo "III_FX_SANDBOX_ADAPTER=$PWD/target/release/sandbox-libkrun" >> "$GITHUB_ENV"
 
       - name: Install iii ${{ env.III_RELEASE_TAG }}
+        continue-on-error: ${{ inputs.publish != '' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -104,12 +142,42 @@ jobs:
           "$HOME/.local/bin/iii" --version
 
       - name: fx::check
+        if: inputs.publish == ''
         run: >-
           python3 -I .github/scripts/fx_check.py --work "$RUNNER_TEMP/fx" --sandbox vm
           --full "$TARGETS" --relink "$RELINK"
 
+      # The check writes interface.json. It stops before the step timeout; on
+      # any failure it writes the fallback and exits 1.
+      - name: fx::check for the publication
+        id: publish
+        if: inputs.publish != ''
+        continue-on-error: true
+        timeout-minutes: 60
+        run: >-
+          python3 -I run-tooling/.github/scripts/fx_publish.py check --root . --worker "$PUBLISH"
+          --work "$RUNNER_TEMP/fx" --out "$RUNNER_TEMP/fx-out" --sandbox vm
+
+      # The check step did not finish (timeout, crash): its fx-check.json is not there.
+      - name: The file of git, self-declared, when the check did not finish
+        if: always() && inputs.publish != ''
+        run: |
+          set -euo pipefail
+          test -f "$RUNNER_TEMP/fx-out/fx-check.json" && exit 0
+          python3 -I run-tooling/.github/scripts/fx_publish.py fallback --root . --worker "$PUBLISH" \
+            --out "$RUNNER_TEMP/fx-out" --reason "the check step did not finish"
+
+      - name: Upload interface.json for the package
+        if: always() && inputs.publish != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/fx-out/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload the logs of the check
-        if: failure()
+        if: failure() || steps.publish.outcome == 'failure'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: fx-check-logs

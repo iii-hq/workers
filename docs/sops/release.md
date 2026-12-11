@@ -63,6 +63,21 @@ deployment it belongs to:
    `actions/attest-build-provenance`, and uploads it as the `build-manifest`
    artifact with 90-day retention.
 
+A worker with `interface.json` (iii fx) gets one more job, `fx-check`, between
+`resolve` and `build` (`ubuntu-24.04` with KVM, through
+[`_fx-check.yml`](../../.github/workflows/_fx-check.yml)). It runs `fx::check`
+on the source commit, and the file that the check writes is the one that
+ships: `build` packs it beside the binary in each archive (at the root of a
+bundle), with the same bytes; `assemble` checks the archives and gives it to
+the capture as `III_INTERFACE`; `manifest` records in `fx` whether the check
+ran, the file's sha256, whether it is the file of git, and the warnings. When
+the check cannot run, the package ships the file of git with each grade
+lowered to `self-declared` (`unknown` stays), and the run warns. Nothing in
+this step fails the build. A source whose `deployment_train.py` has no
+`--interface` builds archives without the file, with a warning. Every other
+worker skips `fx-check`; the jobs after it run unless a job before them
+failed.
+
 A worker with `screenshots/screenshots.yaml` has its images in the descriptor's
 top-level `screenshots`. `assemble` copies them from the source SHA, checked
 byte for byte against the descriptor; `upload` puts each on `build-<worker>-<source_sha>`
