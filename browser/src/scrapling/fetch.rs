@@ -871,6 +871,7 @@ async fn attempt(
             encoding,
             html,
             raw: documents::binary_signature(&body).then_some(body),
+            document_markdown: None,
             captured_xhr: vec![],
         });
     }

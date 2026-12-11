@@ -1164,6 +1164,7 @@ impl RawPage {
                 .or_else(|| Some("utf-8".to_string())),
             html,
             raw: None,
+            document_markdown: None,
             captured_xhr,
         })
     }

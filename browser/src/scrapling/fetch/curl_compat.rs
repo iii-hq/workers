@@ -609,6 +609,7 @@ fn one_attempt(
         encoding,
         html,
         raw: None,
+        document_markdown: None,
         captured_xhr: vec![],
     })
 }

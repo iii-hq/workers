@@ -28,6 +28,8 @@ pub struct PageData {
     pub html: String,
     /// Undecoded body, kept by the safe HTTP tier only when it starts with a signature `documents::binary_signature` knows (PDF, ZIP, OLE, RTF, gzip).
     pub raw: Option<Vec<u8>>,
+    /// Markdown from `document::to-markdown`; when set, `serialize_page` uses it as `content`.
+    pub document_markdown: Option<String>,
     pub captured_xhr: Vec<Value>,
 }
 
@@ -274,6 +276,7 @@ mod tests {
             encoding: Some("utf-8".into()),
             html: "<html><head></head><body><h1>Hi</h1><a href=\"/x\">go</a></body></html>".into(),
             raw: None,
+            document_markdown: None,
             captured_xhr: vec![],
         }
     }
