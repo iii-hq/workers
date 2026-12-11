@@ -532,6 +532,46 @@ def test_member_reads_only_the_top_level_file(tmp_path: Path) -> None:
     assert fx_publish.member(tmp_path / "nested.zip") is None
 
 
+@pytest.mark.parametrize("kind", ["tar.gz", "zip"])
+@pytest.mark.parametrize("alias", ["./interface.json", "interface.json/.", ".//interface.json"])
+def test_member_reads_the_file_by_any_spelling_of_its_name(tmp_path: Path, kind: str, alias: str) -> None:
+    source = tmp_path / "interface.json"
+    source.write_bytes(COMMITTED.encode())
+    target = tmp_path / f"smoke.{kind}"
+    (normalized_zip if kind == "zip" else normalized_tar)([(source, alias)], target)
+
+    assert fx_publish.member(target) == COMMITTED.encode()
+
+
+@pytest.mark.parametrize("kind", ["tar.gz", "zip"])
+def test_member_reads_the_last_spelling_as_an_extraction_leaves_it(tmp_path: Path, kind: str) -> None:
+    buffer = io.BytesIO()
+    if kind == "zip":
+        with zipfile.ZipFile(buffer, "w") as zip_file:
+            zip_file.writestr("interface.json", b"first")
+            zip_file.writestr("./interface.json", b"last")
+    else:
+        with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+            for name, data in (("interface.json", b"first"), ("./interface.json", b"last")):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    (tmp_path / f"twice.{kind}").write_bytes(buffer.getvalue())
+
+    assert fx_publish.member(tmp_path / f"twice.{kind}") == b"last"
+
+
+def test_a_rerun_reads_the_published_file_of_an_older_bundle_include(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_gh: Path
+) -> None:
+    """An older source packed `include: ["./interface.json"]` as it was written."""
+    published(fake_gh, "smoke.tar.gz", {"dist/index.mjs": b"js", "./interface.json": COMMITTED.encode()})
+
+    assert rerun(tmp_path, monkeypatch, fake_gh, COMMITTED.encode()) == outputs("reuse")
+    assert (tmp_path / "out" / "interface.json").read_bytes() == COMMITTED.encode()
+    assert status(tmp_path)["same_as_git"] is True
+
+
 # ── the workflows ────────────────────────────────────────────────────────────
 
 WORKFLOWS = ROOT / ".github" / "workflows"

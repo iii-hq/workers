@@ -473,19 +473,18 @@ def fallback(args: argparse.Namespace) -> int:
 
 
 def member(archive: Path) -> bytes | None:
-    """The bytes of the top-level interface.json of a tar.gz or zip archive."""
+    """The bytes of the top-level interface.json of a tar.gz or zip archive.
+
+    By any spelling of its name (`./interface.json`, as an older source packs a
+    bundle include), and the last one, as an extraction leaves it."""
+    top = PurePosixPath(INTERFACE)
     if archive.name.endswith(".zip"):
         with zipfile.ZipFile(archive) as handle:
-            try:
-                return handle.read(INTERFACE)
-            except KeyError:
-                return None
+            found = [info for info in handle.infolist() if not info.is_dir() and PurePosixPath(info.filename) == top]
+            return handle.read(found[-1]) if found else None
     with tarfile.open(archive, mode="r:gz") as handle:
-        try:
-            info = handle.getmember(INTERFACE)
-        except KeyError:
-            return None
-        extracted = handle.extractfile(info) if info.isfile() else None
+        found = [info for info in handle.getmembers() if info.isfile() and PurePosixPath(info.name) == top]
+        extracted = handle.extractfile(found[-1]) if found else None
         return extracted.read() if extracted else None
 
 
