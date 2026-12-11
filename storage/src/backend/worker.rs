@@ -220,16 +220,17 @@ fn provider_failure(function_id: &str, error: &Value, context: Failure) -> Backe
             );
         }
     };
+    // A provider's own limit only ever lowers the cap storage sent.
+    let sent = context.cap.unwrap_or(INLINE_BODY_CAP);
+    let cap = error.cap.map_or(sent, |cap| cap.min(sent));
     match (error.code.as_str(), error.size) {
         ("OBJECT_NOT_FOUND", _) => BackendError::NotFound,
         ("PROVIDER_AUTH_FAILED", _) => BackendError::AuthFailed(error.message),
-        ("OBJECT_TOO_LARGE", Some(size)) => BackendError::ObjectTooLarge {
+        // Too large is only true of a size past the cap: a caller that
+        // trims to the cap must then succeed.
+        ("OBJECT_TOO_LARGE", Some(size)) if size > cap => BackendError::ObjectTooLarge {
             actual_size: size,
-            // A provider's own limit only ever lowers the cap storage sent.
-            cap: {
-                let sent = context.cap.unwrap_or(INLINE_BODY_CAP);
-                error.cap.map_or(sent, |cap| cap.min(sent))
-            },
+            cap,
         },
         ("INVALID_RANGE", Some(size)) => BackendError::InvalidRange {
             offset: context.offset.unwrap_or(0),
@@ -1060,6 +1061,56 @@ mod tests {
                 BackendError::ObjectTooLarge {
                     actual_size: 99,
                     cap: 10
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn too_large_within_the_cap_is_a_provider_error() {
+        // A 6-byte put refused as too large, with no lower `cap` given: the
+        // 10 MiB storage would report holds 6 bytes, so the provider's limit
+        // is unknown and the caller cannot trim to fit.
+        let caller = Canned::new(Ok(json!({
+            "error": { "code": "OBJECT_TOO_LARGE", "size": 6, "message": "over quota" }
+        })));
+        let err = backend(caller)
+            .put(PutReq {
+                key: "k".into(),
+                body: b"abcdef".to_vec(),
+                content_type: "text/plain".into(),
+                cache_control: None,
+                metadata: HashMap::new(),
+            })
+            .await
+            .unwrap_err();
+        match err {
+            BackendError::Provider { inner_code, .. } => {
+                assert_eq!(inner_code.as_deref(), Some("OBJECT_TOO_LARGE"))
+            }
+            other => panic!("expected PROVIDER_ERROR, got {other:?}"),
+        }
+        // With its own lower cap it is a real OBJECT_TOO_LARGE.
+        let caller = Canned::new(Ok(json!({
+            "error": { "code": "OBJECT_TOO_LARGE", "size": 6, "cap": 4 }
+        })));
+        let err = backend(caller)
+            .put(PutReq {
+                key: "k".into(),
+                body: b"abcdef".to_vec(),
+                content_type: "text/plain".into(),
+                cache_control: None,
+                metadata: HashMap::new(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BackendError::ObjectTooLarge {
+                    actual_size: 6,
+                    cap: 4
                 }
             ),
             "{err:?}"
