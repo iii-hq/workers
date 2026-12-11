@@ -124,7 +124,13 @@ export function ExecuteCard({ args, result }: { args: CallArgs; result?: CallRes
   let output: ReactNode
   if (image) output = result.pictures > 0 ? PICTURE_NOTE : IMAGE_NOTE
   else if (isEmptyOutput(parsed.output)) {
-    output = <EmptyState compact title="No output" description="The command printed nothing." />
+    // A result that is only a picture printed nothing else.
+    output =
+      result.pictures > 0 ? (
+        PICTURE_NOTE
+      ) : (
+        <EmptyState compact title="No output" description="The command printed nothing." />
+      )
   } else output = <TerminalStream label="output" text={parsed.output} tone={failedTone ? 'err' : 'out'} ansi />
 
   return (
@@ -247,7 +253,12 @@ export function ToolCard({ kind, args, result }: { kind: string; args: CallArgs;
   let body: ReactNode
   if (image) body = result.pictures > 0 ? PICTURE_NOTE : IMAGE_NOTE
   else if (isEmptyOutput(clean.text)) {
-    body = <EmptyState compact title="No result" description="The agent returned nothing." />
+    body =
+      result.pictures > 0 ? (
+        PICTURE_NOTE
+      ) : (
+        <EmptyState compact title="No result" description="The agent returned nothing." />
+      )
   } else body = <TerminalStream label="result" text={clean.text} tone={result.failed ? 'err' : 'out'} ansi />
 
   const footer =

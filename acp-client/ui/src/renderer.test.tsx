@@ -274,6 +274,24 @@ describe('renderer', () => {
     }
   })
 
+  it('a_result_that_is_only_a_picture_says_so_not_that_it_is_empty', () => {
+    const output = {
+      content: [{ type: 'image', mime: 'image/png', data: '', attachment_id: 'a_1' }],
+      details: null,
+    }
+    const read = call(
+      'agent::read',
+      { input: { file_path: '/work/a.png' }, kind: 'read', title: 'Read a.png', locations: [{ path: '/work/a.png' }] },
+      output,
+    )
+    for (const message of [{ ...CLAUDE_OK, output }, read]) {
+      const markup = html(message)
+      expect(markup).toContain('The result is a picture.')
+      expect(markup).not.toContain('printed nothing')
+      expect(markup).not.toContain('returned nothing')
+    }
+  })
+
   it('a_running_execute_call_shows_the_command_only', () => {
     const markup = html({ ...CLAUDE_OK, running: true, output: undefined })
     expect(markup).toContain('iii call engine::workers::list')
