@@ -365,7 +365,9 @@ pub fn trim(dir: &Path, budget: u64, keep: Option<&Path>) -> usize {
 
 /// A file name safe to write in the folder: its last path segment, without
 /// control characters, at most 200 bytes with its extension kept; `file`
-/// when nothing is left, or for `.` and `..`.
+/// when nothing is left, or for `.` and `..`. A name that starts with the
+/// temporary files' `.upload-` loses its dot, so the sweep never takes a
+/// written file for a cut-short one.
 pub fn safe_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let clean: String = base.chars().filter(|c| !c.is_control()).collect();
@@ -373,6 +375,10 @@ pub fn safe_name(name: &str) -> String {
     if clean.is_empty() || clean == "." || clean == ".." {
         return "file".into();
     }
+    let clean = match clean.starts_with(TEMP_PREFIX) {
+        true => &clean[1..],
+        false => clean,
+    };
     if clean.len() <= MAX_NAME {
         return clean.to_string();
     }
@@ -796,6 +802,8 @@ mod tests {
             ("", "file"),
             ("  spaced  ", "spaced"),
             ("ação ✓.txt", "ação ✓.txt"),
+            (".upload-notes.txt", "upload-notes.txt"),
+            (".uploaded.txt", ".uploaded.txt"),
         ] {
             assert_eq!(safe_name(name), safe, "{name:?}");
         }
@@ -883,6 +891,19 @@ mod tests {
         assert_eq!(trim(&root, 10, Some(&turn)), 2);
         assert!(!oldest.exists() && !newest.exists());
         assert!(today.exists() && new.exists() && turn.exists() && foreign.exists());
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    #[test]
+    fn a_file_named_like_a_temporary_one_is_kept_past_the_hour() {
+        let cache = temp_dir();
+        let mut folder = Folder::new(Some(cache.clone()));
+        let path = folder.write(".upload-notes.txt", b"notes").unwrap();
+        assert_eq!(path.file_name().unwrap(), "upload-notes.txt");
+        let (root, turn) = folder.dir.clone().unwrap();
+        age(&turn, TEMP_KEEP + Duration::from_secs(60));
+        assert_eq!(sweep(&root, KEEP_FOR), 0);
+        assert!(path.exists());
         std::fs::remove_dir_all(&cache).unwrap();
     }
 
