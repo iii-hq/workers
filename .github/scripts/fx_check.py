@@ -391,6 +391,16 @@ def run(
     )
 
 
+def annotation(kind: str, title: str, message: str) -> str:
+    """A workflow command; its title escapes `:` and `,`, as GitHub reads them."""
+
+    def data(text: str) -> str:
+        return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+    title = data(title).replace(":", "%3A").replace(",", "%2C")
+    return f"::{kind} title={title}::{data(message)}"
+
+
 def write_summary(text: str) -> None:
     print(text)
     target = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -437,7 +447,7 @@ def main(argv: list[str] | None = None) -> int:
                 stack = Stack(args.iii, folder)
             except RuntimeError as error:
                 write_summary(f"{title}\n\nFAIL: {fenced('text', str(error), 80)}")
-                print(f"::error title=fx::check::{str(error).splitlines()[0]}", flush=True)
+                print(annotation("error", "fx::check", str(error).splitlines()[0]), flush=True)
                 return 1
             engine = stack.url
         rows = [run(args.iii, engine, compose, root, logs, name, mode, args.sandbox) for name, mode in work]
@@ -455,9 +465,10 @@ def main(argv: list[str] | None = None) -> int:
         lines.append(f"| `{row.folder}` | {check} | {result} | {duration(row.seconds)} |")
         if not ok:
             failed = True
-            print(f"::error title=fx::check {row.folder}::{head[3]}: see the job summary", flush=True)
+            print(annotation("error", f"fx::check {row.folder}", f"{head[3]}: see the job summary"), flush=True)
         elif result == "warn":
-            print(f"::warning title=fx::check {row.folder}::interface.json is stale (fx.stale: warn)", flush=True)
+            stale = annotation("warning", f"fx::check {row.folder}", "interface.json is stale (fx.stale: warn)")
+            print(stale, flush=True)
     write_summary("\n".join(lines + [""] + [text for text, _ in sections]))
     return 1 if failed else 0
 

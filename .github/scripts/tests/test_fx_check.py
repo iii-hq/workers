@@ -192,6 +192,12 @@ def test_ignore_says_that_nothing_was_compared() -> None:
     assert ok and "`fx.stale: ignore`: the check compared nothing." in text
 
 
+def test_the_annotation_escapes_the_colons_of_its_title() -> None:
+    assert fx_check.annotation("error", "fx::check state, x", "FX_STALE: 100%\nsee") == (
+        "::error title=fx%3A%3Acheck state%2C x::FX_STALE: 100%25%0Asee"
+    )
+
+
 def test_another_error_fails_with_its_message() -> None:
     error = {"code": "FX_NO_SANDBOX", "message": "no /dev/kvm and no jail: sudo x/iii-jail install"}
     text, ok = fx_check.section(row(code=1, stdout="", stderr=f"Error: {json.dumps(error)}\n"))
