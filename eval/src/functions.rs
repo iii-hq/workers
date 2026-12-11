@@ -1,394 +1,636 @@
+//! Bus registration: every `eval::*` function is `JSON -> JSON` over `App`.
+
+use std::future::Future;
 use std::sync::Arc;
 
-use iii_sdk::errors::Error;
-use iii_sdk::{Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
+use iii_sdk::{IIIClient, RegisterFunction};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
-use crate::observed::{Delivered, delivered_event};
-use serde_json::json;
+use crate::gh;
+use crate::store::{ApiError, App, R};
+use crate::types::*;
+use crate::{fix, ingest, opportunities};
 
-use crate::contract::{
-    AnalyzeSessionRequestV1, AttachValidationRequestV1, ConfigureRequestV1, EvalListRequestV1,
-    EvaluationIdRequestV1, MonitorStateRequestV1, RecurrenceRequestV1, ReproduceRequestV1,
-    ReviewRequestV1, ReviewsRequestV1, StartValidationRequestV1, StepRequestV1, SweepEventV1,
-    WakeEventV1,
-};
-use crate::runtime::{Deps, TURN_COMPLETED_FN};
+fn arg<T: DeserializeOwned>(v: Value) -> R<T> {
+    let v = if v.is_null() { json!({}) } else { v };
+    serde_json::from_value(v).map_err(|e| ApiError::invalid(e.to_string()))
+}
 
-pub const CONFIGURE_ID: &str = "eval::configure";
-pub const CONFIG_ID: &str = "eval::config";
-pub const ANALYZE_SESSION_ID: &str = "eval::analyze-session";
-pub const LIST_ID: &str = "eval::list";
-pub const STATUS_ID: &str = "eval::status";
-pub const RESULT_ID: &str = "eval::result";
-pub const CANCEL_ID: &str = "eval::cancel";
-pub const DELETE_ID: &str = "eval::delete";
-pub const ATTACH_VALIDATION_ID: &str = "eval::attach-validation";
-pub const START_VALIDATION_ID: &str = "eval::start-validation";
-pub const REVIEW_ID: &str = "eval::review";
-pub const REVIEWS_ID: &str = "eval::reviews";
-pub const RECURRENCE_ID: &str = "eval::recurrence";
-pub const REPRODUCE_ID: &str = "eval::reproduce";
-pub const STEP_ID: &str = "eval::step";
-pub const WAKE_ID: &str = "eval::on-turn-completed";
-pub const SWEEP_ID: &str = "eval::sweep";
+fn out(v: impl serde::Serialize) -> R<Value> {
+    Ok(serde_json::to_value(v)?)
+}
 
-/// The cron function that runs the sweep, and the sweep's schedule.
-pub const ON_TICK_FN: &str = "cron::on-tick";
-pub const SWEEP_EXPRESSION: &str = "*/15 * * * * *";
+fn health(r: R<String>) -> Value {
+    match r {
+        Ok(detail) => json!({"ok": true, "detail": detail.trim()}),
+        Err(e) => json!({"ok": false, "detail": e.message}),
+    }
+}
 
-pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
-    let current = deps.clone();
-    iii.register_function(
-        CONFIGURE_ID,
-        RegisterFunction::new_async(move |request: ConfigureRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::runtime::configure(&deps, request)
-                    .await
-                    .map_err(Error::from)
+/// `gh api user` spends the account's shared API quota and the page polls
+/// `eval::config`, so the answer is kept for ten minutes (a failure for one).
+async fn gh_health(app: &App) -> Value {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
+    if let Some((at, v)) = CACHE.lock().unwrap().as_ref() {
+        let ttl = if v["ok"] == true { 600 } else { 60 };
+        if at.elapsed() < Duration::from_secs(ttl) {
+            return v.clone();
+        }
+    }
+    let v = health(
+        gh::gh(&app.gh_bin, &["api", "user", "--jq", ".login"])
+            .await
+            .map(|l| format!("logged in as {}", l.trim())),
+    );
+    *CACHE.lock().unwrap() = Some((Instant::now(), v.clone()));
+    v
+}
+
+async fn config(app: Arc<App>, _: Value) -> R<Value> {
+    let cfg = app.cfg();
+    let repo = std::path::PathBuf::from(&cfg.repo_path);
+    let (g, c, r) = tokio::join!(
+        gh_health(&app),
+        async { gh::exec(&cfg.fix.claude_bin, None, &["--version"]).await },
+        async {
+            gh::git(&repo, &["rev-parse", "--verify", "-q", "origin/main"]).await?;
+            Ok(format!(
+                "{}; fixes start from origin/main (fetched when a fix starts)",
+                cfg.repo_path
+            ))
+        }
+    );
+    let ingest = ingest::view(&app);
+    Ok(json!({
+        "config": cfg,
+        "data_dir": app.dir.to_string_lossy(),
+        "health": {"gh": g, "claude": health(c), "repo": health(r)},
+        "ingest": ingest,
+    }))
+}
+
+fn merge(base: &mut Value, patch: &Value) {
+    match (base, patch) {
+        (Value::Object(b), Value::Object(p)) => {
+            for (k, v) in p {
+                merge(b.entry(k.clone()).or_insert(Value::Null), v);
             }
-        })
-        .description(
-            "Choose the Harness model/provider the session monitor uses for investigations and \
-             enable or pause automatic observation. A new selection is checked against \
-             router::models::list; credentials stay in the providers and are never accepted \
-             here. An optional code_repository (an absolute directory on this host, normally \
-             the iii workers repository) lets the investigation read that code like a chat \
-             with the directory selected, with only read-only functions allowed (coder::search, \
-             coder::tree, coder::read-file, github::pr::list and engine::functions::info). An \
-             optional daily_cost_cap_usd pauses automatic observation for the rest of the UTC \
-             day once the known investigation cost reaches it (manual analyses are never \
-             refused, and replay spend is reported but not counted). Analyses already admitted \
-             keep the configuration they started with.",
+        }
+        (b, p) => *b = p.clone(),
+    }
+}
+
+async fn configure(app: Arc<App>, v: Value) -> R<Value> {
+    if !v.is_null() && !v.is_object() {
+        return Err(ApiError::invalid(
+            "the partial configuration must be an object",
+        ));
+    }
+    // The engine adds `_`-prefixed routing fields (e.g. `_caller_worker_id`) to payloads.
+    let mut v = v;
+    if let Some(o) = v.as_object_mut() {
+        o.retain(|k, _| !k.starts_with('_'));
+    }
+    let mut merged = serde_json::to_value(app.cfg())?;
+    merge(&mut merged, &v);
+    let cfg: Config =
+        serde_json::from_value(merged).map_err(|e| ApiError::invalid(e.to_string()))?;
+    cfg.validate().map_err(ApiError::invalid)?;
+    app.set_config(cfg.clone())?;
+    Ok(json!({"config": cfg}))
+}
+
+async fn ingest_now(app: Arc<App>, _: Value) -> R<Value> {
+    Ok(match ingest::start(&app) {
+        Ok(()) => json!({"started": true, "reason": null}),
+        Err(reason) => json!({"started": false, "reason": reason}),
+    })
+}
+
+#[derive(Deserialize)]
+struct RunsList {
+    limit: Option<usize>,
+    offset: Option<usize>,
+    source: Option<RunSource>,
+}
+
+async fn runs_list(app: Arc<App>, v: Value) -> R<Value> {
+    let a: RunsList = arg(v)?;
+    let mut runs: Vec<Run> = app
+        .st()
+        .runs
+        .values()
+        .map(|r| r.run.clone())
+        .filter(|r| a.source.is_none_or(|s| r.source == s))
+        .collect();
+    runs.sort_by(|x, y| {
+        y.created_at
+            .cmp(&x.created_at)
+            .then(y.gh_run_id.cmp(&x.gh_run_id))
+    });
+    let total = runs.len();
+    let runs: Vec<Run> = runs
+        .into_iter()
+        .skip(a.offset.unwrap_or(0))
+        .take(a.limit.unwrap_or(50))
+        .collect();
+    Ok(json!({"runs": runs, "total": total}))
+}
+
+#[derive(Deserialize)]
+struct KeyArg {
+    key: String,
+}
+
+async fn runs_case(app: Arc<App>, v: Value) -> R<Value> {
+    let k: KeyArg = arg(v)?;
+    let st = app.st();
+    let found = k
+        .key
+        .split('/')
+        .next()
+        .and_then(|id| id.parse::<u64>().ok())
+        .and_then(|id| st.runs.get(&id))
+        .and_then(|rf| {
+            rf.cases
+                .iter()
+                .find(|c| c.case.key == k.key)
+                .map(|c| (c.case.clone(), rf.run.clone()))
+        });
+    let (case, run) = found.ok_or_else(|| ApiError::not_found(format!("case {}", k.key)))?;
+    Ok(json!({"case": case, "run": run}))
+}
+
+#[derive(Deserialize)]
+struct StatusArg {
+    status: Option<OppStatus>,
+}
+
+async fn opps_list(app: Arc<App>, v: Value) -> R<Value> {
+    let a: StatusArg = arg(v)?;
+    let mut c = opportunities::current(&app);
+    c.opportunities
+        .retain(|o| a.status.is_none_or(|s| o.status == s));
+    out(c)
+}
+
+#[derive(Deserialize)]
+struct IdArg {
+    id: String,
+    reason: Option<String>,
+}
+
+fn find_opp(app: &App, id: &str) -> R<Opportunity> {
+    opportunities::current(app)
+        .opportunities
+        .into_iter()
+        .find(|o| o.id == id)
+        .ok_or_else(|| ApiError::not_found(format!("opportunity {id}")))
+}
+
+async fn opps_get(app: Arc<App>, v: Value) -> R<Value> {
+    let a: IdArg = arg(v)?;
+    let mut o = find_opp(&app, &a.id)?;
+    o.scenario_rates = crate::proof::scenario_rates(&app, &o);
+    o.targeted = crate::spec::get(&app, &o.id);
+    Ok(json!({ "opportunity": o }))
+}
+
+#[derive(Deserialize)]
+struct ScenarioArg {
+    opportunity_id: String,
+    notes: Option<String>,
+}
+
+async fn scenarios_write(app: Arc<App>, v: Value) -> R<Value> {
+    let a: ScenarioArg = arg(v)?;
+    let t = crate::spec::write(&app, &a.opportunity_id, a.notes)?;
+    Ok(json!({ "scenario": t }))
+}
+
+async fn scenarios_probe(app: Arc<App>, v: Value) -> R<Value> {
+    let a: ScenarioArg = arg(v)?;
+    let t = crate::spec::reprobe(&app, &a.opportunity_id)?;
+    Ok(json!({ "scenario": t }))
+}
+
+async fn opps_dismiss(app: Arc<App>, v: Value) -> R<Value> {
+    let a: IdArg = arg(v)?;
+    find_opp(&app, &a.id)?;
+    app.set_dismissed(
+        &a.id,
+        Some(
+            a.reason
+                .filter(|r| !r.trim().is_empty())
+                .unwrap_or_else(|| "Dismissed.".into()),
         ),
-    );
+    )?;
+    Ok(json!({"opportunity": find_opp(&app, &a.id)?}))
+}
 
-    let current = deps.clone();
-    iii.register_function(
-        CONFIG_ID,
-        RegisterFunction::new_async(move |request: MonitorStateRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::runtime::monitor_state(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description(
-            "Read the monitor configuration (null until configured), whether the \
-             harness::on-turn-completed observer is active, the latest rejection \
-             (capacity or daily cost cap), the day's known investigation cost against the cap with \
-             what one analysis has cost, and, with check_providers, whether the Jev triage \
-             provider answers.",
-        ),
-    );
+async fn opps_restore(app: Arc<App>, v: Value) -> R<Value> {
+    let a: IdArg = arg(v)?;
+    find_opp(&app, &a.id)?;
+    app.set_dismissed(&a.id, None)?;
+    Ok(json!({"opportunity": find_opp(&app, &a.id)?}))
+}
 
-    let current = deps.clone();
-    iii.register_function(
-        ANALYZE_SESSION_ID,
-        RegisterFunction::new_async(move |request: AnalyzeSessionRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::runtime::analyze_session(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description(
-            "Analyze the latest definitive turn of a finished root Harness session. Returns the \
-             existing analysis of that turn unless reanalyze is true; reanalysis needs the \
-             previous analysis to be terminal. Works while automatic observation is paused.",
-        ),
-    );
+#[derive(Deserialize)]
+struct StartArg {
+    opportunity_id: Option<String>,
+    objective: Option<String>,
+    notes: Option<String>,
+    origin: Option<String>,
+    /// Scenarios the proof must use ([] or absent = let Claude Code or eval pick).
+    #[serde(default)]
+    scenarios: Vec<String>,
+}
 
-    let current = deps.clone();
-    iii.register_function(
-        LIST_ID,
-        RegisterFunction::new_async(move |request: EvalListRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::runtime::list(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description(
-            "List recent monitor analyses as compact records, newest first, without evidence; \
-             observation_key keeps only the analyses of one observed turn.",
-        ),
-    );
+async fn fixes_start(app: Arc<App>, v: Value) -> R<Value> {
+    let a: StartArg = arg(v)?;
+    let f = fix::start(
+        &app,
+        fix::StartReq {
+            opportunity_id: a.opportunity_id,
+            objective: a.objective,
+            notes: a.notes,
+            origin: a.origin,
+            scenarios: a.scenarios,
+        },
+    )?;
+    Ok(json!({"fix": f}))
+}
 
-    let current = deps.clone();
-    iii.register_function(
-        STATUS_ID,
-        RegisterFunction::new_async(move |request: EvaluationIdRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::runtime::status(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description("Read one analysis record (status, counters, failure stage) or null."),
-    );
+async fn fixes_list(app: Arc<App>, _: Value) -> R<Value> {
+    Ok(json!({"fixes": fix::list(&app)}))
+}
 
-    let current = deps.clone();
-    iii.register_function(
-        RESULT_ID,
-        RegisterFunction::new_async(move |request: EvaluationIdRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::runtime::result(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description(
-            "Read an analysis with its captured evidence, deterministic diagnostics, Jev triage, \
-             suggestions, the monitor's own consumption and linked E2E executions, or null. A \
-             completed analysis is not a validated improvement.",
-        ),
-    );
+#[derive(Deserialize)]
+struct FixId {
+    id: String,
+}
 
-    let current = deps.clone();
-    iii.register_function(
-        CANCEL_ID,
-        RegisterFunction::new_async(move |request: EvaluationIdRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::runtime::cancel(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description(
-            "Cancel an analysis: signals its Jev call and stops its investigation session. Never \
-             touches the observed session or the captured evidence.",
-        ),
-    );
+async fn fixes_get(app: Arc<App>, v: Value) -> R<Value> {
+    let a: FixId = arg(v)?;
+    Ok(json!({"fix": fix::view(&app, &a.id)?}))
+}
 
-    let current = deps.clone();
-    iii.register_function(
-        DELETE_ID,
-        RegisterFunction::new_async(move |request: EvaluationIdRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::runtime::delete(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description(
-            "Delete a terminal analysis and its stored previews. The turn stays marked as \
-             analyzed until retention, so it is not re-admitted automatically.",
-        ),
-    );
+async fn fixes_cancel(app: Arc<App>, v: Value) -> R<Value> {
+    let a: FixId = arg(v)?;
+    Ok(json!({"fix": fix::cancel(&app, &a.id)?}))
+}
 
-    let current = deps.clone();
-    iii.register_function(
-        ATTACH_VALIDATION_ID,
-        RegisterFunction::new_async(move |request: AttachValidationRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::runtime::attach_validation(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description(
-            "Link a baseline and a candidate E2E execution (read through \
-             e2e::dashboard::execution-get) to one suggestion of a terminal analysis. The link \
-             records report availability and, when the suggestion's scenario is known, the \
-             evidence computed from the runs; it is not a verdict and starts no campaign.",
-        ),
-    );
+#[derive(Deserialize)]
+struct RetryArg {
+    id: String,
+    from: String,
+    notes: Option<String>,
+    /// Run the next proof on these scenarios ([] = let Claude Code or eval pick).
+    scenarios: Option<Vec<String>>,
+}
 
-    let current = deps.clone();
-    iii.register_function(
-        START_VALIDATION_ID,
-        RegisterFunction::new_async(move |request: StartValidationRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::validation::start_validation(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description(
-            "Explicitly start a baseline and a candidate E2E execution for one suggestion. Both \
-             commits (candidate_ref, and baseline_ref or the merge base with origin/main) are \
-             resolved with git in the configured code_repository and must be on a remote branch; \
-             each stack is an E2E stack (`stack`, default the one on the `harness` template) with \
-             the Harness pinned to its commit and each of its kits that kits/ holds installed from \
-             that commit, run in Docker (runs 1-20, default 5) under `agent` when given (a kit's \
-             profiles run only under an agent that uses them, e.g. stack deepwork-source with \
-             agent deepwork-e2e). The criterion is registered before anything \
-             starts; the sweep attaches the pair when both finish and computes the evidence. \
-             Spends model tokens, and never runs unless called. With dry_run: true it only \
-             resolves and checks the refs, scenario and runs and answers with the resolved \
-             commits (`baseline`, `candidate`, `warnings`); it registers nothing and calls no \
-             E2E function but stacks-list when `stack` is named.",
-        ),
-    );
+async fn fixes_retry(app: Arc<App>, v: Value) -> R<Value> {
+    let a: RetryArg = arg(v)?;
+    Ok(json!({"fix": fix::retry(&app, &a.id, &a.from, a.notes, a.scenarios)?}))
+}
 
-    let current = deps.clone();
-    iii.register_function(
-        REVIEW_ID,
-        RegisterFunction::new_async(move |request: ReviewRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::review::review(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description(
-            "Record what a person decided about a suggestion of a terminal analysis: move its \
-             lifecycle (new, accepted, in_progress, shipped, rejected, duplicate), register the \
-             criterion a validation is judged by, or record a verdict. A verdict of \
-             validated_improvement is refused unless the criterion was registered before the \
-             first attached pair or run and both sides have min_runs completed runs. The author \
-             is `by`, else the eval host's user, else the caller's identity.",
-        ),
-    );
+async fn fixes_open_pr(app: Arc<App>, v: Value) -> R<Value> {
+    let a: FixId = arg(v)?;
+    Ok(json!({"fix": fix::open_pr(&app, &a.id)?}))
+}
 
-    let current = deps.clone();
+fn reg<F, Fut>(iii: &Arc<IIIClient>, app: &Arc<App>, id: &str, description: &str, f: F)
+where
+    F: Fn(Arc<App>, Value) -> Fut + Send + Sync + Copy + 'static,
+    Fut: Future<Output = R<Value>> + Send + 'static,
+{
+    let (req, res) = schemas(id);
+    let app = app.clone();
     iii.register_function(
-        REVIEWS_ID,
-        RegisterFunction::new_async(move |request: ReviewsRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::review::reviews(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
+        id,
+        RegisterFunction::new_async(move |input: Value| {
+            let app = app.clone();
+            async move { f(app, input).await.map_err(iii_sdk::errors::Error::from) }
         })
-        .description(
-            "List the stored suggestion reviews (lifecycle, criterion, run, evidence, verdict) \
-             and, per analysis with suggestions, how many sit at each lifecycle status.",
-        ),
-    );
-
-    let current = deps.clone();
-    iii.register_function(
-        RECURRENCE_ID,
-        RegisterFunction::new_async(move |request: RecurrenceRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::review::recurrence(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description(
-            "For a suggestion marked shipped with its version, how often its patterns were found \
-             per analysis on Harness versions before it against from it on. Analyses without a \
-             semantic Harness version are left out and counted.",
-        ),
-    );
-
-    let current = deps.clone();
-    iii.register_function(
-        REPRODUCE_ID,
-        RegisterFunction::new_async(move |request: ReproduceRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::reproduce::reproduce(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description(
-            "Replay the decision point of a suggestion: rebuild the request the model received at \
-             that step of the observed turn (optionally with edits that stand for the proposed \
-             change), sample the next reply N times (default 20) without running any function, \
-             and read the suggestion's signal in each reply. Spends model tokens; with dry_run it \
-             only rebuilds the request, checks its fidelity against the recorded usage and \
-             reports the original reply. extend adds replies to an earlier reproduction, or with \
-             samples 0 finishes one that failed. Results land in eval::result reviews.",
-        ),
-    );
-
-    let current = deps.clone();
-    iii.register_function(
-        STEP_ID,
-        RegisterFunction::new_async(move |request: StepRequestV1| {
-            let deps = current.clone();
-            async move {
-                crate::runtime::step(&deps, request)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description("Internal durable analysis step.")
-        .metadata(json!({ "internal": true, "trace_hidden": true })),
-    );
-
-    let current = deps.clone();
-    iii.register_function(
-        WAKE_ID,
-        RegisterFunction::new_async(move |delivered: Delivered<WakeEventV1>| {
-            let deps = current.clone();
-            let event = delivered_event(delivered).unwrap_or_default();
-            async move {
-                crate::runtime::wake(&deps, event)
-                    .await
-                    .map_err(Error::from)
-            }
-        })
-        .description("Internal: admission and wake-up for harness::on-turn-completed.")
-        .metadata(json!({ "internal": true, "trace_hidden": true })),
-    );
-
-    let current = deps.clone();
-    iii.register_function(
-        SWEEP_ID,
-        RegisterFunction::new_async(move |_event: SweepEventV1| {
-            let deps = current.clone();
-            async move { crate::runtime::sweep(&deps).await.map_err(Error::from) }
-        })
-        .description("Internal recovery, deadline and retention sweep.")
-        .metadata(json!({ "internal": true, "trace_hidden": true })),
+        .description(description)
+        .request_format(req)
+        .response_format(res),
     );
 }
 
-/// Observe the harness's finished turns (admission and wake-up) and a
-/// fifteen-second cron tick (recovery, deadlines and retention), each target
-/// taking the event. An observer stays `pending` until its function
-/// registers; `eval::config` reports the turn observer's state. The
-/// observers live as long as the worker's connection.
-pub fn observe(iii: &IIIClient, deps: &Deps) -> [ObserverHandle; 2] {
-    let turns = iii.observe(
-        Source::function(TURN_COMPLETED_FN).capture([Capture::Output]),
-        WAKE_ID,
+/// The request and response schemas of each function: the top-level shape;
+/// the records inside are `src/types.rs` (and `ui/src/types.ts`).
+fn schemas(id: &str) -> (Value, Value) {
+    let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
+    let text = json!({"type": "string"});
+    let list = json!({"type": "array", "items": {"type": "string"}});
+    let record = |what: &str| json!({"type": "object", "description": what});
+    let id_only = obj(json!({"id": text}), &["id"]);
+    let fix = obj(json!({"fix": record("Fix")}), &["fix"]);
+    let opp = obj(
+        json!({"opportunity": record("Opportunity")}),
+        &["opportunity"],
     );
-    deps.observer.set(turns.clone());
-    let sweep = iii.observe(
-        Source::function(ON_TICK_FN)
-            .args(json!({ "expression": SWEEP_EXPRESSION }))
-            .capture([Capture::Output]),
-        SWEEP_ID,
+    match id {
+        "eval::config" => (
+            obj(json!({}), &[]),
+            obj(
+                json!({"config": record("Config"), "data_dir": text, "health": record("gh, claude and repo health"), "ingest": record("IngestState")}),
+                &["config", "data_dir", "health", "ingest"],
+            ),
+        ),
+        "eval::configure" => (
+            json!({"type": "object", "description": "A partial Config, deep-merged and validated"}),
+            obj(json!({"config": record("Config")}), &["config"]),
+        ),
+        "eval::ingest" => (
+            obj(json!({}), &[]),
+            obj(
+                json!({"started": {"type": "boolean"}, "reason": {"type": ["string", "null"]}}),
+                &["started"],
+            ),
+        ),
+        "eval::runs::list" => (
+            obj(
+                json!({"limit": {"type": "integer"}, "offset": {"type": "integer"}, "source": {"enum": ["ci", "proof"]}}),
+                &[],
+            ),
+            obj(
+                json!({"runs": {"type": "array", "items": record("Run")}, "total": {"type": "integer"}}),
+                &["runs", "total"],
+            ),
+        ),
+        "eval::runs::case" => (
+            obj(json!({"key": text}), &["key"]),
+            obj(
+                json!({"case": record("Case"), "run": record("Run")}),
+                &["case", "run"],
+            ),
+        ),
+        "eval::opportunities::list" => (
+            obj(
+                json!({"status": {"enum": ["open", "fixing", "fixed", "dismissed"]}}),
+                &[],
+            ),
+            obj(
+                json!({"window": record("Window"), "opportunities": {"type": "array", "items": record("Opportunity")}}),
+                &["opportunities"],
+            ),
+        ),
+        "eval::opportunities::dismiss" => (obj(json!({"id": text, "reason": text}), &["id"]), opp),
+        "eval::opportunities::get" | "eval::opportunities::restore" => (id_only, opp),
+        "eval::fixes::start" => (
+            obj(
+                json!({"opportunity_id": text, "objective": text, "notes": text, "origin": text, "scenarios": list}),
+                &[],
+            ),
+            fix,
+        ),
+        "eval::fixes::list" => (
+            obj(json!({}), &[]),
+            obj(
+                json!({"fixes": {"type": "array", "items": record("Fix")}}),
+                &["fixes"],
+            ),
+        ),
+        "eval::fixes::retry" => (
+            obj(
+                json!({"id": text, "from": {"enum": ["coding", "proving", "pull_request"]}, "notes": text, "scenarios": list}),
+                &["id", "from"],
+            ),
+            fix,
+        ),
+        "eval::scenarios::probe" => (
+            obj(json!({"opportunity_id": text}), &["opportunity_id"]),
+            obj(
+                json!({"scenario": record("TargetedScenario")}),
+                &["scenario"],
+            ),
+        ),
+        "eval::scenarios::write" => (
+            obj(
+                json!({"opportunity_id": text, "notes": text}),
+                &["opportunity_id"],
+            ),
+            obj(
+                json!({"scenario": record("TargetedScenario")}),
+                &["scenario"],
+            ),
+        ),
+        // get, cancel, open-pr
+        _ => (id_only, fix),
+    }
+}
+
+pub fn register_all(iii: &Arc<IIIClient>, app: &Arc<App>) {
+    reg(
+        iii,
+        app,
+        "eval::config",
+        "Read the configuration, the data dir, the health of gh, claude and the repo, and the ingest state.",
+        config,
     );
-    [turns, sweep]
+    reg(
+        iii,
+        app,
+        "eval::configure",
+        "Merge a partial configuration (validated, persisted) and return the result.",
+        configure,
+    );
+    reg(
+        iii,
+        app,
+        "eval::ingest",
+        "Read new E2E campaigns now. Returns {started}; the read runs in the background.",
+        ingest_now,
+    );
+    reg(
+        iii,
+        app,
+        "eval::runs::list",
+        "List the campaigns read, newest first: {limit?, offset?, source?: ci|proof}.",
+        runs_list,
+    );
+    reg(
+        iii,
+        app,
+        "eval::runs::case",
+        "One case with its metrics and criteria, and its campaign: {key}.",
+        runs_case,
+    );
+    reg(
+        iii,
+        app,
+        "eval::opportunities::list",
+        "Opportunities found in the baseline window, ranked: {status?}.",
+        opps_list,
+    );
+    reg(
+        iii,
+        app,
+        "eval::opportunities::get",
+        "One opportunity with its evidence: {id}.",
+        opps_get,
+    );
+    reg(
+        iii,
+        app,
+        "eval::opportunities::dismiss",
+        "Dismiss an opportunity: {id, reason?}.",
+        opps_dismiss,
+    );
+    reg(
+        iii,
+        app,
+        "eval::opportunities::restore",
+        "Bring a dismissed opportunity back: {id}.",
+        opps_restore,
+    );
+    reg(
+        iii,
+        app,
+        "eval::fixes::start",
+        "Start a fix with Claude Code from an opportunity or a free objective: {opportunity_id?, objective?, notes?, scenarios?}.",
+        fixes_start,
+    );
+    reg(
+        iii,
+        app,
+        "eval::fixes::list",
+        "List the fixes, newest first, without the full Claude Code log.",
+        fixes_list,
+    );
+    reg(
+        iii,
+        app,
+        "eval::fixes::get",
+        "One fix with its log, commits and proof: {id}.",
+        fixes_get,
+    );
+    reg(
+        iii,
+        app,
+        "eval::fixes::cancel",
+        "Cancel a running fix: {id}.",
+        fixes_cancel,
+    );
+    reg(
+        iii,
+        app,
+        "eval::fixes::retry",
+        "Reopen a fix from coding, proving or pull_request: {id, from, notes?, scenarios?}.",
+        fixes_retry,
+    );
+    reg(
+        iii,
+        app,
+        "eval::fixes::open-pr",
+        "Open the PR whatever the verdict: {id}.",
+        fixes_open_pr,
+    );
+    reg(
+        iii,
+        app,
+        "eval::scenarios::write",
+        "Write a targeted harness-e2e scenario for an opportunity with a separate Claude Code session, then probe it on the control: {opportunity_id, notes?}. Read it back with opportunities::get.",
+        scenarios_write,
+    );
+    reg(
+        iii,
+        app,
+        "eval::scenarios::probe",
+        "Probe an opportunity's written targeted scenario again, as written, when its last probe never ran its cases: {opportunity_id}.",
+        scenarios_probe,
+    );
 }
 
 #[cfg(test)]
-mod envelope_tests {
+mod tests {
     use super::*;
-    use crate::observed::envelope;
 
-    /// The wake target is called with the `Observed` envelope: the finished
-    /// turn is its output.
     #[test]
-    fn the_finished_turn_is_read_from_the_envelope() {
-        let delivered: Delivered<WakeEventV1> = serde_json::from_value(envelope(
-            TURN_COMPLETED_FN,
-            json!({ "session_id": "s-1", "turn_id": "t-1", "terminal": true }),
-        ))
-        .expect("the envelope parses");
-        let event = delivered_event(delivered).unwrap_or_default();
-        assert_eq!(event.session_id, "s-1");
-        assert_eq!(event.turn_id, "t-1");
-        assert!(event.terminal);
+    fn every_function_has_typed_schemas() {
+        // what CI's interface smoke checks: a schema-defining keyword
+        let typed = |v: &Value| {
+            ["type", "properties", "$ref", "enum"]
+                .iter()
+                .any(|k| v.get(*k).is_some())
+        };
+        for id in [
+            "eval::config",
+            "eval::configure",
+            "eval::ingest",
+            "eval::runs::list",
+            "eval::runs::case",
+            "eval::opportunities::list",
+            "eval::opportunities::get",
+            "eval::opportunities::dismiss",
+            "eval::opportunities::restore",
+            "eval::fixes::start",
+            "eval::fixes::list",
+            "eval::fixes::get",
+            "eval::fixes::cancel",
+            "eval::fixes::retry",
+            "eval::fixes::open-pr",
+            "eval::scenarios::write",
+            "eval::scenarios::probe",
+        ] {
+            let (req, res) = schemas(id);
+            assert!(typed(&req) && typed(&res), "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn configure_deep_merges_partials_and_validates() {
+        let dir = std::env::temp_dir().join(format!("eval-cfg-{}", crate::store::short_id()));
+        let app = App::open(dir.clone(), "gh".into(), std::time::Duration::ZERO).unwrap();
+        configure(
+            app.clone(),
+            json!({"fix": {"model": "opus"}, "ingest": {"suites": ["pr"]}}),
+        )
+        .await
+        .unwrap();
+        let r = configure(
+            app.clone(),
+            json!({"ingest": {"days": 14}, "fix": {"model": null}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r["config"]["ingest"]["days"], 14);
+        assert_eq!(r["config"]["ingest"]["every_minutes"], 30, "siblings stay");
+        assert_eq!(
+            r["config"]["ingest"]["suites"],
+            json!(["pr"]),
+            "untouched arrays stay"
+        );
+        assert_eq!(r["config"]["fix"]["model"], Value::Null);
+        let r = configure(app.clone(), json!({"ingest": {"suites": []}}))
+            .await
+            .unwrap();
+        assert_eq!(
+            r["config"]["ingest"]["suites"],
+            json!([]),
+            "arrays are replaced whole"
+        );
+        assert!(
+            configure(app.clone(), json!({"ingest": {"days": "x"}}))
+                .await
+                .is_err()
+        );
+        assert!(
+            configure(app.clone(), json!({"ingest": {"days": 0}}))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            app.cfg().ingest.days,
+            14,
+            "a rejected patch changes nothing"
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 }

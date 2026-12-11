@@ -42,15 +42,8 @@ const neutralSelectionRules: Array<[path: string, selector: string]> = [
   ['ade/web/src/styles/ui-recipes.css', '.iii-ui-tab[aria-selected="true"]'],
   ['github/ui/styles.css', '.gh-ui-node-selected'],
   ['github/ui/styles.css', '.gh-ui-graph-row.selected'],
-  // The monitor rebuild (a8ed4889f) split eval/ui/styles.css into imports and
-  // dropped the history rows, session options and run cards; its rows are
-  // console-ui ListItems, and these are its own selected states now.
-  [
-    'eval/ui/src/styles/shell.css',
-    '.eval-ui-status-actions [aria-pressed="true"]',
-  ],
-  ['eval/ui/src/styles/shell.css', '.eval-ui-oa-compare[aria-pressed="true"]'],
-  ['eval/ui/src/styles/validation.css', '.eval-ui-rv-option[data-checked]'],
+  // eval 0.4 has no custom selected states: its rows, tabs and segmented
+  // controls are console-ui components.
   ['ide/ui/styles.css', '.shui-etab.active'],
   // The terminal tabs mark the open one with an attribute since the tab-row
   // redesign.

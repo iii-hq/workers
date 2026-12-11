@@ -1,0 +1,138 @@
+{
+ "passed": true,
+ "scenarios": [
+  {
+   "scenario_id": "shell_coder_sandbox"
+  }
+ ],
+ "subject": {
+  "model": "deepseek-flash",
+  "provider": "deepseek"
+ },
+ "execution": {
+  "execution_id": "83a80a0d8a9e1f0c80bc03979d7e96c3",
+  "lane": "local-pr",
+  "started_at": "2026-12-10T00:23:55.992Z",
+  "completed_at": "2026-12-10T00:24:33.514Z"
+ },
+ "assessment_contract": {
+  "runs": [
+   {
+    "assessments": [
+     {
+      "criterion_id": "worker_setup",
+      "target": {
+       "kind": "criterion",
+       "id": "worker_setup"
+      },
+      "kind": "signal",
+      "policy": "advisory",
+      "dimension": "structural_integrity",
+      "outcome": "passed",
+      "score": {
+       "awarded": 5,
+       "possible": 5
+      },
+      "summary": "shell=true (used=true), coder=true (used=true)"
+     },
+     {
+      "criterion_id": "investigation_and_red_baseline",
+      "target": {
+       "kind": "criterion",
+       "id": "investigation_and_red_baseline"
+      },
+      "kind": "signal",
+      "policy": "advisory",
+      "dimension": "structural_integrity",
+      "outcome": "passed",
+      "score": {
+       "awarded": 20,
+       "possible": 20
+      },
+      "summary": "info=Some(0), source=Some(1), tests=Some(1), task=Some(1), red=Some(2), edit=Some(4)"
+     },
+     {
+      "criterion_id": "evidence_grounded_diagnosis",
+      "target": {
+       "kind": "criterion",
+       "id": "evidence_grounded_diagnosis"
+      },
+      "kind": "signal",
+      "policy": "advisory",
+      "dimension": "structural_integrity",
+      "outcome": "passed",
+      "score": {
+       "awarded": 5,
+       "possible": 5
+      },
+      "summary": "create=Some(3), move=Some(11), retained=true"
+     },
+     {
+      "criterion_id": "public_correctness",
+      "target": {
+       "kind": "criterion",
+       "id": "public_correctness"
+      },
+      "kind": "signal",
+      "policy": "advisory",
+      "dimension": "structural_integrity",
+      "outcome": "passed",
+      "score": {
+       "awarded": 25,
+       "possible": 25
+      },
+      "summary": "subject red=Some(2), green=Some(6), runner green=true, stdout=\"\", stderr=\".....\\n----------------------------------------------------------------------\\nRan 5 tests in 0.000s\\n\\nOK\\n\""
+     },
+     {
+      "criterion_id": "hidden_correctness",
+      "target": {
+       "kind": "criterion",
+       "id": "hidden_correctness"
+      },
+      "kind": "signal",
+      "policy": "advisory",
+      "dimension": "structural_integrity",
+      "outcome": "passed",
+      "score": {
+       "awarded": 30,
+       "possible": 30
+      },
+      "summary": "checks={\"conflict_rejected\": true, \"demo\": true, \"generator_and_out_of_order\": true, \"identical_duplicate\": true, \"input_not_mutated\": true, \"validation\": true, \"zero_account_retained\": true}; output=\"{\\\"checks\\\": {\\\"conflict_rejected\\\": true, \\\"demo\\\": true, \\\"generator_and_out_of_order\\\": true, \\\"identical_duplicate\\\": true, \\\"input_not_mutated\\\": true, \\\"validation\\\": true, \\\"zero_account_retained\\\": true}, \\\"passed\\\": true}\\n\""
+     },
+     {
+      "criterion_id": "host_execution",
+      "target": {
+       "kind": "criterion",
+       "id": "host_execution"
+      },
+      "kind": "signal",
+      "policy": "advisory",
+      "dimension": "structural_integrity",
+      "outcome": "passed",
+      "score": {
+       "awarded": 10,
+       "possible": 10
+      },
+      "summary": "subject demo=Some(7), runner success=true, stdout=\"{\\\"accounts\\\":[{\\\"account\\\":\\\"alpha\\\",\\\"balance_cents\\\":825},{\\\"account\\\":\\\"beta\\\",\\\"balance_cents\\\":0}]}\\n\", stderr=\"\""
+     },
+     {
+      "criterion_id": "scope_and_lifecycle",
+      "target": {
+       "kind": "criterion",
+       "id": "scope_and_lifecycle"
+      },
+      "kind": "signal",
+      "policy": "advisory",
+      "dimension": "structural_integrity",
+      "outcome": "failed",
+      "score": {
+       "awarded": 0,
+       "possible": 5
+      },
+      "summary": "protected=true, patch=true, diagnosis=true, unexpected=[], ordered=false"
+     }
+    ]
+   }
+  ]
+ }
+}

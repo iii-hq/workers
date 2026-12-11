@@ -1,4 +1,4 @@
-//! Injectable console page for the session monitor.
+//! Injectable console page for the eval.
 
 use std::sync::Arc;
 

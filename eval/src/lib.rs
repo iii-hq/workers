@@ -1,22 +1,13 @@
-//! Session monitor for the iii Harness: evidence-based analyses of finished
-//! sessions.
+//! eval 0.4: Harness opportunities from real E2E campaigns, fixed and proven up to the PR.
 
-pub mod code;
-pub mod contract;
-pub mod cost;
-pub mod diagnostics;
-pub mod error;
-pub mod events;
+pub mod fix;
 pub mod functions;
-pub mod ids;
-pub mod locks;
-pub mod manifest;
-pub mod observed;
-pub mod queue;
-pub mod reproduce;
-pub mod review;
-pub mod runtime;
-pub mod state;
-pub mod surface;
+pub mod gh;
+pub mod ingest;
+pub mod measure;
+pub mod opportunities;
+pub mod proof;
+pub mod spec;
+pub mod store;
+pub mod types;
 pub mod ui;
-pub mod validation;
