@@ -228,6 +228,9 @@ it('continues a Codex history in Codex', async () => {
   expect(button('Continue in Codex').textContent?.trim()).toBe(
     'Continue in Codex',
   )
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+    'Close the session where it is open first.',
+  )
   await click(rowBox())
   await click(button('Import 1 chat'))
   expect(imports()).toEqual([
