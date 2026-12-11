@@ -11,7 +11,8 @@
 
 use super::{
     Backend, BackendError, ByteRange, CopyReq, CopyResp, DeleteReq, DeleteResp, GetReq, GetResp,
-    HeadReq, HeadResp, ListReq, ListResp, ObjectSummary, PresignReq, PresignResp, PutReq, PutResp,
+    HeadReq, HeadResp, ListReq, ListResp, ObjectSummary, PresignPostReq, PresignPostResp,
+    PresignReq, PresignResp, PutReq, PutResp,
 };
 use crate::handlers::INLINE_BODY_CAP;
 use async_trait::async_trait;
@@ -23,6 +24,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Why a worker bucket refuses every signed URL, and what to use instead.
+const NO_SIGNED_URLS: &str = "a worker bucket has no signed URLs; read and write it through storage::getObject and storage::putObject";
 
 /// How long one forwarded call may take when the bucket does not say: under
 /// the SDKs' default 30 s call timeout, so a caller of a single-call
@@ -543,9 +547,11 @@ impl Backend for WorkerBackend {
     }
 
     async fn presign(&self, _req: PresignReq) -> Result<PresignResp, BackendError> {
-        Err(BackendError::PresignUnsupported(
-            "a worker bucket has no signed URLs; read and write it through storage::getObject and storage::putObject".into(),
-        ))
+        Err(BackendError::PresignUnsupported(NO_SIGNED_URLS.into()))
+    }
+
+    async fn presign_post(&self, _req: PresignPostReq) -> Result<PresignPostResp, BackendError> {
+        Err(BackendError::PresignUnsupported(NO_SIGNED_URLS.into()))
     }
 
     /// Copy inside the serving worker when the source bucket is served by the
@@ -1340,5 +1346,21 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, BackendError::PresignUnsupported(_)));
+        // presignPost points at putObject, not at another signed URL.
+        let err = backend(Canned::new(Ok(json!({}))))
+            .presign_post(PresignPostReq {
+                key: "k".into(),
+                content_type: "text/plain".into(),
+                expires_in_seconds: 60,
+                max_size_bytes: None,
+            })
+            .await
+            .unwrap_err();
+        match err {
+            BackendError::PresignUnsupported(reason) => {
+                assert!(reason.contains("storage::putObject"), "{reason}")
+            }
+            other => panic!("expected PresignUnsupported, got {other:?}"),
+        }
     }
 }
