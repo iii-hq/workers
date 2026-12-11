@@ -94,10 +94,12 @@ import {
   scrollTopAfterPrepend,
   TAIL_GLIDE_SETTLE_DISTANCE_PX,
   TAIL_REARM_DISTANCE_PX,
+  type TailGlideWrite,
   type TailScrollState,
   tailDistanceFromBottom,
   tailScrollTarget,
   tailStateAfterScroll,
+  wasTailGlideOverridden,
 } from './tail-scroll'
 import { mergeThoughtRuns } from './thought-runs'
 import {
@@ -573,6 +575,10 @@ export function MessageList({
   const didInitialScrollRef = useRef(false)
   const animationFrameRef = useRef<number | null>(null)
   const lastAnimationTimeRef = useRef<number | null>(null)
+  // Where the tail glide's last step left the list, to catch the browser
+  // putting it back; set means this list follows by direct writes instead.
+  const lastGlideWriteRef = useRef<TailGlideWrite | null>(null)
+  const glideOverriddenRef = useRef(false)
   const lastScrollTopRef = useRef(0)
   const lastTouchYRef = useRef<number | null>(null)
   // A mouse button held on the list: a scrollbar drag or a selection
@@ -893,6 +899,7 @@ export function MessageList({
       animationFrameRef.current = null
     }
     lastAnimationTimeRef.current = null
+    lastGlideWriteRef.current = null
   }, [])
 
   /** Whether the write moved the window, so a commit with new rows is coming. */
@@ -967,7 +974,7 @@ export function MessageList({
     if (!container || tailStateRef.current !== 'following') return
 
     const target = tailScrollTarget(container)
-    if (reducedMotionRef.current) {
+    if (reducedMotionRef.current || glideOverriddenRef.current) {
       cancelTailAnimation()
       writeScrollTop(container, target)
       return
@@ -984,6 +991,23 @@ export function MessageList({
 
       const nextTarget = tailScrollTarget(currentContainer)
       const current = currentContainer.scrollTop
+      // The browser put the last step back (WebKit's threaded scrolling):
+      // gliding on would restart from there every few frames and judder short
+      // of the tail forever. One direct write lands, and this list follows by
+      // direct writes from now on.
+      if (
+        wasTailGlideOverridden(lastGlideWriteRef.current, {
+          scrollTop: current,
+          scrollHeight: currentContainer.scrollHeight,
+          clientHeight: currentContainer.clientHeight,
+        })
+      ) {
+        glideOverriddenRef.current = true
+        lastGlideWriteRef.current = null
+        writeScrollTop(currentContainer, nextTarget)
+        lastAnimationTimeRef.current = null
+        return
+      }
       const remaining = nextTarget - current
       if (Math.abs(remaining) <= TAIL_GLIDE_SETTLE_DISTANCE_PX) {
         writeScrollTop(currentContainer, nextTarget)
@@ -1005,9 +1029,15 @@ export function MessageList({
         lastAnimationTimeRef.current = null
         return
       }
+      lastGlideWriteRef.current = {
+        scrollTop: currentContainer.scrollTop,
+        scrollHeight: currentContainer.scrollHeight,
+        clientHeight: currentContainer.clientHeight,
+      }
       animationFrameRef.current = requestAnimationFrame(step)
     }
 
+    lastGlideWriteRef.current = null
     animationFrameRef.current = requestAnimationFrame(step)
   }, [cancelTailAnimation, writeScrollTop])
 
