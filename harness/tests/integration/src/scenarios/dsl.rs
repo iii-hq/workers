@@ -26,6 +26,8 @@ use crate::types::script::{
 
 const DEFAULT_SYSTEM_PROMPT: &str = include_str!("../../../../prompts/default.txt");
 const PROVIDER: &str = "scripted";
+/// The harness-owned execution list, offered to every turn that may call something.
+pub(super) const TODO: &str = crate::expand::TODO_ID;
 
 pub(super) struct Model;
 
@@ -592,6 +594,7 @@ pub(super) struct Send {
     message: String,
     idempotency_key: Option<String>,
     allowed_functions: Vec<String>,
+    denied_functions: Vec<String>,
     omit_functions: bool,
     agent: Option<String>,
     expose: CompiledFunctionExposureV1,
@@ -604,6 +607,7 @@ impl Send {
             message: message.to_string(),
             idempotency_key: None,
             allowed_functions: Vec::new(),
+            denied_functions: Vec::new(),
             omit_functions: false,
             agent: None,
             expose: CompiledFunctionExposureV1::Native,
@@ -670,6 +674,15 @@ impl Send {
         self
     }
 
+    /// Deny a function id on top of the allow list. The template never renders
+    /// the prompt's "Deny-listed on top" clause: match prompts by regex.
+    pub(super) fn deny_id(mut self, function_id: &str) -> Self {
+        if !self.denied_functions.iter().any(|id| id == function_id) {
+            self.denied_functions.push(function_id.to_string());
+        }
+        self
+    }
+
     /// Expose the harness's single `agent_call` wrapper while retaining
     /// the concrete target in the compiled allow-list. This is the public
     /// model surface for harness-owned functions such as `harness::spawn`.
@@ -690,7 +703,7 @@ impl Send {
             options: CompiledSendOptionsV1 {
                 functions: (!self.omit_functions).then_some(CompiledFunctionPolicyV1 {
                     allow: self.allowed_functions,
-                    deny: Vec::new(),
+                    deny: self.denied_functions,
                     expose: self.expose,
                 }),
                 agent: self.agent,

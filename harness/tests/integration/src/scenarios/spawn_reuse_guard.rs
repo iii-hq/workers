@@ -373,7 +373,7 @@ mod tests {
         assert!(
             expanded
                 .system_prompt
-                .contains("harness::spawn, ir123456789abc::record, session::ensure")
+                .contains("harness::spawn, harness::todo, ir123456789abc::record, session::ensure")
         );
     }
 
