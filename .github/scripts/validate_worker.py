@@ -13,6 +13,7 @@ import tomllib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import _lib  # noqa: E402
+import worker_docs  # noqa: E402
 import worker_screenshots  # noqa: E402
 
 
@@ -269,6 +270,13 @@ def main(argv: list[str] | None = None) -> int:
             soft(f"{worker}/README.md is missing")
         elif readme.stat().st_size == 0:
             soft(f"{worker}/README.md is empty")
+        # Guideline departures never fail the check; most workers predate them.
+        try:
+            warnings = worker_docs.doc_warnings(worker, spec.path)
+        except Exception as error:  # a bug here must not fail the job
+            warnings = [f"{worker}: could not check SKILL.md and README.md: {error!r}"]
+        for warning in warnings:
+            print(f"::warning::{warning}")
 
         tags = spec.registry.get("tags")
         if tags is not None and (
