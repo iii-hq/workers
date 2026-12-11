@@ -321,6 +321,23 @@ fn jobs_left_by_one_that_threw_run_without_waiting() {
 }
 
 #[test]
+fn an_unstarted_vm_that_fails_has_ended() {
+    let vm = WorkerVm::new(
+        "test",
+        VmLimits::default(),
+        Arc::new(BytecodeCache::default()),
+    );
+    let rec = Recorder::new();
+    vm.listen(rec.clone());
+    // Its input piles up before it starts.
+    let entry = format!("[\"{}\"]", "x".repeat(1 << 20));
+    while vm.post(entry.clone(), None, false) {}
+    assert_eq!(failures(&rec.events()), 1);
+    vm.dispose();
+    assert!(vm.await_termination(Duration::from_millis(500)));
+}
+
+#[test]
 fn a_failure_before_the_start_is_heard_by_a_listener_installed_first() {
     let vm = WorkerVm::new(
         "test",

@@ -10,3 +10,4 @@ rules:
   - '!ui-runtime::close'
   - '!ui-runtime::gc'
   - '!ui-runtime::on-vm-event'
+  - '!ui-runtime::fence'

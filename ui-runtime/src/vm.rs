@@ -196,6 +196,10 @@ impl Inner {
                 // SAFETY: s.vm is cleared under this lock before the VM is freed.
                 unsafe { vm.set_deadline(1) };
             }
+            // No thread to end it: `start` won't run one now.
+            if first && !s.started {
+                Self::mark_ended(&mut s, &self.ended);
+            }
             first
         };
         if !first {

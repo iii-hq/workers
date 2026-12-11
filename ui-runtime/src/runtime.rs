@@ -174,7 +174,7 @@ impl Outbox {
         if let Some(s) = session {
             s.vm.fail(
                 FailureKind::Internal,
-                "The UI's output piled up while the engine was out of reach.",
+                "The UI's output piled up faster than the engine took it.",
                 Some(why),
             );
         }
@@ -485,9 +485,17 @@ impl Runtime {
 
     /// Disposes the VM without an event. An unknown id is fine.
     pub fn close(&self, vm_id: &str) {
-        let s = self.inner.sessions().remove(vm_id);
+        // Silenced under the map's lock, as the sweep does: a failure of this VM on its way after that finds its
+        // outbox closed, and never reaches a VM opened with the same id once it is free.
+        let s = {
+            let mut sessions = self.inner.sessions();
+            let s = sessions.remove(vm_id);
+            if let Some(s) = &s {
+                s.outbox.close();
+            }
+            s
+        };
         if let Some(s) = s {
-            s.outbox.close();
             s.vm.dispose();
             tracing::info!(vm_id, ns = %s.ns, "vm closed");
         }
@@ -795,6 +803,34 @@ mod tests {
         assert_eq!(f["details"], "the test's bound");
         assert_eq!(f["seq"], 3);
         assert_eq!(rt.len(), 0);
+    }
+
+    #[test]
+    fn close_frees_the_id_only_with_the_outbox_closed() {
+        let events = Arc::new(Events::default());
+        let rt = Arc::new(Runtime::new(RuntimeConfig::default(), events.clone()));
+        let a = open(&rt, "vm-1");
+        // The outbox's lock held: a close under way stops where it closes the outbox.
+        let held = a.outbox.state.lock().unwrap();
+        let closing = {
+            let rt = rt.clone();
+            std::thread::spawn(move || rt.close("vm-1"))
+        };
+        let until = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < until {
+            if let Ok(sessions) = rt.inner.sessions.try_lock() {
+                assert!(
+                    sessions.contains_key("vm-1"),
+                    "the id is free while the outbox is open"
+                );
+            }
+            std::thread::yield_now();
+        }
+        drop(held);
+        closing.join().unwrap();
+        assert_eq!(rt.len(), 0);
+        a.outbox.on_failure(lease());
+        assert_eq!(failures(&events), 0);
     }
 
     #[test]

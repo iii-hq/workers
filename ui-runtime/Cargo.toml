@@ -35,7 +35,10 @@ base64 = "0.22"
 cc = "1"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+# A stand-in engine for the event pump's tests: the SDK's own versions.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+futures-util = "0.3"
 
 # Release profile for published binaries, as the other workers.
 [profile.release]
