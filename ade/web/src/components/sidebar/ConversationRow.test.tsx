@@ -90,7 +90,8 @@ describe('ConversationRow row actions', () => {
       })
       expect(html).toContain(`data-activity="${activity}"`)
       expect(html).toContain('data-attention="true"')
-      expect(html).toContain(`aria-label="open Hotel queue, ${label}"`)
+      expect(html).toContain('aria-label="open Hotel queue"')
+      expect(html).toContain(`aria-description="${label}"`)
     }
   })
 
@@ -111,9 +112,8 @@ describe('ConversationRow row actions', () => {
     expect(html).toContain('data-tone="amber"')
     // One line: the glyph says it, no status text under the title.
     expect(html).not.toContain('Waiting for you<')
-    expect(html).toContain(
-      'aria-label="open Pick a stack, waiting for your answer"',
-    )
+    expect(html).toContain('aria-label="open Pick a stack"')
+    expect(html).toContain('aria-description="waiting for your answer"')
   })
 
   it('marks a finished chat a live observer will wake as waiting, not idle', () => {
@@ -186,7 +186,8 @@ describe('ConversationRow row actions', () => {
       />,
     )
     expect(finished).toContain('data-tone="green"')
-    expect(finished).toContain('aria-label="open C, finished, not read yet"')
+    expect(finished).toContain('aria-label="open C"')
+    expect(finished).toContain('aria-description="finished, not read yet"')
     // A plain finish that was seen rests.
     expect(renderRow('D', { status: 'done' })).toContain('data-activity="idle"')
   })

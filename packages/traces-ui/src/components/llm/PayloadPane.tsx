@@ -12,9 +12,13 @@ import { Check, Copy, WrapText } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { copyTextToClipboard } from '../../ui/clipboard'
 import { Button } from '../../ui/shadcn/button'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '../../ui/shadcn/tooltip'
 import { CodeHighlight, JsonHighlight } from '../../ui/syntax'
 import { cn } from '../../ui/utils'
-import { Tooltip, TooltipContent, TooltipTrigger } from '../../ui/shadcn/tooltip'
 
 /** Rendered lines above which the body clamps behind a "Show all" footer. */
 const CLAMP_LINES = 28
@@ -115,26 +119,44 @@ export function PayloadPane({
           {lineCount.toLocaleString('en-US')}{' '}
           {lineCount === 1 ? 'line' : 'lines'}
         </span>
-        <Tooltip><TooltipTrigger render={<Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-pressed={wrap}
-            aria-label={wrap ? 'disable line wrapping' : 'wrap long lines'}
-            onClick={() => setWrap((v) => !v)}
-            className={cn(wrap && 'bg-muted text-foreground')}
-          >
-            <WrapText />
-          </Button>} /><TooltipContent side="bottom">{wrap ? 'Scroll long lines' : 'Wrap long lines'}</TooltipContent></Tooltip>
-        <Tooltip><TooltipTrigger render={<Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={copied ? 'copied' : `copy ${label}`}
-            onClick={copy}
-          >
-            {copied ? <Check className="text-ok" /> : <Copy />}
-          </Button>} /><TooltipContent side="bottom">{copied ? 'Copied' : 'Copy'}</TooltipContent></Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-pressed={wrap}
+                aria-label={wrap ? 'disable line wrapping' : 'wrap long lines'}
+                onClick={() => setWrap((v) => !v)}
+                className={cn(wrap && 'bg-muted text-foreground')}
+              >
+                <WrapText />
+              </Button>
+            }
+          />
+          <TooltipContent side="bottom">
+            {wrap ? 'Scroll long lines' : 'Wrap long lines'}
+          </TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={copied ? 'copied' : `copy ${label}`}
+                onClick={copy}
+              >
+                {copied ? <Check className="text-ok" /> : <Copy />}
+              </Button>
+            }
+          />
+          <TooltipContent side="bottom">
+            {copied ? 'Copied' : 'Copy'}
+          </TooltipContent>
+        </Tooltip>
       </div>
       {collapsed ? null : (
         <>

@@ -22,14 +22,24 @@ function measurer(el: HTMLElement): (text: string) => number {
  * container gives it (a flex item that grows, or a block), measures, and
  * re-measures when that width changes. The full path is its tooltip.
  */
+/** How the path reads: as its row's own text, a quiet mono suffix beside a
+ *  label (`meta`), or a mono menu row (`menu`). */
+const VARIANT = {
+  inherit: '',
+  meta: 'font-mono text-meta font-normal text-ink-ghost',
+  menu: 'font-mono text-xs',
+} as const
+
 export function MiddleTruncatePath({
   path,
   className,
+  variant = 'inherit',
   title = path,
   keepMono = false,
 }: {
   path: string
   className?: string
+  variant?: keyof typeof VARIANT
   /** The hover text; the full path by default. */
   title?: string
   /** Keep the monospace face where a surface sets prose in its UI face. */
@@ -69,6 +79,7 @@ export function MiddleTruncatePath({
         // Grows into its flex row (or fills its block), so its width is the
         // room it has rather than the length of what it shows.
         'block min-w-0 flex-1 overflow-hidden',
+        VARIANT[variant],
         className,
       )}
     >

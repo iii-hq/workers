@@ -35,6 +35,13 @@ export interface ConfirmDialogProps {
  the confirm control then tries again). A rejected `onConfirm` sets its
  own. While one shows, the controls read `Retry …` and `Close`. */
   error?: string | null
+  /**
+   * Where focus goes when the dialog closes. `always` (the default) returns
+   * it to the trigger; `cancel` returns it only on a cancel, so a confirmed
+   * action can hand focus to what it reveals (a review region, a notice)
+   * without the closing dialog taking it back after its exit animation.
+   */
+  returnFocus?: 'always' | 'cancel'
 }
 
 /**
@@ -55,8 +62,10 @@ export function ConfirmDialog({
   onCancel,
   busyLabel,
   error: outsideError = null,
+  returnFocus = 'always',
 }: ConfirmDialogProps) {
   const cancelRef = React.useRef<HTMLButtonElement>(null)
+  const confirmedRef = React.useRef(false)
   const [busy, setBusy] = React.useState(false)
   const [ownError, setError] = React.useState<string | null>(null)
   const error = ownError ?? outsideError
@@ -64,6 +73,7 @@ export function ConfirmDialog({
   // Each opening starts clean.
   React.useEffect(() => {
     if (!open) return
+    confirmedRef.current = false
     setError(null)
   }, [open])
   const cancel = () => {
@@ -75,6 +85,7 @@ export function ConfirmDialog({
     if (busyRef.current) return
     const result = onConfirm()
     if (!(result instanceof Promise)) {
+      confirmedRef.current = true
       onOpenChange(false)
       return
     }
@@ -85,6 +96,7 @@ export function ConfirmDialog({
       () => {
         busyRef.current = false
         setBusy(false)
+        confirmedRef.current = true
         onOpenChange(false)
       },
       (reason: unknown) => {
@@ -107,6 +119,7 @@ export function ConfirmDialog({
         className="flex max-h-[85dvh] w-[calc(100%-24px)] max-w-[440px] flex-col gap-0 overflow-hidden p-0 font-inter sm:max-w-[440px]"
         // Cancel takes the first focus: Enter never confirms by accident.
         initialFocus={() => cancelRef.current}
+        finalFocus={() => returnFocus === 'always' || !confirmedRef.current}
       >
         {/* The text scrolls when it is taller than the dialog (at most 85vh), so
  the actions below always stay on screen. Its tab stop lets a

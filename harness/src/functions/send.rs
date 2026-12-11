@@ -1343,8 +1343,7 @@ pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse
     // Claimed, not blindly deleted: a drain that listed this row may be
     // delivering it right now, and then the console must hear `false` (it
     // went to the agent) rather than `true` while the original goes out.
-    let removed =
-        crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await?;
+    let removed = crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await?;
     Ok(UnqueueResponse { removed })
 }
 
@@ -1475,10 +1474,8 @@ pub async fn move_queued(
     let cfg = deps.cfg().await;
     let rows =
         crate::state::list_queued(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
-    let before: std::collections::HashMap<String, crate::state::QueuedMessage> = rows
-        .iter()
-        .map(|r| (r.id.clone(), r.clone()))
-        .collect();
+    let before: std::collections::HashMap<String, crate::state::QueuedMessage> =
+        rows.iter().map(|r| (r.id.clone(), r.clone())).collect();
     let Some(next) = reorder_queued(rows, &req.entry_id, req.before_entry_id.as_deref()) else {
         return Ok(MoveQueuedResponse { moved: false });
     };
@@ -1486,7 +1483,9 @@ pub async fn move_queued(
     // delivered meanwhile fails the swap and is never written back.
     let mut moved = false;
     for row in &next {
-        let Some(old) = before.get(&row.id) else { continue };
+        let Some(old) = before.get(&row.id) else {
+            continue;
+        };
         let is_target = row.entry_id == req.entry_id;
         if old.queued_at == row.queued_at {
             if is_target {
@@ -3681,7 +3680,10 @@ mod tests {
         // Send next: c before a.
         let next = reorder_queued(rows.clone(), "c", Some("a")).unwrap();
         assert_eq!(order(&next), ["c", "a", "b"]);
-        assert_eq!(next.iter().map(|r| r.queued_at).collect::<Vec<_>>(), [10, 20, 30]);
+        assert_eq!(
+            next.iter().map(|r| r.queued_at).collect::<Vec<_>>(),
+            [10, 20, 30]
+        );
         // To the end.
         let next = reorder_queued(rows.clone(), "a", None).unwrap();
         assert_eq!(order(&next), ["b", "c", "a"]);

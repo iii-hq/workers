@@ -1,5 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, Check, Copy, X } from '@iii-workers/icons'
+import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo } from 'react'
 import { useFunctionCallRenderers, useTraceSource } from '../host'
 import { spanRawRedactor } from '../lib/functionCallFromSpan'
@@ -13,6 +13,7 @@ import {
 } from '../lib/traceUtils'
 import { Button } from '../ui/shadcn/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/shadcn/tabs'
+import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/shadcn/tooltip'
 import { cn } from '../ui/utils'
 import { SpanBaggageTab } from './SpanBaggageTab'
 import { SpanErrorsTab } from './SpanErrorsTab'
@@ -21,7 +22,6 @@ import { SpanLinksTab } from './SpanLinksTab'
 import { SpanLogsTab } from './SpanLogsTab'
 import { SpanOtelLogsTab } from './SpanOtelLogsTab'
 import { SpanTagsTab } from './SpanTagsTab'
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/shadcn/tooltip'
 
 interface SpanPanelProps {
   span: VisualizationSpan | null
@@ -170,34 +170,48 @@ export function SpanPanel({
             <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
               <span className="truncate">{worker}</span>
               <span aria-hidden>·</span>
-              <Tooltip><TooltipTrigger render={<button
-                  type="button"
-                  onClick={() => copyToClipboard('spanId', span.span_id)}
-                  className="group/id inline-flex shrink-0 items-center gap-1 rounded-sm font-mono tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                  aria-label="copy span id"
-                >
-                  {span.span_id.slice(0, 12)}
-                  {copiedField === 'spanId' ? (
-                    <Check className="size-4 text-ok" aria-hidden />
-                  ) : (
-                    <Copy
-                      className="size-4 opacity-0 transition-opacity group-hover/id:opacity-100 group-focus-visible/id:opacity-100"
-                      aria-hidden
-                    />
-                  )}
-                </button>} /><TooltipContent side="bottom">Copy span id</TooltipContent></Tooltip>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard('spanId', span.span_id)}
+                      className="group/id inline-flex shrink-0 items-center gap-1 rounded-sm font-mono tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      aria-label="copy span id"
+                    >
+                      {span.span_id.slice(0, 12)}
+                      {copiedField === 'spanId' ? (
+                        <Check className="size-4 text-ok" aria-hidden />
+                      ) : (
+                        <Copy
+                          className="size-4 opacity-0 transition-opacity group-hover/id:opacity-100 group-focus-visible/id:opacity-100"
+                          aria-hidden
+                        />
+                      )}
+                    </button>
+                  }
+                />
+                <TooltipContent side="bottom">Copy span id</TooltipContent>
+              </Tooltip>
             </div>
           </div>
-          <Tooltip><TooltipTrigger render={<Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={onClose}
-              aria-label="close panel (esc)"
-              className="-mt-0.5 -mr-1.5"
-            >
-              <X />
-            </Button>} /><TooltipContent side="bottom">Close (Esc)</TooltipContent></Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={onClose}
+                  aria-label="close panel (esc)"
+                  className="-mt-0.5 -mr-1.5"
+                >
+                  <X />
+                </Button>
+              }
+            />
+            <TooltipContent side="bottom">Close (Esc)</TooltipContent>
+          </Tooltip>
         </div>
 
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">

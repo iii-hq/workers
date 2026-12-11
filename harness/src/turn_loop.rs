@@ -4582,7 +4582,7 @@ async fn append_stopped_notice(session: &SessionClient, record: &TurnRecord) {
         .append_custom(
             &record.session_id,
             "notice",
-            json!({ "reason": "stopped", "message": "interrupted by the user." }),
+            json!({ "reason": "stopped", "message": "stopped by user." }),
             &format!("e_{}_stopped", record.turn_id),
             Some(&origin(&record.turn_id)),
         )

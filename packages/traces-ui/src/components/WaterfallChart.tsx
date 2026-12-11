@@ -22,7 +22,6 @@
  * slow one). Reduced motion paints everything at rest.
  */
 
-import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -34,6 +33,7 @@ import {
   Loader2,
   Send,
 } from '@iii-workers/icons'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   memo,

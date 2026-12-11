@@ -1008,7 +1008,7 @@ async fn settle(
             .append_custom(
                 session_id,
                 "notice",
-                json!({ "reason": "stopped", "message": "interrupted by the user." }),
+                json!({ "reason": "stopped", "message": "stopped by user." }),
                 &format!("e_{turn_id}_stopped"),
                 Some(&origin),
             )

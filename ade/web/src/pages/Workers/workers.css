@@ -288,6 +288,12 @@
   gap: 6px;
 }
 
+/* A relationship pill stays a compact 28px chip on a desktop, touch screen
+   or not; the phone layout below gives it the 48px target instead. */
+.wk-relations .wk-pills > button {
+  height: var(--spacing-control-sm);
+}
+
 .wk-buttons {
   justify-content: flex-end;
 }
@@ -605,7 +611,7 @@
 }
 
 .wk-log-level[data-level="INFO"] {
-  color: var(--color-ok);
+  color: var(--color-ok-strong);
 }
 
 .wk-log-level[data-level="WARN"] {
@@ -1476,6 +1482,16 @@
   }
 }
 
+/* The rule above clears the input recipe's shadow, and with it the focus
+   ring (a box-shadow); give it back on keyboard focus and an open list. */
+.wk-surface [data-slot="input"]:focus-visible,
+.wk-surface button[aria-haspopup="listbox"]:focus-visible,
+.wk-surface button[aria-haspopup="listbox"][aria-expanded="true"] {
+  border-color: var(--color-ring);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-ring) 50%, transparent);
+  outline: none;
+}
+
 .wk-surface [data-slot="input"][aria-invalid="true"],
 .wk-surface button[aria-haspopup="listbox"][aria-invalid="true"] {
   border-color: color-mix(in oklab, var(--color-alert) 50%, transparent);
@@ -1943,4 +1959,12 @@
     min-height: 48px;
     padding-block: 12px;
   }
+}
+
+/* Quiet text on a tinted fill (the selected row's detail line, a neutral
+   pill on its muted chip) takes a little more ink to keep 4.5:1 in both
+   themes. */
+[data-list-item][aria-current="page"] .wk-row-detail,
+[data-list-item] [data-pill="default"] {
+  color: color-mix(in oklab, var(--color-ink) 25%, var(--color-ink-faint));
 }

@@ -1580,7 +1580,11 @@ async fn a_row_taken_back_for_an_edit_is_not_drained() {
             let rows = crate::state::list_queued(&deps.iii, "s", cfg.session_timeout_ms)
                 .await
                 .unwrap();
-            let user = rows.iter().find(|r| r.entry_id == "e_user_2").unwrap().clone();
+            let user = rows
+                .iter()
+                .find(|r| r.entry_id == "e_user_2")
+                .unwrap()
+                .clone();
             // The edit's unqueue claims the row first...
             let first = crate::state::swap_queued(&deps.iii, &user, None, cfg.session_timeout_ms)
                 .await
@@ -1598,16 +1602,28 @@ async fn a_row_taken_back_for_an_edit_is_not_drained() {
                     .unwrap();
             let session = deps.session().await;
             let mut delivered = Vec::new();
-            drain_rows(&deps, &session, "s", &mut delivered).await.unwrap();
+            drain_rows(&deps, &session, "s", &mut delivered)
+                .await
+                .unwrap();
             let delivered: Vec<String> = delivered.into_iter().map(|r| r.entry_id).collect();
-            (first, second, stale_rewrite, delivered, queued_entries(&deps).await)
+            (
+                first,
+                second,
+                stale_rewrite,
+                delivered,
+                queued_entries(&deps).await,
+            )
         },
     )
     .await;
     assert!(first, "the edit takes the row");
     assert!(!second, "the drain's claim on the same row fails");
     assert!(!stale_rewrite, "a stale rewrite cannot resurrect it");
-    assert_eq!(delivered, ["e_fire_sub_1"], "only the untouched row goes out");
+    assert_eq!(
+        delivered,
+        ["e_fire_sub_1"],
+        "only the untouched row goes out"
+    );
     assert!(left.is_empty());
 }
 
@@ -3213,24 +3229,10 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
                 "state::list" if data["scope"] == crate::state::QUEUE_SCOPE => {
                     Value::Array(queue.values().cloned().collect())
                 }
-                // The queue's claim (`swap_queued`): swaps only from the exact
-                // stored row; null takes it out.
-                "harness::state::compare-and-set"
-                    if data["scope"] == crate::state::QUEUE_SCOPE =>
-                {
-                    let key = data["key"].as_str().unwrap().to_string();
-                    let current = queue.get(&key).cloned().unwrap_or(Value::Null);
-                    if current == data["expected"] {
-                        if data["value"].is_null() {
-                            queue.remove(&key);
-                        } else {
-                            queue.insert(key, data["value"].clone());
-                        }
-                        json!({"swapped": true})
-                    } else {
-                        json!({"swapped": false, "current": current})
-                    }
-                }
+                "state::get" if data["scope"] == crate::state::QUEUE_SCOPE => queue
+                    .get(data["key"].as_str().unwrap())
+                    .cloned()
+                    .unwrap_or(Value::Null),
                 "state::set" if data["scope"] == crate::state::PROMPT_SCOPE => {
                     let key = data["key"].as_str().unwrap().to_string();
                     prompts.insert(key, data["value"].clone());

@@ -357,6 +357,8 @@ function ConfirmBox({
       tone={tone}
       onConfirm={() => onSettle(true)}
       onCancel={() => onSettle(false)}
+      // A confirmed action focuses what it reveals (the review region).
+      returnFocus="cancel"
     />
   )
 }

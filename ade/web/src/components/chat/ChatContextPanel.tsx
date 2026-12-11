@@ -2527,7 +2527,7 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
           keepMono
           path={suffix}
           title={title ?? suffix}
-          className="font-mono text-meta font-normal text-ink-ghost"
+          variant="meta"
         />
       </span>
     ) : null

@@ -580,7 +580,7 @@ function WorkersPage({
               live={live.live}
               error={Boolean(live.error)}
               label={live.error ? 'Daemon unreachable' : undefined}
-              className="wk-live mr-1"
+              className="mr-1"
             />
             <Button
               variant="secondary"

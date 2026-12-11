@@ -285,7 +285,7 @@ function ChatProjectHeader({
                     keepMono
                     path={tildePath(folder)}
                     title={folder}
-                    className="font-mono text-xs"
+                    variant="menu"
                   />
                 </ChatMenuItem>
               ))}

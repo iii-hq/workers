@@ -214,11 +214,10 @@ export function ConversationRow({
       role="button"
       tabIndex={0}
       aria-current={active ? 'page' : undefined}
-      aria-label={
-        attention
-          ? `open ${conversation.title}, ${activityLabel.toLowerCase()}`
-          : `open ${conversation.title}`
-      }
+      // The name stays `open <title>` (how people and tests find a chat);
+      // a state that needs them is its description, read after the name.
+      aria-label={`open ${conversation.title}`}
+      aria-description={attention ? activityLabel.toLowerCase() : undefined}
       // The title is a heading the model writes after the first ask, so
       // tests (the published quickstart) find a chat by its session id.
       data-conversation-id={conversation.id}

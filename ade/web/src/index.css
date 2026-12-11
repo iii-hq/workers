@@ -359,6 +359,7 @@
      Desaturated to sit with alert/warn; 5.3:1 on cream at 12px (AA). */
   --color-ok: var(--success);
   --color-ok-muted: color-mix(in oklab, var(--success) 12%, transparent);
+  --color-ok-strong: color-mix(in oklab, var(--success) 70%, var(--foreground));
   /* Skills and the agents that carry them: the seed purple, as a glyph,
      a chip tint (`bg-skill/10`) or a 12px label. */
   --color-skill: var(--skill);
@@ -701,6 +702,7 @@
   --color-warn-strong: var(--warning);
   --color-ok: var(--success);
   --color-ok-muted: color-mix(in oklab, var(--success) 12%, transparent);
+  --color-ok-strong: var(--success);
   --color-workdir: var(--chart-2);
   --color-workdir-muted: color-mix(in oklab, var(--chart-2) 14%, transparent);
   /* Glyph tones brighten on near-black so the tint reads as strongly as

@@ -466,6 +466,7 @@ function Pill({
 }) {
   return (
     <span
+      data-pill={tone}
       className={cn(
         'inline-flex h-6 items-center rounded-sm border px-2 font-inter text-xs font-medium tabular-nums',
         tone === 'default' && 'border-border bg-muted text-muted-foreground',

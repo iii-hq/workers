@@ -105,16 +105,23 @@ export function AttributesFilter({ value, onChange }: AttributesFilterProps) {
                 onKeyDown={handleKeyDown}
                 className="h-7 flex-1 rounded-md px-2 font-mono text-sm"
               />
-              <Tooltip><TooltipTrigger render={<Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => handleRemove(id)}
-                  aria-label="remove attribute"
-                  className="text-muted-foreground"
-                >
-                  <X />
-                </Button>} /><TooltipContent side="bottom">Remove</TooltipContent></Tooltip>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => handleRemove(id)}
+                      aria-label="remove attribute"
+                      className="text-muted-foreground"
+                    >
+                      <X />
+                    </Button>
+                  }
+                />
+                <TooltipContent side="bottom">Remove</TooltipContent>
+              </Tooltip>
             </div>
           ))}
         </div>

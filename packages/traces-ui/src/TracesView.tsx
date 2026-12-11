@@ -95,8 +95,8 @@ import { NEUTRAL_SURFACE } from './ui/neutral-surface'
 import { Skeleton } from './ui/Skeleton'
 import { StatusPanel } from './ui/StatusPanel'
 import { Button } from './ui/shadcn/button'
-import { cn } from './ui/utils'
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/shadcn/tooltip'
+import { cn } from './ui/utils'
 
 const PAGE_SIZES = [25, 50, 100]
 
@@ -1039,14 +1039,21 @@ function TracesPage({
       <span className="truncate">
         {activeConversation?.title ?? sessionScope}
       </span>
-      <Tooltip><TooltipTrigger render={<button
-          type="button"
-          onClick={() => setScopeDismissedFor(sessionScope)}
-          aria-label="show all sessions"
-          className="mr-1 flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-        >
-          <X className="size-4" aria-hidden />
-        </button>} /><TooltipContent side="bottom">Show all sessions</TooltipContent></Tooltip>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              onClick={() => setScopeDismissedFor(sessionScope)}
+              aria-label="show all sessions"
+              className="mr-1 flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <X className="size-4" aria-hidden />
+            </button>
+          }
+        />
+        <TooltipContent side="bottom">Show all sessions</TooltipContent>
+      </Tooltip>
     </span>
   ) : null
 

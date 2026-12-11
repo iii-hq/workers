@@ -9,8 +9,8 @@
 // reuses `TraceListRow`, so selection, labelling, and hide-function all
 // behave exactly like the flat list.
 
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ChevronRight, Layers, Loader2 } from '@iii-workers/icons'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import type { TraceGroup } from '../api/traces'
 import type { TraceListItem } from '../hooks/useTraceData'

@@ -61,25 +61,41 @@ export function TraceDetailSkeleton({
         </div>
         <Skeleton className="h-6 w-20 rounded-md" />
         {chatLink?.turnId && onOpenMessage ? (
-          <Tooltip><TooltipTrigger render={<Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => onOpenMessage(chatLink)}
-              aria-label="go to message"
-            >
-              <LocateFixed />
-            </Button>} /><TooltipContent side="bottom">Open the chat at this trace's message</TooltipContent></Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => onOpenMessage(chatLink)}
+                  aria-label="go to message"
+                >
+                  <LocateFixed />
+                </Button>
+              }
+            />
+            <TooltipContent side="bottom">
+              Open the chat at this trace's message
+            </TooltipContent>
+          </Tooltip>
         ) : null}
-        <Tooltip><TooltipTrigger render={<Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClose}
-            aria-label="close trace detail"
-          >
-            <X />
-          </Button>} /><TooltipContent side="bottom">Close (Esc)</TooltipContent></Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={onClose}
+                aria-label="close trace detail"
+              >
+                <X />
+              </Button>
+            }
+          />
+          <TooltipContent side="bottom">Close (Esc)</TooltipContent>
+        </Tooltip>
       </div>
 
       {/* ── view toolbar ── */}

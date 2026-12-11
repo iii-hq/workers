@@ -1,6 +1,6 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
-import { cn } from 'cn'
 import { XIcon } from '@iii-workers/icons'
+import { cn } from 'cn'
 import type * as React from 'react'
 import { NEUTRAL_SURFACE } from '../neutral-surface'
 import { Button } from './button'

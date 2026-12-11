@@ -22,9 +22,9 @@ import {
   useCopyToClipboard,
 } from '../lib/traceUtils'
 import { Button } from '../ui/shadcn/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/shadcn/tooltip'
 import { cn } from '../ui/utils'
 import { LiveBadge } from './LiveBadge'
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/shadcn/tooltip'
 
 interface TraceHeaderProps {
   data: WaterfallData
@@ -143,43 +143,66 @@ export function TraceHeader({
             <StatCell key={cell.label} {...cell} />
           ))}
         </dl>
-        <Tooltip><TooltipTrigger render={<button
-            type="button"
-            onClick={() => copy('traceId', traceId)}
-            aria-label="copy trace id"
-            className="group hidden h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @lg:flex"
-          >
-            <span className="tabular-nums">{traceId.substring(0, 12)}</span>
-            {copied ? (
-              <Check className="size-4 text-ok" aria-hidden />
-            ) : (
-              <Copy
-                className="size-4 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-                aria-hidden
-              />
-            )}
-          </button>} /><TooltipContent side="bottom">Copy trace id</TooltipContent></Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                onClick={() => copy('traceId', traceId)}
+                aria-label="copy trace id"
+                className="group hidden h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @lg:flex"
+              >
+                <span className="tabular-nums">{traceId.substring(0, 12)}</span>
+                {copied ? (
+                  <Check className="size-4 text-ok" aria-hidden />
+                ) : (
+                  <Copy
+                    className="size-4 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                    aria-hidden
+                  />
+                )}
+              </button>
+            }
+          />
+          <TooltipContent side="bottom">Copy trace id</TooltipContent>
+        </Tooltip>
         <LiveBadge live={live} />
         {chatLink?.turnId && onOpenMessage ? (
-          <Tooltip><TooltipTrigger render={<Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => onOpenMessage(chatLink)}
-              aria-label="go to message"
-            >
-              <LocateFixed />
-            </Button>} /><TooltipContent side="bottom">Open the chat at this trace's message</TooltipContent></Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => onOpenMessage(chatLink)}
+                  aria-label="go to message"
+                >
+                  <LocateFixed />
+                </Button>
+              }
+            />
+            <TooltipContent side="bottom">
+              Open the chat at this trace's message
+            </TooltipContent>
+          </Tooltip>
         ) : null}
-        <Tooltip><TooltipTrigger render={<Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClose}
-            aria-label="close trace detail"
-          >
-            <X />
-          </Button>} /><TooltipContent side="bottom">Close (Esc)</TooltipContent></Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={onClose}
+                aria-label="close trace detail"
+              >
+                <X />
+              </Button>
+            }
+          />
+          <TooltipContent side="bottom">Close (Esc)</TooltipContent>
+        </Tooltip>
       </div>
     </div>
   )

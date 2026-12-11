@@ -57,6 +57,11 @@
       "count": 36
     }
   },
+  "src/components/chat/ChatContextPanel.tsx": {
+    "shadcn/require-static-classes": {
+      "count": 2
+    }
+  },
   "src/components/chat/ChatPanel.tsx": {
     "shadcn/no-restyle": {
       "count": 5
@@ -499,7 +504,7 @@
   },
   "src/components/sidebar/ConversationRow.tsx": {
     "shadcn/require-static-classes": {
-      "count": 1
+      "count": 2
     }
   },
   "src/components/sidebar/ConversationSidebar.tsx": {
@@ -566,11 +571,6 @@
       "count": 1
     }
   },
-  "src/components/workspace/pane-controls.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    }
-  },
   "src/demo/EmptyState.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 5
@@ -597,7 +597,7 @@
       "count": 6
     },
     "shadcn/no-restyle": {
-      "count": 4
+      "count": 16
     }
   },
   "src/lib/syntax.tsx": {
@@ -635,7 +635,7 @@
   },
   "src/pages/Workers/add-worker.tsx": {
     "shadcn/no-restyle": {
-      "count": 29
+      "count": 12
     }
   },
   "src/pages/Workers/components/WorkerConfigurationPanel.tsx": {
@@ -659,11 +659,8 @@
     }
   },
   "src/pages/Workers/components/kit.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
-      "count": 22
+      "count": 6
     }
   },
   "src/pages/Workers/container.tsx": {
