@@ -102,11 +102,16 @@ then emit. The approval mark is a `state::compare-and-set` that writes the
 value as read with `approved: true`, so unknown fields survive; when the
 key no longer holds the value read (another resolve settled it, or a new
 hold replaced it), resolve writes nothing, emits nothing and answers
-`resolved: false`. A failed `harness::function::resolve` removes the mark
-with a compare-and-set against the marked value, which leaves a record
-settled meanwhile as it is. After the resume, the stored record counts as
-the one resolved whether or not it carries the mark, so a `deny` that read
-it unmarked still settles it.
+`resolved: false`. A mark has a single owner: an `allow` that reads a
+record already marked by another resolve stops the same way, so only the
+resolve that wrote the mark resumes the call, unmarks it or deletes it. A
+failed `harness::function::resolve` removes the mark with a
+compare-and-set against the marked value, which leaves a record settled
+meanwhile as it is; a later `allow` can then own the released record. A
+record left marked (a crashed owner, a failed unmark) is settled by a
+`deny` or by turn/session cleanup, not by a retried `allow`. After the
+resume, the stored record counts as the one resolved whether or not it
+carries the mark, so a `deny` that read it unmarked still settles it.
 
 Crash ordering in resolve: `harness::function::resolve` **first**, then
 delete, then emit. A crash between resolve and delete leaks one record until
