@@ -52,8 +52,9 @@ pub struct ConversationSummary {
     pub source: Source,
     pub title: String,
     pub cwd: Option<String>,
-    /// Claude Code only: the folder the session was started in, which its
-    /// history is filed under. The agent resumes the session from there.
+    /// The folder a continued chat runs in. Claude Code: the folder the session was started
+    /// in, which its history is filed under. Codex: the folder of the thread's latest settings,
+    /// as `codex resume` picks it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launch_cwd: Option<String>,
     pub created_at: i64,
@@ -320,11 +321,13 @@ fn records(mut reader: impl BufRead, mut visit: impl FnMut(Value) -> Result<()>)
 fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Result<Transcript> {
     let mut messages = Vec::new();
     let mut cwd = None;
+    let mut launch_cwd = None;
     let mut folders = Vec::new();
     let mut title = None;
     let incomplete = match source {
         Source::Codex => {
             let mut has_meta = false;
+            let mut settings_cwd = None;
             let mut provider = None;
             let mut model = None;
             let mut seen = HashSet::new();
@@ -395,6 +398,12 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                             text(payload, "type") != Some("thread_rolled_back"),
                             "Rewound Codex histories are not supported in this import"
                         );
+                        if text(payload, "type") == Some("thread_settings_applied")
+                            && text(payload, "thread_id") == Some(id)
+                            && let Some(folder) = text(&payload["thread_settings"], "cwd")
+                        {
+                            settings_cwd = Some(folder.to_owned());
+                        }
                         if text(payload, "type") != Some("item_completed") {
                             return Ok(());
                         }
@@ -460,6 +469,7 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                 Ok(())
             })?;
             ensure!(has_meta, "Codex session metadata is missing");
+            launch_cwd = settings_cwd.or_else(|| cwd.clone());
             ensure!(
                 messages.iter().any(ExternalMessage::is_turn),
                 "No supported Codex messages found; completed item events are required"
@@ -664,7 +674,7 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
             source,
             title,
             cwd,
-            launch_cwd: None,
+            launch_cwd,
             created_at: first.timestamp,
             updated_at: modified_at.max(last.timestamp),
             message_count,
@@ -1536,5 +1546,72 @@ mod tests {
         let transcript = read_at(Source::ClaudeCode, &root, ID).unwrap();
         assert_eq!(transcript.conversation.launch_cwd, None);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    const OTHER: &str = "0198ff66-9317-7000-8000-000000000002";
+    fn settings(thread: Option<&str>, cwd: &str) -> Value {
+        let mut payload = json!({"type":"thread_settings_applied","thread_settings":{"cwd":cwd}});
+        if let Some(thread) = thread {
+            payload["thread_id"] = json!(thread);
+        }
+        json!({"type":"event_msg","payload":payload})
+    }
+    fn codex_user() -> Value {
+        json!({"type":"event_msg","payload":{"type":"item_completed","completed_at_ms":1000,"item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"hello"},{"type":"image","image_url":"private"}]}}})
+    }
+    fn codex_agent() -> Value {
+        json!({"type":"event_msg","payload":{"type":"item_completed","completed_at_ms":2000,"item":{"type":"AgentMessage","id":"a1","content":[{"type":"Text","text":"hello back"}]}}})
+    }
+
+    #[test]
+    fn codex_continues_in_the_folder_of_its_latest_own_settings() {
+        let bytes = jsonl(vec![
+            json!({"type":"session_meta","payload":{"id":ID,"cwd":"/work/app","model_provider":"openai"}}),
+            settings(Some(ID), "/work/app"),
+            codex_user(),
+            settings(Some(ID), "/work/app/sub"),
+            codex_agent(),
+        ]);
+        let result = parse(Source::Codex, ID, bytes.as_slice(), 3000).unwrap();
+        assert_eq!(
+            result.conversation.launch_cwd.as_deref(),
+            Some("/work/app/sub")
+        );
+        assert_eq!(result.conversation.cwd.as_deref(), Some("/work/app"));
+    }
+
+    #[test]
+    fn codex_ignores_settings_it_does_not_own() {
+        let bytes = jsonl(vec![
+            json!({"type":"session_meta","payload":{"id":ID,"cwd":"/project","model_provider":"openai"}}),
+            settings(Some(OTHER), "/elsewhere"),
+            settings(None, "/unowned"),
+            codex_user(),
+            codex_agent(),
+        ]);
+        let result = parse(Source::Codex, ID, bytes.as_slice(), 3000).unwrap();
+        assert_eq!(result.conversation.launch_cwd.as_deref(), Some("/project"));
+    }
+
+    #[test]
+    fn codex_without_settings_continues_in_its_first_folder() {
+        let bytes = jsonl(vec![
+            json!({"type":"session_meta","payload":{"id":ID,"cwd":"/project","model_provider":"openai"}}),
+            codex_user(),
+            codex_agent(),
+        ]);
+        let result = parse(Source::Codex, ID, bytes.as_slice(), 3000).unwrap();
+        assert_eq!(result.conversation.launch_cwd.as_deref(), Some("/project"));
+    }
+
+    #[test]
+    fn codex_without_any_folder_has_none_to_continue_in() {
+        let bytes = jsonl(vec![
+            json!({"type":"session_meta","payload":{"id":ID,"model_provider":"openai"}}),
+            codex_user(),
+            codex_agent(),
+        ]);
+        let result = parse(Source::Codex, ID, bytes.as_slice(), 3000).unwrap();
+        assert_eq!(result.conversation.launch_cwd, None);
     }
 }
