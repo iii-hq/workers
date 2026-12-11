@@ -164,14 +164,18 @@ the gate hold/deny.
   in any mode (denied even under `full`, whatever the grants); `always_ask`
   lists patterns a person approves every time (held even under `full` and
   `auto`; only an `approved_always` grant for the exact function lets a call
-  through, and a call whose first matching inline rule is a `deny` stays
+  through, and a call whose first matching inline rule is a `deny`, or that
+  no inline rule matches and the policy denies or cannot answer for, stays
   denied). Patterns use
   the `rules` grammar without `!`. A list with a bad pattern is refused whole:
-  boot fails (a `--config` seed included), a reload keeps the last good
+  boot fails on a stored value with one (a `--config` seed with one fails to
+  load, which stops a first boot), a reload keeps the last good
   configuration, and the schema refuses the common mistakes at the form.
   While either list is non-empty, the gate denies `configuration::set`,
-  `ensure`, `register` and `migrate` to agents in every mode, so no agent can
-  rewrite the entry that holds the floor.
+  `ensure`, `register` and `migrate` to agents in every mode, so no agent
+  rewrites the entry that holds the floor through them. Anything else that
+  can change the stored entry (its files, through a shell) is the
+  deployment's to keep away from agents, or in `never`.
   An `approved_always` grant lifts `always_ask` for its function in that
   session whenever it was made, before the function joined `always_ask` too.
   Grants come from `approval::approve-always`: the console's "approve always"

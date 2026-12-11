@@ -68,7 +68,9 @@ const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
 /// Fixed args of the `harness::hook::on-pre-call` observer — approval-gate
 /// consults on every function call.
 const HOOK_FUNCTIONS: &[&str] = &["*"];
-const HOOK_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const HOOK_TIMEOUT_MS: u64 = 5_000;
+/// Kept back from the hook's budget for writing a pending record.
+pub(crate) const HOLD_WRITE_RESERVE_MS: u64 = 750;
 const HOOK_ON_ERROR: &str = "fail_closed";
 
 /// Fixed args of the `harness::hook::on-post-call` observer for

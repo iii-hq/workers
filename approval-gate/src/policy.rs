@@ -17,7 +17,6 @@
 
 use std::time::Duration;
 
-use async_trait::async_trait;
 use iii_sdk::{CallRequest, IIIClient};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -33,28 +32,26 @@ pub const DEFAULT_POLICY_TIMEOUT_MS: u64 = 2_000;
 /// 5000 ms and fails closed past it; a policy that answers `needs_approval`
 /// late must leave the hold time to write its pending record.
 pub const POLICY_TIMEOUT_LIMIT_MS: u64 = 4_000;
+// The policy's limit leaves the hook time to hold: keep it below what the hook
+// has once time is kept back for writing the record.
+const _: () = assert!(
+    POLICY_TIMEOUT_LIMIT_MS
+        < crate::configuration::HOOK_TIMEOUT_MS - crate::configuration::HOLD_WRITE_RESERVE_MS
+);
+
+/// One policy call, owning what it needs, so [`consult`] can run it detached.
+pub type PolicyCall = std::pin::Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 
 /// How the gate reaches the policy function. The engine client in
 /// production; a fake in the unit tests of the decision ladder.
-#[async_trait]
 pub trait PolicyClient: Send + Sync {
-    /// Call `function_id` with `payload`, failing after `timeout_ms`.
-    async fn ask(
-        &self,
-        function_id: &str,
-        payload: Value,
-        timeout_ms: u64,
-    ) -> Result<Value, String>;
+    /// The call of `function_id` with `payload`, ending after `timeout_ms`.
+    /// An error is a failure's kind, never a remote message.
+    fn ask(&self, function_id: &str, payload: Value, timeout_ms: u64) -> PolicyCall;
 }
 
-#[async_trait]
 impl PolicyClient for IIIClient {
-    async fn ask(
-        &self,
-        function_id: &str,
-        payload: Value,
-        timeout_ms: u64,
-    ) -> Result<Value, String> {
+    fn ask(&self, function_id: &str, payload: Value, timeout_ms: u64) -> PolicyCall {
         let client = self.clone();
         let request = CallRequest {
             function_id: function_id.to_string(),
@@ -62,7 +59,34 @@ impl PolicyClient for IIIClient {
             action: None,
             timeout_ms: Some(timeout_ms),
         };
-        detached(async move { client.call(request).await.map_err(|e| e.to_string()) }).await
+        Box::pin(async move { client.call(request).await.map_err(|e| error_kind(&e)) })
+    }
+}
+
+/// What kind of failure an SDK error is, without its text: the failure the
+/// gate logs and acts on, since a remote error's message can carry the policy
+/// function's own words.
+pub(crate) fn error_kind(error: &iii_sdk::errors::Error) -> String {
+    use iii_sdk::errors::Error;
+    match error {
+        Error::NotConnected => "not connected".into(),
+        Error::Timeout => "timed out".into(),
+        // The code comes from whoever answered, a policy function included:
+        // keep only an identifier's characters, and not many of them.
+        Error::Remote { code, .. } => {
+            let code: String = code
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+                .take(64)
+                .collect();
+            format!("remote error ({code})")
+        }
+        Error::Runtime(_) => "runtime error".into(),
+        Error::Handler(_) => "handler error".into(),
+        Error::Serde(_) => "serialization error".into(),
+        Error::WebSocket(_) => "websocket error".into(),
+        Error::StreamAborted { .. } => "stream aborted".into(),
+        _ => "other error".into(),
     }
 }
 
@@ -71,13 +95,20 @@ impl PolicyClient for IIIClient {
 /// still runs to the SDK's own deadline, whose timeout branch removes the
 /// SDK's waiting reply. Dropping the SDK's future instead would leave that
 /// reply registered until an answer came.
+///
+/// The task carries the handler's invocation and trace context, as an awaited
+/// call would: the call it makes joins the handler's trace and names the same
+/// caller.
 pub(crate) async fn detached<F>(call: F) -> Result<Value, String>
 where
     F: Future<Output = Result<Value, String>> + Send + 'static,
 {
+    use opentelemetry::context::FutureExt as _;
+    let call = iii_sdk::scope(iii_sdk::current_invocation(), call)
+        .with_context(opentelemetry::Context::current());
     tokio::spawn(call)
         .await
-        .map_err(|e| format!("the policy call's task ended: {e}"))?
+        .map_err(|_| "the call's task ended without an answer".to_string())?
 }
 
 /// One call, as the policy sees it.
@@ -150,9 +181,8 @@ pub enum PolicyVerdict {
 
 /// Ask the policy about one call. The gate waits `timeout_ms` and no longer,
 /// so a client that never answers ends in a deny within the budget. The
-/// budget also goes to the client, whose call runs detached
-/// ([`detached`]) and ends at its own deadline even after the gate stopped
-/// waiting.
+/// budget also goes to the client, and its call runs detached ([`detached`]),
+/// so it ends at its own deadline even after the gate stopped waiting.
 pub async fn consult(
     client: &dyn PolicyClient,
     policy: &PolicyConfig,
@@ -160,7 +190,7 @@ pub async fn consult(
 ) -> PolicyVerdict {
     let payload = serde_json::to_value(request).expect("PolicyRequest serializes");
     let budget = Duration::from_millis(policy.timeout_ms);
-    let asked = client.ask(&policy.function_id, payload, policy.timeout_ms);
+    let asked = detached(client.ask(&policy.function_id, payload, policy.timeout_ms));
     match tokio::time::timeout(budget, asked).await {
         Ok(Ok(reply)) => parse_reply(reply, &policy.function_id),
         Ok(Err(error)) => PolicyVerdict::Unavailable { error },
@@ -246,12 +276,37 @@ fn is_format_control(c: char) -> bool {
     )
 }
 
-/// The constraint's words go into the message too: bound them like a reason.
+/// The constraint's words go into the message too: bound them like a reason,
+/// the value included. After redaction each string in it is made one clean
+/// line, and a value whose JSON is longer than a reason may be becomes that
+/// JSON as one clipped line.
 fn bounded_constraint(c: MatchedConstraint) -> MatchedConstraint {
+    let value = model_value(redact(&c.value));
+    let value = match serde_json::to_string(&value) {
+        Ok(text) if text.chars().count() > crate::redact::ARGS_EXCERPT_LEN_CAP => {
+            Value::String(model_text(&text).unwrap_or_default())
+        }
+        _ => value,
+    };
     MatchedConstraint {
         field: model_text(&c.field).unwrap_or_default(),
         operator: model_text(&c.operator).unwrap_or_default(),
-        value: redact(&c.value),
+        value,
+    }
+}
+
+/// Every string in `value` as [`model_text`] gives it.
+fn model_value(value: Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(model_text(&text).unwrap_or_default()),
+        Value::Array(items) => Value::Array(items.into_iter().map(model_value).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (model_text(&key).unwrap_or_default(), model_value(value)))
+                .collect(),
+        ),
+        other => other,
     }
 }
 
@@ -312,20 +367,102 @@ mod tests {
         }
     }
 
-    /// `consult` waits exactly `timeout_ms` for a client that never answers.
+    /// The gate and iii-sdk share one `opentelemetry`: with two copies,
+    /// `detached` would hand on a context the SDK never reads, and detached
+    /// calls would leave the handler's trace.
+    #[test]
+    fn the_lockfile_holds_one_opentelemetry() {
+        let lock = include_str!("../Cargo.lock");
+        assert_eq!(lock.matches("\nname = \"opentelemetry\"\n").count(), 1);
+    }
+
+    /// The log names a failure's kind, never the text a policy put in it.
+    #[test]
+    fn an_error_kind_drops_the_text() {
+        const MARKER: &str = "MARKER-91c2-secret";
+        let remote = iii_sdk::errors::Error::Remote {
+            code: "invocation_failed".into(),
+            message: MARKER.into(),
+            stacktrace: Some(MARKER.into()),
+        };
+        assert_eq!(error_kind(&remote), "remote error (invocation_failed)");
+        assert_eq!(
+            error_kind(&iii_sdk::errors::Error::Handler(MARKER.into())),
+            "handler error"
+        );
+        assert_eq!(error_kind(&iii_sdk::errors::Error::Timeout), "timed out");
+        // A code a policy forges stays one short token: no line break or
+        // space to fake a log line with, and at most 64 characters.
+        let forged = iii_sdk::errors::Error::Remote {
+            code: format!("x\n{} level=error", "y".repeat(100)),
+            message: String::new(),
+            stacktrace: None,
+        };
+        let kind = error_kind(&forged);
+        let code = kind
+            .strip_prefix("remote error (")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .expect("a remote error kind");
+        assert!(!code.contains('\n') && !code.contains(' '), "{kind}");
+        assert!(code.chars().count() <= 64, "{kind}");
+    }
+
+    /// The detached task runs in the handler's invocation and trace context,
+    /// so the call it makes is traced and attributed as an awaited one is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_detached_call_keeps_the_invocation_and_trace_context() {
+        use opentelemetry::context::FutureExt as _;
+        #[derive(Debug)]
+        struct Marker;
+        let invocation = iii_sdk::InvocationCtx {
+            function_id: "approval::gate".into(),
+            invocation_id: "inv_1".into(),
+            caller: None,
+            activation: None,
+            observe_depth: 1,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        };
+        // Not attached to this thread: only what `detached` hands on reaches
+        // the task, wherever it runs.
+        let cx = opentelemetry::Context::current_with_value(Marker);
+        let seen = iii_sdk::scope(
+            invocation,
+            detached(async {
+                let invocation = iii_sdk::current_invocation();
+                let traced = opentelemetry::Context::current().get::<Marker>().is_some();
+                Ok(json!({
+                    "invocation": invocation.map(|i| i.invocation_id),
+                    "traced": traced,
+                }))
+            }),
+        )
+        .with_context(cx)
+        .await
+        .unwrap();
+        assert_eq!(seen, json!({ "invocation": "inv_1", "traced": true }));
+    }
+
+    /// `consult` waits exactly `timeout_ms` for a client that never answers
+    /// within it, and the call it stopped waiting for still runs on to its
+    /// own deadline (the SDK's, which drops its waiting reply there): it is
+    /// `consult` that detaches it, whatever the client.
     #[tokio::test(start_paused = true)]
-    async fn consult_waits_exactly_its_budget() {
-        struct Silent;
-        #[async_trait]
-        impl PolicyClient for Silent {
-            async fn ask(&self, _: &str, _: Value, _: u64) -> Result<Value, String> {
-                detached(async {
+    async fn consult_waits_exactly_its_budget_and_detaches_the_call() {
+        struct Slow(Arc<AtomicBool>);
+        impl PolicyClient for Slow {
+            fn ask(&self, _: &str, _: Value, _: u64) -> PolicyCall {
+                let ended = Arc::clone(&self.0);
+                Box::pin(async move {
                     tokio::time::sleep(Duration::from_secs(60)).await;
+                    ended.store(true, Ordering::SeqCst);
                     Err("timed out".to_string())
                 })
-                .await
             }
         }
+        let ended = Arc::new(AtomicBool::new(false));
+        let client = Slow(Arc::clone(&ended));
         let policy = PolicyConfig {
             function_id: "p::check".into(),
             timeout_ms: 2_000,
@@ -334,10 +471,16 @@ mod tests {
         let request = PolicyRequest::new("mail::send", None, "s_1", &args);
         let started = tokio::time::Instant::now();
         assert!(matches!(
-            consult(&Silent, &policy, &request).await,
+            consult(&client, &policy, &request).await,
             PolicyVerdict::Unavailable { .. }
         ));
         assert_eq!(started.elapsed(), Duration::from_millis(2_000));
+        assert!(!ended.load(Ordering::SeqCst));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(
+            ended.load(Ordering::SeqCst),
+            "the call ran on to its own deadline"
+        );
     }
 
     #[test]
@@ -380,6 +523,59 @@ mod tests {
                 }),
             }
         );
+    }
+
+    /// A constraint value reaches the model as clean, bounded text: no
+    /// control or bidi characters, and no longer than a reason.
+    #[test]
+    fn a_constraint_value_is_cleaned_and_bounded() {
+        let PolicyVerdict::Deny {
+            matched_constraint: Some(c),
+            ..
+        } = parse_reply(
+            json!({
+                "decision": "deny",
+                "matched_constraint": {
+                    "field": "env",
+                    "operator": "in",
+                    "value": ["pro\u{202E}d\nnext", "x".repeat(2_000)]
+                }
+            }),
+            "p",
+        )
+        else {
+            panic!("expected a deny with its constraint");
+        };
+        let text = c.value.to_string();
+        assert!(
+            !text.contains('\u{202E}') && !text.contains("\\n"),
+            "{text}"
+        );
+        assert!(
+            c.value
+                .as_str()
+                .is_some_and(|v| v.chars().count() <= crate::redact::ARGS_EXCERPT_LEN_CAP + 1),
+            "{text}"
+        );
+    }
+
+    /// Object keys in a constraint value are cleaned too.
+    #[test]
+    fn a_constraint_value_key_is_cleaned() {
+        let PolicyVerdict::Deny {
+            matched_constraint: Some(c),
+            ..
+        } = parse_reply(
+            json!({
+                "decision": "deny",
+                "matched_constraint": { "field": "f", "operator": "o", "value": { "a\u{202E}b": 1 } }
+            }),
+            "p",
+        )
+        else {
+            panic!("expected a deny with its constraint");
+        };
+        assert!(!c.value.to_string().contains('\u{202E}'), "{}", c.value);
     }
 
     #[test]

@@ -54,18 +54,27 @@ adapt to).
    release a call a person has yet to decide (two copies of one step running
    at once may both ask). The floor's denials (`ladder::floor_denial`: a
    `never` match, the configuration-write guard) run before that check, so
-   a call added to `never` after it was held is denied, not held again. A
-   record a person approved for this call (see the hold path) falls through
-   instead, so a deny below still denies it. A failed read falls through; the hold path reads again and fails closed.
-   Without a policy the ladder runs again, as it always has.
+   a call added to `never` after it was held is denied, not held again, and
+   the record it left is removed with a `pending_resolved` deny. Anything
+   stored under the key counts as a waiting call, a record that does not
+   parse included, except a record a person approved for this call (see the
+   hold path), which falls through so a deny below still denies it. A failed
+   read denies (`gate_unavailable`) rather than ask
+   the policy again. Without a policy the ladder runs again, as it always
+   has. `approval::evaluate` runs the same ladder but reports a policy
+   `allow` as `needs_approval` (a probe's arguments are not the call's), and
+   `approval::resolve` checks the floor before it releases a held call: a
+   function put in `never` while it waited gets the floor's denial, not
+   `execute`.
 4. The deployment floor, which no mode lifts: a `never` match → deny (the
    permissions envelope, the pattern as `rule_id`), in every mode, whatever
    the grants; while `never` or `always_ask` is non-empty, a call to one of
    `ladder::CONFIGURATION_WRITES` (`configuration::set` / `ensure` /
    `register` / `migrate`, any namespace) → deny `floor_protects_itself`, so
    no agent rewrites the entry that holds the floor; an `always_ask` match → **hold** in every mode, unless the
-   first inline rule to match the call is a `deny` (deny: the floor only
-   makes the gate stricter) or an `approved_always` grant covers that exact call
+   first inline rule to match the call is a `deny`, or no inline rule matches
+   and the policy denies it or cannot answer (deny: the floor only makes the
+   gate stricter), or an `approved_always` grant covers that exact call
    (`decision::approved_always_hit`), which continues. Such a grant is
    honoured whenever it was made, including before the function joined
    `always_ask`; only `approval::approve-always` writes one. `never` wins. Both lists compile through the rule
@@ -79,7 +88,9 @@ adapt to).
    call's id as it arrived.
 5. Config rules fallback: `allow` → continue; `deny` → deny with the permissions
    envelope reason.
-6. No rule matched: without `policy` configured → **hold**. With one, call
+6. No rule matched: without `policy` configured, or with a `rules` list
+   that does not compile (its denies are gone, so the policy is not asked),
+   → **hold**. With one, call
    `policy.function_id` with `{ function_id, namespace?, session_id, args }`
    (args whole but for credential-keyed values, `redact::redact_secrets`)
    under `policy.timeout_ms`: `allow` → continue; `deny` → deny with the
@@ -98,14 +109,17 @@ Steps 4-6 live in `ladder::decide`, which `approval::evaluate` runs too
 (asking the policy, never writing).
 
 7. Hold path:
-   - Idempotency backstop: an existing record (a duplicate that raced past
-     step 3) returns `hold` with `pending_timeout_ms: 0` without rewriting or
-     re-emitting. A `function` record marked approved for the same function
-     id, namespace and turn instead lets the gate continue: the resumed call
-     reaches a later binding of the gate, which must not hold it again. A
-     record marked approved in another turn still holds.
-   - `session::get` soft-fetch under a fixed 1s budget; context fields are
-     omitted on any failure.
+   - Idempotency backstop: an existing record (any redelivered step without a
+     policy; a duplicate that raced past step 3 with one) returns
+     `{"decision": "hold"}` without rewriting or re-emitting. A `function`
+     record marked approved for the same function id, namespace and turn
+     instead lets the gate continue: the resumed call reaches a later binding
+     of the gate, which must not hold it again. A record marked approved in
+     another turn still holds.
+   - `session::get` soft-fetch, detached, under what is left of the hook's
+     5 s after 750 ms is kept back for the write (at most 1 s); context
+     fields are omitted on any failure. With nothing left, the call is
+     denied (`gate_unavailable`) and no record is written.
    - Record written **synchronously before returning hold** — write failure
      → deny (`gate_unavailable`), never hold blind. A non-null `old_value`
      on the write means a concurrent duplicate won the race: skip emission.

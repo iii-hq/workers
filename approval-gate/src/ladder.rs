@@ -9,8 +9,9 @@
 //!      ([`CONFIGURATION_WRITES`]) → deny too, in every mode: the floor
 //!      protects itself from an agent that would rewrite the gate's entry
 //!   3. `always_ask` match → hold, in every mode, unless the first inline
-//!      rule to match the call is a `deny` (it stays denied: the floor only
-//!      ever makes the gate stricter) or an approved_always grant covers this
+//!      rule to match the call is a `deny`, or no inline rule matches and the
+//!      policy denies it or cannot answer (it stays denied: the floor only
+//!      ever makes the gate stricter), or an approved_always grant covers this
 //!      exact call (written only by `approval::approve-always`, whenever it
 //!      was made);
 //!      `always_allow`, allow rules and the policy do not lift it
@@ -100,7 +101,8 @@ pub enum HoldCause {
     AlwaysAsk { pattern: String },
     /// The policy allowed a probe. Its arguments are placeholders or a
     /// binding's, not those of the call that will run, so it allows nothing
-    /// unattended (stock answered an unmatched probe this way too).
+    /// unattended (the gate without a policy answers an unmatched probe this
+    /// way too).
     PolicyAllowedProbe,
 }
 
@@ -114,7 +116,7 @@ pub async fn decide(
     if decision::is_human_only(call.function_id) {
         return Outcome::Deny(Denial::HumanOnly);
     }
-    if let Some(floor) = floor(cfg, settings, call) {
+    if let Some(floor) = floor(cfg, settings, call, policy_client, asker).await {
         return floor;
     }
     if decision::pre_policy_allow(
@@ -125,7 +127,14 @@ pub async fn decide(
     ) {
         return Outcome::Allow;
     }
-    match cfg.permissions().check_call(
+    // A `rules` list that does not compile is dropped whole (every call then
+    // holds, as it always has). Its denies are dropped with it, so the policy
+    // is not asked either: it would decide calls the operator's lines deny.
+    let (permissions, rules_valid) = match cfg.rules_if_valid() {
+        Some(permissions) => (permissions, true),
+        None => (cfg.permissions(), false),
+    };
+    match permissions.check_call(
         call.namespace,
         call.implicit_namespace,
         call.function_id,
@@ -142,45 +151,54 @@ pub async fn decide(
         }),
         Decision::NeedsApproval => match &cfg.policy {
             None => Outcome::Hold(HoldCause::NoRule),
-            Some(policy_cfg) => {
-                let request = PolicyRequest::new(
-                    call.function_id,
-                    call.namespace,
-                    call.session_id,
-                    call.arguments,
-                );
-                let policy_id = policy_cfg.function_id.clone();
-                match policy::consult(policy_client, policy_cfg, &request).await {
-                    PolicyVerdict::Allow => match asker {
-                        Asker::Gate => Outcome::Allow,
-                        Asker::Probe => Outcome::Hold(HoldCause::PolicyAllowedProbe),
-                    },
-                    PolicyVerdict::Deny {
-                        rule_id,
-                        reason,
-                        matched_constraint,
-                    } => Outcome::Deny(Denial::Policy {
-                        rule_id,
-                        reason,
-                        matched_constraint,
-                    }),
-                    PolicyVerdict::NeedsApproval { reason } => {
-                        Outcome::Hold(HoldCause::Policy { reason })
-                    }
-                    PolicyVerdict::Unparseable { error } => {
-                        tracing::warn!(policy = %policy_id, error = %error, "unparseable policy reply; holding the call");
-                        Outcome::Hold(HoldCause::PolicyUnparseable {
-                            policy: policy_id,
-                            error,
-                        })
-                    }
-                    PolicyVerdict::Unavailable { error } => {
-                        tracing::warn!(policy = %policy_id, error = %error, "policy call failed; denying the call");
-                        Outcome::Deny(Denial::PolicyUnavailable { policy: policy_id })
-                    }
-                }
-            }
+            Some(_) if !rules_valid => Outcome::Hold(HoldCause::NoRule),
+            Some(policy_cfg) => ask_policy(policy_cfg, call, policy_client, asker).await,
         },
+    }
+}
+
+/// Step 8: what the policy function says about a call no inline rule matched.
+async fn ask_policy(
+    policy_cfg: &crate::config::PolicyConfig,
+    call: &CallView<'_>,
+    policy_client: &dyn PolicyClient,
+    asker: Asker,
+) -> Outcome {
+    let request = PolicyRequest::new(
+        call.function_id,
+        call.namespace,
+        call.session_id,
+        call.arguments,
+    );
+    let policy_id = policy_cfg.function_id.clone();
+    match policy::consult(policy_client, policy_cfg, &request).await {
+        PolicyVerdict::Allow => match asker {
+            Asker::Gate => Outcome::Allow,
+            Asker::Probe => Outcome::Hold(HoldCause::PolicyAllowedProbe),
+        },
+        PolicyVerdict::Deny {
+            rule_id,
+            reason,
+            matched_constraint,
+        } => Outcome::Deny(Denial::Policy {
+            rule_id,
+            reason,
+            matched_constraint,
+        }),
+        PolicyVerdict::NeedsApproval { reason } => Outcome::Hold(HoldCause::Policy { reason }),
+        PolicyVerdict::Unparseable { error } => {
+            tracing::warn!(policy = %policy_id, error = %error, "unparseable policy reply; holding the call");
+            Outcome::Hold(HoldCause::PolicyUnparseable {
+                policy: policy_id,
+                error,
+            })
+        }
+        PolicyVerdict::Unavailable { error } => {
+            // `error` is a kind, never a remote message: the client reports
+            // it that way (`policy::error_kind`).
+            tracing::warn!(policy = %policy_id, error = %error, "policy call failed; denying the call");
+            Outcome::Deny(Denial::PolicyUnavailable { policy: policy_id })
+        }
     }
 }
 
@@ -218,7 +236,13 @@ pub fn floor_denial(cfg: &WorkerConfig, call: &CallView<'_>) -> Option<Denial> {
 }
 
 /// Steps 2-3: what the deployment's floor decides, if anything.
-fn floor(cfg: &WorkerConfig, settings: &ApprovalSettings, call: &CallView<'_>) -> Option<Outcome> {
+async fn floor(
+    cfg: &WorkerConfig,
+    settings: &ApprovalSettings,
+    call: &CallView<'_>,
+    policy_client: &dyn PolicyClient,
+    asker: Asker,
+) -> Option<Outcome> {
     if let Some(denial) = floor_denial(cfg, call) {
         return Some(Outcome::Deny(denial));
     }
@@ -231,18 +255,36 @@ fn floor(cfg: &WorkerConfig, settings: &ApprovalSettings, call: &CallView<'_>) -
     // `always_ask` only ever makes the gate stricter: when the first inline
     // rule to match the call is a `deny`, it stays denied, so a person
     // cannot approve what the operator's own rules refuse. A `deny` that an
-    // earlier `allow` shadows does not count: the call holds.
-    if let Decision::Deny {
-        rule_id,
-        matched_constraint,
-    } = cfg
-        .permissions()
-        .check_call(ns, implicit, id, call.arguments, settings.mode)
-    {
-        return Some(Outcome::Deny(Denial::Rule {
+    // earlier `allow` shadows does not count: the call holds. When no inline
+    // rule matched, the policy is asked as it would have been, and its deny
+    // (or its fail-closed deny) stands too, before any grant.
+    let rules = cfg.rules_if_valid();
+    let first = rules.as_ref().unwrap_or(&cfg.permissions()).check_call(
+        ns,
+        implicit,
+        id,
+        call.arguments,
+        settings.mode,
+    );
+    match first {
+        Decision::Deny {
             rule_id,
             matched_constraint,
-        }));
+        } => {
+            return Some(Outcome::Deny(Denial::Rule {
+                rule_id,
+                matched_constraint,
+            }));
+        }
+        Decision::NeedsApproval => {
+            if let (Some(policy_cfg), Some(_)) = (&cfg.policy, &rules)
+                && let Outcome::Deny(denial) =
+                    ask_policy(policy_cfg, call, policy_client, asker).await
+            {
+                return Some(Outcome::Deny(denial));
+            }
+        }
+        Decision::Allow { .. } => {}
     }
     if decision::approved_always_hit(settings, ns, implicit, id) {
         return Some(Outcome::Allow);
@@ -254,11 +296,11 @@ fn floor(cfg: &WorkerConfig, settings: &ApprovalSettings, call: &CallView<'_>) -
 pub(crate) mod tests {
     use std::sync::Mutex;
 
-    use async_trait::async_trait;
     use serde_json::json;
 
     use super::*;
     use crate::config::PolicyConfig;
+    use crate::policy::PolicyCall;
     use crate::types::{AlwaysAllowEntry, GrantedBy, PermissionMode};
 
     /// A policy that answers from a script and records what it was asked.
@@ -287,19 +329,14 @@ pub(crate) mod tests {
         }
     }
 
-    #[async_trait]
     impl PolicyClient for FakePolicy {
-        async fn ask(
-            &self,
-            function_id: &str,
-            payload: Value,
-            timeout_ms: u64,
-        ) -> Result<Value, String> {
+        fn ask(&self, function_id: &str, payload: Value, timeout_ms: u64) -> PolicyCall {
             self.asked
                 .lock()
                 .unwrap()
                 .push((function_id.to_string(), payload, timeout_ms));
-            self.reply.clone()
+            let reply = self.reply.clone();
+            Box::pin(async move { reply })
         }
     }
 
@@ -722,10 +759,9 @@ pub(crate) mod tests {
     /// A policy that never answers.
     struct SilentPolicy;
 
-    #[async_trait]
     impl PolicyClient for SilentPolicy {
-        async fn ask(&self, _: &str, _: Value, _: u64) -> Result<Value, String> {
-            std::future::pending().await
+        fn ask(&self, _: &str, _: Value, _: u64) -> PolicyCall {
+            Box::pin(std::future::pending())
         }
     }
 
@@ -756,6 +792,58 @@ pub(crate) mod tests {
         assert_eq!(policy, "p::check");
         let envelope = crate::denial::policy_unavailable_envelope("mail::send", &policy);
         assert_eq!(envelope.denied_by, crate::types::DeniedBy::GateUnavailable);
+    }
+
+    /// `always_ask` only ever makes the gate stricter: for a call no inline
+    /// rule matches, a policy deny (or its fail-closed deny) still denies, in
+    /// every mode and over a grant. Anything else the policy says holds.
+    #[tokio::test]
+    async fn a_policy_deny_stands_over_always_ask() {
+        let mut cfg = config(vec![], Some("p::check"));
+        cfg.always_ask = vec!["shell::*".into()];
+        let deny = FakePolicy::replying(json!({ "decision": "deny", "rule_id": "no_rm" }));
+        for mode in MODES {
+            for s in [settings(mode, &[]), settings(mode, &["shell::exec"])] {
+                assert!(matches!(
+                    run(&cfg, &s, "shell::exec", &deny).await,
+                    Outcome::Deny(Denial::Policy { .. })
+                ));
+            }
+        }
+        let down = FakePolicy::failing("down");
+        assert!(matches!(
+            run(&cfg, &manual(), "shell::exec", &down).await,
+            Outcome::Deny(Denial::PolicyUnavailable { .. })
+        ));
+        let allow = FakePolicy::replying(json!({ "decision": "allow" }));
+        assert_eq!(
+            run(&cfg, &manual(), "shell::exec", &allow).await,
+            Outcome::Hold(HoldCause::AlwaysAsk {
+                pattern: "shell::*".into()
+            })
+        );
+        // An inline allow is the operator's line: the policy is not asked.
+        let mut allowed = cfg.clone();
+        allowed.rules = vec![json!("shell::exec")];
+        assert!(matches!(
+            run(&allowed, &manual(), "shell::exec", &deny).await,
+            Outcome::Hold(HoldCause::AlwaysAsk { .. })
+        ));
+    }
+
+    /// A `rules` list that does not compile is dropped whole, its denies
+    /// with it: the policy is not asked then, or it would decide calls the
+    /// operator's lines deny. The call holds, as it does with no policy.
+    #[tokio::test]
+    async fn a_broken_rule_list_holds_without_asking_the_policy() {
+        let p = FakePolicy::replying(json!({ "decision": "allow" }));
+        let cfg = config(vec![json!("!shell::*"), json!("*/x")], Some("p::check"));
+        assert!(cfg.rules_if_valid().is_none());
+        assert_eq!(
+            run(&cfg, &manual(), "shell::exec", &p).await,
+            Outcome::Hold(HoldCause::NoRule)
+        );
+        assert!(p.asked().is_empty());
     }
 
     /// `approval::evaluate` probes with placeholder or binding arguments: a

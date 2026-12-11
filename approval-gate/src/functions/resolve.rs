@@ -676,6 +676,16 @@ mod tests {
             assert_eq!(harness[0]["is_error"], json!(true));
             let reason = harness[0]["details"]["reason"].as_str().unwrap();
             assert!(reason.contains("in `never`"), "{reason}");
+            let denied = wait_for(2_000, || {
+                log_snapshot(&stack.resolved).iter().any(|e| {
+                    e["outcome"] == json!("deny")
+                        && e["reason"]
+                            .as_str()
+                            .is_some_and(|r| r.contains("in `never`"))
+                })
+            })
+            .await;
+            assert!(denied, "{:?}", log_snapshot(&stack.resolved));
             assert!(
                 state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
                     .await

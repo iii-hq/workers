@@ -34,11 +34,22 @@ use crate::redact::redact;
 use crate::session;
 use crate::settings;
 use crate::types::{
-    HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind, now_ms,
-    validate_id,
+    HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind,
+    PendingResolvedEvent, ResolvedOutcome, now_ms, validate_id,
 };
 
+/// The harness gives the whole hook this long before it denies the call: the
+/// `timeout_ms` the gate registers its hook with.
+const HOOK_BUDGET: std::time::Duration =
+    std::time::Duration::from_millis(crate::configuration::HOOK_TIMEOUT_MS);
+/// Kept back from the hook's budget for writing the pending record.
+const WRITE_RESERVE: std::time::Duration =
+    std::time::Duration::from_millis(crate::configuration::HOLD_WRITE_RESERVE_MS);
+
 pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, ApprovalError> {
+    // One deadline for the whole hook: what the policy takes, the session
+    // read cannot take again.
+    let started = std::time::Instant::now();
     let Some(call) = input.call.clone() else {
         return Ok(deny(
             "approval-gate received a pre_call hook input without a call payload",
@@ -86,11 +97,18 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     };
     if cfg.policy.is_some() {
         if let Some(denial) = ladder::floor_denial(&cfg, &view) {
-            return Ok(deny(&denial_reason(&call, denial)));
+            let reason = denial_reason(&call, denial);
+            retire_held(deps, &input.session_id, &call.id, &reason).await;
+            return Ok(deny(&reason));
         }
-        match pending::get(deps.iii.as_ref(), &input.session_id, &call.id).await {
-            Ok(Some(existing)) if approves(&existing, &call, &input.turn_id) => {}
-            Ok(Some(_existing)) => return Ok(HookOutput::Hold),
+        // Anything stored under the key, a record that does not parse
+        // included, means the call already waits, unless it is a record a
+        // person approved for this very call.
+        match pending::stored(deps.iii.as_ref(), &input.session_id, &call.id).await {
+            Ok(Some(value))
+                if pending::parse_record(&value)
+                    .is_some_and(|record| approves(&record, &call, &input.turn_id)) => {}
+            Ok(Some(_)) => return Ok(HookOutput::Hold),
             Ok(None) => {}
             Err(e) => {
                 tracing::warn!(error = %e, function_call_id = %call.id, "pending record read failed; denying the call");
@@ -116,8 +134,18 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     //      call no rule matched (see `ladder`).
     match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), Asker::Gate).await {
         Outcome::Allow => Ok(HookOutput::Continue),
-        Outcome::Deny(denial) => Ok(deny(&denial_reason(&call, denial))),
-        Outcome::Hold(_) => Ok(hold(deps, &input, &call).await),
+        Outcome::Deny(denial) => {
+            let floor = matches!(
+                denial,
+                Denial::Never { .. } | Denial::FloorGuard | Denial::FloorInvalid { .. }
+            );
+            let reason = denial_reason(&call, denial);
+            if floor {
+                retire_held(deps, &input.session_id, &call.id, &reason).await;
+            }
+            Ok(deny(&reason))
+        }
+        Outcome::Hold(_) => Ok(hold(deps, &input, &call, started).await),
     }
 }
 
@@ -169,6 +197,39 @@ fn deny(reason: &str) -> HookOutput {
     }
 }
 
+/// Remove the pending record a redelivered step left, when the floor now
+/// denies its call, and tell those watching that it was denied, as
+/// `approval::resolve` would: otherwise a call that can no longer run stays
+/// waiting for a person. A fresh call has no record and costs one read.
+async fn retire_held(deps: &Deps, session_id: &str, function_call_id: &str, reason: &str) {
+    if !matches!(
+        pending::stored(deps.iii.as_ref(), session_id, function_call_id).await,
+        Ok(Some(_))
+    ) {
+        return;
+    }
+    match pending::delete_with_gate(deps.iii.as_ref(), session_id, function_call_id).await {
+        Ok(Some(deleted)) => {
+            deps.sink
+                .pending_resolved(&PendingResolvedEvent {
+                    session_id: deleted.session_id,
+                    turn_id: deleted.turn_id,
+                    function_call_id: deleted.function_call_id,
+                    function_id: deleted.function_id,
+                    outcome: ResolvedOutcome::Deny,
+                    reason: Some(reason.to_string()),
+                    session_metadata: deleted.session_metadata,
+                    resolved_at: now_ms(),
+                })
+                .await;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, function_call_id, "could not remove the pending record of a call the floor now denies; turn or session cleanup will");
+        }
+    }
+}
+
 /// The hold path. The pending record is written **synchronously, before
 /// the hook returns hold** — a held call must never be invisible to the
 /// inbox. Write failure → fail-closed deny, never hold blind.
@@ -178,7 +239,12 @@ fn deny(reason: &str) -> HookOutput {
 /// Holds never expire: the hook returns `{ decision: "hold" }` with no
 /// timeout. A held call stays held until a human resolves it or turn/session
 /// cleanup collects it.
-async fn hold(deps: &Deps, input: &HookInput, call: &HookCall) -> HookOutput {
+async fn hold(
+    deps: &Deps,
+    input: &HookInput,
+    call: &HookCall,
+    started: std::time::Instant,
+) -> HookOutput {
     let iii = deps.iii.as_ref();
 
     // Idempotency backstop: a duplicate that raced past the check in
@@ -201,8 +267,24 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall) -> HookOutput {
         }
     }
 
+    // Whatever the hook has left after keeping back time for the write. With
+    // nothing left the harness may already have denied the call: hold nothing
+    // that no turn would ever release.
+    let left = HOOK_BUDGET
+        .saturating_sub(WRITE_RESERVE)
+        .saturating_sub(started.elapsed());
+    if left.is_zero() {
+        let envelope = gate_unavailable_envelope(
+            &call.function_id,
+            &format!(
+                "approval-gate ran out of the hook's time before it could hold {}, so it is denied; try again.",
+                call.function_id
+            ),
+        );
+        return deny(&envelope.reason);
+    }
     let (session_title, session_description, session_metadata) =
-        fetch_session_context(deps, &input.session_id).await;
+        fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)).await;
 
     let pending_at = now_ms();
     let record = PendingApprovalRecord {
@@ -258,24 +340,31 @@ fn approves(record: &PendingApprovalRecord, call: &HookCall, turn_id: &str) -> b
 /// How long a hold waits for `session::get`. The harness gives the whole
 /// hook 5 s, and the policy may already have spent most of it: past this
 /// budget the record is written without the session context.
-const SESSION_CONTEXT_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
+pub(super) const SESSION_CONTEXT_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Best-effort `session::get` under [`SESSION_CONTEXT_BUDGET`] — fields are
-/// omitted on any failure (session-manager absent, timeout, unknown session).
+/// Best-effort `session::get` within `budget` (at most
+/// [`SESSION_CONTEXT_BUDGET`]) — fields are omitted on any failure
+/// (session-manager absent, timeout, unknown session, no budget left).
 /// Shared with `filesystem_access_watch` (the same soft-fetch, so the console
-/// card has the same session context for both pending-record kinds).
+/// card has the same session context for both pending-record kinds). The
+/// read runs detached, as the policy call does: when the gate stops waiting,
+/// the SDK's own timer still ends it and drops its waiting reply.
 pub(super) async fn fetch_session_context(
     deps: &Deps,
     session_id: &str,
+    budget: std::time::Duration,
 ) -> (Option<String>, Option<String>, Option<JsonMap>) {
-    // The SDK's own timer is the one meant to fire, so it drops its waiting
-    // reply; this one is the backstop, a little later.
-    let reply = tokio::time::timeout(
-        SESSION_CONTEXT_BUDGET + std::time::Duration::from_millis(250),
-        session::get(deps.iii.as_ref(), session_id, SESSION_CONTEXT_BUDGET),
-    )
-    .await;
-    let Ok(Ok(reply)) = reply else {
+    if budget.is_zero() {
+        return (None, None, None);
+    }
+    let iii = std::sync::Arc::clone(&deps.iii);
+    let session_id = session_id.to_string();
+    let read = crate::policy::detached(async move {
+        session::get(&iii, &session_id, budget)
+            .await
+            .map_err(|e| crate::policy::error_kind(&e))
+    });
+    let Ok(Ok(reply)) = tokio::time::timeout(budget, read).await else {
         return (None, None, None);
     };
     let Some(meta) = reply.get("meta") else {
@@ -632,6 +721,67 @@ mod tests {
             );
             let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
             assert_eq!(held["function_id"], json!("mail::send"));
+        })
+        .await;
+    }
+
+    /// What the policy takes, the session read cannot take again: after a
+    /// 3.5 s policy, a slow session read gets only what is left of the
+    /// hook's 5 s (0.75 s here, where a fixed 1 s read would end at 4.5 s),
+    /// and the record is written in time without the session context.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_policy_leaves_the_session_read_only_what_is_left() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            stack.iii.register_function(
+                "test-policy::slow-hold",
+                iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(3_500)).await;
+                    Ok::<_, iii_sdk::errors::Error>(json!({ "decision": "needs_approval" }))
+                }),
+            );
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::slow-hold".into(),
+                    timeout_ms: 3_900,
+                }),
+                ..crate::config::WorkerConfig::default()
+            });
+            let input: HookInput =
+                serde_json::from_value(test_hook_input(SLOW_SESSION_ID, "c_1", "mail::send"))
+                    .unwrap();
+            let started = std::time::Instant::now();
+            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            let took = started.elapsed();
+            let deadline = HOOK_BUDGET - WRITE_RESERVE + std::time::Duration::from_millis(200);
+            assert!(took < deadline, "the hook took {took:?}");
+            let held =
+                state_get(&stack.iii, PENDING_SCOPE, &format!("{SLOW_SESSION_ID}/c_1")).await;
+            assert_eq!(held["function_id"], json!("mail::send"));
+            assert!(held.get("session_title").is_none(), "{held}");
+        })
+        .await;
+    }
+
+    /// With none of the hook's time left the harness may already have denied
+    /// the call: the gate denies it too and writes no record.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hold_with_no_time_left_denies_and_writes_nothing() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let input = hook_input("mail::send");
+            let call = input.call.clone().unwrap();
+            let started = std::time::Instant::now()
+                .checked_sub(HOOK_BUDGET)
+                .expect("the clock is past the hook budget");
+            let HookOutput::Deny { reason } = hold(&stack.deps, &input, &call, started).await
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains("ran out of the hook's time"), "{reason}");
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
         })
         .await;
     }
@@ -1009,6 +1159,87 @@ mod tests {
                 panic!("expected deny");
             };
             assert!(reason.contains("in `never`"), "{reason}");
+            // The record it left goes, and those watching hear it was denied.
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            let denied = wait_for(2_000, || {
+                log_snapshot(&stack.resolved)
+                    .iter()
+                    .any(|e| e["function_call_id"] == json!("c_1") && e["outcome"] == json!("deny"))
+            })
+            .await;
+            assert!(denied, "{:?}", log_snapshot(&stack.resolved));
+        })
+        .await;
+    }
+
+    /// Without a policy too, a redelivered step the floor now denies removes
+    /// the record it left and says so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_a_policy_a_redelivered_step_put_in_never_retires_its_record() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap(),
+                HookOutput::Hold
+            );
+            assert!(
+                !state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                never: vec!["mail::*".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+            let HookOutput::Deny { reason } =
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap()
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains("in `never`"), "{reason}");
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            let denied = wait_for(2_000, || {
+                log_snapshot(&stack.resolved)
+                    .iter()
+                    .any(|e| e["function_call_id"] == json!("c_1") && e["outcome"] == json!("deny"))
+            })
+            .await;
+            assert!(denied, "{:?}", log_snapshot(&stack.resolved));
+        })
+        .await;
+    }
+
+    /// With a policy set, anything stored under the call's key means it
+    /// waits, a record another version wrote that this one cannot parse
+    /// included: the policy is not asked again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stored_record_that_does_not_parse_still_holds_the_step() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::absent".into(),
+                    timeout_ms: 2_000,
+                }),
+                ..crate::config::WorkerConfig::default()
+            });
+            state_set(
+                &stack.iii,
+                PENDING_SCOPE,
+                "s_1/c_1",
+                json!({ "kind": "from_a_newer_version" }),
+            )
+            .await;
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap(),
+                HookOutput::Hold
+            );
         })
         .await;
     }

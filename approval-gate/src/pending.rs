@@ -88,6 +88,22 @@ pub async fn swap(
         .unwrap_or(false))
 }
 
+/// Whatever is stored under the call's key, a record that does not parse
+/// included: the gate treats such a call as waiting, never as new.
+pub async fn stored(
+    iii: &IIIClient,
+    session_id: &str,
+    function_call_id: &str,
+) -> Result<Option<Value>, Error> {
+    let reply = state::get(
+        iii,
+        PENDING_SCOPE,
+        &pending_key(session_id, function_call_id),
+    )
+    .await?;
+    Ok((!reply.is_null()).then_some(reply))
+}
+
 /// Write the record. Returns the previous value when one existed (a
 /// concurrent duplicate hold lost the race — the caller must not emit a
 /// second `pending_created`).

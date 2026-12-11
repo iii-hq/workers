@@ -5,7 +5,8 @@ use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 
 /// `timeout` goes to the SDK, whose own timer then ends the call and drops
-/// its waiting reply; a caller's timer around this should be a little longer.
+/// its waiting reply. The gate runs this detached (`policy::detached`), so
+/// the call reaches that timer even after the gate stopped waiting.
 pub async fn get(
     iii: &IIIClient,
     session_id: &str,

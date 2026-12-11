@@ -119,7 +119,7 @@ fn floor_schema(description: &str) -> schemars::schema::Schema {
 
 fn never_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
-        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list or `always_ask` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent can rewrite this entry.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list or `always_ask` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
@@ -322,6 +322,13 @@ impl WorkerConfig {
         Permissions::compile_tolerant(&specs)
     }
 
+    /// The compiled `rules`, or `None` when they do not compile and the gate
+    /// runs on none of them (`compile_tolerant`'s empty list).
+    pub fn rules_if_valid(&self) -> Option<Permissions> {
+        let specs = parse_rules_from_config(&Value::Array(self.rules.clone()));
+        Permissions::compile(&specs).ok()
+    }
+
     /// The compiled `never` list.
     pub fn never_patterns(&self) -> Result<PatternList, String> {
         PatternList::compile(&self.never)
@@ -373,71 +380,6 @@ impl Default for WorkerConfig {
             always_ask: Vec::new(),
         }
     }
-}
-
-/// The top-level keys that make a bad `--config` seed abort boot instead of
-/// being skipped with a warning, in the form [`strict_seed_key`] compares:
-/// dropping a seed that sets them would boot a gate without the floor or the
-/// policy the file asks for.
-const STRICT_SEED_KEYS: [&str; 3] = ["never", "alwaysask", "policy"];
-
-/// Whether `key` names `never`, `always_ask` or `policy` once trimmed,
-/// lowercased and stripped of `-` and `_`, so `always-ask`, `alwaysAsk` and
-/// `Never` count too. Only these spellings do: `nevr` is just an unknown key.
-fn strict_seed_key(key: &str) -> bool {
-    let normalised: String = key
-        .trim()
-        .chars()
-        .filter(|c| *c != '-' && *c != '_')
-        .flat_map(char::to_lowercase)
-        .collect();
-    STRICT_SEED_KEYS.contains(&normalised.as_str())
-}
-
-/// Whether a raw `--config` seed names `never`, `always_ask` or `policy`
-/// ([`strict_seed_key`]). A seed that reads as a YAML mapping names one when
-/// one of its top-level keys is such a key, so a seed that only fails to
-/// deserialise is still recognised. Any other seed (JSON with a comment or a
-/// missing comma, an unclosed `{`, a bad indent, a document that is not a
-/// mapping) cannot be read for its keys, so it names one when any word in it
-/// is one, a word being a run of letters, digits, `-` and `_`. That errs
-/// toward refusing a file that is broken anyway: such a file that only
-/// mentions the word (in a comment, a nested argument, `policy::check`) stops
-/// boot too, and fixing the file is what it needed. A tagged top-level
-/// mapping is read as the mapping, merge keys (`<<`) are counted both as
-/// written and merged, and a seed with `${NAME}` is read both as written and
-/// as [`WorkerConfig::from_yaml`] expands it. A leading BOM is ignored.
-pub fn seed_names_floor_or_policy(raw: &str) -> bool {
-    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    names_floor_or_policy(raw) || (raw.contains("${") && names_floor_or_policy(&expand_env(raw)))
-}
-
-fn names_floor_or_policy(raw: &str) -> bool {
-    use serde_yaml_ng::Value;
-    let any_key = |value: &Value| {
-        value
-            .as_mapping()
-            .is_some_and(|map| map.keys().filter_map(Value::as_str).any(strict_seed_key))
-    };
-    let parsed = serde_yaml_ng::from_str::<Value>(raw).map(|value| match value {
-        Value::Tagged(tagged) => tagged.value,
-        value => value,
-    });
-    let words = || {
-        raw.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
-            .any(strict_seed_key)
-    };
-    if let Ok(value @ Value::Mapping(_)) = parsed {
-        let mut merged = value.clone();
-        // A merge that stops part way may not have reached the floor's keys:
-        // read the words then, as for a file that does not parse.
-        return any_key(&value)
-            || match merged.apply_merge() {
-                Ok(()) => any_key(&merged),
-                Err(_) => words(),
-            };
-    }
-    words()
 }
 
 /// Expand `${NAME}` occurrences against the process environment. Unknown
@@ -797,137 +739,6 @@ mod tests {
                 PatternList::compile(&[good.to_string()]).is_ok(),
                 "the gate should take {good:?}"
             );
-        }
-    }
-
-    #[test]
-    fn a_seed_names_a_floor_or_policy_only_at_the_top_level() {
-        for raw in [
-            "never:\n  - \"*/shell::exec\"\n",
-            "always_ask: []\n",
-            "policy:\n  function_id: approval::evaluate\n",
-            "\"never\": [x]\n",
-            "default_mode: auto\nnever:\n  - secrets::*\n",
-            // Not YAML at all, but it still asks for a floor.
-            "never:\n  - a\n bad: [\n",
-            "policy : { function_id: p::check\n",
-        ] {
-            assert!(seed_names_floor_or_policy(raw), "{raw:?}");
-        }
-        for raw in [
-            "",
-            "default_mode: auto\n",
-            "nevr:\n  - shell::*\n",
-            "rules:\n  - never::x\n",
-            "rules:\n  - function: shell::*\n    action: allow\n    policy: x\n",
-            "default_mode: [\n",
-            "never_mind: 1\n",
-        ] {
-            assert!(!seed_names_floor_or_policy(raw), "{raw:?}");
-        }
-    }
-
-    /// A seed that is not a YAML mapping is read for the words, so the
-    /// README's JSONC block and other broken documents still count.
-    #[test]
-    fn a_broken_seed_names_a_floor_or_policy_anywhere() {
-        for raw in [
-            // JSONC, as in the README's configuration block.
-            "{\n  \"never\": [\"*/shell::exec\"], // never, in any mode\n  \"default_mode\": \"manual\"\n}\n",
-            // JSON with a missing comma.
-            "{\n  \"default_mode\": \"auto\"\n  \"always_ask\": [\"mail::send\"]\n}\n",
-            // An unclosed flow mapping.
-            "{never: [shell::*], default_mode: [\n",
-            // Indented by two spaces, and broken.
-            "  default_mode: auto\n  policy:\n    function_id: p::check\n bad: [\n",
-            // A leading BOM in front of valid and of broken YAML.
-            "\u{feff}never:\n  - shell::*\n",
-            "\u{feff}never:\n  - a\n bad: [\n",
-            // A broken file with another spelling of the key.
-            "{ \"alwaysAsk\": [x] // c\n}\n",
-            // A key with an empty value right before it.
-            "rules:\nnever:\n  - shell::*\nbad: [\n",
-            "default_mode: manual\nrules:\npolicy:\n  function_id: p::check\nbad: [\n",
-            // A document that is not a mapping.
-            "- never\n",
-            // A broken file that only mentions a word stops boot too: it
-            // cannot be read for its keys, and it needed fixing anyway.
-            "rules: [never::x, policy::y\n",
-            "# policy: decide later\ndefault_mode: [\n",
-        ] {
-            assert!(seed_names_floor_or_policy(raw), "{raw:?}");
-        }
-        for raw in [
-            "{ \"default_mode\": \"auto\" // c\n}\n",
-            "\u{feff}default_mode: [\n",
-            // Other words that contain one, or are near one.
-            "rules: [s3::put-bucket-policy, nevermore\n",
-            "rules: [never_mind, nevr, policies\n",
-        ] {
-            assert!(!seed_names_floor_or_policy(raw), "{raw:?}");
-        }
-    }
-
-    /// A floor reached through a merge key, a tag or `${NAME}` counts too.
-    #[test]
-    fn a_seed_names_a_floor_or_policy_through_merges_tags_and_variables() {
-        for raw in [
-            "defaults: &d {never: [shell::*]}\n<<: *d\n",
-            "<<: {policy: {function_id: p::check}}\n",
-            // A merge that stops at `7`, before it reaches `never`.
-            "<<: [{broken: 1}, 7, {never: [shell::*]}]\n",
-            "!config\nalways_ask: [mail::send]\n",
-        ] {
-            assert!(seed_names_floor_or_policy(raw), "{raw:?}");
-        }
-        // A tagged mapping is read for its keys, not its words.
-        assert!(!seed_names_floor_or_policy(
-            "!config\nrules: [policy::check]\nbad_key: 1\n"
-        ));
-    }
-
-    /// `${NAME}` is read as `from_yaml` would expand it. In its own process,
-    /// like `from_yaml_expands_env_var_in_rules`, so no other test sees it.
-    #[test]
-    fn a_seed_names_a_floor_or_policy_through_a_variable() {
-        const CHILD: &str = "III_EDITION_2024_ENV_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let module = module_path!().split_once("::").unwrap().1;
-            let test_name = format!("{module}::a_seed_names_a_floor_or_policy_through_a_variable");
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", &test_name, "--nocapture"])
-                .env(CHILD, "1")
-                .env("APPROVAL_GATE_TEST_SEED_KEY", "never")
-                .output()
-                .expect("start isolated test process");
-            assert!(
-                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                "isolated test did not pass: {}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
-        assert!(seed_names_floor_or_policy(
-            "${APPROVAL_GATE_TEST_SEED_KEY}: [a]\nbad: [\n"
-        ));
-    }
-
-    /// Another spelling of a floor or policy key counts: the seed was
-    /// invalid anyway, and skipping it would drop the floor.
-    #[test]
-    fn a_seed_names_a_floor_or_policy_in_any_spelling() {
-        for raw in [
-            "always-ask:\n  - mail::send\n",
-            "alwaysAsk: [mail::send]\n",
-            "AlwaysAsk: []\n",
-            "Never:\n  - shell::*\n",
-            "POLICY:\n  function_id: p::check\n",
-        ] {
-            assert!(seed_names_floor_or_policy(raw), "{raw:?}");
-        }
-        for raw in ["nevr: [x]\n", "always: [x]\n", "policies: [x]\n"] {
-            assert!(!seed_names_floor_or_policy(raw), "{raw:?}");
         }
     }
 

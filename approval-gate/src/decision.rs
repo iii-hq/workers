@@ -6,8 +6,9 @@
 //!
 //!   1. human-only target → deny (before the snapshot, even under full)
 //!
-//! then the deployment's floor (an addition to the prior art), which no mode lifts (`never` → deny,
-//! `always_ask` → hold unless an approved_always grant covers the call), then
+//! then the deployment's floor (an addition to the prior art), which no mode
+//! lifts (`never` → deny, `always_ask` → hold unless an approved_always grant
+//! covers the call), then
 //!
 //!   2. mode full → allow
 //!   3. approved_always hit → allow (every mode; exact id, never a glob)

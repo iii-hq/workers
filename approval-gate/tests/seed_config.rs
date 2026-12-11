@@ -1,11 +1,8 @@
-//! A `--config` seed that sets `never`, `always_ask` or `policy` (in any
-//! case, with or without `-` and `_`, and anywhere in a file that is not
-//! YAML) and fails to load aborts boot before it connects: skipping it would
-//! boot a gate without the floor or the policy it names. Any other seed that
-//! fails to load (unreadable, unparsable, invalid) warns; once connected,
-//! boot goes on only when a configuration entry is already stored (a
-//! restart), and aborts on a first boot, which would otherwise seed the
-//! built-in defaults.
+//! A `--config` seed that fails to load (unreadable, unparsable, invalid)
+//! warns before it connects; once connected, boot goes on only when a
+//! configuration entry is already stored (a restart), and aborts on a first
+//! boot, which would otherwise seed the built-in defaults instead of the
+//! floor or policy the file was for.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -51,25 +48,8 @@ fn start_with_seed(path: &Path) -> Child {
         .expect("start approval-gate")
 }
 
-/// A seed refusal must end the process before it connects.
-fn exits_with_seed(path: &Path) -> std::process::Output {
-    let mut child = start_with_seed(path);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if child.try_wait().unwrap().is_some() {
-            return child.wait_with_output().unwrap();
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    child.kill().unwrap();
-    let _ = child.wait();
-    panic!("approval-gate kept booting with a seed it should refuse");
-}
-
 /// Reads the log (stdout) until a line contains `needle`, then kills the
 /// process.
-/// Only the lenient path logs the warning: a refused seed ends boot with an
-/// error and logs nothing of it.
 fn warns(path: &Path, needle: &str) -> bool {
     let mut child = start_with_seed(path);
     let log = child.stdout.take().unwrap();
@@ -101,52 +81,17 @@ fn warns(path: &Path, needle: &str) -> bool {
 }
 
 #[test]
-fn a_bad_seed_that_names_a_floor_or_policy_aborts_boot() {
-    let dir = SeedDir::new("strict");
+fn a_bad_seed_warns_before_it_connects() {
+    let dir = SeedDir::new("lenient");
     for (name, yaml) in [
-        ("never.yaml", "never:\n  - \"*/shell::exec\"\n"),
-        ("always_ask.yaml", "always_ask:\n  - \"!shell::*\"\n"),
-        (
-            "policy.yaml",
-            "policy:\n  function_id: approval::evaluate\n",
-        ),
-        // A different field is wrong, but the seed still asks for a floor.
-        (
-            "never_and_typo.yaml",
-            "never:\n  - secrets::*\ndefault_mod: auto\n",
-        ),
-        // Another spelling of a floor key is no field of the entry, but it
-        // still asks for a floor.
-        ("always-ask.yaml", "always-ask:\n  - mail::send\n"),
-        ("alwaysAsk.yaml", "alwaysAsk: 7\n"),
-        ("Never.yaml", "Never:\n  - shell::*\n"),
-        // Not YAML: the README's JSONC block, and a leading BOM.
+        ("typo.yaml", "nevr:\n  - shell::*\n"),
+        ("mode.yaml", "default_mode: 42\n"),
+        ("broken.json", "{ \"default_mode\": \"auto\" // c\n}\n"),
+        // The README's JSONC block: not YAML, though it asks for a floor.
         (
             "never.jsonc",
             "{\n  \"never\": [\"*/shell::exec\"], // in every mode\n}\n",
         ),
-        ("bom.yaml", "\u{feff}never:\n  - \"!shell::*\"\n"),
-    ] {
-        let output = exits_with_seed(&dir.file(name, yaml));
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "{name}: {stderr}");
-        assert!(
-            stderr.contains("loading the seed config"),
-            "{name}: {stderr}"
-        );
-    }
-}
-
-#[test]
-fn a_bad_seed_without_a_floor_or_policy_only_warns() {
-    let dir = SeedDir::new("lenient");
-    for (name, yaml) in [
-        // Only `never`, `always_ask` and `policy`, in any case and with or
-        // without `-` / `_`, name the floor or the policy; a misspelt key
-        // is one more unknown field.
-        ("typo.yaml", "nevr:\n  - shell::*\n"),
-        ("mode.yaml", "default_mode: 42\n"),
-        ("broken.json", "{ \"default_mode\": \"auto\" // c\n}\n"),
     ] {
         assert!(
             warns(
@@ -218,12 +163,30 @@ fn boot_against(url: &str, seed: Option<&Path>) -> Result<String, String> {
     }
 }
 
-/// The seeds that fail to load without naming a floor or a policy: a path
-/// that cannot be read, and a file that does not validate.
-fn failing_seeds(dir: &SeedDir) -> [PathBuf; 2] {
+/// A restart right after a first boot: until the engine has seen the first
+/// connection close it refuses the worker's name, so boot again while it
+/// still says so, for up to 10 s.
+fn restart_against(url: &str, seed: &Path) -> Result<String, String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match boot_against(url, Some(seed)) {
+            Err(output)
+                if output.contains("WORKER_NAMESPACE_CONFLICT") && Instant::now() < deadline => {}
+            result => return result,
+        }
+    }
+}
+
+/// Seeds that fail to load: a path that cannot be read, a file that does
+/// not validate, and one that asks for a floor but is not YAML.
+fn failing_seeds(dir: &SeedDir) -> [PathBuf; 3] {
     [
         dir.0.join("missing.yaml"),
         dir.file("mode.yaml", "default_mode: 42\n"),
+        dir.file(
+            "never.jsonc",
+            "{\n  \"never\": [\"*/shell::exec\"], // in every mode\n}\n",
+        ),
     ]
 }
 
@@ -262,7 +225,7 @@ async fn a_seed_that_fails_to_load_keeps_the_stored_entry_on_a_restart() {
         let url = engine.url.clone();
         let result = tokio::task::spawn_blocking(move || {
             boot_against(&url, None).expect("a first boot without --config stores the defaults");
-            boot_against(&url, Some(&seed))
+            restart_against(&url, &seed)
         })
         .await
         .unwrap();
@@ -273,4 +236,28 @@ async fn a_seed_that_fails_to_load_keeps_the_stored_entry_on_a_restart() {
             "{log}"
         );
     }
+}
+
+/// On a restart the stored entry wins over a seed that loads too; when the
+/// seed asks for a floor the stored entry does not have, the gate says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_says_when_a_seed_floor_was_not_applied() {
+    let dir = SeedDir::new("restart-floor");
+    let plain = dir.file("plain.yaml", "default_mode: manual\n");
+    let floored = dir.file("floored.yaml", "never:\n  - shell::*\n");
+    let Some(engine) = approval_gate::testkit::require_engine().await else {
+        return;
+    };
+    let url = engine.url.clone();
+    let log = tokio::task::spawn_blocking(move || {
+        let first = boot_against(&url, Some(&plain)).expect("a first boot stores the plain seed");
+        assert!(!first.contains("were not applied"), "{first}");
+        let same = restart_against(&url, &plain).expect("a restart with the same seed boots");
+        assert!(!same.contains("were not applied"), "{same}");
+        restart_against(&url, &floored)
+    })
+    .await
+    .unwrap()
+    .unwrap_or_else(|output| panic!("did not boot on the stored entry: {output}"));
+    assert!(log.contains("were not applied"), "{log}");
 }

@@ -198,6 +198,7 @@ mod tests {
             HoldCause::AlwaysAsk {
                 pattern: "mail::*".into(),
             },
+            HoldCause::PolicyAllowedProbe,
         ];
         for cause in holds {
             let out = response("mail::send", Outcome::Hold(cause));

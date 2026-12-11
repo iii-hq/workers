@@ -4,9 +4,7 @@
 //!   1. Parse CLI. An optional `--config` YAML file is only a SEED for the
 //!      first registration; the authoritative config lives in the
 //!      `configuration` worker. A seed that cannot be read, parsed or
-//!      validated aborts boot before anything connects when it names
-//!      `never`, `always_ask` or `policy` (`config::seed_names_floor_or_policy`);
-//!      any other is decided once connected (step 3).
+//!      validated is decided once connected (step 3).
 //!   2. Connect to the local iii engine over WebSocket.
 //!   3. A `--config` seed that did not load: with an entry already stored
 //!      (a restart) it is skipped with a warning; with none stored (a first
@@ -80,8 +78,8 @@ enum Seed {
     /// No `--config`.
     None,
     Loaded(config::WorkerConfig),
-    /// A seed that could not be read, parsed or validated, and that names no
-    /// floor or policy: whether boot goes on depends on what is stored.
+    /// A seed that could not be read, parsed or validated: whether boot goes
+    /// on depends on what is stored.
     Failed {
         path: String,
         error: String,
@@ -89,34 +87,23 @@ enum Seed {
 }
 
 /// Load the `--config` seed. A seed that fails to read, parse or validate
-/// is `Seed::Failed`, unless it names `never`, `always_ask` or `policy` in
-/// any spelling `config::seed_names_floor_or_policy` accepts: then the error
-/// aborts boot.
-fn load_seed(path: &str) -> Result<Seed> {
-    let parsed = std::fs::read_to_string(path)
-        .map_err(|e| (format!("read {path}: {e}"), false))
-        .and_then(|raw| {
-            config::WorkerConfig::from_yaml(&raw)
-                .map_err(|e| (e, config::seed_names_floor_or_policy(&raw)))
-        });
-    match parsed {
+/// is `Seed::Failed`, decided once connected.
+fn load_seed(path: &str) -> Seed {
+    match config::WorkerConfig::from_file(path) {
         Ok(seed) => {
             tracing::info!(path = %path, "loaded seed config for initial registration");
-            Ok(Seed::Loaded(seed))
+            Seed::Loaded(seed)
         }
-        Err((error, true)) => Err(anyhow::Error::msg(error)).with_context(|| {
-            format!("loading the seed config {path}, which names never, always_ask or policy")
-        }),
-        Err((error, false)) => {
+        Err(error) => {
             tracing::warn!(
                 path = %path,
                 error = %error,
                 "failed to load seed config; booting only if a configuration entry is already stored"
             );
-            Ok(Seed::Failed {
+            Seed::Failed {
                 path: path.to_string(),
                 error,
-            })
+            }
         }
     }
 }
@@ -144,11 +131,10 @@ async fn main() -> Result<()> {
 
     // A `--config` file only SEEDS the first registration (the
     // authoritative value comes from the configuration worker). The seed IS
-    // env-expanded (`${VAR}`). A seed that names `never`, `always_ask` or
-    // `policy` and fails to load aborts boot here, as a bad stored value
-    // does; any other seed that fails is decided once connected.
+    // env-expanded (`${VAR}`). A seed that fails to load is decided once
+    // connected.
     let seed = match cli.config.as_deref() {
-        Some(path) => load_seed(path)?,
+        Some(path) => load_seed(path),
         None => Seed::None,
     };
 
@@ -193,6 +179,17 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading approval-gate configuration")?;
+    // A stored entry wins over a seed; on a restart a seed that asks for a
+    // different floor or policy is not applied, and an operator should know.
+    if let Some(seed) = &seed
+        && (seed.never != cfg.never
+            || seed.always_ask != cfg.always_ask
+            || seed.policy != cfg.policy)
+    {
+        tracing::warn!(
+            "the stored configuration entry is authoritative: the seed's never, always_ask or policy differ from it and were not applied; change them with configuration::set"
+        );
+    }
 
     // Event functions first: the handlers call them through the emitter.
     events::register_functions(&iii);

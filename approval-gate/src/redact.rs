@@ -138,8 +138,9 @@ pub fn redact(value: &Value) -> Value {
 /// Replace only the values under credential-named keys
 /// ([`is_credential_key`]), leaving every other value whole: no clipping,
 /// no depth cut. A `true`, `false` or `null` under such a key stays too: it
-/// is a switch (`skip_auth`, `is_secret`), not a credential. For a reader that decides on the arguments (the policy
-/// function), where a clipped or collapsed value would let a padded call slip
+/// is a switch (`skip_auth`, `is_secret`), not a credential. For a reader
+/// that decides on the arguments (the policy function), where a clipped or
+/// collapsed value would let a padded call slip
 /// past it. A credential inside a value (a header in a shell command, a token
 /// in a URL) is not found. The arguments were decoded from JSON, whose
 /// decoder bounds their depth.

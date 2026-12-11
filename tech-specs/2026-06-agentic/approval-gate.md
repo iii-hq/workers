@@ -100,10 +100,13 @@ semantics are ported unchanged from the proven implementation
 Under every mode sits the deployment's **floor**, two optional lists of function patterns in the
 [configuration](#configuration): **`never`** (denied in every mode; no grant lifts it) and
 **`always_ask`** (held in every mode; only an `approved_always` grant for that exact function lets a
-call through, and a call whose first matching inline rule is a `deny` stays denied). No mode, `always_allow` entry,
+call through, and a call whose first matching inline rule is a `deny`, or that no inline rule
+matches and the policy denies or cannot answer for, stays denied). No mode, `always_allow` entry,
 `allow` rule or policy answer lifts either. While either list is non-empty, the floor also protects
 itself: the configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied
-in every mode, so no agent can rewrite the entry that holds it.
+in every mode, so no agent rewrites the entry that holds it through them. Anything else that can
+change the stored entry (its files under the `fs` adapter, through a shell) is the deployment's to
+keep away from agents, or in `never`.
 
 Two allow-lists with deliberately different semantics:
 
@@ -131,7 +134,9 @@ flowchart TD
   guard -->|no| ask{"matches always_ask?"}
   ask -->|yes| askRule{"first matching inline rule is a deny?"}
   askRule -->|yes| deny2
-  askRule -->|no| askGrant{"function_id in approved_always?"}
+  askRule -->|no| askPolicy{"policy configured, rules compile, no inline rule matched, and the policy denies or cannot answer?"}
+  askPolicy -->|yes| denyP["deny (policy / gate_unavailable)"]
+  askPolicy -->|no| askGrant{"function_id in approved_always?"}
   askGrant -->|yes| allow
   askGrant -->|no| hold
   ask -->|no| full{"mode full?"}
@@ -143,8 +148,8 @@ flowchart TD
   autoAllow -->|no| rules{"configuration rules, first match"}
   rules -->|allow| allow
   rules -->|deny| deny2["deny (permissions envelope reason)"]
-  rules -->|no match| hasPolicy{"policy configured?"}
-  hasPolicy -->|no| hold["write pending record, hold"]
+  rules -->|no match| hasPolicy{"policy configured, and the rules compile?"}
+  hasPolicy -->|no| hold["write pending record, hold (no hook time left: deny)"]
   hasPolicy -->|yes| yaml["policy function (policy.timeout_ms, default 2s)"]
   yaml -->|allow| allow
   yaml -->|deny| deny2
@@ -176,7 +181,8 @@ picks "approve always"), or by whatever can write the `approval_settings` state 
 | `full` | deny | hold | allow | allow | allow | allow | allow | allow |
 
 A call `always_ask` covers whose first matching `rules` entry is a `deny` is denied in every mode
-(a `deny` an earlier `allow` shadows does not count). While `never` or
+(a `deny` an earlier `allow` shadows does not count); so is one no `rules` entry matches that the
+`policy` denies or cannot answer for, before any grant. While `never` or
 `always_ask` is non-empty, a configuration write is denied in every mode.
 
 Fail-closed reaffirmation (see [README § Security model](README.md#security-model)): manual mode
@@ -374,6 +380,10 @@ self-describing (ids live inside the value) so the scan needs no key material.
 
 ## Configuration
 
+`always_allow_seed` and `pending_timeout_ms`, named elsewhere in this document, are not fields of
+the shipped worker: its auto-mode trust list comes from `rules` scoped to `auto`, and a pending
+approval does not time out (turn and session cleanup remove it). The fields are the ones below.
+
 The worker owns one entry — id **`approval-gate`** — in the engine's built-in `configuration`
 worker, following the same pattern as [llm-router § Configuration](llm-router.md#configuration). At
 startup it calls `configuration::register` with the id, a JSON Schema, and an `initial_value`.
@@ -407,13 +417,15 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | `grant_reask_limit` | `integer` | How many times `approval::filesystem-access-watch` holds the same call again for a filesystem-access rejection before it lets the error reach the model. Default `3`. |
 | `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
 | `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` (globs, the `<namespace>/` qualifier). Default `[]`. |
-| `always_ask` | `string[]` (function patterns) | The floor: held in every mode; only an `approved_always` grant for the exact function lets a call through, and a call whose first matching inline rule is a `deny` is still denied. Same grammar as `never`. Default `[]`. |
+| `always_ask` | `string[]` (function patterns) | The floor: held in every mode; only an `approved_always` grant for the exact function lets a call through, and a call whose first matching inline rule is a `deny`, or that no inline rule matches and the `policy` denies or cannot answer for, is still denied. Same grammar as `never`. Default `[]`. |
 
 A `never` or `always_ask` list with an invalid pattern is refused as a whole (the schema refuses the
 common mistakes, the worker the rest): dropping it the way a bad `rules` list is dropped would lift
-the floor, so the worker does not boot with it, from a stored value or a `--config` seed, and a hot
+the floor, so the worker does not boot with it as its stored value (a `--config` seed with one fails to
+load, which stops a first boot), and a hot
 reload keeps the last good configuration. While either list is non-empty, agents cannot write
-configuration in any mode, so the floor is changed by a person, from the console.
+configuration in any mode, so the floor is changed by a person with `configuration::set`; the
+console's form for this entry does not yet have fields for `never`, `always_ask` or `policy`.
 
 Reactive reload — no polling:
 

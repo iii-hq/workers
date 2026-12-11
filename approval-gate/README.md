@@ -69,17 +69,10 @@ its very first registration. A seed that fails to load (it cannot be read,
 parsed or validated) is skipped with a warning when an entry is already
 stored, as on a restart, and boot goes on with that entry. On a first boot,
 with nothing stored, boot fails instead: registering would seed the
-built-in defaults, not what the file was for. A seed that names `never`,
-`always_ask` or `policy` and fails to load stops boot in either case, so a
-typo cannot start a gate without the floor or the policy the file asks for. A key counts as one of
-these when, lowercased and stripped of `-` and `_`, it is `never`,
-`alwaysask` or `policy` (`always-ask`, `alwaysAsk` and `Never` count, so a
-misspelt floor still stops boot); any other misspelling, such as `nevr`, is
-one more unknown key and only warns. A seed that cannot be read as a YAML
-mapping at all (JSON with a comment, an unclosed `{`, a bad indent) counts
-when any word in it is one of those, a word being a run of letters, digits,
-`-` and `_`: such a file also stops boot when it only mentions the word, in
-a comment or as `policy::check`, since it is broken anyway.
+built-in defaults, not what the file was for. On a restart the stored entry
+wins over a seed that loads, too; when the seed's `never`, `always_ask` or
+`policy` differ from it, the gate logs that they were not applied. Change a
+running gate's floor with `configuration::set`, not with its seed.
 
 Hold → decide → release, from any client:
 
@@ -105,10 +98,11 @@ implementation):
    `never` or `always_ask` lists anything, a configuration write → **deny**
    too, in every mode (`floor_protects_itself`, below)
 3. **`always_ask`** match → **hold**, in every mode, unless the first
-   inline rule to match the call is a `deny` (it stays denied: the floor
-   only ever makes the gate stricter) or an `approved_always` grant covers that exact
-   function (see below for who can make one); `always_allow`, `allow` rules
-   and `policy` do not lift it
+   inline rule to match the call is a `deny`, or no inline rule matches and
+   the `policy` denies it or cannot answer (it stays denied, over any grant:
+   the floor only ever makes the gate stricter), or an `approved_always`
+   grant covers that exact function (see below for who can make one);
+   `always_allow`, `allow` rules and a policy `allow` do not lift it
 4. mode `full` → allow
 5. `approved_always` hit → allow (**every** mode — remembered human decisions)
 6. mode `auto` **and** `always_allow` hit → allow (dormant under `manual`)
@@ -154,7 +148,9 @@ optional field of the wrong type is dropped, so it never turns a `deny`
 into a hold. A `deny` uses the permissions envelope: `rule_id` names the
 rule (the policy function's id when the reply has none usable) and `reason`
 goes into the message the model sees, both put on one line and clipped to
-256 characters. A failed or timed-out call tells the model only that the
+256 characters; a `matched_constraint`'s field, operator and value reach it
+too, each string in them made one line the same way, and a value longer
+than that as one clipped line. A failed or timed-out call tells the model only that the
 policy did not answer; the error goes to the gate's log. Unknown reply
 fields are ignored. The gate waits `timeout_ms` and no longer; the policy call
 gets the same deadline and runs as a task of its own, so it still ends there
@@ -177,13 +173,16 @@ Steps 2 and 3 are for functions a deployment keeps away from agents in every
 mode (secrets, settings, raw state) or wants a person to approve every time
 (a shell, a browser). `never` wins over `always_ask` when both match, and a
 call `always_ask` covers is still denied when the first inline rule to match
-it is a `deny` (a `deny` an earlier `allow` shadows does not count). Their
+it is a `deny` (a `deny` an earlier `allow` shadows does not count), or, when
+no inline rule matches it, when the `policy` denies it or cannot answer: a
+grant does not lift those. Their
 patterns use the `rules` grammar without `!` (globs, the `<namespace>/`
 qualifier, the same compile errors), and a qualified pattern also covers a
 call that names no namespace. A list with an invalid pattern is refused as a
 whole: dropping it the way a bad `rules` list is dropped would lift the
-floor, so the worker does not boot with it (a `--config` seed included), and
-a hot reload keeps the last good configuration. The configuration schema
+floor, so the worker does not boot with it as its stored value, a `--config`
+seed with one is a seed that fails to load (above), and a hot reload keeps
+the last good configuration. The configuration schema
 refuses the common mistakes too (`!shell::*`, `*/x`, `peer::…`), so the form
 rejects them before they are stored.
 
@@ -194,8 +193,14 @@ non-empty, the gate denies `configuration::set`, `configuration::ensure`,
 `configuration::register` and `configuration::migrate` in every mode and
 every namespace, whatever the grants, `rules` or `policy` (rule
 `floor_protects_itself`). Reads such as `configuration::get` go through the
-ladder as usual. A person changes the floor from the console, whose calls do
-not pass through the gate. With both lists empty the gate does not guard
+ladder as usual. This covers the configuration worker's write functions
+only: whatever else can change the stored entry (its files under the `fs`
+adapter, through a shell) can drop the floor, so keep those away from agents
+or in `never`, as with `state::*` writes below. A person changes the floor
+with `configuration::set`, whose
+calls do not pass through the gate; the console's form for this entry has
+fields for `default_mode`, `grant_reask_limit` and `rules`, not yet for
+`never`, `always_ask` or `policy`, and saving it keeps them as they are. With both lists empty the gate does not guard
 configuration writes at all.
 
 What lifts `always_ask` is an `approved_always` grant for that exact function
@@ -217,7 +222,9 @@ it, clear the session's settings (`approval::clear-settings`).
 | `auto` | deny | hold | allow | allow | allow | allow | deny | policy / hold |
 | `full` | deny | hold | allow | allow | allow | allow | allow | allow |
 
-A call both `always_ask` and a `rules` `deny` cover is denied in every mode.
+A call both `always_ask` and a `rules` `deny` cover is denied in every mode,
+and so is an `always_ask` call no `rules` entry matches that the `policy`
+denies or cannot answer for, granted or not.
 
 When the configuration entry omits `rules`, the gate denies only this
 worker's own `approval::*` surface; every other call **holds**. On startup the
@@ -228,7 +235,8 @@ one namespace (`laptop/shell::*`); a bare pattern matches every namespace.
 The qualifier must be a plain, non-empty namespace: `*/shell::exec` or
 `/shell::exec` is a compile error, as is a doubled slash (`laptop//shell::exec`), and the whole rule list is then dropped
 (an empty policy): every deny becomes a hold a person can approve, and nothing
-becomes an automatic allow.
+becomes an automatic allow. The `policy` function is not asked then either:
+it would decide calls the dropped lines deny.
 For a call that names no namespace (an older harness), a qualified `deny`
 still matches and a qualified `allow` does not, so it fails closed.
 A pattern whose id starts with `hub::` or `peer::` uses a mesh id prefix that
@@ -380,10 +388,13 @@ stored values are never overwritten except to add a missing `rules` field.
 
 `policy.timeout_ms` counts against the gate hook's own 5 s budget
 (`harness::hook::on-pre-call`, `fail_closed`): after the policy answers
-`needs_approval`, the gate still reads the session (at most 1 s) and writes
-the pending record before it can return `hold`, and past 5 s the harness
-denies the call. So `timeout_ms` must be below 4000 (the schema's `maximum` is 3999), and the
-default is 2000. An empty `policy.function_id`, an `approval::*` one (asking
+`needs_approval`, the gate still reads the session and writes the pending
+record before it can return `hold`, and past 5 s the harness denies the
+call. The gate keeps one deadline for the whole hook: the session read gets
+what is left of the 5 s after time is kept back for the write, at most 1 s;
+when nothing is left the call is denied (`gate_unavailable`) and no record
+is written. So `timeout_ms` must be below 4000 (the schema's `maximum` is
+3999), and the default is 2000. An empty `policy.function_id`, an `approval::*` one (asking
 `approval::evaluate` would ask the policy again, without end), or a
 `timeout_ms` of 0 or of 4000 and more is refused like any other invalid
 value: boot fails, and a hot reload keeps the last good configuration.
