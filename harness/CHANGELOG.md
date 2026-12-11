@@ -8,7 +8,8 @@
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less
   deliberation, at most 2 times in a row (`length_cuts` on the turn record); the third
-  such reply ends the turn as before. The cut reply stays in the transcript but is not
+  such reply ends the turn as before. A provider error retried between them does not
+  reset the count; any other reply does. The cut reply stays in the transcript but is not
   sent to the model again. Under a JSON output contract it keeps its validation retry. A
   reply cut after it wrote text still ends the turn on that text. After a reply kept beside
   `harness::set-description`, a next step cut this way also goes on instead of ending on

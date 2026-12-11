@@ -3793,6 +3793,27 @@ async fn a_step_that_does_anything_else_resets_the_cut_streak() {
     assert_eq!(turn["length_cuts"], 0, "{turn}");
 }
 
+/// A failed generation is no reply: its retry leaves the cut streak as it
+/// was, so cut, cut, error, cut still ends the turn on the third cut. If the
+/// error reset it, the two retries would reset each other up to the step cap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_generation_error_keeps_the_cut_streak() {
+    let failed = json!({"role": "assistant", "stop_reason": "error",
+        "error_kind": "transient", "error_message": "overloaded",
+        "model": "fake", "provider": "fake", "timestamp": 2, "content": []});
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(failed),
+        json!({}),
+        |deps: Deps| step_one_after_cuts(deps, 2),
+    )
+    .await;
+    result.unwrap();
+    assert_eq!(turn["transient_resumes"], 1, "{turn}");
+    assert_eq!(turn["length_cuts"], 2, "{turn}");
+}
+
 /// A cut step after a kept reply goes on too, and the reply stays kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cut_step_after_a_kept_reply_goes_on_and_keeps_it() {

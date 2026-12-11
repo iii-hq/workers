@@ -607,7 +607,8 @@ pub struct TurnRecord {
     #[serde(default)]
     pub transient_resumes_total: u32,
     /// Replies in a row cut at the output limit before any call or text that
-    /// the turn went on after. Any other step resets it.
+    /// the turn went on after. Any other reply resets it; a failed generation
+    /// is no reply and leaves it, so a retried error gives no more cuts.
     #[serde(default)]
     pub length_cuts: u32,
     /// The step whose `harness::ask` was accepted (its card is shown). Read

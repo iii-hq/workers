@@ -2182,6 +2182,7 @@ async fn finish_step(
             )
             .await;
     }
+    // After the error branch on purpose: a failed generation is no reply and keeps the streak.
     let cut_before_reply = outcome.message.cut_before_reply();
     if !cut_before_reply {
         record.length_cuts = 0;
