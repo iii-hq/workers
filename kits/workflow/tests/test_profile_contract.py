@@ -1794,7 +1794,17 @@ class ProfileContractTests(unittest.TestCase):
             "`budget_tokens=4000000` (given empty, as the composer's No limit does: no ceiling;",
             '- passes the ceiling `"max_total_tokens":<L, at least 1>` when budget_tokens is set, L = budget_tokens − '
             '(`totals.input_tokens + totals.output_tokens` of `harness::metrics {"root_session_id":"<own>",'
-            '"omit_context":true}`, read before each start: it counts this session\'s earlier runs)'])
+            '"omit_context":true}`, read before each start: it counts this session\'s earlier runs)',
+            # A ceiling of 1 would start a run whose first node is refused: with nothing left, no run.
+            "with L < 1, no run, and the Review line says `no budget left`;"])
+
+    def test_the_program_reads_a_run_the_core_started_before_it_loaded(self):
+        # A board request during a pending run loads the program, whose wake rule calls every run but its own stale.
+        opening = self.annex.split("\n---\n", 1)[1].split("\n\n# Workflow\n\n", 1)[0]
+        self.assertIn("A run you started before this text joined your prompt (your `waiting on <run_id>` line) is yours "
+                      "and never stale, whatever `active` holds: on its `[notification] workflow <run_id>` or its "
+                      "`wf <run_id> deadline` wake, load `workflow-wake` with `directory::agents::get`, read the run as "
+                      "that module says (it removes the timer), and report its result.", opening)
 
     def test_no_wake_is_left_armed_at_the_report(self):
         # A timer left armed after the final report keeps an unattended session waiting until it times out.
@@ -1820,7 +1830,8 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn('"label":"wf <run_id> deadline"', authoring)
         self.assertIn("`wf <run_id> deadline`", (KIT / "agents/workflow-wake.md").read_text())
         self.assertIn("(`df <R> …`)", self.core)
-        self.assertEqual(self.annex.count("wf <run_id> deadline"), 0)
+        # The program names the lean label once, in its opening, for a run the core started before it loaded.
+        self.assertEqual(self.annex.split("\n\n# Workflow\n\n", 1)[1].count("wf <run_id> deadline"), 0)
 
     def test_every_module_has_an_index_line_that_names_its_file(self):
         modules = self.section(self.core, "Modules")

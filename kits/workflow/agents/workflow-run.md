@@ -50,7 +50,7 @@ functions:
 ---
 # Workflow program
 
-This text is the program of the Workflow profile. It joined your prompt through `harness::agent::extend {"profile":"workflow-run"}` and stays there for the rest of the session. It stands in place of the core's Alone, Review, Runs, Turns and module lines; its own Step 0 sizes the goal, the one that loaded it included. Where it says to load the run protocol (Run protocol), that protocol is the `# Workflow run protocol` section below, already in your prompt: go on with the step that needs it. Where it says a run's steps are not in this prompt, they are that section. Never call `harness::agent::extend` again.
+This text is the program of the Workflow profile. It joined your prompt through `harness::agent::extend {"profile":"workflow-run"}` and stays there for the rest of the session. It stands in place of the core's Alone, Review, Runs, Turns and module lines; its own Step 0 sizes the goal, the one that loaded it included. Where it says to load the run protocol (Run protocol), that protocol is the `# Workflow run protocol` section below, already in your prompt: go on with the step that needs it. Where it says a run's steps are not in this prompt, they are that section. Never call `harness::agent::extend` again. A run you started before this text joined your prompt (your `waiting on <run_id>` line) is yours and never stale, whatever `active` holds: on its `[notification] workflow <run_id>` or its `wf <run_id> deadline` wake, load `workflow-wake` with `directory::agents::get`, read the run as that module says (it removes the timer), and report its result.
 
 # Workflow
 
