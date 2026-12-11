@@ -475,6 +475,25 @@ async fn a_refused_resume_starts_a_new_session_with_the_earlier_messages() {
 }
 
 #[tokio::test]
+async fn a_refused_resume_of_a_chat_with_no_earlier_messages_says_so_plainly() {
+    let refused = json!({"code": -32002, "message": "Resource not found"});
+    let script = json!({
+        "answers": {"session/resume": {"error": refused}},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    adopt(&s, "s1", "fake-7", &folder(&s)).await;
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    let entries = s.host.transcript("s1");
+    let notice = entries.iter().find(|e| e["id"] == "e_t1_no_resume");
+    assert_eq!(
+        notice.expect("the no_resume notice")["custom"]["data"]["message"],
+        "Fake could not resume this conversation and does not remember the earlier messages."
+    );
+    assert_eq!(prompts(&s), [json!([text("hi")])]);
+}
+
+#[tokio::test]
 async fn a_session_open_in_another_client_fails_the_turn_and_stays_adopted() {
     let sentence = "This session is in use by another client. Close it there, then try again.";
     let refused = json!({

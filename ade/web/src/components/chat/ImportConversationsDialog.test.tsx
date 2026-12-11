@@ -1,17 +1,22 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import type { PreviewMessage } from '@/lib/conversation-import'
+import {
+  homePath,
+  type PreviewMessage,
+  sessionConversation,
+} from '@/lib/conversation-import'
 import {
   callSummary,
   DiscoveryFailed,
   HistoryRow,
-  homePath,
   ImportFooter,
+  type ImportSummary,
   mergePages,
   PreviewPane,
   previewCounts,
   previewRows,
   previewTitle,
+  SessionsUnavailable,
   SourceUnavailable,
   summaryText,
   whenLabel,
@@ -64,6 +69,18 @@ describe('summaryText', () => {
         lastSessionId: null,
       }),
     ).toBe('Nothing imported · 2 failed')
+  })
+
+  it('names no message count when the chats carry none', () => {
+    expect(
+      summaryText({
+        imported: 1,
+        messages: 0,
+        commands: 0,
+        failed: 0,
+        lastSessionId: 'chat-1',
+      }),
+    ).toBe('Imported 1 chat')
   })
 })
 
@@ -325,6 +342,29 @@ describe('history row', () => {
     updated_at: 1_800_000_000_000 - 5 * 60 * 60 * 1000,
   }
 
+  it('says a copy is imported and a listed session is continued', () => {
+    const word = (status: 'importing' | 'done', listed: boolean) =>
+      renderToStaticMarkup(
+        <HistoryRow
+          conversation={conversation}
+          listed={listed}
+          selected
+          open={false}
+          status={status}
+          busy
+          now={1_800_000_000_000}
+          onToggle={vi.fn()}
+          onOpen={vi.fn()}
+        />,
+      )
+    expect(word('importing', false)).toContain('Importing')
+    expect(word('done', false)).toContain('Imported')
+    expect(word('importing', true)).toContain('Continuing')
+    expect(word('importing', true)).not.toContain('Importing')
+    expect(word('done', true)).toContain('Continued')
+    expect(word('done', true)).not.toContain('Imported')
+  })
+
   it('marks selection, the open preview, and the import outcome on the row', () => {
     const html = renderToStaticMarkup(
       <HistoryRow
@@ -370,6 +410,32 @@ describe('history row', () => {
     expect(html).not.toContain('system_instruction')
     expect(html).toContain('workers · 5h ago · 12 messages')
   })
+
+  it('shows a listed session by title, folder and last update, with no count', () => {
+    const html = renderToStaticMarkup(
+      <HistoryRow
+        conversation={sessionConversation({
+          agent_session_id: 'ses_1',
+          cwd: '/home/layon/workspaces/workers',
+          title: 'Fix the parser',
+          updated_at: new Date(
+            1_800_000_000_000 - 5 * 60 * 60 * 1000,
+          ).toISOString(),
+        })}
+        listed
+        selected={false}
+        open={false}
+        busy={false}
+        now={1_800_000_000_000}
+        onToggle={vi.fn()}
+        onOpen={vi.fn()}
+      />,
+    )
+    expect(html).toContain('Fix the parser')
+    // The whole folder, so two sessions in folders of the same name can be told apart.
+    expect(html).toContain('~/workspaces/workers · 5h ago<')
+    expect(html).not.toContain('message')
+  })
 })
 
 describe('discovery states', () => {
@@ -400,6 +466,46 @@ describe('discovery states', () => {
     expect(html).toContain('permission denied (os error 13)')
     expect(html).toContain('Retry')
     expect(html).toContain('Copy error')
+  })
+
+  it('says in place of the list why an agent’s sessions are not there', () => {
+    const html = (
+      answer: Parameters<typeof SessionsUnavailable>[0]['answer'],
+    ) =>
+      renderToStaticMarkup(
+        <SessionsUnavailable
+          agent="OpenCode"
+          answer={answer}
+          onRetry={vi.fn()}
+        />,
+      )
+    for (const message of [
+      'OpenCode cannot list its sessions.',
+      'OpenCode cannot continue a session it started elsewhere.',
+    ]) {
+      const unsupported = html({ status: 'unsupported', message })
+      // The agent's sentence is the only text: shown once, no second line, nothing to retry.
+      expect(unsupported.split(message)).toHaveLength(2)
+      expect(unsupported).not.toContain('could not list')
+      expect(unsupported).not.toContain('Retry')
+      expect(unsupported).not.toContain('Check again')
+    }
+    const signIn = html({
+      status: 'sign_in',
+      message: 'Sign in on this computer, then check again.',
+    })
+    expect(signIn).toContain('Sign in to OpenCode')
+    expect(signIn).toContain('Sign in on this computer, then check again.')
+    expect(signIn).toContain('Check again')
+    expect(signIn).not.toContain('role="alert"')
+    const failed = html({
+      status: 'failed',
+      message: 'The agent exited before it answered.',
+    })
+    expect(failed).toContain('role="alert"')
+    expect(failed).toContain('OpenCode could not list its sessions')
+    expect(failed).toContain('The agent exited before it answered.')
+    expect(failed).toContain('Retry')
   })
 })
 
@@ -556,6 +662,63 @@ describe('footer', () => {
     )
     expect(html).not.toContain('Continue in')
     expect(html).toContain('stay behind')
+  })
+
+  it('continues every chosen session in a listed agent, with no copy to choose', () => {
+    const html = renderToStaticMarkup(
+      <ImportFooter
+        phase="browse"
+        selectedCount={2}
+        canImport
+        progress={{ done: 0, total: 0, title: '' }}
+        summary={null}
+        continueIn={null}
+        listedIn="OpenCode"
+        {...handlers}
+      />,
+    )
+    expect(html).toContain('>Continue 2 in OpenCode<')
+    expect(html).not.toContain('aria-checked')
+    expect(html).toContain(
+      'Each chat opens empty, and OpenCode picks the session up',
+    )
+    expect(html).not.toContain('stay behind')
+  })
+
+  it('speaks of continuing through a listed run, from the button to the summary', () => {
+    const footer = (
+      phase: 'browse' | 'importing' | 'done',
+      summary: ImportSummary | null = null,
+    ) =>
+      renderToStaticMarkup(
+        <ImportFooter
+          phase={phase}
+          selectedCount={1}
+          canImport
+          progress={{ done: 0, total: 2, title: 'Fix the parser' }}
+          summary={summary}
+          continueIn={null}
+          listedIn="OpenCode"
+          {...handlers}
+        />,
+      )
+    const outcome = (imported: number, failed: number) => ({
+      imported,
+      messages: 0,
+      commands: 0,
+      failed,
+      lastSessionId: imported ? 'chat-1' : null,
+    })
+    expect(footer('browse')).toContain('>Continue in OpenCode<')
+    expect(footer('importing')).toContain('Continuing 1 of 2')
+    expect(footer('done', outcome(2, 0))).toContain('Continued 2 chats')
+    expect(footer('done', outcome(2, 0))).toContain('>Open last continued<')
+    expect(footer('done', outcome(1, 1))).toContain(
+      'Continued 1 chat · 1 failed',
+    )
+    expect(footer('done', outcome(0, 1))).toContain(
+      'Nothing continued · 1 failed',
+    )
   })
 })
 

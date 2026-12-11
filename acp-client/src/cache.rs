@@ -111,7 +111,7 @@ fn command_row(command: &Value) -> Option<Value> {
 }
 
 /// Agents disagree on the case of some keys (`agy` sends both), so both are read.
-fn field<'a>(v: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
+pub(crate) fn field<'a>(v: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
     v.get(camel)
         .or_else(|| v.get(snake))
         .filter(|v| !v.is_null())

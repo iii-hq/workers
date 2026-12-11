@@ -236,6 +236,64 @@ async fn an_auth_error_keeps_code_minus_32000() {
 }
 
 #[tokio::test]
+async fn a_list_of_answers_serves_one_per_request_and_repeats_the_last() {
+    let agent = Scripted::new(json!({"answers": {"session/list": [
+        {"result": {"sessions": [], "nextCursor": "c1"}},
+        {"error": {"code": -32603, "message": "second"}},
+        {"result": {"sessions": []}},
+    ]}}));
+    let (process, _inbound) = start(&agent);
+    let ask = || within(process.rpc.request("session/list", json!({})));
+    assert_eq!(ask().await.unwrap()["nextCursor"], "c1");
+    let error = ask().await.unwrap_err();
+    assert!(
+        matches!(&error, RpcError::Remote { message, .. } if message == "second"),
+        "{error:?}"
+    );
+    assert_eq!(ask().await.unwrap(), json!({"sessions": []}));
+    assert_eq!(ask().await.unwrap(), json!({"sessions": []}));
+}
+
+#[tokio::test]
+async fn ask_before_sends_a_request_and_answers_only_after_its_answer() {
+    let agent = Scripted::new(json!({
+        "answers": {"session/list": {"result": {"sessions": []}}},
+        "ask_before": {"session/list": {"toolCall": {"toolCallId": "t1"}, "options": []}},
+    }));
+    let (process, mut inbound) = start(&agent);
+    let rpc = process.rpc.clone();
+    let list = tokio::spawn(async move { rpc.request("session/list", json!({})).await });
+    let Some(Inbound::Request { id, method, .. }) = within(inbound.recv()).await else {
+        panic!("a request");
+    };
+    assert_eq!(id, json!("perm-1"));
+    assert_eq!(method, "session/request_permission");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !list.is_finished(),
+        "the answer waits for the request's answer"
+    );
+    process
+        .rpc
+        .respond(id, Ok(json!({"outcome": {"outcome": "cancelled"}})))
+        .unwrap();
+    assert_eq!(
+        within(list).await.unwrap().unwrap(),
+        json!({"sessions": []})
+    );
+}
+
+#[tokio::test]
+async fn the_agent_records_the_folder_it_runs_in() {
+    let agent = Scripted::new(json!({}));
+    let (process, _inbound) = start(&agent);
+    within(process.rpc.request("initialize", json!({})))
+        .await
+        .unwrap();
+    assert_eq!(agent.cwds(), [agent.dir.path().canonicalize().unwrap()]);
+}
+
+#[tokio::test]
 async fn a_stalled_prompt_answers_cancelled_after_session_cancel() {
     let agent = Scripted::new(json!({"prompts": [{"then": "stall"}]}));
     let (process, _inbound) = start(&agent);

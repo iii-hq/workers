@@ -18,6 +18,7 @@ use crate::manager::{AgentRow, AgentsList, Manager};
 use crate::permission::AnswerRequest;
 use crate::reconcile::{Wanted, WantedSet};
 use crate::runtime::{AdoptRequest, CancelRequest, ReleaseRequest, TurnRequest};
+use crate::sessions::SessionsRequest;
 use crate::task::{TaskRequest, TaskResponse};
 
 pub const AGENTS_LIST: &str = "acp-client::agents::list";
@@ -167,6 +168,18 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
                 let request: AdoptRequest = serde_json::from_value(input)
                     .map_err(|e| format!("Not an adopt request: {e}"))?;
                 Ok(json!(m.adopt(&key, request).await?))
+            }),
+        ),
+        wanted(
+            entry,
+            "sessions",
+            // Names no agent, so a rename keeps it registered.
+            "The sessions this ACP agent lists over ACP session/list, for the ADE's import dialog: {status: ok, sessions: [{agent_session_id, cwd, title, updated_at}], truncated} or {status: unsupported | sign_in | failed, message}. Starts the agent for the call (up to 60 s, plus the time to stop the agent) and stops it; opens no session. With cwd (an absolute folder), only that folder's sessions, and the agent starts there.".to_string(),
+            serde_json::to_value(schemars::schema_for!(SessionsRequest)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: SessionsRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not a sessions request: {e}"))?;
+                Ok(json!(m.sessions(&key, request).await?))
             }),
         ),
         task(manager, entry),
