@@ -69,7 +69,7 @@ every IMAP login and every `email::send` calls `auth::get_token` against
 ## Functions
 
 - `email::send` — deliver a message via the account's SMTP transport
-  (STARTTLS or plain on a trusted network).
+  (STARTTLS, or plain on a trusted network for a password login only).
 - `email::accounts::list` — enumerate configured accounts with
   `provider`, `from`, `can_send`, `can_read`, and `folders`.
 - `email::list` — page recent UIDs in a folder, newest first, with
@@ -201,7 +201,7 @@ envelope.
 | `E612` | IMAP `UID SEARCH` failed |
 | `E613` | Folder not in account's `imap.folders` config |
 | `E614` | IMAP connect / TLS handshake failed |
-| `E615` | Plain (non-TLS) IMAP refused |
+| `E615` | Plain (non-TLS) IMAP refused, or an OAuth access token over SMTP with `starttls: false` |
 | `E616` | IMAP login failed (an OAuth token from `auth::get_token`: expired or refused, and no fresh token worked) |
 | `E617` | IMAP `SELECT` failed |
 | `E619` | IMAP body fetch / MIME parse failed |

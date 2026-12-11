@@ -14,6 +14,7 @@ use email::handlers::send::SendReq;
 use email::provider::credential::{Credential, LoginError, login_with_refresh};
 use email::provider::imap::connection;
 use iii_sdk::errors::Error;
+use lettre::{AsyncSmtpTransport, Tokio1Executor};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -327,7 +328,23 @@ fn message(subject: &str) -> SendReq {
     .unwrap()
 }
 
+/// Logs in and sends over plain text to the loopback fake. `smtp::send`
+/// refuses a token without STARTTLS (see `smtp_oauth_without_starttls_*`),
+/// so the token exchange is driven through `smtp::deliver`, which takes the
+/// transport as given.
 async fn smtp_send(port: u16, cred: &Credential, subject: &str) -> Result<String, LoginError> {
+    let message =
+        email::provider::smtp::build_message("Me <me@example.com>", &message(subject)).unwrap();
+    let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1").port(port);
+    email::provider::smtp::deliver(transport, cred, message, 5_000).await
+}
+
+/// `email::send`'s own path: `smtp::send` with the account's configuration.
+async fn smtp_send_configured(
+    port: u16,
+    cred: &Credential,
+    subject: &str,
+) -> Result<String, LoginError> {
     email::provider::smtp::send(
         "Me <me@example.com>",
         &smtp_cfg(port),
@@ -336,6 +353,17 @@ async fn smtp_send(port: u16, cred: &Credential, subject: &str) -> Result<String
         5_000,
     )
     .await
+}
+
+#[tokio::test]
+async fn smtp_oauth_without_starttls_is_refused_before_any_credential_is_sent() {
+    let (port, auths, delivered) = fake_smtp(Refusal::Direct).await;
+    match smtp_send_configured(port, &oauth(GOOD), "hi").await {
+        Err(LoginError::Failed(e)) => assert_eq!(code(&e), "E615"),
+        other => panic!("expected E615, got {other:?}"),
+    }
+    assert!(auths.all().is_empty(), "the server saw no credentials");
+    assert!(delivered.all().is_empty());
 }
 
 #[tokio::test]
@@ -368,7 +396,7 @@ async fn smtp_password_login_is_unchanged() {
         username: "u".into(),
         password: "p".into(),
     };
-    smtp_send(port, &cred, "hi").await.unwrap();
+    smtp_send_configured(port, &cred, "hi").await.unwrap();
     assert_eq!(auths.all(), vec!["\0u\0p"]);
     assert_eq!(delivered.all(), vec!["hi"]);
 }

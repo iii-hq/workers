@@ -175,7 +175,9 @@ two shapes:
   answers `{ "credential": { ... } }` is unwrapped). IMAP logs in with `AUTHENTICATE XOAUTH2` and SMTP
   with `XOAUTH2`, which Gmail (scope `https://mail.google.com/`) and Microsoft
   365 support. Without `username` the token logs in as the transport's
-  configured `username`.
+  configured `username`. A token is never sent over plain text: an account
+  with `smtp.starttls: false` refuses it with `E615`, as IMAP refuses
+  `imap.tls: false` for any login.
 
 An access token is short-lived, so the worker never keeps one: every new IMAP
 session (pooled read, or an `IDLE` supervisor's reconnect) and every
@@ -338,7 +340,7 @@ cargo test --all-features
 | `E612` | IMAP `UID SEARCH` failed |
 | `E613` | Folder not in account's `imap.folders` config |
 | `E614` | IMAP connect / TLS handshake failed |
-| `E615` | Plain (non-TLS) IMAP refused |
+| `E615` | Plain (non-TLS) IMAP refused, or an OAuth access token over SMTP with `starttls: false` |
 | `E616` | IMAP login failed (for an OAuth token from `auth::get_token`: expired or refused, and no fresh token worked) |
 | `E617` | IMAP `SELECT` failed |
 | `E619` | IMAP body fetch / MIME parse failed |

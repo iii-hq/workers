@@ -6,7 +6,7 @@ use lettre::{
         Attachment as LAttach, Mailbox, Message, MultiPart, SinglePart, header::ContentType,
     },
     transport::smtp::{
-        AsyncSmtpTransport,
+        AsyncSmtpTransport, AsyncSmtpTransportBuilder,
         authentication::{Credentials, DEFAULT_MECHANISMS, Mechanism},
     },
 };
@@ -42,6 +42,33 @@ pub async fn send(
     req: &SendReq,
     timeout_ms: u64,
 ) -> Result<String, LoginError> {
+    // `starttls: false` is plain text end to end: a bearer token would cross
+    // the network readable. A password keeps working there as before.
+    if cred.is_oauth() && !cfg.starttls {
+        return Err(LoginError::Failed(Error::Handler(
+            json!({
+                "code": "E615",
+                "message": "an OAuth access token is not sent over plain SMTP; set smtp.starttls: true",
+            })
+            .to_string(),
+        )));
+    }
+    let message = build_message(from, req)?;
+    let builder = if cfg.starttls {
+        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host).map_err(|e| {
+            Error::Handler(json!({"code":"E609","message":e.to_string()}).to_string())
+        })?
+    } else {
+        // starttls: false → plain SMTP. `builder_dangerous` skips implicit
+        // TLS. Operators opting out of starttls are expected to be on a
+        // trusted network (loopback / VPN / private VLAN).
+        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.host)
+    };
+    deliver(builder.port(cfg.port), cred, message, timeout_ms).await
+}
+
+/// Builds the MIME message `email::send` describes.
+pub fn build_message(from: &str, req: &SendReq) -> Result<Message, Error> {
     let from_mb: Mailbox = from.parse().map_err(|e| {
         Error::Handler(
             json!({"code":"E609","message":format!("invalid from address `{from}`: {e}")})
@@ -84,10 +111,22 @@ pub async fn send(
         mp
     };
 
-    let message = builder.multipart(multipart).map_err(|e| {
+    builder.multipart(multipart).map_err(|e| {
         Error::Handler(json!({"code":"E609","message":format!("build message: {e}")}).to_string())
-    })?;
+    })
+}
 
+/// Logs in with `cred` over the transport `builder` describes and hands
+/// `message` over. [`send`] chooses the transport, refusing a token over
+/// plain text; tests drive the login exchange against plain-text fakes here.
+/// Call [`send`] instead: this takes the transport as given.
+#[doc(hidden)]
+pub async fn deliver(
+    builder: AsyncSmtpTransportBuilder,
+    cred: &Credential,
+    message: Message,
+    timeout_ms: u64,
+) -> Result<String, LoginError> {
     let (creds, mechanisms) = match cred {
         Credential::Password { username, password } => (
             Credentials::new(username.clone(), password.clone()),
@@ -102,18 +141,7 @@ pub async fn send(
             vec![Mechanism::Xoauth2],
         ),
     };
-    let builder = if cfg.starttls {
-        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host).map_err(|e| {
-            Error::Handler(json!({"code":"E609","message":e.to_string()}).to_string())
-        })?
-    } else {
-        // starttls: false → plain SMTP. `builder_dangerous` skips implicit
-        // TLS. Operators opting out of starttls are expected to be on a
-        // trusted network (loopback / VPN / private VLAN).
-        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.host)
-    };
     let transport: AsyncSmtpTransport<Tokio1Executor> = builder
-        .port(cfg.port)
         .credentials(creds)
         .authentication(mechanisms)
         .timeout(Some(Duration::from_millis(timeout_ms)))
