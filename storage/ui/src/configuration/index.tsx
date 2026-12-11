@@ -645,7 +645,7 @@ function BucketEditor({
               provider === 'local'
                 ? 'Optional. Its folder under buckets/. Defaults to the worker bucket name.'
                 : provider === 'worker'
-                  ? 'Sent to the serving worker as `bucket`; that worker decides what it names. Defaults to the worker bucket name.'
+                  ? 'Sent to the serving worker, which decides what it names. Defaults to the worker bucket name.'
                   : 'Optional. Defaults to the worker bucket name.'
             }
             error={fieldError(errors, 'buckets', name, 'bucket')}

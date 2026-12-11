@@ -255,6 +255,7 @@ pub struct LocalBucketConfig {
 pub struct WorkerBucketConfig {
     /// The worker that serves the bucket: storage calls
     /// `<worker>::storage::putObject` and the rest of the provider contract.
+    #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"))]
     pub worker: String,
     /// The provider-side bucket, sent as `bucket` in every call (default:
     /// the worker-facing name). What it means is up to the serving worker.
@@ -262,6 +263,7 @@ pub struct WorkerBucketConfig {
     /// How long one forwarded call may take, in milliseconds (default
     /// 25000, 1000 to 600000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1000, max = 600000))]
     pub timeout_ms: Option<u64>,
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]

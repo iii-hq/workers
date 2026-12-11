@@ -4,8 +4,10 @@
 //! When both buckets are reachable with one set of credentials (S3 or R2
 //! buckets on the same endpoint and access key, or two `local` buckets) the
 //! provider copies the object itself and the bytes never pass through the
-//! worker, whatever their size. Any other pair is copied through the worker,
-//! buffered, up to [`COPY_THROUGH_WORKER_CAP`].
+//! worker, whatever their size; two buckets served by the same worker copy
+//! inside it when it can. Any other pair is copied through the worker,
+//! buffered, up to [`COPY_THROUGH_WORKER_CAP`], or less when the destination
+//! takes less in one write (10 MiB for a worker bucket).
 
 use super::{AppState, err_to_str, validate_key};
 use crate::backend::{

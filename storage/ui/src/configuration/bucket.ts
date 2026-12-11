@@ -690,6 +690,9 @@ export function testOutcomeText(outcome: TestOutcome): string {
 
 /** The extra line under a result, when the worker said something actionable. */
 export function testOutcomeHint(outcome: TestOutcome, underlying: string, draftTemplates = false): string | null {
+  if (!outcome.ok && outcome.bucket_missing && outcome.provider === 'worker') {
+    return `The serving worker has nothing named “${underlying}”. It decides what the name means: check it there, then test again.`
+  }
   if (!outcome.ok && outcome.bucket_missing) {
     return `No bucket “${underlying}” here yet. Create it with your provider, then test again.`
   }

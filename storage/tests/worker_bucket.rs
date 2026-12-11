@@ -417,4 +417,22 @@ fn a_worker_bucket_entry_is_validated() {
         &json!({ "provider": "worker", "worker": "google-drive", "timeout_ms": 120000 }),
     )
     .unwrap();
+    // The published schema says the same as the validation.
+    let schema = WorkerConfig::json_schema();
+    let worker = schema["definitions"]["BucketConfig"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|variant| variant["properties"]["provider"]["enum"] == json!(["worker"]))
+        .unwrap();
+    assert_eq!(
+        worker["properties"]["worker"]["pattern"],
+        json!("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+    );
+    let timeout = &worker["properties"]["timeout_ms"];
+    assert_eq!(
+        (timeout["minimum"].as_f64(), timeout["maximum"].as_f64()),
+        (Some(1000.0), Some(600000.0)),
+        "{timeout}"
+    );
 }
