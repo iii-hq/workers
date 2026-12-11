@@ -43,7 +43,8 @@ impl FunctionCaller for Engine {
     ) -> Result<Value, iii_sdk::Error> {
         let not_found = || iii_sdk::Error::Remote {
             code: "function_not_found".into(),
-            message: format!("Function {function_id} not found"),
+            // The engine's own wording (iii 0.27).
+            message: format!("Function {function_id} not found in namespace default."),
             stacktrace: None,
         };
         let Some(operation) = function_id

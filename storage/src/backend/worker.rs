@@ -721,6 +721,9 @@ mod tests {
             "Function a.b::storage::xy not found",
             "a.b::storage::x"
         ));
+        // The SDK's own answer for a function it no longer hosts names none:
+        // nothing says it is this one, so it stays a provider error.
+        assert!(!names_function("Function not found", "a.b::storage::x"));
     }
 
     fn object(body: &[u8], size: u64, offset: Option<u64>) -> Value {
