@@ -96,7 +96,11 @@ agents, pair with the `skills` worker.
 ## Functions
 
 - `shell::exec`: run a command in the foreground and return its
-  stdout, stderr, exit code, and timing; blocks until exit or timeout. Sandbox
+  stdout, stderr, exit code, and timing; blocks until exit or timeout. On the
+  host target a process the command leaves in the background is not waited for
+  (`output_open: true`): each stream is read until a second of silence after
+  the command exits, or until the timeout if that process keeps writing. Start
+  one that must stay up with `shell::exec_bg`. Sandbox
   execution is fully valid (`target: { kind: "sandbox", sandbox_id }`); only the
   host-only override fields — `stdin` (string piped to the program's stdin, then
   EOF), plus `cwd`/`env` — are rejected with `S210` when supplied on a sandbox
