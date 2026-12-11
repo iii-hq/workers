@@ -10,6 +10,7 @@
  */
 
 import { Loader2, TriangleAlert } from 'lucide-react'
+import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import {
@@ -53,13 +54,18 @@ export function MessagePicture({
     ? undefined
     : (picture.dataUrl ??
       (stored.state.phase === 'ready' ? stored.state.dataUrl : undefined))
-  const phase = src
-    ? 'ready'
-    : !lazy || stored.state.phase === 'failed'
-      ? 'failed'
-      : 'loading'
+  // Bytes the browser can't decode (a PNG cut short, say): the source that
+  // failed, so a new one is tried again.
+  const [undecodable, setUndecodable] = useState<string>()
+  const broken = src !== undefined && src === undecodable
+  const phase =
+    src && !broken
+      ? 'ready'
+      : broken || !lazy || stored.state.phase === 'failed'
+        ? 'failed'
+        : 'loading'
   const retry =
-    stored.state.phase === 'failed' && stored.state.retryable
+    !broken && stored.state.phase === 'failed' && stored.state.retryable
       ? stored.request
       : undefined
   return (
@@ -68,10 +74,14 @@ export function MessagePicture({
       className="m-0 flex min-w-0 max-w-full"
       data-message-picture={phase}
     >
-      {src ? (
+      {phase === 'ready' ? (
         <img
           src={src}
           alt={picture.name}
+          // The viewer opens it whatever its drawn size (a wide, short
+          // thumbnail is under imageZoomTarget's icon size).
+          data-image-zoom=""
+          onError={() => setUndecodable(src)}
           // biome-ignore lint/a11y/noNoninteractiveTabindex: MessageList opens the focused picture in the viewer with Enter or Space; a wrapping button would hide it from imageZoomTarget
           tabIndex={0}
           className={cn(
