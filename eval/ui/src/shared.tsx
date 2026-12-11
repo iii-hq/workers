@@ -88,8 +88,11 @@ export function Split({
   detailKey,
   onBack,
   backLabel,
+  wide = false,
 }: {
   narrow: boolean
+  /** a list that is a table: give it more of the width */
+  wide?: boolean
   list: ReactNode
   detail: ReactNode | null
   placeholder: ReactNode
@@ -110,7 +113,7 @@ export function Split({
     )
   }
   return (
-    <div className="eval-ui-split">
+    <div className={`eval-ui-split${wide ? ' eval-ui-split--wide' : ''}`}>
       <div className="eval-ui-split__list">{list}</div>
       <div className="eval-ui-split__detail" key={detailKey ?? 'none'}>{detail ?? placeholder}</div>
     </div>
@@ -130,9 +133,9 @@ export function Facts({ rows }: { rows: [label: string, value: ReactNode][] }) {
   )
 }
 
-export function Section({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
+export function Section({ title, hint, children, id }: { title: string; hint?: ReactNode; children: ReactNode; id?: string }) {
   return (
-    <section className="eval-ui-section">
+    <section className="eval-ui-section" id={id}>
       <h3 className="eval-ui-section__title">{title}</h3>
       {hint ? <p className="eval-ui-hint">{hint}</p> : null}
       {children}

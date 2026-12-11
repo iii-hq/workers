@@ -27,7 +27,7 @@ import {
   useConfirm,
 } from '@iii-dev/console-ui'
 import { formatRelative } from '@iii-dev/console-ui/format'
-import { Check, Circle, GitPullRequest, Loader, Minus, Wrench, X } from 'lucide-react'
+import { Check, Circle, ExternalLink, GitPullRequest, Loader, Minus, TriangleAlert, Wrench, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { EvalApi } from './api'
 import {
@@ -54,7 +54,6 @@ import {
   sideStatus,
   originLabel,
   originShort,
-  shortTitle,
   isActive,
   isSize,
   nextStep,
@@ -70,7 +69,13 @@ import {
   stageTimeline,
   verdictSentence,
   smokeNote,
+  humanTitle,
+  metricLabel,
+  signedPct,
+  verdictNumber,
+  verdictNote,
 } from './model'
+import { ChartLegend, DotChart } from './charts'
 import { ErrorPanel, ExtLink, Facts, FixChip, Section, Split, useAct, useLoad, VerdictChip } from './shared'
 import type { Attempt, Fix, MetricComparison, ProofSide, ScenarioProof, ScenarioRate, Verdict } from './types'
 
@@ -116,10 +121,10 @@ export function FixesTab({
             <ListItem
               key={f.id}
               selected={f.id === selected}
-              label={shortTitle(f.objective)}
+              label={humanTitle(f.objective)}
               description={
                 <span className="eval-ui-row-meta">
-                  <span>{f.stage_detail || 'No details yet'}</span>
+                  <span>{rowSummary(f)}</span>
                   <span><code>{f.id}</code> · {ago(formatRelative(f.created_at))} · {originShort(f.origin)}</span>
                 </span>
               }
@@ -274,11 +279,12 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
         {fix.verdict ? <VerdictChip verdict={fix.verdict} /> : null}
         {fix.attempt > 1 ? <Chip tone="neutral">Attempt {fix.attempt}</Chip> : null}
         {fix.pull_request ? (
-          <ExtLink href={fix.pull_request.url}>Pull request #{fix.pull_request.number}{fix.pull_request.draft ? ' (draft)' : ''}</ExtLink>
+          <ExtLink href={fix.pull_request.url}>PR #{fix.pull_request.number}{prState(fix.pull_request)}</ExtLink>
         ) : null}
       </div>
-      <h2 className="eval-ui-title">{fix.objective}</h2>
-      <p className="eval-ui-prose">{fix.stage_detail}</p>
+      <h2 className="eval-ui-title">{humanTitle(fix.objective)}</h2>
+      {humanTitle(fix.objective) !== fix.objective ? <p className="eval-ui-hint eval-ui-wrap">{fix.objective}</p> : null}
+      {fix.verdict ? null : <p className="eval-ui-prose">{fix.stage_detail}</p>}
       {fix.verdict ? <VerdictPanel fix={fix} /> : null}
       <Facts
         rows={[
@@ -384,7 +390,7 @@ function FixDetail({ api, id, listed, onChanged, openOpportunity }: { api: EvalA
         ) : null}
       </Section>
 
-      <Section title="Proof" hint="The same E2E runs twice: control with the harness built from the base commit, candidate with the harness built from the fix. Lower is better for every metric below.">
+      <Section id={`eval-proof-${fix.id}`} title="Proof" hint="The same E2E runs twice: control with the harness built from the base commit, candidate with the harness built from the fix. Lower is better for every metric below.">
         {fix.proof ? <Proof fix={fix} oppScenarios={fix.opportunity_id ? opps.data?.opportunities.find((o) => o.id === fix.opportunity_id)?.scenarios.length ?? null : null} /> : <p className="eval-ui-hint">{isActive(fix) ? 'The proof starts once Claude Code has pushed a commit.' : 'No proof was run for this fix.'}</p>}
       </Section>
 
@@ -580,28 +586,65 @@ function Briefing({ text }: { text: string | null | undefined }) {
 }
 
 /** The verdict in one sentence, what it hides, what to do, and the rest of the reason folded. */
+/** The verdict as a number first; the sentence, the guardrails and the next step under it; the technical names folded. */
 function VerdictPanel({ fix }: { fix: Fix }) {
   const [head, rest] = splitReason(verdictSentence(fix) ?? '')
+  // an inconclusive proof's number can mislead: its reason leads
+  const number = fix.verdict === 'inconclusive' ? null : verdictNumber(fix)
+  const note = number ? verdictNote(fix) : null
   const guards = guardrailLine(fix)
+  const slip = slipped(fix).length > 0
   const next = nextStep(fix)
+  const c = fix.proof?.comparison
+  const pr = fix.pull_request
+  const toProof = () => document.getElementById(`eval-proof-${fix.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   return (
     <StatusPanel
-      variant={fix.verdict === 'improved' && slipped(fix).length ? 'warn' : VERDICT_PANEL[fix.verdict!]}
-      headline={head}
+      variant={fix.verdict === 'improved' && slip ? 'warn' : VERDICT_PANEL[fix.verdict!]}
+      headline={<span className="eval-ui-verdict-number">{number ?? head}</span>}
       detail={
         <>
-          {guards ? <span className="eval-ui-verdict-line">{guards}</span> : null}
-          {next ? <span className="eval-ui-verdict-line">{next}</span> : null}
-          {rest ? (
-            <details className="eval-ui-details">
-              <summary>More from the proof</summary>
-              <span className="eval-ui-wrap">{rest}</span>
-            </details>
+          {note ? <span className="eval-ui-verdict-line">{note}</span> : null}
+          {guards ? (
+            <span className="eval-ui-verdict-line eval-ui-inline">
+              {slip ? <TriangleAlert size={16} aria-label="Warning" className="eval-ui-warnmark" /> : null}
+              {guards}
+            </span>
           ) : null}
+          {next ? <span className="eval-ui-verdict-line">{next}</span> : null}
+          <span className="eval-ui-actions eval-ui-verdict-actions">
+            {pr && (pr.state ?? 'open') === 'open' ? (
+              <Button asChild variant={fix.verdict === 'improved' ? 'primary' : 'secondary'} size="sm">
+                <a href={pr.url} target="_blank" rel="noopener noreferrer">Review PR #{pr.number}<ExternalLink size={16} aria-hidden /></a>
+              </Button>
+            ) : null}
+            {fix.proof ? <Button variant="secondary" size="sm" onClick={toProof}>See the proof</Button> : null}
+          </span>
+          <details className="eval-ui-details">
+            <summary>Details</summary>
+            <span className="eval-ui-wrap">
+              {number ? head : null} {rest}
+              {c ? <> Metric <code>{c.name}</code>{c.test ? ` · ${c.test}` : ''}{c.p_value !== null ? ` · p ${fmtP(c.p_value)}` : ''}.</> : null}
+            </span>
+          </details>
         </>
       }
     />
   )
+}
+
+/** "draft", " · merged", " · closed": what GitHub last said of the PR. */
+function prState(pr: NonNullable<Fix['pull_request']>): string {
+  if (pr.state === 'merged' || pr.state === 'closed') return ` · ${pr.state}`
+  return pr.draft ? ' · draft' : ''
+}
+
+/** A row's one line: the change it made and its PR, or what is happening. */
+function rowSummary(f: Fix): string {
+  const c = f.proof?.comparison
+  const change = f.status === 'done' && c && c.delta_pct !== null && f.verdict !== 'inconclusive' ? `${signedPct(c.delta_pct)} ${metricLabel(c.name)}` : null
+  const pr = f.pull_request ? `PR #${f.pull_request.number}${prState(f.pull_request)}` : null
+  return [change, pr].filter(Boolean).join(' · ') || f.stage_detail || 'No details yet'
 }
 
 /** A long note folds to its first line so it doesn't push the verdict and the proof out of sight. */
@@ -629,6 +672,7 @@ function Proof({ fix, oppScenarios }: { fix: Fix; oppScenarios: number | null })
   return (
     <>
       <p className="eval-ui-prose"><strong>{scopeSentence(p.scenarios.length, oppScenarios, p.repetitions)}</strong></p>
+      <ProofCharts p={p} />
       <div className="eval-ui-rule">
         <span className="eval-ui-label">Decision rule</span>
         <p className="eval-ui-prose">{proofRule(p.rule)}</p>
@@ -824,6 +868,50 @@ function ScenarioTable({ rows }: { rows: ScenarioProof[] }) {
           </p>
         ) : null
       })}
+    </>
+  )
+}
+
+/** One dot per case, control and candidate: the main metric per scenario (or overall), and tokens. */
+function ProofCharts({ p }: { p: NonNullable<Fix['proof']> }) {
+  const c = p.comparison
+  if (!c) return null
+  const what = metricLabel(c.name)
+  const title = what.charAt(0).toUpperCase() + what.slice(1)
+  const delta = (a: number | null, b: number | null) => (a && b !== null ? signedPct(((b - a) / a) * 100) : null)
+  const still = (xs: number[]) => xs.length > 2 && xs.every((x) => x === xs[0])
+  const scenarios = p.by_scenario.filter((r) => r.control.values?.length || r.candidate.values?.length)
+  const main =
+    scenarios.length > 1
+      ? scenarios.map((r) => {
+          const cv = r.control.values ?? []
+          const dv = r.candidate.values ?? []
+          return {
+            key: r.scenario,
+            title: `${title} · ${r.scenario}`,
+            note: [delta(r.control.mean, r.candidate.mean), still(cv) && still(dv) ? 'same in every case' : `p ${fmtP(r.p_value ?? null)}`].filter(Boolean).join(' · '),
+            control: cv,
+            candidate: dv,
+          }
+        })
+      : [{ key: 'main', title: `${title} per case`, note: [c.delta_pct !== null ? signedPct(c.delta_pct) : null, isSize(c) ? 'same in every case' : `p ${fmtP(c.p_value)}`].filter(Boolean).join(' · '), control: c.control.values, candidate: c.candidate.values }]
+  const tokens = p.secondary.find((s) => s.name === 'tokens')
+  if (!main.some((m) => m.control.length || m.candidate.length)) return null
+  return (
+    <>
+      <ChartLegend />
+      <div className="eval-ui-charts">
+        {main.map((m) => <DotChart key={m.key} title={m.title} note={m.note} control={m.control} candidate={m.candidate} unit={c.unit} />)}
+        {tokens && (tokens.control.values.length || tokens.candidate.values.length) ? (
+          <DotChart
+            title="Tokens per case"
+            note={[tokens.delta_pct !== null ? signedPct(tokens.delta_pct) : null, `p ${fmtP(tokens.p_value)}`].filter(Boolean).join(' · ')}
+            control={tokens.control.values}
+            candidate={tokens.candidate.values}
+            unit={tokens.unit}
+          />
+        ) : null}
+      </div>
     </>
   )
 }

@@ -551,7 +551,12 @@ fn next_due(cfg: &Config, i: &IngestState, now: i64) -> i64 {
 /// Every `ingest.every_minutes` while `ingest.enabled`, never inside a quota pause.
 pub fn spawn_loop(app: Arc<App>) {
     tokio::spawn(async move {
+        let mut prs_checked = 0;
         loop {
+            if now_secs() - prs_checked >= PR_CHECK_SECS {
+                prs_checked = now_secs();
+                refresh_prs(&app).await;
+            }
             let due = {
                 let st = app.st();
                 let now = now_secs();
@@ -563,6 +568,56 @@ pub fn spawn_loop(app: Arc<App>) {
             tokio::time::sleep(Duration::from_secs(20)).await;
         }
     });
+}
+
+const PR_CHECK_SECS: i64 = 600;
+
+/// What became of the pull requests eval opened, so the console lists only the
+/// open ones to review. One `gh pr view` per open PR every ten minutes.
+async fn refresh_prs(app: &App) {
+    let (repo, open): (String, Vec<(String, PullRequest)>) = {
+        let st = app.st();
+        let open = st
+            .fixes
+            .values()
+            .filter_map(|r| {
+                let pr = r.fix.pull_request.as_ref()?;
+                pr.state
+                    .as_deref()
+                    .is_none_or(|s| s == "open")
+                    .then(|| (r.fix.id.clone(), pr.clone()))
+            })
+            .collect();
+        (st.cfg.workers_repo.clone(), open)
+    };
+    for (id, pr) in open {
+        let number = pr.number.to_string();
+        let args = [
+            "pr",
+            "view",
+            &number,
+            "-R",
+            &repo,
+            "--json",
+            "state,isDraft",
+        ];
+        let Ok(out) = gh::gh(&app.gh_bin, &args).await else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&out) else {
+            continue;
+        };
+        let state = v["state"].as_str().map(str::to_lowercase);
+        let draft = v["isDraft"].as_bool().unwrap_or(pr.draft);
+        if state.is_some() && (state != pr.state || draft != pr.draft) {
+            let _ = app.update_fix(&id, |r| {
+                if let Some(p) = r.fix.pull_request.as_mut() {
+                    p.state = state;
+                    p.draft = draft;
+                }
+            });
+        }
+    }
 }
 
 const MEASURE_VERSION: &str = "6";

@@ -567,6 +567,9 @@ pub struct PullRequest {
     pub url: String,
     pub number: u64,
     pub draft: bool,
+    /// "open", "closed" or "merged", as GitHub last said; None until the first check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

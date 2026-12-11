@@ -357,7 +357,7 @@ export interface Fix {
   } | null
   verdict: Verdict | null
   verdict_reason: string | null // one sentence
-  pull_request: { url: string; number: number; draft: boolean } | null
+  pull_request: { url: string; number: number; draft: boolean; state?: 'open' | 'closed' | 'merged' } | null // state: what GitHub last said, checked every 10 minutes; absent until the first check
   pr_preview: { title: string; body: string } | null // what the PR would contain right now (eval::fixes::get only; null in the list and when there are no commits)
   error: { stage: FixStatus; message: string } | null
   attempts: Attempt[] // earlier attempts, oldest first (eval::fixes::get only; [] in the list)

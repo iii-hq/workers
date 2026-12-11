@@ -11,12 +11,19 @@ import {
   Skeleton,
   StatusDot,
   StatusPanel,
+  Table,
+  TableBody,
+  TableCell,
+  TableFrame,
+  TableHead,
+  TableHeader,
+  TableRow,
+  TableViewport,
 } from '@iii-dev/console-ui'
 import { Lightbulb } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { EvalApi } from './api'
 import {
-  casesLabel,
   fmtDateTime,
   fixStateLine,
   fmtDay,
@@ -25,13 +32,14 @@ import {
   fmtFixed,
   fmtUsd,
   GROUP_LABEL,
+  GROUP_ORDER,
   type GroupFilter,
+  humanTitle,
   rankOpportunities,
   totalLabel,
   impactLabel,
   quotaLine,
   readingView,
-  shortTitle,
   splitList,
   firstParagraph,
   probeLine,
@@ -158,39 +166,91 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
       )
   } else {
     const ranked = rankOpportunities(list, filter)
-    const row = (o: Opportunity) => {
+    const fxLine = (o: Opportunity) => {
       const fx = fixStateLine(o, fixById)
-      return (
-        <div key={o.id} className="eval-ui-oprow">
-          <ListItem
-            selected={o.id === selected}
-            label={shortTitle(o.title)}
-            description={
-              <span className="eval-ui-row-meta">
-                {totalLabel(o) ? <span>{totalLabel(o)} (estimate)</span> : null}
-                <span>{casesLabel(o)}</span>
-                <span>{o.scenarios.length} scenario{o.scenarios.length === 1 ? '' : 's'}</span>
-                {o.caveat ? <span className="eval-ui-caveat">{o.caveat}</span> : null}
-              </span>
-            }
-            trailing={o.status === 'open' ? undefined : <OppChip status={o.status} />}
-            onClick={() => setSelected(o.id)}
-          />
-          {fx ? (
-            <p className="eval-ui-hint eval-ui-fxline">
-              {fx.label} · <Button variant="ghost" size="sm" className="eval-ui-textlink" onClick={() => nav.openFix(fx.fixId)}><code>{fx.fixId}</code></Button>{fx.suffix}
-            </p>
-          ) : null}
-        </div>
-      )
+      return fx ? (
+        <p className="eval-ui-hint eval-ui-fxline">
+          {fx.label} · <Button variant="ghost" size="sm" className="eval-ui-textlink" onClick={(e) => { e.stopPropagation(); nav.openFix(fx.fixId) }}><code>{fx.fixId}</code></Button>{fx.suffix}
+        </p>
+      ) : null
     }
-    const rows = (items: Opportunity[], headings: boolean) =>
-      items.map((o, i) => (
-        <div key={o.id}>
-          {headings && (i === 0 || items[i - 1].group !== o.group) ? <ListGroupLabel>{GROUP_LABEL[o.group]}</ListGroupLabel> : null}
-          {row(o)}
-        </div>
-      ))
+    // narrow: one card per opportunity, its numbers as chips
+    const card = (o: Opportunity) => (
+      <div key={o.id} className="eval-ui-oprow">
+        <ListItem
+          selected={o.id === selected}
+          label={humanTitle(o.title)}
+          description={
+            <span className="eval-ui-row-meta">
+              <span className="eval-ui-sig">{o.key}</span>
+              <span className="eval-ui-nums">
+                <Chip>{o.metric.cases_affected} / {o.metric.cases_total} cases</Chip>
+                <Chip>{o.scenarios.length} scen.</Chip>
+                <Chip>{totalShort(o)}</Chip>
+              </span>
+              {o.caveat ? <span className="eval-ui-caveat">{o.caveat}</span> : null}
+            </span>
+          }
+          trailing={o.status === 'open' ? undefined : <OppChip status={o.status} />}
+          onClick={() => setSelected(o.id)}
+        />
+        {fxLine(o)}
+      </div>
+    )
+    // wide: a table, its numbers in columns
+    const table = (items: Opportunity[], label: string) => (
+      <TableViewport key={label}>
+        <TableFrame>
+          <Table density="compact" aria-label={label} className="eval-ui-optable">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Opportunity</TableHead>
+                <TableHead className="eval-ui-right eval-ui-col-cases">Cases</TableHead>
+                <TableHead className="eval-ui-right eval-ui-col-n">Scen.</TableHead>
+                <TableHead className="eval-ui-right eval-ui-col-total">Total</TableHead>
+                <TableHead className="eval-ui-col-status">Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {items.map((o) => (
+                <TableRow key={o.id} interactive selected={o.id === selected} onClick={() => setSelected(o.id)}>
+                  <TableCell>
+                    <Button variant="ghost" size="sm" className="eval-ui-textlink eval-ui-rowtitle" aria-current={o.id === selected ? 'true' : undefined} onClick={(e) => { e.stopPropagation(); setSelected(o.id) }}>{humanTitle(o.title)}</Button>
+                    <span className="eval-ui-sig">{o.key}</span>
+                    {o.caveat ? <span className="eval-ui-caveat">{o.caveat}</span> : null}
+                    {fxLine(o)}
+                  </TableCell>
+                  <TableCell className="eval-ui-num eval-ui-right">{o.metric.cases_affected} / {o.metric.cases_total}<span className="eval-ui-sub">{fmtShare(o.metric.cases_affected, o.metric.cases_total)}</span></TableCell>
+                  <TableCell className="eval-ui-num eval-ui-right">{o.scenarios.length}</TableCell>
+                  <TableCell className="eval-ui-num eval-ui-right">{totalShort(o)}</TableCell>
+                  <TableCell><OppChip status={o.status} /></TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableFrame>
+      </TableViewport>
+    )
+    const rows = (items: Opportunity[], headings: boolean) => {
+      if (narrow) {
+        return items.map((o, i) => (
+          <div key={o.id}>
+            {headings && (i === 0 || items[i - 1].group !== o.group) ? <ListGroupLabel>{GROUP_LABEL[o.group]}</ListGroupLabel> : null}
+            {card(o)}
+          </div>
+        ))
+      }
+      if (!headings) return items.length ? table(items, 'Opportunities') : null
+      return GROUP_ORDER.map((g) => {
+        const mine = items.filter((o) => o.group === g)
+        return mine.length ? (
+          <div key={g}>
+            <ListGroupLabel>{GROUP_LABEL[g]}</ListGroupLabel>
+            {table(mine, GROUP_LABEL[g])}
+          </div>
+        ) : null
+      })
+    }
     const fold = (key: 'tried' | 'caveat' | 'dismissed', label: string, items: Opportunity[]) =>
       items.length === 0 ? null : (
         <>
@@ -214,7 +274,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
             { value: 'quality', icon: false, label: 'Quality' },
           ]}
         />
-        <p className="eval-ui-hint">{filter === 'all' ? 'Pick one to see the evidence and ask Claude Code to fix it. Reliability first, then efficiency, then quality; biggest total first.' : 'Pick one to see the evidence. Biggest estimated total first.'}</p>
+        <p className="eval-ui-hint">Pick one to see the evidence and fix it. Biggest estimated total first.</p>
         <List aria-label="Opportunities">
           {rows(ranked.main, filter === 'all')}
           {ranked.main.length === 0 && ranked.tried.length === 0 && ranked.caveat.length === 0 && ranked.dismissed.length === 0 ? <p className="eval-ui-hint">Nothing in this group.</p> : null}
@@ -238,6 +298,7 @@ export function OpportunitiesTab({ api, narrow, nav, selected, setSelected }: { 
         ) : (
         <Split
           narrow={narrow}
+          wide
           list={listBody}
           detail={current ? <OpportunityDetail key={current.id} api={api} o={current} nav={nav} onChanged={opps.reload} fixes={fixById} config={cfg.data?.config} /> : null}
           placeholder={
@@ -334,16 +395,17 @@ function TargetedSection({ api, o, t, rates, onChanged }: { api: EvalApi; o: Opp
   )
 }
 
-function fixSummary(config: Config | undefined, fixes: Fix[]) {
+/** "≈ $1.34 Claude Code + $1.46 proof · 10–30 min · draft PR only if it improves · never merges". */
+function fixLine(config: Config | undefined, fixes: Fix[]): string {
   const c = typicalCost(fixes)
-  const cost = [c.claude !== null ? `${fmtUsd(c.claude)} of Claude Code (your plan)` : null, c.proof !== null ? `${fmtUsd(c.proof)} of model cost for the proof` : null].filter(Boolean)
-  return (
-    <>
-      Works in its own worktree, never your checkout, for up to {config?.fix.max_minutes ?? 60} minutes. Then eval runs the E2E before and after on GitHub, usually 10 to 30 minutes.{' '}
-      {config?.pull_request.enabled === false ? 'Pull requests are off in Settings.' : `A ${config?.pull_request.draft === false ? '' : 'draft '}pull request opens only if it improved.`} Never merges.
-      {cost.length ? ` A fix here typically costs ${cost.join(' and ')}.` : ''}
-    </>
-  )
+  const cost = [c.claude !== null ? `${fmtUsd(c.claude)} Claude Code (your plan)` : null, c.proof !== null ? `${fmtUsd(c.proof)} proof` : null].filter(Boolean)
+  const pr = config?.pull_request.enabled === false ? 'pull requests are off in Settings' : `${config?.pull_request.draft === false ? 'a' : 'a draft'} PR only if it improves`
+  return [cost.length ? `≈ ${cost.join(' + ')}` : null, '10–30 min', pr, 'never merges'].filter(Boolean).join(' · ')
+}
+
+/** "≈290k", or "≈12 failures" when the total is not in tokens. */
+function totalShort(o: Pick<Opportunity, 'total'>): string {
+  return o.total ? `≈${fmtNum(o.total.value)}${o.total.unit === 'tokens' ? '' : ` ${o.total.unit}`}` : '—'
 }
 
 function OpportunityDetail({ api, o, nav, onChanged, fixes, config }: { api: EvalApi; o: Opportunity; nav: Nav; onChanged: () => void; fixes: Record<string, Fix>; config?: Config }) {
@@ -375,8 +437,14 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes, config }: { api: Eva
         <Chip>{GROUP_LABEL[o.group]}</Chip>
         <OppChip status={o.status} />
       </div>
-      <h2 className="eval-ui-title">{o.title}</h2>
-      <p className="eval-ui-prose">{o.detail}</p>
+      <h2 className="eval-ui-title">{humanTitle(o.title)}</h2>
+      <p className="eval-ui-sig eval-ui-sig--wrap">{o.key}</p>
+      <div className="eval-ui-tiles">
+        <div className="eval-ui-tile"><span className="eval-ui-hint">Cases</span><strong>{o.metric.cases_affected} / {o.metric.cases_total}</strong><span className="eval-ui-hint">{fmtShare(o.metric.cases_affected, o.metric.cases_total)} of the window</span></div>
+        <div className="eval-ui-tile"><span className="eval-ui-hint">Scenarios</span><strong>{o.scenarios.length}</strong><span className="eval-ui-hint">where it shows</span></div>
+        <div className="eval-ui-tile"><span className="eval-ui-hint">Total</span><strong>{totalShort(o)}</strong><span className="eval-ui-hint">estimate</span></div>
+      </div>
+      <p className="eval-ui-hint eval-ui-wrap">{o.detail}</p>
       {o.caveat ? <StatusPanel variant="info" headline="This may not be a Harness problem" detail={<span className="eval-ui-wrap">{o.caveat}</span>} /> : null}
 
       {a.error ? <ErrorPanel headline="That did not work" message={a.error} /> : null}
@@ -391,9 +459,6 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes, config }: { api: Eva
       ) : null}
 
       <Section title="Fix with Claude Code">
-        <p className="eval-ui-prose">
-          {fixSummary(config, Object.values(fixes))}
-        </p>
         <div className="eval-ui-actions">
           <Button variant="primary" onClick={fix} disabled={a.busy !== null || o.status === 'dismissed' || o.status === 'fixing'}>
             {a.busy === 'fix' ? 'Starting…' : 'Fix with Claude Code'}
@@ -411,6 +476,7 @@ function OpportunityDetail({ api, o, nav, onChanged, fixes, config }: { api: Eva
             </span>
           )}
         </div>
+        <p className="eval-ui-hint">{fixLine(config, Object.values(fixes))}</p>
         {o.status === 'fixing' ? <p className="eval-ui-hint">A fix is already running for this opportunity.</p> : null}
         {o.fix_ids.length ? (
           <p className="eval-ui-hint">

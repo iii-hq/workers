@@ -41,10 +41,13 @@ Open the console and run **Open eval** from the palette. **Settings → Health**
      minutes at the default 8 repetitions, about 2 hours at 22.
    - The verdict compares the opportunity's metric on both sides and checks that pass rate and score
      did not drop.
-4. **Read the verdict** (table below). The fix page shows the proof per scenario, what Claude Code
-   changed and why, and its cost.
+4. **Read the verdict** (table below). The fix page leads with the change as a number, then the
+   proof as one dot per case for control and candidate, what Claude Code changed and why, and its cost.
 
-You can close the console at any point: the fix goes on in the worker.
+You can close the console at any point: the fix goes on in the worker. **Home** lists what needs
+you: open PRs to review, fixes that failed or were cancelled in the last 7 days, fixes running, and
+the three biggest opportunities nobody has tried. eval checks each open PR on GitHub every 10
+minutes, so a merged or closed PR leaves the list.
 
 ## Verdicts
 

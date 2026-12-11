@@ -541,6 +541,12 @@ export function guardrailLine(fix: Pick<Fix, 'proof'>): string | null {
   return `Guardrails: ${each.join(', ')}.${warn ? ' Look at what failed before trusting it.' : ''}`
 }
 
+/** "mean score 0.98 → 0.91, within one case": a guardrail that held only by its tolerance, for a one-line row. */
+export function slipLine(fix: Pick<Fix, 'proof'>): string | null {
+  const s = slips(fix).filter((g) => g.ok)
+  return s.length ? `${s.map((g) => `${g.name} ${g.control!.toFixed(2)} → ${g.candidate!.toFixed(2)}`).join(', ')}, within one case` : null
+}
+
 /** The median cost of finished fixes, so the fix button can say what one costs before it is pressed. */
 export function typicalCost(fixes: Fix[]): { claude: number | null; proof: number | null } {
   const median = (xs: number[]) => {
@@ -771,4 +777,142 @@ export function defaultProofScenarios(rates: ScenarioRate[], max = 2): string[] 
     .sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0))
     .slice(0, max)
     .map((r) => r.scenario)
+}
+
+// ---------- short titles, the verdict as a number, home ----------
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+/** "remote error (invocation_failed): serialization error" → "serialization error". */
+function shortError(sig: string): string {
+  const s = sig.replace(/^remote error \([^)]*\):\s*/, '')
+  if (/^did not run: its arguments are not valid JSON/.test(s)) return 'arguments not valid JSON'
+  if (/^did not run: its arguments stopped before/.test(s)) return 'arguments cut off'
+  const path = /^(?:\S*\/)?([^\s/:]+): not found/.exec(s)
+  if (path) return `${path[1]} not found`
+  return shortTitle(s, 48)
+}
+
+/**
+ * A name a person can scan, from the one-sentence title the backend writes:
+ * "`shell` calls fail with «remote error (invocation_failed): serialization error» in 40 of 513 cases" → "Shell: serialization error".
+ * The full sentence stays one line below it.
+ */
+export function humanTitle(title: string): string {
+  const call = /^`([^`]+)` calls fail with «(.+?)»/.exec(title) ?? /^(E2E fixture) functions fail with «(.+?)»/.exec(title)
+  if (call) return `${call[1].includes('::') ? call[1] : cap(call[1])}: ${shortError(call[2])}`
+  const notice = /^The `([^`]+)` notice\b/.exec(title)
+  if (notice) return `${cap(notice[1].replace(/^hook:/, '').replace(/_/g, '-'))} notice`
+  const repeat = /^`([^`]+)` is called again with identical arguments/.exec(title)
+  if (repeat) return `${repeat[1]}: repeated identical calls`
+  if (/^Contracts already in context are fetched again/.test(title)) return 'Contracts fetched again'
+  if (/^The first step sends \S+ uncached input tokens/.test(title)) return 'First step misses the cache'
+  const crit = /^Criterion `([^`]+)` fails/.exec(title)
+  if (crit) return `Criterion ${crit[1]} fails`
+  const head = title.replace(/ in \d[\d,]* of \d[\d,]* .*$/, '').replace(/^The /, '').replace(/ \([^)]*\)/g, '').replace(/`/g, '')
+  return cap(shortTitle(head, 60))
+}
+
+const METRIC_LABEL: [RegExp, string][] = [
+  [/^notice_chars(_by_kind\[.*\])?$/, 'notice size'],
+  [/^errors_by_signature\[/, 'errors'],
+  [/^call_errors$/, 'call errors'],
+  [/^prefix_changes$/, 'prefix changes'],
+  [/^repeated_calls$/, 'repeated calls'],
+  [/^first_step_uncached$/, 'uncached first step'],
+]
+
+/** "notice_chars_by_kind[hook:memory]" → "notice size"; the exact name stays in the details. */
+export function metricLabel(name: string): string {
+  return METRIC_LABEL.find(([re]) => re.test(name))?.[1] ?? name.replace(/\[.*$/, '').replace(/_/g, ' ')
+}
+
+/** "−27%", "−3.9%", "+0.4%": whole percents from 10 up. */
+export function signedPct(n: number): string {
+  const a = Math.abs(n)
+  const v = a >= 10 ? Math.round(a).toString() : a.toFixed(1).replace(/\.0$/, '')
+  return `${n < 0 ? '−' : n > 0 ? '+' : ''}${v}%`
+}
+
+/** "−27% notice size · 622 → 454 chars per case": the verdict as a number, null until compared. */
+export function verdictNumber(fix: Pick<Fix, 'proof'>): string | null {
+  const c = fix.proof?.comparison
+  if (!c || c.delta_pct === null || c.control.mean === null || c.candidate.mean === null) return null
+  return `${signedPct(c.delta_pct)} ${metricLabel(c.name)} · ${fmtMean(c.control.mean)} → ${fmtMean(c.candidate.mean)} ${c.unit.replace(/\/case$/, ' per case')}`
+}
+
+/** The one line under the number: why no test is needed, or the p and its test. */
+export function verdictNote(fix: Pick<Fix, 'proof'>): string | null {
+  const c = fix.proof?.comparison
+  if (!c) return null
+  if (isSize(c)) return 'The same value in every case of each side, so no test is needed.'
+  return c.p_value === null ? null : `p ${fmtP(c.p_value)}, ${c.test}.`
+}
+
+export interface NeedsYou {
+  review: Fix[] // a pull request is open: review it, or close it
+  failed: Fix[] // failed or cancelled in the last 7 days, not retried by a newer fix
+  running: Fix[]
+  worth: Opportunity[] // the biggest open ones nobody tried yet
+}
+
+const WEEK_MS = 7 * 86_400_000
+
+export function needsYou(fixes: Fix[], opps: Opportunity[], now = Date.now()): NeedsYou {
+  const newer = (f: Fix) => fixes.some((g) => g.id !== f.id && f.opportunity_id !== null && g.opportunity_id === f.opportunity_id && g.created_at > f.created_at)
+  return {
+    // improved first: those are the ones ready to merge
+    review: fixes
+      .filter((f) => !isActive(f) && f.pull_request !== null && (f.pull_request.state ?? 'open') === 'open')
+      .sort((a, b) => Number(b.verdict === 'improved') - Number(a.verdict === 'improved')),
+    failed: fixes.filter((f) => (f.status === 'failed' || f.status === 'cancelled') && now - Date.parse(f.updated_at) < WEEK_MS && !newer(f)),
+    running: fixes.filter(isActive),
+    worth: opps.filter((o) => o.status === 'open' && !o.caveat && o.fix_ids.length === 0).slice(0, 3),
+  }
+}
+
+/** Fixes started in the last 7 days, by how they ended. */
+export function weekCounts(fixes: Fix[], now = Date.now()): { fixes: number } & Record<Verdict, number> {
+  const week = fixes.filter((f) => now - Date.parse(f.created_at) < WEEK_MS)
+  const n = (v: Verdict) => week.filter((f) => f.verdict === v).length
+  return { fixes: week.length, improved: n('improved'), no_change: n('no_change'), inconclusive: n('inconclusive'), regression: n('regression') }
+}
+
+/** Steps done out of five, and the one running now, for a progress bar. */
+export function progress(fix: Fix): { done: number; total: number; step: string | null } {
+  const steps = stageTimeline(fix)
+  return { done: steps.filter((s) => s.state === 'done').length, total: steps.length, step: steps.find((s) => s.state === 'active')?.label ?? null }
+}
+
+/** Beeswarm rows: the level (0, 1, −1, 2…) of each x so no two marks closer than `step` share one. */
+export function swarm(xs: number[], step: number): number[] {
+  const placed: [number, number][] = []
+  return xs.map((x) => {
+    for (let k = 0; ; k++) {
+      const level = k === 0 ? 0 : Math.ceil(k / 2) * (k % 2 ? 1 : -1)
+      if (placed.every(([px, pl]) => pl !== level || Math.abs(x - px) >= step)) {
+        placed.push([x, level])
+        return level
+      }
+    }
+  })
+}
+
+/** A round axis around the values: 1, 2, 2.5 or 5 × 10ⁿ apart. */
+export function axis(values: number[]): { lo: number; hi: number; ticks: number[] } {
+  let lo = Math.min(...values)
+  let hi = Math.max(...values)
+  if (lo === hi) {
+    const pad = Math.max(Math.abs(lo) * 0.1, 1)
+    lo -= pad
+    hi += pad
+  }
+  const raw = (hi - lo) / 4
+  const mag = 10 ** Math.floor(Math.log10(raw))
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? 10 * mag
+  const a = Math.floor(lo / step) * step
+  const b = Math.ceil(hi / step) * step
+  const ticks: number[] = []
+  for (let t = a; t <= b + step / 2; t += step) ticks.push(Number(t.toFixed(10)))
+  return { lo: a, hi: b, ticks }
 }

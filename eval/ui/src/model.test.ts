@@ -48,6 +48,17 @@ import {
   guardrailLine,
   splitReason,
   typicalCost,
+  humanTitle,
+  metricLabel,
+  signedPct,
+  verdictNumber,
+  verdictNote,
+  needsYou,
+  weekCounts,
+  progress,
+  swarm,
+  axis,
+  slipLine,
 } from './model'
 import type { Config, Fix, IngestState, Opportunity } from './types'
 
@@ -161,6 +172,8 @@ describe('typicalCost and slipped', () => {
     expect(slipped({ proof })).toEqual(['mean score'])
     expect(guardrailLine({ proof })).toBe('Guardrails: pass rate 1.00 → 1.00, mean score 0.98 → 0.91 (lower, within the one-case tolerance). Look at what failed before trusting it.')
     expect(guardrailLine({ proof: null })).toBeNull()
+    expect(slipLine({ proof })).toBe('mean score 0.98 → 0.91, within one case')
+    expect(slipLine({ proof: null })).toBeNull()
   })
   it('treats one value per side as a size', () => {
     const side = (mean: number, sd: number | null) => ({ mean, n: 8, sd, values: [] })
@@ -490,5 +503,88 @@ describe('targeted scenarios', () => {
       'On the control: the pattern in 2 of 3 cases, mean 1.67, sd 1.53; 10 repetitions per side show it halved.',
     )
     expect(probeLine({ values: [] })).toBeNull()
+  })
+})
+
+describe('humanTitle', () => {
+  it('names the failing calls by their error', () => {
+    expect(humanTitle('`shell` calls fail with «remote error (invocation_failed): serialization error» in 40 of 513 cases of 7 scenarios')).toBe('Shell: serialization error')
+    expect(humanTitle('`coder` calls fail with «did not run: its arguments are not valid JSON» in 77 of 539 cases of 8 scenarios')).toBe('Coder: arguments not valid JSON')
+    expect(humanTitle('`workflow` calls fail with «did not run: its arguments stopped before the JSON object was complete» in 6 of 206 cases of 2 scenarios')).toBe('Workflow: arguments cut off')
+    expect(humanTitle('`coder` calls fail with «node_modules/iii-sdk/dist/index.d.ts: not found or not accessible. Verify the pa» in 22 of 309 cases of 3 scenarios')).toBe('Coder: index.d.ts not found')
+    expect(humanTitle('`shell` calls fail with «invocation timed out» in 30 of 232 cases of 3 scenarios')).toBe('Shell: invocation timed out')
+    expect(humanTitle('E2E fixture functions fail with «boom» in 2 of 9 cases')).toBe('E2E fixture: boom')
+  })
+  it('names notices, prefixes and the rest without the counts', () => {
+    expect(humanTitle('The `hook:mention_providers` notice is added to the context in 5252 of 5253 cases of 77 scenarios')).toBe('Mention-providers notice')
+    expect(humanTitle('The `registry-changed` notice is added to the context in 59 of 76 cases of 6 scenarios')).toBe('Registry-changed notice')
+    expect(humanTitle('The cached prefix (system prompt or tools) changes mid-session in 140 of 208 cases of 7 scenarios')).toBe('Cached prefix changes mid-session')
+    expect(humanTitle('Criterion `writes_file` fails in 4 of 9 cases (44%)')).toBe('Criterion writes_file fails')
+    expect(humanTitle('Cut repeated calls')).toBe('Cut repeated calls')
+  })
+})
+
+describe('the verdict as a number', () => {
+  const side = (values: number[]) => ({ mean: values.reduce((a, b) => a + b, 0) / values.length, n: values.length, sd: values.every((v) => v === values[0]) ? 0 : 1, values })
+  const comparison = { name: 'notice_chars_by_kind[hook:mention_providers]', unit: 'chars/case', control: side([622, 622, 622]), candidate: side([454, 454, 454]), delta_pct: -27.0096, p_value: 0.0002, test: 'Mann-Whitney U, two-sided' }
+  const proof = { comparison } as unknown as Fix['proof']
+  it('leads with the change, in words', () => {
+    expect(metricLabel('notice_chars_by_kind[hook:memory]')).toBe('notice size')
+    expect(metricLabel('steps')).toBe('steps')
+    expect(signedPct(-27.0096)).toBe('−27%')
+    expect(signedPct(-3.875)).toBe('−3.9%')
+    expect(verdictNumber({ proof })).toBe('−27% notice size · 622 → 454 chars per case')
+    expect(verdictNumber({ proof: null })).toBeNull()
+  })
+  it('says why there is no test for a size, and gives p otherwise', () => {
+    expect(verdictNote({ proof })).toBe('The same value in every case of each side, so no test is needed.')
+    const spread = { comparison: { ...comparison, control: side([1, 2, 3]), candidate: side([1, 2, 2]), p_value: 0.46 } } as unknown as Fix['proof']
+    expect(verdictNote({ proof: spread })).toBe('p 0.460, Mann-Whitney U, two-sided.')
+  })
+})
+
+describe('needsYou', () => {
+  const now = Date.parse('2026-12-11T12:00:00Z')
+  const pr = (state?: 'open' | 'closed' | 'merged') => ({ url: 'u', number: 1, draft: true, ...(state ? { state } : {}) })
+  const fixes = [
+    fix({ id: 'a', status: 'done', verdict: 'improved', pull_request: pr('open') }),
+    fix({ id: 'b', status: 'done', verdict: 'inconclusive', pull_request: pr('closed') }),
+    fix({ id: 'c', status: 'done', verdict: 'no_change', pull_request: pr() }),
+    fix({ id: 'd', status: 'failed', updated_at: '2026-12-11T10:00:00Z' }),
+    fix({ id: 'e', status: 'cancelled', updated_at: '2026-11-01T10:00:00Z' }),
+    fix({ id: 'f', status: 'failed', opportunity_id: 'op', created_at: '2026-12-10T00:00:00Z', updated_at: '2026-12-11T09:00:00Z' }),
+    fix({ id: 'g', status: 'coding', opportunity_id: 'op', created_at: '2026-12-11T00:00:00Z' }),
+  ]
+  const opps = [
+    { id: 'o1', status: 'open', caveat: null, fix_ids: [] },
+    { id: 'o2', status: 'open', caveat: null, fix_ids: ['x'] },
+    { id: 'o3', status: 'open', caveat: 'by design', fix_ids: [] },
+    { id: 'o4', status: 'dismissed', caveat: null, fix_ids: [] },
+    { id: 'o5', status: 'open', caveat: null, fix_ids: [] },
+  ] as unknown as Opportunity[]
+  it('lists open PRs, recent failures not retried, what runs and what is worth fixing', () => {
+    const n = needsYou(fixes, opps, now)
+    expect(n.review.map((f) => f.id)).toEqual(['a', 'c'])
+    expect(n.failed.map((f) => f.id)).toEqual(['d'])
+    expect(n.running.map((f) => f.id)).toEqual(['g'])
+    expect(n.worth.map((o) => o.id)).toEqual(['o1', 'o5'])
+  })
+  it('counts the week by verdict', () => {
+    expect(weekCounts(fixes, now)).toMatchObject({ fixes: 7, improved: 1, no_change: 1, inconclusive: 1 })
+  })
+  it('shows the step that runs', () => {
+    expect(progress(fixes[6])).toMatchObject({ step: 'Claude Code', total: 5 })
+  })
+})
+
+describe('dot charts', () => {
+  it('stacks marks that would touch', () => {
+    expect(swarm([10, 10, 10, 40], 10)).toEqual([0, 1, -1, 0])
+    expect(swarm([0, 5, 30], 10)).toEqual([0, 1, 0])
+  })
+  it('rounds the axis around the values', () => {
+    expect(axis([454, 622])).toEqual({ lo: 450, hi: 650, ticks: [450, 500, 550, 600, 650] })
+    expect(axis([69836, 112479]).ticks).toEqual([60000, 80000, 100000, 120000])
+    expect(axis([1909]).ticks[0]).toBeLessThan(1909)
   })
 })

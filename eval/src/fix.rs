@@ -1130,7 +1130,12 @@ async fn open_pull_request(app: &Arc<App>, id: &str, rec: &FixRec, cfg: &Config)
         .unwrap_or(0);
     let draft = cfg.pull_request.draft;
     app.update_fix(id, |r| {
-        r.fix.pull_request = Some(PullRequest { url, number, draft });
+        r.fix.pull_request = Some(PullRequest {
+            url,
+            number,
+            draft,
+            state: Some("open".into()),
+        });
         r.fix.status = FixStatus::Done;
         r.fix.stage_detail = "PR opened.".into();
     })?;
