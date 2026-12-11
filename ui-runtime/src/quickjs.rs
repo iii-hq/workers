@@ -107,6 +107,10 @@ pub fn abi() -> i32 {
     unsafe { ffi::iiiui_abi() }
 }
 
+/// Bytecode from [`QuickJs::compile`], the only bytes [`QuickJs::run_bytecode`] takes: the engine does not verify
+/// what it reads (app D6), so only this build's own compile may make one. Valid on any VM of this build.
+pub struct Bytecode(Vec<u8>);
+
 /// A VM's pointer, for the one call that is safe from another thread ([`RawVm::set_deadline`]). Valid only while
 /// its [`QuickJs`] is alive: the owner clears it (under its own lock) before the VM is dropped.
 #[derive(Clone, Copy)]
@@ -241,14 +245,14 @@ impl QuickJs {
 
     /// Compiles a script without running it; the bytecode runs with [`run_bytecode`](Self::run_bytecode) on any VM
     /// of this build.
-    pub fn compile(&mut self, source: &[u8], name: &str) -> Result<Vec<u8>, ScriptError> {
+    pub fn compile(&mut self, source: &[u8], name: &str) -> Result<Bytecode, ScriptError> {
         let name = CString::new(name.replace('\0', "")).unwrap_or_default();
         // SAFETY: source is valid for its length; name is NUL-terminated.
         let st = unsafe {
             ffi::iiiui_vm_compile(self.vm, source.as_ptr().cast(), source.len(), name.as_ptr())
         };
         self.ok(st)?;
-        Ok(self.result())
+        Ok(Bytecode(self.result()))
     }
 
     /// Evaluates a classic script (tests; the app's VM never evaluates source).
@@ -262,10 +266,11 @@ impl QuickJs {
         Ok(String::from_utf8_lossy(&self.result()).into_owned())
     }
 
-    /// Runs bytecode from [`compile`](Self::compile). The engine does not verify it: pass only bytecode this
-    /// process compiled (cached by content hash), never bytes from outside.
-    pub fn run_bytecode(&mut self, code: &[u8]) -> Result<(), ScriptError> {
-        // SAFETY: code is valid for its length and was compiled by this build (the caller's rule).
+    /// Runs bytecode from [`compile`](Self::compile) (the engine does not verify it; [`Bytecode`] is only ever
+    /// this build's compile).
+    pub fn run_bytecode(&mut self, code: &Bytecode) -> Result<(), ScriptError> {
+        let code = &code.0;
+        // SAFETY: code is valid for its length and was compiled by this build (Bytecode's only maker).
         let st = unsafe { ffi::iiiui_vm_run_bytecode(self.vm, code.as_ptr(), code.len()) };
         self.ok(st)
     }

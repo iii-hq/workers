@@ -1,7 +1,8 @@
 //! What `ui-runtime::open` fetches: a worker's bundle, found and checked as the app finds and checks it on the
 //! device (app docs/worker-native-ui.md §2.1–§2.3). The descriptor is `<ns>::native-ui`'s `metadata.native_ui`
-//! in `engine::functions::list {include_internal: true}`; the bundle is `<ns>::native-ui {path}`'s `content`,
-//! whose sha256 must be the hash the app asked for. The device never downloads the script.
+//! in `engine::functions::list {include_internal: true}`; the bundle is `<ns>::native-ui {path}`'s `content`, called
+//! in that descriptor's engine namespace, whose sha256 must be the hash the app asked for. The device never
+//! downloads the script.
 
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
@@ -20,9 +21,14 @@ pub fn function_id(ns: &str) -> String {
     format!("{ns}::native-ui")
 }
 
-/// The bundle's path in a `engine::functions::list` answer: the row of `<ns>::native-ui` (in `namespace` when
-/// several rows have it; the first otherwise), its `metadata.native_ui.bundle.path` under the path rule.
-pub fn bundle_path(list: &Value, ns: &str, namespace: Option<&str>) -> Result<String, RtError> {
+/// The bundle's path in a `engine::functions::list` answer, and the engine namespace to fetch it in: the row of
+/// `<ns>::native-ui` (in `namespace` when several rows have it; the first otherwise), its
+/// `metadata.native_ui.bundle.path` under the path rule, and its `namespace`.
+pub fn bundle_path(
+    list: &Value,
+    ns: &str,
+    namespace: Option<&str>,
+) -> Result<(String, String), RtError> {
     let id = function_id(ns);
     let rows = list
         .get("functions")
@@ -44,12 +50,7 @@ pub fn bundle_path(list: &Value, ns: &str, namespace: Option<&str>) -> Result<St
     let wanted = namespace.unwrap_or(DEFAULT_NAMESPACE);
     let row = mine
         .iter()
-        .find(|r| {
-            r.get("namespace")
-                .and_then(Value::as_str)
-                .unwrap_or(DEFAULT_NAMESPACE)
-                == wanted
-        })
+        .find(|r| namespace_of(r) == wanted)
         .or_else(|| mine.first())
         .ok_or_else(|| RtError::NoNativeUi(format!("the engine has no {id}")))?;
     let path = row
@@ -64,7 +65,14 @@ pub fn bundle_path(list: &Value, ns: &str, namespace: Option<&str>) -> Result<St
             "{id}: bundle.path must be [a-z0-9._/-], end in .js and start with {ns}/"
         )));
     }
-    Ok(path.to_string())
+    Ok((path.to_string(), namespace_of(row).to_string()))
+}
+
+/// A `engine::functions::list` row's engine namespace.
+fn namespace_of(row: &Value) -> &str {
+    row.get("namespace")
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_NAMESPACE)
 }
 
 /// The descriptor's path rule: `[a-z0-9._/-]`, starting with `<ns>/`, ending in `.js`, no `..` segment.
@@ -107,16 +115,20 @@ pub async fn fetch(
         })
         .await
         .map_err(|e| RtError::BundleUnavailable(format!("engine::functions::list: {e}")))?;
-    let path = bundle_path(&list, ns, namespace)?;
+    let (path, namespace) = bundle_path(&list, ns, namespace)?;
     let id = function_id(ns);
     for _ in 0..2 {
+        // In the descriptor's namespace: without one the call would go to this worker's.
         let answer = iii
-            .call(CallRequest {
-                function_id: id.clone(),
-                payload: json!({ "path": path }),
-                action: None,
-                timeout_ms: Some(FETCH_TIMEOUT_MS),
-            })
+            .call(
+                CallRequest {
+                    function_id: id.clone(),
+                    payload: json!({ "path": path }),
+                    action: None,
+                    timeout_ms: Some(FETCH_TIMEOUT_MS),
+                }
+                .namespace(namespace.as_str()),
+            )
             .await
             .map_err(|e| RtError::BundleUnavailable(format!("{id}: {e}")))?;
         let content = answer
@@ -158,13 +170,22 @@ mod tests {
             row("kanban::native-ui", Some("staging"), "kanban/staging.js"),
             row("kanban::native-ui", Some("default"), "kanban/native.js"),
         ]});
+        let found = |namespace| bundle_path(&list, "kanban", namespace).unwrap();
+        assert_eq!(found(None), ("kanban/native.js".into(), "default".into()));
         assert_eq!(
-            bundle_path(&list, "kanban", None).unwrap(),
-            "kanban/native.js"
+            found(Some("staging")),
+            ("kanban/staging.js".into(), "staging".into())
         );
+        // A namespace without the function: the first row, fetched in its own namespace.
         assert_eq!(
-            bundle_path(&list, "kanban", Some("staging")).unwrap(),
-            "kanban/staging.js"
+            found(Some("other")),
+            ("kanban/staging.js".into(), "staging".into())
+        );
+        // A row without a namespace is the engine's default.
+        let bare = json!({ "functions": [row("kanban::native-ui", None, "kanban/native.js")] });
+        assert_eq!(
+            bundle_path(&bare, "kanban", Some("staging")).unwrap(),
+            ("kanban/native.js".into(), "default".into())
         );
         assert_eq!(
             bundle_path(&list, "missing", None).unwrap_err().code(),

@@ -41,9 +41,10 @@ impl VmLimits {
             return Err(format!("heap_bytes must be at least {MIN_HEAP_BYTES}"));
         }
         // The engine's own check has to fire before the thread's guard page.
-        if stack_bytes == 0 || stack_bytes >= THREAD_STACK_BYTES {
+        if stack_bytes == 0 || stack_bytes > MAX_STACK_BYTES {
             return Err(format!(
-                "stack_bytes must be below the VM thread's {THREAD_STACK_BYTES}"
+                "stack_bytes must be at most {MAX_STACK_BYTES} (the VM thread's {THREAD_STACK_BYTES} less \
+                 {STACK_RESERVE_BYTES})"
             ));
         }
         Ok(Self {
@@ -61,8 +62,17 @@ pub const MAX_BUDGET_MS: u64 = 3_600_000;
 pub const MIN_HEAP_BYTES: usize = 1 << 20;
 /// The VM thread's stack: a thread of its own, 2 MiB, as on the device.
 pub const THREAD_STACK_BYTES: usize = 2 << 20;
+/// What `stack_bytes` leaves of the thread's stack at least. The engine counts its limit from where each call
+/// enters it, below the thread's own frames, and needs room past the limit to raise its stack error; a host
+/// callback (`__host_send`, `console`) made at the limit runs past it too. The tests run a VM at the largest limit.
+pub const STACK_RESERVE_BYTES: usize = 512 << 10;
+/// The largest `stack_bytes` [`VmLimits::new`] takes.
+pub const MAX_STACK_BYTES: usize = THREAD_STACK_BYTES - STACK_RESERVE_BYTES;
 /// Host→VM entries waiting for the next turn (the catalogue's `limits.maxPendingHostEntries`).
 pub const MAX_PENDING_HOST_ENTRIES: usize = 2000;
+/// What the entries waiting for a VM may hold at most ([`crate::queue::HostQueue::bytes`]), the ones that are
+/// never dropped included: past it the VM fails (`protocol`). The engine's own; the app has no such cap.
+pub const MAX_PENDING_HOST_BYTES: usize = 64 << 20;
 /// Entries one turn delivers at most; the rest wait for the next turn.
 pub const MAX_ENTRIES_PER_TURN: usize = 256;
 /// The largest VM→host message (the catalogue's `limits.maxMessageBytes`): `__host_send` throws RangeError past it.
@@ -74,3 +84,17 @@ pub const MEMORY_FATAL_SHARE: f64 = 0.95;
 /// This many uncaught exceptions in turns within `EXCEPTION_WINDOW_MS` are fatal (fewer are logged).
 pub const EXCEPTIONS_FATAL: usize = 5;
 pub const EXCEPTION_WINDOW_MS: u64 = 10_000;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stack_limit_leaves_the_reserve() {
+        assert!(VmLimits::new(64 << 20, VmLimits::default().stack_bytes, 1, 1).is_ok());
+        assert!(VmLimits::new(64 << 20, MAX_STACK_BYTES, 1, 1).is_ok());
+        assert!(VmLimits::new(64 << 20, MAX_STACK_BYTES + 1, 1, 1).is_err());
+        assert!(VmLimits::new(64 << 20, THREAD_STACK_BYTES - 1, 1, 1).is_err());
+        assert!(VmLimits::new(64 << 20, 0, 1, 1).is_err());
+    }
+}

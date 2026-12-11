@@ -7,6 +7,7 @@
 //! - Past `capacity`, the oldest droppable entry goes; with none queued, a droppable newcomer goes; a newcomer that
 //!   isn't droppable stays even past `capacity` (a response or a mount is never lost; the watchdog bounds how long
 //!   a VM can keep from draining). Drops are counted for [`HostQueue::drop_report`].
+//! - [`HostQueue::bytes`] counts what the queued entries hold, for the VM's cap on a backlog that keeps growing.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -23,12 +24,21 @@ pub struct Entry {
     id: u64,
 }
 
+/// What one queued entry counts for [`HostQueue::bytes`]: its text and key, and its share of the queue's own
+/// structures.
+fn size(text: &str, key: Option<&str>) -> usize {
+    const OVERHEAD: usize = 64;
+    text.len() + key.map_or(0, str::len) + OVERHEAD
+}
+
 #[derive(Default)]
 struct State {
     entries: VecDeque<Entry>,
     /// The id of the queued entry holding each key.
     by_key: HashMap<String, u64>,
     next_id: u64,
+    /// What the queued entries count ([`size`]).
+    bytes: usize,
     closed: bool,
     woken: bool,
     dropped: usize,
@@ -68,6 +78,11 @@ impl HostQueue {
         self.len() == 0
     }
 
+    /// What the queued entries hold, in bytes (their texts and keys, and a fixed share each for the queue).
+    pub fn bytes(&self) -> usize {
+        self.lock().bytes
+    }
+
     /// Queues an entry; false when the queue is closed (the entry is dropped).
     pub fn post(&self, text: String, key: Option<String>, droppable: bool) -> bool {
         let mut s = self.lock();
@@ -78,17 +93,23 @@ impl HostQueue {
             && let Some(&id) = s.by_key.get(k)
             && let Some(queued) = s.entries.iter_mut().find(|e| e.id == id)
         {
+            let old = queued.text.len();
+            let new = text.len();
             queued.text = text;
+            s.bytes = s.bytes - old + new;
             return true;
         }
         if s.entries.len() >= self.capacity {
             let oldest = s.entries.iter().position(|e| e.droppable);
             if let Some(i) = oldest
                 && let Some(e) = s.entries.remove(i)
-                && let Some(k) = e.key
-                && s.by_key.get(&k) == Some(&e.id)
             {
-                s.by_key.remove(&k);
+                s.bytes -= size(&e.text, e.key.as_deref());
+                if let Some(k) = e.key
+                    && s.by_key.get(&k) == Some(&e.id)
+                {
+                    s.by_key.remove(&k);
+                }
             }
             if oldest.is_some() || droppable {
                 s.dropped += 1;
@@ -102,6 +123,7 @@ impl HostQueue {
         if let Some(k) = &key {
             s.by_key.insert(k.clone(), id);
         }
+        s.bytes += size(&text, key.as_deref());
         s.entries.push_back(Entry {
             text,
             key,
@@ -143,6 +165,7 @@ impl HostQueue {
             let Some(e) = s.entries.pop_front() else {
                 break;
             };
+            s.bytes -= size(&e.text, e.key.as_deref());
             if let Some(k) = &e.key
                 && s.by_key.get(k) == Some(&e.id)
             {
@@ -166,6 +189,7 @@ impl HostQueue {
         s.closed = true;
         s.entries.clear();
         s.by_key.clear();
+        s.bytes = 0;
         self.changed.notify_all();
     }
 
@@ -253,6 +277,25 @@ mod tests {
         assert!(!q.post("x".into(), None, false));
         assert!(!q.drain(0, 10, &mut out));
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn counts_the_bytes_queued() {
+        let q = HostQueue::new(2);
+        q.post("[1]".into(), Some("k".into()), false);
+        assert_eq!(q.bytes(), size("[1]", Some("k")));
+        // A coalesced entry counts its new text.
+        q.post("[1,2,3]".into(), Some("k".into()), false);
+        assert_eq!(q.bytes(), size("[1,2,3]", Some("k")));
+        q.post("[2]".into(), None, true);
+        // Past capacity the droppable one goes, and its bytes with it.
+        q.post("[3]".into(), None, false);
+        assert_eq!(q.bytes(), size("[1,2,3]", Some("k")) + size("[3]", None));
+        let mut out = Vec::new();
+        q.drain(0, 1, &mut out);
+        assert_eq!(q.bytes(), size("[3]", None));
+        q.close();
+        assert_eq!(q.bytes(), 0);
     }
 
     #[test]

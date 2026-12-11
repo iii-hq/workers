@@ -11,8 +11,8 @@
 //!   which reaches [`VmListener::on_message`] as bin-v1), each step within the step budget.
 //! - **Failures** ([`VmFailure`]): a step or the load past its budget, the heap cap (or a sample above 95 % of it),
 //!   an exception while loading or five uncaught ones in turns within 10 s (fewer are logged), no `ready`, a
-//!   listener that refuses a message, or the host's own reason ([`WorkerVm::fail`]: the lease, the post order). The
-//!   listener hears `on_failure` once and the VM is disposed.
+//!   listener that refuses a message, more than 64 MiB of posted entries waiting, or the host's own reason
+//!   ([`WorkerVm::fail`]: the lease, the post order). The listener hears `on_failure` once and the VM is disposed.
 //!
 //! On the device the host's backpressure may hold the VM's thread while main applies; here the listener never
 //! blocks (it hands the message to the event stream), so the deadline is never paused.
@@ -25,12 +25,12 @@ use std::time::{Duration, Instant};
 
 use crate::limits::{
     EXCEPTION_WINDOW_MS, EXCEPTIONS_FATAL, MAX_ENTRIES_PER_TURN, MAX_MESSAGE_BYTES,
-    MEMORY_FATAL_SHARE, MEMORY_SAMPLE_MS, THREAD_STACK_BYTES, VmLimits,
+    MAX_PENDING_HOST_BYTES, MEMORY_FATAL_SHARE, MEMORY_SAMPLE_MS, THREAD_STACK_BYTES, VmLimits,
 };
 use crate::queue::{Entry, HostQueue};
 use crate::quickjs::{
-    self, HOST_GLOBALS, Kind, LOG_ERROR, LOG_WARN, Memory, NO_EVAL, Options, QuickJs, RawVm,
-    ScriptError, Status,
+    self, Bytecode, HOST_GLOBALS, Kind, LOG_ERROR, LOG_WARN, Memory, NO_EVAL, Options, QuickJs,
+    RawVm, ScriptError, Status,
 };
 use crate::skim;
 
@@ -45,7 +45,7 @@ pub enum FailureKind {
     Watchdog,
     /// No usable bytecode: the cached one was refused and there was no source to compile again.
     Bytecode,
-    /// The bundle broke the protocol (no `ready`), or the host's input came out of order.
+    /// The bundle broke the protocol (no `ready`), or the host's input came out of order or piled up.
     Protocol,
     /// A bug (a listener refused a message, the source doesn't match its hash, the VM couldn't be created).
     Internal,
@@ -98,7 +98,7 @@ pub struct BytecodeCache {
 }
 
 /// The cached bytecode by sha256, and the keys from the least to the most recently used.
-type Lru = (HashMap<String, Arc<Vec<u8>>>, VecDeque<String>);
+type Lru = (HashMap<String, Arc<Bytecode>>, VecDeque<String>);
 
 impl Default for BytecodeCache {
     fn default() -> Self {
@@ -122,7 +122,7 @@ impl BytecodeCache {
         self.lock().0.contains_key(sha256)
     }
 
-    pub fn get(&self, sha256: &str) -> Option<Arc<Vec<u8>>> {
+    pub fn get(&self, sha256: &str) -> Option<Arc<Bytecode>> {
         let mut g = self.lock();
         let code = g.0.get(sha256).cloned()?;
         g.1.retain(|k| k != sha256);
@@ -130,11 +130,11 @@ impl BytecodeCache {
         Some(code)
     }
 
-    pub fn put(&self, sha256: &str, code: Vec<u8>) {
+    pub fn put(&self, sha256: &str, code: Arc<Bytecode>) {
         let mut g = self.lock();
         g.1.retain(|k| k != sha256);
         g.1.push_back(sha256.to_string());
-        g.0.insert(sha256.to_string(), Arc::new(code));
+        g.0.insert(sha256.to_string(), code);
         while g.1.len() > self.capacity {
             if let Some(old) = g.1.pop_front() {
                 g.0.remove(&old);
@@ -243,7 +243,14 @@ impl WorkerVm {
         &self.inner.name
     }
 
-    /// Starts the thread, loads (cached bytecode or a compile of `source`) and evaluates the bundle.
+    /// Installs the listener before [`start`](Self::start), for a VM that other threads reach first (`post` and
+    /// `fail` from the runtime): a failure before the thread starts is heard too. The first listener stays.
+    pub fn listen(&self, listener: Arc<dyn VmListener>) {
+        let _ = self.inner.listener.set(listener);
+    }
+
+    /// Starts the thread, loads (cached bytecode or a compile of `source`) and evaluates the bundle. `listener` is
+    /// the VM's unless [`listen`](Self::listen) installed one already.
     pub fn start(&self, source: Option<Vec<u8>>, sha256: String, listener: Arc<dyn VmListener>) {
         {
             let mut s = self.inner.lock();
@@ -254,7 +261,7 @@ impl WorkerVm {
                 return;
             }
         }
-        let _ = self.inner.listener.set(listener);
+        self.listen(listener);
         let inner = self.inner.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("iii-vm-{}", self.inner.name))
@@ -276,9 +283,24 @@ impl WorkerVm {
         self.inner.cache.contains(sha256)
     }
 
-    /// Queues one host→VM entry (a JSON array as text) for the next turn; false when the VM is gone.
+    /// Queues one host→VM entry (a JSON array as text) for the next turn; false when the VM is gone. Past 64 MiB of
+    /// entries waiting (the VM fell that far behind) the VM fails with `Protocol`.
     pub fn post(&self, text: String, key: Option<String>, droppable: bool) -> bool {
-        self.inner.queue.post(text, key, droppable)
+        if !self.inner.queue.post(text, key, droppable) {
+            return false;
+        }
+        let bytes = self.inner.queue.bytes();
+        if bytes > MAX_PENDING_HOST_BYTES {
+            self.inner.fail(
+                FailureKind::Protocol,
+                "The app's input to the UI piled up.".into(),
+                Some(format!(
+                    "{bytes} bytes of entries waiting for the VM, more than {MAX_PENDING_HOST_BYTES}"
+                )),
+            );
+            return false;
+        }
+        true
     }
 
     pub fn gc(&self) {
@@ -391,14 +413,12 @@ impl Runner {
     }
 
     fn run(mut self, source: Option<Vec<u8>>, sha256: &str) {
-        let mut slot: Option<QuickJs> = None;
-        self.run_inner(source, sha256, &mut slot);
-        // Out of dispose's reach under the lock, then freed outside it.
-        self.inner.lock().vm = None;
-        drop(slot);
-        self.inner.queue.close();
-        let mut s = self.inner.lock();
-        Inner::mark_ended(&mut s, &self.inner.ended);
+        // Also when a listener's panic unwinds the thread.
+        let mut end = Ending {
+            inner: self.inner.clone(),
+            slot: None,
+        };
+        self.run_inner(source, sha256, &mut end.slot);
     }
 
     fn run_inner(&mut self, source: Option<Vec<u8>>, sha256: &str, slot: &mut Option<QuickJs>) {
@@ -502,7 +522,7 @@ impl Runner {
         source: Option<&[u8]>,
         sha256: &str,
         fresh: bool,
-    ) -> Option<Arc<Vec<u8>>> {
+    ) -> Option<Arc<Bytecode>> {
         if !fresh && let Some(cached) = self.inner.cache.get(sha256) {
             return Some(cached);
         }
@@ -541,7 +561,7 @@ impl Runner {
             }
         };
         let code = match compiler.compile(source, &format!("{}.js", self.inner.name)) {
-            Ok(code) => code,
+            Ok(code) => Arc::new(code),
             Err(e) => {
                 self.sink.borrow_mut().loading = true;
                 self.fail_with(&e);
@@ -549,15 +569,16 @@ impl Runner {
             }
         };
         drop(compiler);
-        self.inner.cache.put(sha256, code);
-        self.inner.cache.get(sha256)
+        // Returned as compiled: the cache may not keep it (a capacity of 0, or evicted at once).
+        self.inner.cache.put(sha256, code.clone());
+        Some(code)
     }
 
     /// Runs the bundle and its first microtasks; false after a failure (or a dispose).
     fn load(
         &mut self,
         vm: &mut QuickJs,
-        first: Arc<Vec<u8>>,
+        first: Arc<Bytecode>,
         source: Option<&[u8]>,
         sha256: &str,
     ) -> bool {
@@ -626,14 +647,17 @@ impl Runner {
         let mut next_sample = now_ns() + sample_every;
         let mut ran_since_sample = false;
         while !self.inner.disposed() {
-            // Sleep until an entry, a due timer, or (when something ran since the last one) the next sample.
+            // Sleep until an entry, a due timer, or (when something ran since the last one) the next sample; not at
+            // all while promise jobs wait (a job that threw stops the run and leaves the ones after it).
             let timer = vm.next_timer();
             let to_sample = if ran_since_sample {
                 (next_sample - now_ns()).max(0)
             } else {
                 -1
             };
-            let wait = if timer < 0 {
+            let wait = if vm.has_jobs() {
+                0
+            } else if timer < 0 {
                 to_sample
             } else if to_sample < 0 {
                 timer
@@ -821,6 +845,23 @@ impl Runner {
     }
 }
 
+/// The end of a VM's thread, as it returns or unwinds: the VM out of dispose's reach under the lock, then freed
+/// outside it; then the queue closed and the thread marked ended.
+struct Ending {
+    inner: Arc<Inner>,
+    slot: Option<QuickJs>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.inner.lock().vm = None;
+        drop(self.slot.take());
+        self.inner.queue.close();
+        let mut s = self.inner.lock();
+        Inner::mark_ended(&mut s, &self.inner.ended);
+    }
+}
+
 /// Up to the first line break of any kind.
 fn first_line(s: &str) -> &str {
     s.split([
@@ -889,13 +930,18 @@ mod tests {
         assert_eq!(first_line("one"), "one");
     }
 
+    fn code() -> Arc<Bytecode> {
+        let mut compiler = QuickJs::new(Options::default()).unwrap();
+        Arc::new(compiler.compile(b"1", "t.js").unwrap())
+    }
+
     #[test]
     fn the_cache_keeps_the_most_recent() {
         let c = BytecodeCache::new(2);
-        c.put("a", vec![1]);
-        c.put("b", vec![2]);
+        c.put("a", code());
+        c.put("b", code());
         assert!(c.get("a").is_some());
-        c.put("c", vec![3]);
+        c.put("c", code());
         assert!(c.contains("a"));
         assert!(!c.contains("b"));
         assert!(c.contains("c"));

@@ -3,13 +3,13 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{ECHO, Ev, Recorder, batches_with, failures};
-use iii_ui_runtime::limits::VmLimits;
-use iii_ui_runtime::quickjs;
+use iii_ui_runtime::limits::{MAX_STACK_BYTES, VmLimits};
+use iii_ui_runtime::quickjs::{self, Memory};
 use iii_ui_runtime::sha256_hex;
-use iii_ui_runtime::vm::{BytecodeCache, FailureKind, WorkerVm};
+use iii_ui_runtime::vm::{BytecodeCache, FailureKind, VmFailure, VmListener, WorkerVm};
 
 fn start(src: &str, limits: VmLimits) -> (WorkerVm, Arc<Recorder>) {
     start_with(src, limits, Arc::new(BytecodeCache::default()))
@@ -295,4 +295,154 @@ fn out_of_memory_is_fatal() {
     let f = rec.failure();
     assert_eq!(f.kind, FailureKind::OutOfMemory, "{f:?}");
     assert_eq!(f.message, "It used more than 8 MB.");
+}
+
+#[test]
+fn jobs_left_by_one_that_threw_run_without_waiting() {
+    let src = r#"
+      __vm_receive = function () {
+        queueMicrotask(function () { throw new Error("first"); });
+        queueMicrotask(function () { __host_send([[99]]); });
+      };
+      __host_send([[23, {}]]);
+    "#;
+    let (vm, rec) = start(src, VmLimits::default());
+    rec.wait(|e| batches_with(e, 23) == 1);
+    let t0 = Instant::now();
+    vm.post("[1]".into(), None, false);
+    rec.wait(|e| batches_with(e, 99) == 1);
+    // Not at the next memory sample (2 s), nor at the next post.
+    assert!(
+        t0.elapsed() < Duration::from_millis(1000),
+        "{:?}",
+        t0.elapsed()
+    );
+    vm.dispose();
+}
+
+#[test]
+fn a_failure_before_the_start_is_heard_by_a_listener_installed_first() {
+    let vm = WorkerVm::new(
+        "test",
+        VmLimits::default(),
+        Arc::new(BytecodeCache::default()),
+    );
+    let rec = Recorder::new();
+    vm.listen(rec.clone());
+    vm.fail(
+        FailureKind::Protocol,
+        "Lost part of the app's input to the UI.",
+        None,
+    );
+    vm.start(
+        Some(ECHO.as_bytes().to_vec()),
+        sha256_hex(ECHO.as_bytes()),
+        rec.clone(),
+    );
+    assert!(vm.await_termination(Duration::from_secs(5)));
+    let evs = rec.events();
+    assert_eq!(failures(&evs), 1);
+    assert_eq!(batches_with(&evs, 23), 0);
+    assert_eq!(rec.failure().kind, FailureKind::Protocol);
+}
+
+#[test]
+fn a_backlog_past_its_cap_fails_the_vm() {
+    let vm = WorkerVm::new(
+        "test",
+        VmLimits::default(),
+        Arc::new(BytecodeCache::default()),
+    );
+    let rec = Recorder::new();
+    vm.listen(rec.clone());
+    // Not started, so nothing drains: entries of 1 MiB that are never dropped, up to the 64 MiB cap.
+    let entry = format!("[\"{}\"]", "x".repeat(1 << 20));
+    let mut accepted = 0;
+    while vm.post(entry.clone(), None, false) {
+        accepted += 1;
+        assert!(accepted < 64);
+    }
+    assert!(accepted >= 62, "{accepted}");
+    let f = rec.failure();
+    assert_eq!(f.kind, FailureKind::Protocol);
+    assert_eq!(f.message, "The app's input to the UI piled up.");
+    assert!(!vm.post("[1]".into(), None, false));
+    assert_eq!(failures(&rec.events()), 1);
+}
+
+/// A listener whose memory sample panics (a bug of the host's).
+struct PanicsOnMemory(Arc<Recorder>);
+
+impl VmListener for PanicsOnMemory {
+    fn on_message(&self, bin: &[u8]) -> Result<(), String> {
+        self.0.on_message(bin)
+    }
+    fn on_log(&self, level: i32, message: &str) {
+        self.0.on_log(level, message)
+    }
+    fn on_memory(&self, _memory: Memory) {
+        panic!("the listener's bug");
+    }
+    fn on_failure(&self, failure: VmFailure) {
+        self.0.on_failure(failure)
+    }
+}
+
+#[test]
+fn a_listener_that_panics_still_frees_the_vm_out_of_reach() {
+    let vm = WorkerVm::new(
+        "test",
+        VmLimits::default(),
+        Arc::new(BytecodeCache::default()),
+    );
+    let rec = Recorder::new();
+    vm.start(
+        Some(ECHO.as_bytes().to_vec()),
+        sha256_hex(ECHO.as_bytes()),
+        Arc::new(PanicsOnMemory(rec.clone())),
+    );
+    // The sample after the load panics on the VM's thread, which ends as it would have.
+    assert!(vm.await_termination(Duration::from_secs(5)));
+    assert!(!vm.post("[1]".into(), None, false));
+    // The freed VM is out of the host's reach: its failure is heard, and touches nothing freed.
+    vm.fail(
+        FailureKind::Lease,
+        "The app stopped renewing its lease.",
+        None,
+    );
+    assert_eq!(rec.failure().kind, FailureKind::Lease);
+}
+
+#[test]
+fn a_cache_that_keeps_nothing_still_runs_the_compile() {
+    let (vm, rec) = start_with(ECHO, VmLimits::default(), Arc::new(BytecodeCache::new(0)));
+    rec.wait(|e| batches_with(e, 23) == 1);
+    vm.dispose();
+    assert!(vm.await_termination(Duration::from_secs(5)));
+}
+
+#[test]
+fn the_largest_stack_limit_fails_inside_the_vm() {
+    // Down to the engine's stack limit, where the deepest frame that can still call the host sends a batch: the
+    // engine's error and the host's callback at the limit both fit in the thread's stack.
+    let src = r#"
+      let sent = false;
+      function down(n) {
+        try { return down(n + 1); } catch (e) {
+          if (!sent) { __host_send([[98, n]]); sent = true; }
+          throw e;
+        }
+      }
+      try { down(0); } catch (e) { __host_send([[23, {}], [97, String(e)]]); }
+      __vm_receive = function () { sent = false; down(0); };
+    "#;
+    let limits = VmLimits::new(64 << 20, MAX_STACK_BYTES, 5_000, 2_000).unwrap();
+    let (vm, rec) = start(src, limits);
+    rec.wait(|e| batches_with(e, 23) == 1);
+    vm.post("[1]".into(), None, false);
+    let evs =
+        rec.wait(|e| batches_with(e, 98) == 2 && e.iter().any(|e| matches!(e, Ev::Log(3, _))));
+    assert_eq!(failures(&evs), 0);
+    vm.dispose();
+    assert!(vm.await_termination(Duration::from_secs(5)));
 }

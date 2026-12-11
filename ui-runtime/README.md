@@ -61,12 +61,13 @@ All of them are the app's plumbing; `iii-permissions.yaml` denies them to agents
   bundle's `ready` may be gone by the time the observer is on.
 - `open` finds `<ns>::native-ui` in `engine::functions::list {include_internal: true}` (in `namespace`, default
   `default`, when several engine namespaces have it), takes `metadata.native_ui.bundle.path` under the descriptor's
-  path rule (`[a-z0-9._/-]`, starts with `<ns>/`, ends in `.js`), fetches `<ns>::native-ui {path}`, and checks the
-  sha256 of the content against `hash`. A mismatch is fetched once more, then `BUNDLE_CHANGED`; more than 1 MiB is
-  `BUNDLE_TOO_LARGE`. The bytecode is cached in memory by sha256 (64 bundles).
+  path rule (`[a-z0-9._/-]`, starts with `<ns>/`, ends in `.js`), fetches `<ns>::native-ui {path}` in that
+  descriptor's namespace, and checks the sha256 of the content against `hash`. A mismatch is fetched once more, then
+  `BUNDLE_CHANGED`; more than 1 MiB is `BUNDLE_TOO_LARGE`. The bytecode is cached in memory by sha256 (64 bundles).
 - `post` entries are the app's json-v0 host→VM entries (each a JSON array as text), with the queue's coalesce key and
   droppable flag. `seq` counts the VM's posts from 0: they apply in that order, a duplicate is ignored, and one ahead
-  waits for the missing ones, at most 64 posts or 5 s; then the VM fails with `protocol`.
+  waits for the missing ones, at most 64 posts or 5 s; then the VM fails with `protocol`. So does a VM whose
+  queued entries pass 64 MiB (it fell that far behind its input).
 - A VM lives 20 s without `renew` or `post` (the lease), then fails with `lease` and closes.
 - `close` is silent: no event follows it.
 
@@ -87,8 +88,8 @@ one that comes early until the missing ones arrive.
 
 As on the device: a thread of 2 MiB per VM (`iii-vm-<ns>`), the compile in a throwaway VM with eval and the run in
 one without, a heap of 64 MiB and a stack of 1 MiB, 2,000 ms for the load and 250 ms for each step (the watchdog),
-`ready` (bin-v1 entry 23) during the load, a queue of 2,000 entries with 256 a turn, five exceptions in 10 s, a
-memory sample every 2 s (95 % of the heap is fatal) and 8 MiB a message.
+`ready` (bin-v1 entry 23) during the load, a queue of 2,000 entries with 256 a turn (and, here only, 64 MiB at
+most), five exceptions in 10 s, a memory sample every 2 s (95 % of the heap is fatal) and 8 MiB a message.
 
 ## The vendored C
 

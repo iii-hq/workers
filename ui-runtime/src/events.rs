@@ -1,8 +1,9 @@
 //! `ui-runtime::on-vm-event`, the stream of each VM's events to the app (app projects/worker-ui-on-engine, "The
 //! VM's events"). A private function whose handler returns the event it is called with, so its observers observe
 //! the event (the browser worker's pattern, `browser/src/events.rs`). The runtime emits by calling it with
-//! `CallAction::Void`, one call at a time and in order; an observer is filed under its `args.vm_id` and gets only
-//! that VM's events.
+//! `CallAction::Void`, one call at a time and in order, through the engine (never in-process: the SDK's report of a
+//! local call drops one above 8 MiB, and a batch's base64 can be more); an observer is filed under its
+//! `args.vm_id` and gets only that VM's events.
 
 use std::sync::Arc;
 
@@ -96,6 +97,9 @@ pub fn register(iii: &IIIClient) {
             .response_format(schema)
             .args_format::<VmEventArgs>()
             .private()
+            // Through the engine: a local call's observers get its output through the SDK's report buffer, which
+            // drops an item above 8 MiB, and a batch of 8 MiB is 10.7 MiB of base64.
+            .local_dispatch(false)
             .description(
                 "A UI VM's events for the iii app: its bin-v1 batches (base64), console lines, memory \
                  samples and its failure, each {vm_id, seq, kind, …} with one seq per VM from 0. Observe it \

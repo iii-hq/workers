@@ -107,7 +107,7 @@ pub struct PostEntry {
 }
 
 /// A VM's outgoing events: the seq and the sink, under one lock so the order of the seqs is the order of the
-/// sink's calls; nothing goes out after the failure.
+/// sink's calls; nothing goes out after the failure or the close.
 struct Outbox {
     vm_id: String,
     sink: Arc<dyn EventSink>,
@@ -137,6 +137,11 @@ impl Outbox {
         }
         self.sink.emit(event);
         true
+    }
+
+    /// `close`: nothing more goes out, not even a failure the VM is reporting right now.
+    fn close(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).done = true;
     }
 }
 
@@ -169,9 +174,22 @@ impl VmListener for Outbox {
         if let (Some(d), Some(f)) = (failure.details, fields.as_object_mut()) {
             f.insert("details".into(), Value::String(d));
         }
-        self.emit("failure", fields);
-        if let Some(rt) = self.runtime.upgrade() {
-            rt.forget(&self.vm_id);
+        let Some(rt) = self.runtime.upgrade() else {
+            self.emit("failure", fields);
+            return;
+        };
+        // This VM's session leaves, if it is still the one under its id; under the lock, so a VM opened with the
+        // same id meanwhile (after a close or the sweep) neither leaves nor hears this VM's failure.
+        let mut sessions = rt.sessions();
+        let replaced = match sessions.get(&self.vm_id) {
+            Some(s) if std::ptr::eq(Arc::as_ptr(&s.outbox), self) => {
+                sessions.remove(&self.vm_id);
+                false
+            }
+            other => other.is_some(),
+        };
+        if !replaced {
+            self.emit("failure", fields);
         }
     }
 }
@@ -189,6 +207,7 @@ pub struct Session {
     pub vm_id: String,
     pub ns: String,
     vm: WorkerVm,
+    outbox: Arc<Outbox>,
     input: Mutex<InputOrder>,
     lease_until: Mutex<Instant>,
 }
@@ -221,10 +240,6 @@ impl RtInner {
 
     fn opening(&self) -> MutexGuard<'_, HashSet<String>> {
         self.opening.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn forget(&self, vm_id: &str) {
-        self.sessions().remove(vm_id);
     }
 }
 
@@ -301,18 +316,21 @@ impl Runtime {
     pub fn start(&self, reservation: Reservation, ns: &str, source: Vec<u8>, sha256: &str) {
         let vm_id = reservation.vm_id.clone();
         let vm = WorkerVm::new(ns, self.inner.config.limits, self.inner.cache.clone());
-        let session = Arc::new(Session {
-            vm_id: vm_id.clone(),
-            ns: ns.to_string(),
-            vm: vm.clone(),
-            input: Mutex::new(InputOrder::default()),
-            lease_until: Mutex::new(Instant::now() + self.inner.config.lease),
-        });
         let outbox = Arc::new(Outbox {
             vm_id: vm_id.clone(),
             sink: self.inner.sink.clone(),
             state: Mutex::new(OutState::default()),
             runtime: Arc::downgrade(&self.inner),
+        });
+        // Heard before the session is in the map: a post or the sweep may fail the VM before its thread starts.
+        vm.listen(outbox.clone());
+        let session = Arc::new(Session {
+            vm_id: vm_id.clone(),
+            ns: ns.to_string(),
+            vm: vm.clone(),
+            outbox: outbox.clone(),
+            input: Mutex::new(InputOrder::default()),
+            lease_until: Mutex::new(Instant::now() + self.inner.config.lease),
         });
         // In the map before the thread starts, so a failure while loading finds it to forget.
         self.inner.sessions().insert(vm_id.clone(), session);
@@ -396,6 +414,7 @@ impl Runtime {
     pub fn close(&self, vm_id: &str) {
         let s = self.inner.sessions().remove(vm_id);
         if let Some(s) = s {
+            s.outbox.close();
             s.vm.dispose();
             tracing::info!(vm_id, ns = %s.ns, "vm closed");
         }
@@ -438,17 +457,8 @@ impl Runtime {
                 );
             }
         }
-        // A VM that ended without an event (its thread could not start) leaves too.
-        let gone: Vec<String> = self
-            .inner
-            .sessions()
-            .iter()
-            .filter(|(_, s)| s.vm.disposed())
-            .map(|(k, _)| k.clone())
-            .collect();
-        for id in gone {
-            self.inner.forget(&id);
-        }
+        // A VM that ended without an event leaves too (under one lock: never a session opened meanwhile).
+        self.inner.sessions().retain(|_, s| !s.vm.disposed());
     }
 
     /// Disposes every VM (the worker's shutdown).
@@ -499,5 +509,86 @@ pub fn validate_hash(hash: &str) -> Result<(), RtError> {
         Ok(())
     } else {
         Err(RtError::InvalidArgs("hash must be 64 lowercase hex".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Events(Mutex<Vec<Value>>);
+
+    impl EventSink for Events {
+        fn emit(&self, event: Value) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    const READY: &str = "__vm_receive = function () {}; __host_send([[23, {}]]);";
+
+    fn open(rt: &Runtime, vm_id: &str) -> Arc<Session> {
+        let r = rt.reserve(vm_id).unwrap();
+        rt.start(
+            r,
+            "test",
+            READY.as_bytes().to_vec(),
+            &crate::sha256_hex(READY.as_bytes()),
+        );
+        rt.inner.sessions()[vm_id].clone()
+    }
+
+    fn failures(events: &Events) -> usize {
+        events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "failure")
+            .count()
+    }
+
+    fn lease() -> VmFailure {
+        VmFailure {
+            kind: FailureKind::Lease,
+            message: "late".into(),
+            details: None,
+        }
+    }
+
+    #[test]
+    fn a_closed_vms_late_failure_leaves_its_successor_alone() {
+        let events = Arc::new(Events::default());
+        let rt = Runtime::new(RuntimeConfig::default(), events.clone());
+        let a = open(&rt, "vm-1");
+        rt.close("vm-1");
+        // A's failure, reported after the close: the close is silent.
+        a.outbox.on_failure(lease());
+        assert_eq!(failures(&events), 0);
+        // And after B's open with the same id.
+        open(&rt, "vm-1");
+        a.outbox.on_failure(lease());
+        assert!(rt.renew("vm-1").is_ok());
+        assert_eq!(failures(&events), 0);
+        rt.close("vm-1");
+    }
+
+    #[test]
+    fn a_swept_vms_late_failure_leaves_its_successor_alone() {
+        let events = Arc::new(Events::default());
+        let rt = Runtime::new(RuntimeConfig::default(), events.clone());
+        let a = open(&rt, "vm-1");
+        // The sweep took A out (it was disposed), and B took its id.
+        rt.inner.sessions().remove("vm-1");
+        let b = open(&rt, "vm-1");
+        a.outbox.on_failure(lease());
+        assert!(rt.renew("vm-1").is_ok());
+        assert_eq!(failures(&events), 0);
+        // B's own failure still goes out, and B leaves.
+        b.outbox.on_failure(lease());
+        assert_eq!(rt.len(), 0);
+        assert_eq!(failures(&events), 1);
+        a.vm.dispose();
+        b.vm.dispose();
     }
 }
