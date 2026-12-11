@@ -564,7 +564,10 @@ impl Turn {
 
     /// Names the folder of the person's attached files in `params` as one
     /// the agent may read without asking (`additionalDirectories`), when the
-    /// agent takes that field and the folder can be used.
+    /// agent takes that field and the folder can be used. It is the whole
+    /// uploads root, every session's turn folders in it: the same person's
+    /// files on the same machine, and a turn's folder doesn't exist yet when
+    /// the session opens. A folder per session would narrow it.
     fn allow_uploads(&self, values: &AgentCache, params: &mut Value) {
         if !values.caps.additional_directories {
             return;

@@ -32,6 +32,10 @@ pub const BUDGET: u64 = 256 * 1024 * 1024;
 /// The text block the prompt lists the paths under.
 pub const ATTACHED: &str = "Attached files:";
 
+/// Uploads written this recently are never trimmed: a turn may still read
+/// them.
+pub const KEEP_RECENT: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// An upload folder a cut-short write left without its file goes after this.
 const TEMP_KEEP: Duration = Duration::from_secs(60 * 60);
 
@@ -265,7 +269,9 @@ pub fn sweep(dir: &Path, older_than: Duration) -> usize {
 }
 
 /// Removes our oldest uploads in `dir`, never `keep`, while they add up to
-/// more than `budget` bytes.
+/// more than `budget` bytes. One written in the last [`KEEP_RECENT`] stays
+/// too, though it counts: another session's turn may still be reading it,
+/// so the folder may stay past the budget for a day.
 pub fn trim(dir: &Path, budget: u64, keep: Option<&Path>) -> usize {
     let mut all = uploads(dir);
     let mut total: u64 = all.iter().map(|upload| upload.size).sum();
@@ -275,7 +281,8 @@ pub fn trim(dir: &Path, budget: u64, keep: Option<&Path>) -> usize {
         if total <= budget {
             break;
         }
-        if Some(upload.path.as_path()) == keep {
+        let recent = upload.modified.elapsed().unwrap_or_default() < KEEP_RECENT;
+        if recent || Some(upload.path.as_path()) == keep {
             continue;
         }
         if std::fs::remove_dir_all(&upload.path).is_ok() {
@@ -425,7 +432,8 @@ impl Sent {
     pub fn line(&self) -> String {
         match &self.path {
             Some(path) => path.display().to_string(),
-            None => format!("{} (couldn't be read)", self.name),
+            // The name is the person's: one line, as the file would be named.
+            None => format!("{} (couldn't be read)", safe_name(&self.name)),
         }
     }
 }
@@ -457,6 +465,7 @@ impl Prompt<'_> {
             .copied()
             .filter(|b| b["type"] == "file" || b["type"] == "image")
             .collect();
+        // Only a token the apps would draw as a pill: none inside code.
         let tokens: Vec<mention_contract::MentionRef> = texts
             .iter()
             .flat_map(|t| mention_contract::parse_prose_mentions(t))
@@ -479,25 +488,37 @@ impl Prompt<'_> {
         let mut listed: Vec<String> = Vec::new();
         let mut pictures = Vec::new();
         let mut unnamed = 0;
+        // The bytes fetched for a picture's attachment, kept for its `image`
+        // block when that comes after the `file` one.
+        let pictured: Vec<&str> = files
+            .iter()
+            .filter(|b| b["type"] == "image")
+            .filter_map(|b| b["attachment_id"].as_str())
+            .collect();
+        let mut fetched_for: HashMap<String, String> = HashMap::new();
         for block in &files {
             let id = block["attachment_id"].as_str().filter(|id| !id.is_empty());
             let twin = id.and_then(|id| twins.get(id).copied());
-            let mut data = None;
             if !id.is_some_and(|id| listed.iter().any(|l| l == id)) {
                 let (file, fetched) = self.block(block, twin, &mut unnamed).await;
                 if let (Some(path), Some(id)) = (&file.path, id) {
                     paths.insert(id.to_string(), path.clone());
                 }
+                if let (Some(id), Some(data)) = (id, fetched)
+                    && pictured.contains(&id)
+                {
+                    fetched_for.insert(id.to_string(), data);
+                }
                 if let Some(id) = id {
                     listed.push(id.to_string());
                 }
-                data = fetched;
                 sent.push(file);
             }
             if block["type"] == "image" && self.images {
                 let mime = block["mime"].as_str().unwrap_or_default();
                 let inline = block["data"].as_str().filter(|d| !d.is_empty());
-                if let Some(data) = inline.map(str::to_string).or(data) {
+                let fetched = id.and_then(|id| fetched_for.get(id));
+                if let Some(data) = inline.or(fetched.map(String::as_str)) {
                     pictures.push(json!({"type": "image", "mimeType": mime, "data": data}));
                 }
             }
@@ -518,12 +539,7 @@ impl Prompt<'_> {
             let Some(text) = block["text"].as_str() else {
                 continue;
             };
-            let mut text = text.to_string();
-            for token in &tokens {
-                if let Some(path) = paths.get(&token.id) {
-                    text = text.replace(&token.token, &path.display().to_string());
-                }
-            }
+            let text = with_paths(text, &paths);
             if !text.is_empty() {
                 prompt.push(json!({"type": "text", "text": text}));
             }
@@ -614,6 +630,26 @@ impl Prompt<'_> {
             }
         }
     }
+}
+
+/// `text` with each `@attachment` token the apps draw as a pill (not one
+/// inside code) replaced by its file's path in `paths`; any other token
+/// stays as written.
+fn with_paths(text: &str, paths: &HashMap<String, PathBuf>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (range, token) in mention_contract::parse_prose_mention_spans(text) {
+        let path = (token.name == MENTION)
+            .then(|| paths.get(&token.id))
+            .flatten();
+        if let Some(path) = path {
+            out.push_str(&text[at..range.start]);
+            out.push_str(&path.display().to_string());
+            at = range.end;
+        }
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 fn decode(data: &str) -> Option<Vec<u8>> {
@@ -756,15 +792,22 @@ mod tests {
         folder.write("x.txt", b"x").unwrap();
         assert!(!old.exists() && new.exists() && foreign.exists());
 
-        let at = |seconds| Duration::from_secs(seconds);
-        let oldest = upload(&dir, "20261101-000000-00000001", 40, at(300));
-        let newest = upload(&dir, "20261103-000000-00000003", 40, at(100));
-        // 40 + 40 + 4 + this turn's 1 byte past a 10-byte budget: the
-        // oldest go, never this turn's, never someone else's.
+        let days = |n| KEEP_RECENT * n + Duration::from_secs(60);
+        let oldest = upload(&dir, "20261101-000000-00000001", 40, days(3));
+        let newest = upload(&dir, "20261103-000000-00000003", 40, days(2));
+        let today = upload(
+            &dir,
+            "20261110-000000-00000004",
+            40,
+            Duration::from_secs(300),
+        );
+        // 3 × 40 + 4 + this turn's 1 byte past a 10-byte budget: the
+        // oldest go, never one written in the last day (another session's
+        // turn may be reading it), never this turn's, never someone else's.
         let (root, turn) = folder.dir.clone().unwrap();
         assert_eq!(trim(&root, 10, Some(&turn)), 2);
         assert!(!oldest.exists() && !newest.exists());
-        assert!(new.exists() && turn.exists() && foreign.exists());
+        assert!(today.exists() && new.exists() && turn.exists() && foreign.exists());
         std::fs::remove_dir_all(&cache).unwrap();
     }
 
