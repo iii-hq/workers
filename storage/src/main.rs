@@ -314,7 +314,7 @@ async fn main() -> Result<()> {
                 async move { copy_object::handle(&st, req).await.map_err(Error::from) }
             })
             .description(
-                "Copy an object to another key or configured bucket. The provider copies it itself when both buckets share an endpoint and credentials (S3, R2, local); two buckets of one serving worker copy inside it; otherwise it goes through the worker, up to 64 MiB (10 MiB when a worker bucket is involved).",
+                "Copy an object to another key or configured bucket. The provider copies it itself when both buckets share an endpoint and credentials (S3, R2, local); buckets of one serving worker (the same bucket or two) copy inside it when it supports that copy; otherwise it goes through the worker, up to 64 MiB (10 MiB when a worker bucket is involved).",
             ),
         );
     }
