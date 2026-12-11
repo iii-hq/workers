@@ -447,7 +447,10 @@ rules that deny agents (or hold for approval) `putObject`, `deleteObject` and
 | `<worker>::storage::copyObject` (optional) | `{ bucket, key, source_bucket, source_key, content_type?, cache_control?, metadata? }` | `{ etag, size, version_id? }` |
 
 - `bucket` is the entry's `bucket`; `key` and `source_key` have passed
-  `storage`'s [key rule](#object-keys). `prefix`, `delimiter`, `cursor`,
+  `storage`'s [key rule](#object-keys), which refuses only `.` and `..`
+  segments: a key may still start with `/`, hold empty segments or control
+  characters, so a worker that maps keys onto paths normalises them itself.
+  `prefix`, `delimiter`, `cursor`,
   `version_id`, `content_type`, `cache_control` and `metadata` come from the
   caller unchecked: a worker that maps them onto
   paths or queries validates them itself. Optional request fields are omitted
@@ -501,7 +504,8 @@ the reply is consistent with the request:
   worker cannot write to with a code of your own (`BUCKET_NOT_FOUND`).
 - `PROVIDER_AUTH_FAILED`: the service refused the worker's credentials.
 - `OBJECT_TOO_LARGE` with `size`, from `getObject`, `putObject` or
-  `copyObject` only: the size of what was asked (the body a
+  `copyObject` only (`storage::putObject` answers it as its own
+  `BODY_TOO_LARGE`): the size of what was asked (the body a
   `putObject` sent; for a `getObject`, the span, no more than its `length`),
   over the cap. The cap is `max_bytes` for a read and 10 MiB for a write; send
   `cap` when the service's own limit is lower. `copyObject` is held to no
