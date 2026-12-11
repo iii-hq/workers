@@ -475,8 +475,9 @@ rules that deny agents (or hold for approval) `putObject`, `deleteObject` and
   matches is an empty page.
   `next_cursor` is present while more remain; `storage` sends it back as
   `cursor` unchanged and never reads it, so it can be any string (a page
-  token, an offset), but never the `cursor` the page was asked from. When `bucket` names nothing the worker can serve, answer
-  `OBJECT_NOT_FOUND`: `storage::testBucket` then reports `bucket_missing`.
+  token, an offset), but never the `cursor` the page was asked from. When
+  `bucket` names nothing the worker can serve, answer `OBJECT_NOT_FOUND`:
+  `storage::testBucket` then reports `bucket_missing`.
 - `copyObject` copies inside the worker. `storage` calls it only when both
   buckets name the same worker. Setting any of `content_type`, `cache_control`
   and `metadata` replaces all three on the copy; an unset content type or
@@ -495,8 +496,9 @@ the reply is consistent with the request:
 
 - `OBJECT_NOT_FOUND`: the object is missing. From `deleteObject` it is
   `{ deleted: false }`; from `copyObject` it means the source is missing and is
-  reported against the source (a destination the worker cannot write to is
-  another code).
+  reported against the source. A write creates its object, so from
+  `putObject` it is `PROVIDER_ERROR`: answer a `bucket` or destination the
+  worker cannot write to with a code of your own (`BUCKET_NOT_FOUND`).
 - `PROVIDER_AUTH_FAILED`: the service refused the worker's credentials.
 - `OBJECT_TOO_LARGE` with `size`: the size of what was asked (the body a
   `putObject` sent; for a `getObject`, the span, no more than its `length`),

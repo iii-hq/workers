@@ -364,7 +364,20 @@ impl Backend for WorkerBackend {
                     ..Failure::default()
                 },
             )
-            .await?;
+            .await
+            // A write creates the object: "not found" can only mean the
+            // place it goes, which is not the missing object callers (and a
+            // copy's source) would be told about.
+            .map_err(|error| match error {
+                BackendError::NotFound => BackendError::Provider {
+                    inner_code: Some("OBJECT_NOT_FOUND".into()),
+                    message: format!(
+                        "`{}` found nothing where it was asked to write",
+                        self.function_id("putObject")
+                    ),
+                },
+                other => other,
+            })?;
         // The receipt must describe the write: a provider that reports
         // another size did not store these bytes as sent.
         if reply.size != size {
@@ -1322,6 +1335,25 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(err, BackendError::ObjectTooLarge { .. }),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn not_found_on_a_put_is_a_provider_error() {
+        let caller = Canned::new(Ok(json!({ "error": { "code": "OBJECT_NOT_FOUND" } })));
+        let err = backend(caller)
+            .put(PutReq {
+                key: "k".into(),
+                body: b"abc".to_vec(),
+                content_type: "text/plain".into(),
+                cache_control: None,
+                metadata: HashMap::new(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, BackendError::Provider { inner_code: Some(code), .. } if code == "OBJECT_NOT_FOUND"),
             "{err:?}"
         );
     }
