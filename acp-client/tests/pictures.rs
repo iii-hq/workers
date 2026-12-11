@@ -44,6 +44,16 @@ fn parked(host: &FakeHost) -> Vec<Value> {
         .collect()
 }
 
+/// `update` once `pictures` resolved it, in at most five seconds: a FIFO
+/// nothing writes to must not hold the turn.
+async fn prepared(pictures: &mut Pictures, mut update: Value) -> Value {
+    let prepare = pictures.prepare(&mut update);
+    tokio::time::timeout(std::time::Duration::from_secs(5), prepare)
+        .await
+        .expect("prepare returned");
+    update
+}
+
 async fn turn(script: Value) -> Started {
     let s = boot(script, json!({}), fast_run()).await;
     parks(&s.host);
@@ -132,6 +142,7 @@ async fn resources_links_and_the_cap() {
     let content = s.host.transcript("s1")[0]["message"]["content"].clone();
     let image = |id: &str| json!({"type": "image", "mime": "image/png", "data": b64(PNG), "attachment_id": id});
     let notes_link = format!("[notes.txt]({})", file_uri(&notes));
+    let gone_link = format!("[gone.png]({})", file_uri(&dir.path().join("gone.png")));
     assert_eq!(
         content,
         json!([
@@ -140,11 +151,67 @@ async fn resources_links_and_the_cap() {
             image("a_3"),
             // The text resource is left out, as before, so the texts around
             // it are one block.
-            {"type": "text", "text": format!("{notes_link}[a.png](https://example.test/a.png)[image: big.png, not shown][image: gone.png, not shown][image: image/svg+xml, not shown]")},
+            // A file that isn't there is no picture: a link, like notes.txt.
+            {"type": "text", "text": format!("{notes_link}[a.png](https://example.test/a.png)[image: big.png, not shown]{gone_link}[image: image/svg+xml, not shown]")},
         ]),
     );
     let names: Vec<Value> = parked(&s.host).iter().map(|p| p["name"].clone()).collect();
     assert_eq!(names, ["image-1.png", "image-2.png", "image-3.png"]);
+}
+
+#[tokio::test]
+async fn a_local_file_is_shown_only_when_its_own_bytes_are_a_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("id_ed25519");
+    std::fs::write(&key, "-----BEGIN OPENSSH PRIVATE KEY-----\nnot a picture\n").unwrap();
+    let fake = dir.path().join("fake.png");
+    std::fs::write(&fake, "text named like a picture").unwrap();
+    let fifo = dir.path().join("pipe.png");
+    let bare_fifo = dir.path().join("pipe");
+    for path in [&fifo, &bare_fifo] {
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    }
+    let uri = |path: &std::path::Path| format!("file://{}", path.display());
+    let host = FakeHost::new();
+    parks(&host);
+    let mut pictures = Pictures::new(host.clone(), "s1");
+    let chunk =
+        |content: Value| json!({"sessionUpdate": "agent_message_chunk", "content": content});
+    // An image block whose type says PNG, over a key, a text file and a FIFO.
+    for path in [&key, &fake, &fifo] {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let image = json!({"type": "image", "mimeType": "image/png", "data": "", "uri": uri(path)});
+        let update = prepared(&mut pictures, chunk(image.clone())).await;
+        assert_eq!(
+            update["content"]["text"],
+            format!("[image: {name}, not shown]")
+        );
+        let tool = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+            "content": [{"type": "content", "content": image}]});
+        let tool = prepared(&mut pictures, tool).await;
+        assert_eq!(
+            tool["content"][0]["content"]["text"],
+            format!("[image: {name}, not shown]")
+        );
+    }
+    // Links named or typed as a picture stay links.
+    let links = [
+        json!({"type": "resource_link", "uri": uri(&fake), "name": "fake.png"}),
+        json!({"type": "resource_link", "uri": uri(&key), "name": "key", "mimeType": "image/png"}),
+        json!({"type": "resource_link", "uri": uri(&fifo), "name": "pipe.png"}),
+        json!({"type": "resource_link", "uri": uri(&bare_fifo), "name": "pipe"}),
+    ];
+    for link in links {
+        let update = prepared(&mut pictures, chunk(link.clone())).await;
+        let expected = format!(
+            "[{}]({})",
+            link["name"].as_str().unwrap(),
+            link["uri"].as_str().unwrap()
+        );
+        assert_eq!(update["content"], json!({"type": "text", "text": expected}));
+    }
+    assert!(parked(&host).is_empty());
 }
 
 #[tokio::test]

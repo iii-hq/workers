@@ -6,7 +6,9 @@
 //! `{type: "image", mime, data, attachment_id}`. A picture that can't be
 //! shown (over [`MAX_IMAGE_BYTES`], unreadable, or of a type the apps don't
 //! draw) becomes the text `[image: <name or MIME type>, not shown]`; any
-//! other `resource_link` becomes a markdown link to its URI.
+//! other `resource_link` becomes a markdown link to its URI. A local file is
+//! a picture only when its own bytes are one: never by its name or the type
+//! the agent gave.
 //!
 //! [`Pictures::prepare`] rewrites an update in place before the mapper reads
 //! it: a resolved picture is an `image` with `mime` (ACP's has `mimeType`),
@@ -317,7 +319,7 @@ impl Pictures {
     }
 
     /// An ACP `image` content block. One with no data but a local `uri` is
-    /// read from that file.
+    /// read from that file when its bytes are a picture.
     async fn image(&mut self, content: &Value) -> Shown {
         let data = content["data"].as_str().unwrap_or_default();
         let mime = content["mimeType"].as_str().unwrap_or_default();
@@ -328,9 +330,13 @@ impl Pictures {
             _ => "image".to_string(),
         };
         if data.is_empty() {
-            return match local_path(uri) {
-                Some(path) => self.file(&path, Kind::from_mime(mime), &what).await,
-                None => Shown::Text(not_shown(&what)),
+            let local = match local_path(uri) {
+                Some(path) => self.file(&path).await,
+                None => Local::Other,
+            };
+            return match local {
+                Local::Picture(picture) => self.park(picture).await,
+                Local::TooBig | Local::Other => Shown::Text(not_shown(&what)),
             };
         }
         self.inline(data, mime, &what).await
@@ -376,8 +382,9 @@ impl Pictures {
         Some(self.inline(blob, mime, &what).await)
     }
 
-    /// A `resource_link`: a local image file is read and shown; anything
-    /// else is a markdown link to its URI (never fetched: D2).
+    /// A `resource_link`: a local file whose bytes are a picture is read and
+    /// shown; anything else is a markdown link to its URI (never fetched:
+    /// D2).
     async fn link(&mut self, content: &Value) -> Shown {
         let uri = content["uri"].as_str().unwrap_or_default();
         let name = content["name"].as_str().unwrap_or_default();
@@ -386,36 +393,33 @@ impl Pictures {
         let Some(path) = local_path(uri) else {
             return link();
         };
-        let by_name = Kind::from_extension(&path.to_string_lossy());
-        let by_mime = Kind::from_mime(mime);
-        let named_other = path
-            .extension()
-            .is_some_and(|e| !e.is_empty() && by_name.is_none())
-            || (!mime.is_empty() && by_mime.is_none());
-        let hint = by_name.or(by_mime);
-        if hint.is_none() && (named_other || !sniffs_as_image(&path).await) {
+        // A name or type that says it is something else isn't even opened.
+        let named_other = path.extension().is_some_and(|e| {
+            !e.is_empty() && Kind::from_extension(&path.to_string_lossy()).is_none()
+        }) || (!mime.is_empty() && Kind::from_mime(mime).is_none());
+        if named_other {
             return link();
         }
         let what = match name.trim() {
             "" => file_name(uri).unwrap_or_else(|| uri.to_string()),
             name => name.to_string(),
         };
-        self.file(&path, hint, &what).await
+        match self.file(&path).await {
+            Local::Picture(picture) => self.park(picture).await,
+            Local::TooBig => Shown::Text(not_shown(&what)),
+            Local::Other => link(),
+        }
     }
 
-    /// A local image file, read when it is a file of at most the cap.
-    async fn file(&mut self, path: &Path, hint: Option<Kind>, what: &str) -> Shown {
+    /// A local file, read only when its own bytes are a picture: its name
+    /// and the type the agent gave never make another file one (they would
+    /// let an agent show any file it can name, past its permission card).
+    async fn file(&mut self, path: &Path) -> Local {
         let max = self.max_bytes;
         let path = path.to_path_buf();
-        let read = tokio::task::spawn_blocking(move || read_capped(&path, max)).await;
-        let Ok(Some(bytes)) = read else {
-            return Shown::Text(not_shown(what));
-        };
-        let Some(kind) = Kind::sniff(&bytes).or(hint) else {
-            return Shown::Text(not_shown(what));
-        };
-        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        self.park(Picture { kind, data }).await
+        tokio::task::spawn_blocking(move || read_picture(&path, max))
+            .await
+            .unwrap_or(Local::Other)
     }
 
     /// Parks the picture as `image-<n>.<ext>`; without an id (an engine
@@ -450,32 +454,63 @@ impl Pictures {
     }
 }
 
-/// Whether the first bytes of the file at `path` are a picture.
-async fn sniffs_as_image(path: &Path) -> bool {
-    let path = path.to_path_buf();
-    let sniffed = tokio::task::spawn_blocking(move || {
-        let mut head = [0u8; 16];
-        let mut file = std::fs::File::open(&path).ok()?;
-        let n = file.read(&mut head).ok()?;
-        Kind::sniff(&head[..n])
-    })
-    .await;
-    matches!(sniffed, Ok(Some(_)))
+/// What a local file an agent named turned out to be.
+enum Local {
+    /// A picture of at most the cap.
+    Picture(Picture),
+    /// A picture past the cap.
+    TooBig,
+    /// Not a regular file, unreadable, or not a picture.
+    Other,
 }
 
-/// The bytes of the regular file at `path` when it has at most `max`.
-fn read_capped(path: &Path, max: u64) -> Option<Vec<u8>> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > max {
-        return None;
+/// The picture in the regular file at `path` (symlinks followed): its
+/// first bytes are sniffed before the rest is read, and at most `max`
+/// bytes are. Opened without blocking, so a FIFO or a device never holds
+/// the turn: anything but a regular file is [`Local::Other`].
+fn read_picture(path: &Path, max: u64) -> Local {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    else {
+        return Local::Other;
+    };
+    let Ok(meta) = file.metadata() else {
+        return Local::Other;
+    };
+    if !meta.is_file() {
+        return Local::Other;
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    std::fs::File::open(path)
-        .ok()?
-        .take(max + 1)
+    let mut head = [0u8; 16];
+    let Ok(n) = file.read(&mut head) else {
+        return Local::Other;
+    };
+    if Kind::sniff(&head[..n]).is_none() {
+        return Local::Other;
+    }
+    if meta.len() > max {
+        return Local::TooBig;
+    }
+    let mut bytes = head[..n].to_vec();
+    if file
+        .take((max + 1).saturating_sub(n as u64))
         .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() as u64 <= max).then_some(bytes)
+        .is_err()
+    {
+        return Local::Other;
+    }
+    if bytes.len() as u64 > max {
+        return Local::TooBig;
+    }
+    match Kind::sniff(&bytes) {
+        Some(kind) => Local::Picture(Picture {
+            kind,
+            data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        }),
+        None => Local::Other,
+    }
 }
 
 #[cfg(test)]
