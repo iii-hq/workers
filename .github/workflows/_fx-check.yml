@@ -1,0 +1,186 @@
+name: fx check
+
+# iii fx: `fx::check verify=true` on the workers that fx_targets.py names, then
+# the compare with interface.json in git. The check writes nothing.
+# fx_check.py starts an engine and a bare compose daemon, runs each check, and
+# writes the job summary: the grade of each function, the ERRORs (their
+# functions are `unknown`), the warnings, and the diff.
+#
+#   fx-check        ubuntu-24.04, x86 with KVM   targets in VMs; relinks with no sandbox
+#   fx-check-jail   ubuntu-24.04-arm, no KVM     the `jail` workers in a jail
+#
+# iii comes from the alpha below (fx::check verify, sandbox=jail). The sandbox
+# adapter comes from this source: the registry's sandbox-libkrun has no
+# network.policy yet.
+
+on:
+  workflow_call:
+    inputs:
+      targets:
+        description: JSON array of worker folders, each with the run of its cases in VMs
+        type: string
+        default: '[]'
+      relink:
+        description: JSON array of worker folders, each with the relink of its `from` items
+        type: string
+        default: '[]'
+      jail:
+        description: JSON array of worker folders, each with the run of its cases in a jail
+        type: string
+        default: '[]'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  III_RELEASE_TAG: 'iii-alpha/v0.27.1-alpha.3'
+
+jobs:
+  fx-check:
+    name: fx-check (x86, vm)
+    if: inputs.targets != '[]' || inputs.relink != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      TARGETS: ${{ inputs.targets }}
+      RELINK: ${{ inputs.relink }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      # A relink starts no sandbox: these steps are for the targets only.
+      - name: Enable KVM
+        if: inputs.targets != '[]'
+        run: |
+          test -e /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install libcap-ng
+        if: inputs.targets != '[]'
+        run: |
+          sudo apt-get install -y libcap-ng-dev \
+            || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
+
+      - name: Rewrite SSH to HTTPS for public deps
+        if: inputs.targets != '[]'
+        run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        if: inputs.targets != '[]'
+        with:
+          toolchain: 1.97.1
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: inputs.targets != '[]'
+        with:
+          shared-key: fx-check-sandbox-libkrun-x86
+          save-if: ${{ github.event_name == 'push' }}
+          workspaces: sandbox-libkrun -> target
+
+      # A release build: a debug adapter can take more than the 60 s idle
+      # limit of the check's engine to unpack an image, and the engine drops it.
+      - name: Build the sandbox adapter
+        if: inputs.targets != '[]'
+        working-directory: sandbox-libkrun
+        run: |
+          BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-init.sh
+          cargo build --locked --release --features embed-init,embed-libkrunfw
+          echo "III_FX_SANDBOX_ADAPTER=$PWD/target/release/sandbox-libkrun" >> "$GITHUB_ENV"
+
+      - name: Install iii ${{ env.III_RELEASE_TAG }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o "$RUNNER_TEMP/install-iii.sh"
+          sh "$RUNNER_TEMP/install-iii.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/iii" --version
+
+      - name: fx::check
+        run: >-
+          python3 -I .github/scripts/fx_check.py --work "$RUNNER_TEMP/fx" --sandbox vm
+          --full "$TARGETS" --relink "$RELINK"
+
+      - name: Upload the logs of the check
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: fx-check-logs
+          path: ${{ runner.temp }}/fx
+          if-no-files-found: ignore
+
+  # The same check in a jail: arm64 runners have no /dev/kvm. The bytes must be
+  # the bytes in git, as in a VM.
+  fx-check-jail:
+    name: fx-check-jail (arm64, jail)
+    if: inputs.jail != '[]'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      JAIL: ${{ inputs.jail }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install libcap-ng
+        run: |
+          sudo apt-get install -y libcap-ng-dev \
+            || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
+
+      - name: Rewrite SSH to HTTPS for public deps
+        run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: fx-check-sandbox-libkrun-arm
+          save-if: ${{ github.event_name == 'push' }}
+          workspaces: sandbox-libkrun -> target
+
+      # A release build, as in fx-check.
+      - name: Build the sandbox adapter and the jail launcher
+        working-directory: sandbox-libkrun
+        run: |
+          BUILD_TARGET=aarch64-unknown-linux-gnu scripts/build-init.sh
+          cargo build --locked --release --features embed-init
+          echo "III_FX_SANDBOX_ADAPTER=$PWD/target/release/sandbox-libkrun" >> "$GITHUB_ENV"
+
+      # Ubuntu 24.04 restricts unprivileged user namespaces: the root step that
+      # FX_NO_SANDBOX names installs the launcher with its AppArmor profile.
+      - name: Jail root step
+        working-directory: sandbox-libkrun
+        run: |
+          ls -l /dev/kvm || true
+          sudo target/aarch64-unknown-linux-musl/release/iii-jail install
+
+      - name: Install iii ${{ env.III_RELEASE_TAG }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o "$RUNNER_TEMP/install-iii.sh"
+          sh "$RUNNER_TEMP/install-iii.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/iii" --version
+
+      - name: fx::check
+        run: python3 -I .github/scripts/fx_check.py --work "$RUNNER_TEMP/fx" --sandbox jail --full "$JAIL"
+
+      - name: Upload the logs of the check
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: fx-check-jail-logs
+          path: ${{ runner.temp }}/fx
+          if-no-files-found: ignore
