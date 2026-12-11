@@ -225,9 +225,11 @@ fn provider_failure(function_id: &str, error: &Value, context: Failure) -> Backe
         ("PROVIDER_AUTH_FAILED", _) => BackendError::AuthFailed(error.message),
         ("OBJECT_TOO_LARGE", Some(size)) => BackendError::ObjectTooLarge {
             actual_size: size,
-            cap: error
-                .cap
-                .unwrap_or_else(|| context.cap.unwrap_or(INLINE_BODY_CAP)),
+            // A provider's own limit only ever lowers the cap storage sent.
+            cap: {
+                let sent = context.cap.unwrap_or(INLINE_BODY_CAP);
+                error.cap.map_or(sent, |cap| cap.min(sent))
+            },
         },
         ("INVALID_RANGE", Some(size)) => BackendError::InvalidRange {
             offset: context.offset.unwrap_or(0),
@@ -1024,6 +1026,44 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, BackendError::ObjectTooLarge { .. }));
         assert!(caller.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_provider_cap_never_raises_the_one_storage_sent() {
+        let too_large = |cap: u64| {
+            Canned::new(Ok(json!({
+                "error": { "code": "OBJECT_TOO_LARGE", "size": 99, "cap": cap }
+            })))
+        };
+        let get = || GetReq {
+            key: "k".into(),
+            max_inline_bytes: Some(10),
+            ..Default::default()
+        };
+        // Lower than what storage sent: the service's own limit is reported.
+        let err = backend(too_large(5)).get(get()).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BackendError::ObjectTooLarge {
+                    actual_size: 99,
+                    cap: 5
+                }
+            ),
+            "{err:?}"
+        );
+        // Higher: storage's cap stands.
+        let err = backend(too_large(50)).get(get()).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BackendError::ObjectTooLarge {
+                    actual_size: 99,
+                    cap: 10
+                }
+            ),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
