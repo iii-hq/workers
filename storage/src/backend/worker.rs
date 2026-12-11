@@ -240,6 +240,21 @@ fn provider_failure(function_id: &str, error: &Value, context: Failure) -> Backe
     }
 }
 
+/// How many bytes `encoded` decodes to, from its length and trailing
+/// padding alone: exact for valid standard base64 (4 characters carry 3
+/// bytes, each `=` one fewer), an upper bound otherwise. Lets a reply over
+/// the cap be refused without decoding it.
+fn decoded_len(encoded: &str) -> u64 {
+    let padding = encoded
+        .as_bytes()
+        .iter()
+        .rev()
+        .take(2)
+        .take_while(|b| **b == b'=')
+        .count() as u64;
+    (encoded.len() as u64 * 3 / 4).saturating_sub(padding)
+}
+
 fn invalid_reply(function_id: &str, why: String) -> BackendError {
     BackendError::Provider {
         inner_code: Some("INVALID_REPLY".into()),
@@ -359,6 +374,8 @@ impl Backend for WorkerBackend {
             )
             .await?;
         let function_id = self.function_id("getObject");
+        // Refuse a body that cannot fit the cap before allocating for it.
+        ByteRange::check_cap(0, decoded_len(&reply.body_base64), Some(cap))?;
         let body = B64
             .decode(reply.body_base64.as_bytes())
             .map_err(|_| invalid_reply(&function_id, "`body_base64` is not base64".into()))?;
@@ -886,6 +903,84 @@ mod tests {
                 cap: 4
             }
         ));
+    }
+
+    #[test]
+    fn the_decoded_length_follows_the_padding() {
+        for body in [
+            &b""[..],
+            b"a",
+            b"ab",
+            b"abc",
+            b"abcd",
+            b"abcde",
+            &[0u8; 1000],
+        ] {
+            assert_eq!(
+                decoded_len(&B64.encode(body)),
+                body.len() as u64,
+                "{body:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_padded_body_exactly_at_the_cap_is_accepted() {
+        // "abcd" is `YWJjZA==`: two padding characters, four bytes.
+        let caller = Canned::new(Ok(object(b"abcd", 4, None)));
+        let got = backend(caller)
+            .get(GetReq {
+                key: "k".into(),
+                max_inline_bytes: Some(4),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(got.body, b"abcd");
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_cap_is_refused_before_it_is_decoded() {
+        let over = |body_base64: &str| {
+            let mut reply = object(b"", 5, None);
+            reply["body_base64"] = json!(body_base64);
+            reply
+        };
+        let get = || GetReq {
+            key: "k".into(),
+            max_inline_bytes: Some(4),
+            ..Default::default()
+        };
+        // One byte over: "abcde" is `YWJjZGU=`.
+        let err = backend(Canned::new(Ok(over("YWJjZGU="))))
+            .get(get())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BackendError::ObjectTooLarge {
+                    actual_size: 5,
+                    cap: 4
+                }
+            ),
+            "{err:?}"
+        );
+        // Not base64 at all, yet refused for its size: it was never decoded.
+        let err = backend(Canned::new(Ok(over("!!!!!!!="))))
+            .get(get())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BackendError::ObjectTooLarge {
+                    actual_size: 5,
+                    cap: 4
+                }
+            ),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
