@@ -30,6 +30,7 @@ pub mod ops;
 pub mod page;
 pub mod query;
 pub mod raw_browser;
+pub mod robots;
 pub mod schemas;
 pub mod selgen;
 pub mod sessions;
