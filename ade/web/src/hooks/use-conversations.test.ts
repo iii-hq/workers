@@ -208,6 +208,34 @@ describe('applyCatalogModelFallback', () => {
     expect(next).toBe(sessions)
   })
 
+  it('never fills an iii model into a chat on another harness', () => {
+    const fallback = 'provider::current-model'
+    const foreign = [
+      conversation({ id: 'switched', harness: 'claude-code', model: null }),
+      conversation({ id: 'acp', harness: 'codex', model: 'codex::gpt-5.5' }),
+      conversation({
+        id: 'acp-draft',
+        harness: 'codex',
+        model: null,
+        draft: true,
+      }),
+    ]
+    expect(
+      applyCatalogModelFallback(
+        foreign,
+        new Set([fallback]),
+        fallback,
+        null,
+        fallback,
+      ),
+    ).toBe(foreign)
+    // An iii chat still moves off a model the catalogue lost.
+    const iii = [conversation({ id: 'iii', harness: 'iii' })]
+    expect(
+      applyCatalogModelFallback(iii, new Set([fallback]), fallback)[0].model,
+    ).toBe(fallback)
+  })
+
   it('never replaces an agent profile model that left the live catalog', () => {
     const profileModel = 'openai-codex::codex/gpt-retired'
     const sessions = [
@@ -275,6 +303,27 @@ describe('draftSaveIsRedundant', () => {
 })
 
 describe('mergeConversationMeta', () => {
+  it('marks a session whose harness comes only from the legacy agent field', () => {
+    expect(
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({ metadata: { agent: 'claude-code' } }),
+      ).legacyHarness,
+    ).toBe(true)
+    expect(
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({
+          harness: 'claude-code',
+          metadata: { agent: 'claude-code' },
+        }),
+      ).legacyHarness,
+    ).toBeUndefined()
+    expect(
+      mergeConversationMeta(undefined, sessionMeta({})).legacyHarness,
+    ).toBeUndefined()
+  })
+
   it('restores the parked composer draft from SessionMeta.draft', () => {
     const next = mergeConversationMeta(
       undefined,
@@ -665,6 +714,74 @@ describe('unordered directory events', () => {
       color: 'purple',
     })
     expect(next.serverMetadataUpdatedAt).toBe(3_000)
+  })
+})
+
+describe('a harness switch made in another tab', () => {
+  const metaEvent = (
+    timestamp: number,
+    harness?: string,
+  ): MetaUpdatedEvent => ({
+    session_id: 'console-1',
+    title: 'old session',
+    description: '',
+    metadata: {},
+    timestamp,
+    ...(harness ? { harness } : {}),
+  })
+
+  it('follows the new harness and drops the old model', () => {
+    const before = conversation({
+      harness: 'codex',
+      model: 'codex::gpt-5.5',
+      thinkingLevel: 'high',
+      speed: 'fast',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    expect(
+      applyConversationMetadataEvent(before, metaEvent(3_000, 'claude-code')),
+    ).toMatchObject({
+      harness: 'claude-code',
+      model: null,
+      thinkingLevel: 'default',
+      speed: 'standard',
+    })
+  })
+
+  it('keeps the model when the event names the harness it holds (a tab that already switched), or none', () => {
+    const acp = conversation({
+      harness: 'claude-code',
+      model: 'claude-code::one',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    expect(
+      applyConversationMetadataEvent(acp, metaEvent(3_000, 'claude-code'))
+        .model,
+    ).toBe('claude-code::one')
+    expect(applyConversationMetadataEvent(acp, metaEvent(3_000))).toMatchObject(
+      {
+        harness: 'claude-code',
+        model: 'claude-code::one',
+      },
+    )
+    // An iii chat stores no harness; an event naming iii is no change.
+    const iii = conversation({
+      model: 'provider::m',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    expect(
+      applyConversationMetadataEvent(iii, metaEvent(3_000, 'iii')).model,
+    ).toBe('provider::m')
+  })
+
+  it('ignores an older switch', () => {
+    const before = conversation({
+      harness: 'claude-code',
+      serverMetadataUpdatedAt: 4_000,
+    })
+    expect(
+      applyConversationMetadataEvent(before, metaEvent(3_000, 'codex')),
+    ).toBe(before)
   })
 })
 

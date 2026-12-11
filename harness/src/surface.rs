@@ -12,7 +12,7 @@ use crate::functions::{
     ASK_ID, COMPACT_ID, CONTEXT_POLICY_ID, FUNCTION_CALL_ID, FUNCTION_RESOLVE_ID, METRICS_ID,
     SEND_ID, SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
 };
-use crate::functions::{budget, chat_settings, ext_turn, folders, harnesses, projects};
+use crate::functions::{budget, chat_settings, ext_turn, folders, harnesses, projects, switch};
 use crate::functions::{
     compact::CompactRequest,
     context_policy::{ContextPolicyRequest, ContextPolicyResponse},
@@ -186,5 +186,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<ext_turn::TurnReportRequest, ext_turn::TurnReportResponse>(ext_turn::REPORT_ID),
         spec::<ext_turn::AskOpenRequest, AskResponse>(ext_turn::ASK_OPEN_ID),
+        spec::<crate::handoff::HandoffRequest, Option<crate::handoff::Handoff>>(
+            crate::handoff::RENDER_ID,
+        ),
+        spec::<switch::SwitchRequest, switch::SwitchResponse>(switch::SWITCH_ID),
     ]
 }

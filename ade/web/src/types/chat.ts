@@ -376,6 +376,7 @@ export interface SystemMessage extends BaseMessage {
     | 'working-dir'
     | 'skills'
     | 'model-note'
+    | 'harness-switch'
   /** User-facing remediation supplied by a structured lifecycle record. */
   nextActions?: string[]
   /** Diagnostic context kept behind a collapsed disclosure. */
@@ -404,6 +405,8 @@ export interface SystemMessage extends BaseMessage {
   compaction?: CompactionFacts
   /** Present on `kind: 'observer-fired'`. */
   observer?: ObserverFiredData
+  /** Present on kind: 'harness-switch'. */
+  harnessSwitch?: { from: string; to: string }
 }
 
 export interface SystemNoticeTechnicalDetails {
@@ -676,11 +679,16 @@ export interface Conversation {
   agentProfile?: AgentProfileSnapshot
   /**
    * The harness that runs this conversation (chat harnesses D5, D6): picked
-   * before the first message on a draft, then the session's `harness`, else
-   * its `metadata.agent`. Absent = the engine's default harness (`iii`); read
-   * it through `conversationHarnessId`.
+   * on a draft, changed after that only by `harness::switch`; the session's
+   * `harness`, else its `metadata.agent`. Absent = the engine's default
+   * harness (`iii`); read it through `conversationHarnessId`.
    */
   harness?: string
+  /**
+   * The session names no harness of its own; `harness` came from
+   * `metadata.agent`. Such a chat cannot be switched.
+   */
+  legacyHarness?: true
   /** Undefined/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
   /**

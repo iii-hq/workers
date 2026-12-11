@@ -76,7 +76,10 @@ describe('the Harness chip (chat harnesses M2)', () => {
     expect(trigger?.textContent).toContain('iii')
     expect(onOpen).toHaveBeenCalledTimes(1)
     expect(document.body.textContent).toContain(
-      'Runs the agent loop, its tools and its sign-in. Fixed after the first message.',
+      'Runs the agent loop, its tools and its sign-in.',
+    )
+    expect(document.body.textContent).not.toContain(
+      'Fixed after the first message',
     )
   })
 
@@ -121,6 +124,36 @@ describe('the Harness chip (chat harnesses M2)', () => {
     expect(row('alpha')?.disabled).toBe(true)
     await act(async () => row('alpha')?.click())
     expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('on a started chat, says why each row can or cannot take the chat', async () => {
+    const switchBlock = (entry: { id: string }) =>
+      entry.id === 'iii' ? 'iii can’t take over a chat yet' : null
+    const { onChange } = await mount({ value: 'alpha', switchBlock })
+    expect(document.body.textContent).not.toContain('Fixed for this chat')
+    expect(row('alpha')?.disabled).toBe(true)
+    expect(row('iii')?.disabled).toBe(true)
+    expect(row('iii')?.textContent).toContain('iii can’t take over a chat yet')
+    expect(row('iii')?.getAttribute('aria-label')).toBe(
+      'Run this chat on iii (Default). iii can’t take over a chat yet',
+    )
+    // A harness that is not ready still says what to do about it.
+    expect(row('beta')?.disabled).toBe(true)
+    expect(row('beta')?.textContent).toContain(
+      'Run beta login on this computer',
+    )
+    await act(async () => row('iii')?.click())
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('on a started chat, picks a row the rule allows', async () => {
+    const { onChange } = await mount({
+      value: 'alpha',
+      switchBlock: () => null,
+    })
+    expect(row('iii')?.disabled).toBe(false)
+    await act(async () => row('iii')?.click())
+    expect(onChange).toHaveBeenCalledWith('iii')
   })
 
   it('opens Settings › Harnesses from Manage harnesses', async () => {

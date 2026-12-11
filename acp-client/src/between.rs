@@ -5,8 +5,9 @@
 //! when a background task ends. A task reads all of it while no turn holds
 //! the process, writes it as a turn would, answers what asks for a person
 //! nobody is shown, and stops the process once it has been idle for the
-//! idle timeout with no sub-agent working.
+//! idle timeout with no sub-agent working and no background task running.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,6 +37,8 @@ pub(crate) struct Parked {
     ended: watch::Receiver<()>,
     /// Where the task leaves the process for the turn that woke it.
     left: Arc<Mutex<Option<Live>>>,
+    /// One of the agent's own sub-agents still works, as the task last read it.
+    working: Arc<AtomicBool>,
     grace: Duration,
 }
 
@@ -83,6 +86,11 @@ impl Parked {
     /// The process is still up.
     pub(crate) fn is_up(&self) -> bool {
         !self.task.is_finished()
+    }
+
+    /// One of the agent's own sub-agents still works after the turn.
+    pub(crate) fn subagent_working(&self) -> bool {
+        self.working.load(Ordering::Relaxed)
     }
 }
 
@@ -207,6 +215,7 @@ pub(crate) async fn park(
     turn_id: &str,
 ) {
     let Some(live) = slot.as_mut() else { return };
+    live.background.turn_ended();
     live.between.close().await;
     // A call still running keeps the mapper that wrote its card.
     if !live.between.mapper.has_running() {
@@ -222,11 +231,13 @@ pub(crate) async fn park(
     // Stored before the task runs: one that stops at once must find it.
     let mut parked = lock(&conv.live);
     let live = slot.take().expect("checked above");
+    // Set before the task's first poll, so a release at once sees it.
+    let working = Arc::new(AtomicBool::new(live.subagents.working()));
     let task = tokio::spawn(read(
         manager.clone(),
         conv.clone(),
         live,
-        Arc::clone(&left),
+        (Arc::clone(&left), Arc::clone(&working)),
         woken,
         ending,
         (idle, turn_idle),
@@ -236,6 +247,7 @@ pub(crate) async fn park(
         task,
         ended,
         left,
+        working,
         grace: run.stop_grace,
     });
 }
@@ -249,19 +261,25 @@ async fn read(
     manager: Arc<Manager>,
     conv: Arc<Conversation>,
     mut live: Live,
-    left: Arc<Mutex<Option<Live>>>,
+    (left, working): (Arc<Mutex<Option<Live>>>, Arc<AtomicBool>),
     mut woken: oneshot::Receiver<oneshot::Sender<()>>,
     ending: watch::Sender<()>,
     (idle, turn_idle): (Duration, Duration),
 ) {
     let timings = manager.options.run.clone();
     let mut last = Instant::now();
+    let mut background = live.background.subscribe();
     let (idled, woke) = loop {
         let quiet = live.between.last + timings.quiet;
-        let wait = match live.subagents.working() {
+        let busy = live.subagents.working();
+        working.store(busy, Ordering::Relaxed);
+        let wait = match busy {
             true => idle.max(turn_idle),
             false => idle,
         };
+        // A background shell or monitor holds off the idle stop until it
+        // ends, or until its deadline and grace passed.
+        let held = live.background.hold_until().unwrap_or(last);
         tokio::select! {
             woke = &mut woken => break (false, woke.ok()),
             message = live.inbound.recv() => {
@@ -269,13 +287,18 @@ async fn read(
                 // What the agent sends between turns is activity.
                 last = Instant::now();
                 handle(&manager, &conv.key, &mut live, message).await;
+                working.store(live.subagents.working(), Ordering::Relaxed);
                 live.tick().await;
             }
-            () = sleep_until(last + wait) => break (true, None),
+            () = sleep_until((last + wait).max(held)) => break (true, None),
+            // An item ended or was added: the hold is computed again.
+            Ok(()) = background.changed() => {}
             () = sleep_until(quiet), if live.between.mapper.is_open() => live.between.close().await,
             () = sleep(timings.stream_batch), if live.is_pending() => live.tick().await,
         }
     };
+    // From here the process goes to a turn or stops, and its sub-agents end as lost.
+    working.store(false, Ordering::Relaxed);
     // A wake that came with the idle stop still gets the process.
     let woke = woke.or_else(|| woken.try_recv().ok());
     // A turn aborted before the process came back leaves it to the stop.
@@ -315,6 +338,7 @@ pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, messag
         // No card is open between turns, so a withdrawn request finds none.
         Inbound::Notification { .. } | Inbound::Fence => return,
     };
+    live.background.update(&update, session.as_deref());
     if session.as_deref() != Some(live.acp_session_id.as_str()) {
         live.subagents
             .child(session.as_deref(), &update, None)

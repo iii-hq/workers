@@ -1,0 +1,1104 @@
+{
+ "source": "claude-agent-acp 0.114.0 (Claude Code 2.1.333), recorded through acp-client on 2026-12-10; the tool-call updates of one conversation, in order. {TASKS} stands for the conversation's tasks folder.",
+ "scenes": {
+  "t1_shell": [
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01Xv8fwCk5H2sqXkQbk6Fw5v",
+    "sessionUpdate": "tool_call",
+    "name": "Bash",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Terminal",
+    "kind": "execute",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01Xv8fwCk5H2sqXkQbk6Fw5v",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "for i in $(seq 1 20); do echo tick $i; sleep 3; done"
+    },
+    "title": "for i in $(seq 1 20); do echo tick $i; sleep 3; done"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01Xv8fwCk5H2sqXkQbk6Fw5v",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "for i in $(seq 1 20); do echo tick $i; sleep 3; done",
+     "run_in_background": true
+    }
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01Xv8fwCk5H2sqXkQbk6Fw5v",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "for i in $(seq 1 20); do echo tick $i; sleep 3; done",
+     "description": "Executa contagem em segundo plano",
+     "run_in_background": true
+    },
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Executa contagem em segundo plano"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "stdout": "",
+       "stderr": "",
+       "interrupted": false,
+       "isImage": false,
+       "noOutputExpected": false,
+       "backgroundTaskId": "bpn6s5zzb"
+      },
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01Xv8fwCk5H2sqXkQbk6Fw5v",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01Xv8fwCk5H2sqXkQbk6Fw5v",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "Command running in background with ID: bpn6s5zzb. Output is being written to: {TASKS}/bpn6s5zzb.output. You will be notified when it completes. To check interim output, use Read on that file path.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "```console\nCommand running in background with ID: bpn6s5zzb. Output is being written to: {TASKS}/bpn6s5zzb.output. You will be notified when it completes. To check interim output, use Read on that file path.\n```"
+      }
+     }
+    ]
+   }
+  ],
+  "t2_monitor": [
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_018Ko24UoZZwHLcuMPNi4iWg",
+    "sessionUpdate": "tool_call",
+    "name": "ToolSearch",
+    "rawInput": {},
+    "status": "pending",
+    "title": "ToolSearch",
+    "kind": "other",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_018Ko24UoZZwHLcuMPNi4iWg",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "query": "select:Monitor"
+    }
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "matches": [
+        "Monitor"
+       ],
+       "query": "select:Monitor",
+       "total_deferred_tools": 135
+      },
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_018Ko24UoZZwHLcuMPNi4iWg",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_018Ko24UoZZwHLcuMPNi4iWg",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": [
+     {
+      "type": "tool_reference",
+      "tool_name": "Monitor"
+     }
+    ],
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Tool: Monitor"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Monitor"
+     }
+    },
+    "toolCallId": "toolu_015Z27oZg7zscjuZ92BL1uZk",
+    "sessionUpdate": "tool_call",
+    "name": "Monitor",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Monitor",
+    "kind": "other",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Monitor"
+     }
+    },
+    "toolCallId": "toolu_015Z27oZg7zscjuZ92BL1uZk",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "for i in 1 2 3; do echo event $i; sleep 2; done"
+    }
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Monitor"
+     }
+    },
+    "toolCallId": "toolu_015Z27oZg7zscjuZ92BL1uZk",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "for i in 1 2 3; do echo event $i; sleep 2; done",
+     "description": "three events"
+    }
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Monitor"
+     }
+    },
+    "toolCallId": "toolu_015Z27oZg7zscjuZ92BL1uZk",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "for i in 1 2 3; do echo event $i; sleep 2; done",
+     "description": "three events",
+     "timeout_ms": 60000
+    }
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "taskId": "b835g81ao",
+       "timeoutMs": 60000,
+       "persistent": false
+      },
+      "toolName": "Monitor"
+     }
+    },
+    "toolCallId": "toolu_015Z27oZg7zscjuZ92BL1uZk",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Monitor"
+     }
+    },
+    "toolCallId": "toolu_015Z27oZg7zscjuZ92BL1uZk",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "Monitor started (task b835g81ao, expires in 1m unless the source ends first; you get one notice at expiry — re-arm if you still need the watch). You will be notified on each event. Keep working — do not poll or sleep. Events may arrive while you are waiting for the user — an event is not their reply.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Monitor started (task b835g81ao, expires in 1m unless the source ends first; you get one notice at expiry — re-arm if you still need the watch). You will be notified on each event. Keep working — do not poll or sleep. Events may arrive while you are waiting for the user — an event is not their reply."
+      }
+     }
+    ]
+   }
+  ],
+  "s1_stop_idle": [
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01HB7FWJVjH2PtfeoT42qzKB",
+    "sessionUpdate": "tool_call",
+    "name": "ToolSearch",
+    "rawInput": {},
+    "status": "pending",
+    "title": "ToolSearch",
+    "kind": "other",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01HB7FWJVjH2PtfeoT42qzKB",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "query": "select:TaskStop"
+    }
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "matches": [
+        "TaskStop"
+       ],
+       "query": "select:TaskStop",
+       "total_deferred_tools": 135
+      },
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01HB7FWJVjH2PtfeoT42qzKB",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "ToolSearch"
+     }
+    },
+    "toolCallId": "toolu_01HB7FWJVjH2PtfeoT42qzKB",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": [
+     {
+      "type": "tool_reference",
+      "tool_name": "TaskStop"
+     }
+    ],
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Tool: TaskStop"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "TaskStop"
+     }
+    },
+    "toolCallId": "toolu_01DFdgc9zUYvpBfcgzcXwWS7",
+    "sessionUpdate": "tool_call",
+    "name": "TaskStop",
+    "rawInput": {},
+    "status": "pending",
+    "title": "TaskStop",
+    "kind": "other",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "TaskStop"
+     }
+    },
+    "toolCallId": "toolu_01DFdgc9zUYvpBfcgzcXwWS7",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "task_id": "bpn6s5zzb"
+    }
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "message": "Successfully stopped task: bpn6s5zzb (for i in $(seq 1 20); do echo tick $i; sleep 3; done)",
+       "task_id": "bpn6s5zzb",
+       "task_type": "local_bash",
+       "command": "for i in $(seq 1 20); do echo tick $i; sleep 3; done"
+      },
+      "toolName": "TaskStop"
+     }
+    },
+    "toolCallId": "toolu_01DFdgc9zUYvpBfcgzcXwWS7",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "TaskStop"
+     }
+    },
+    "toolCallId": "toolu_01DFdgc9zUYvpBfcgzcXwWS7",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "{\"message\":\"Successfully stopped task: bpn6s5zzb (for i in $(seq 1 20); do echo tick $i; sleep 3; done)\",\"task_id\":\"bpn6s5zzb\",\"task_type\":\"local_bash\",\"command\":\"for i in $(seq 1 20); do echo tick $i; sleep 3; done\"}",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "{\"message\":\"Successfully stopped task: bpn6s5zzb (for i in $(seq 1 20); do echo tick $i; sleep 3; done)\",\"task_id\":\"bpn6s5zzb\",\"task_type\":\"local_bash\",\"command\":\"for i in $(seq 1 20); do echo tick $i; sleep 3; done\"}"
+      }
+     }
+    ]
+   }
+  ],
+  "t3_shell_and_foreground": [
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01TzzpDToxW6txFkqFyfsj42",
+    "sessionUpdate": "tool_call",
+    "name": "Bash",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Terminal",
+    "kind": "execute",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01TzzpDToxW6txFkqFyfsj42",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 90"
+    },
+    "title": "sleep 90"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01TzzpDToxW6txFkqFyfsj42",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 90",
+     "run_in_background": true
+    }
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01TzzpDToxW6txFkqFyfsj42",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 90",
+     "description": "Espera 90 segundos em segundo plano",
+     "run_in_background": true
+    },
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Espera 90 segundos em segundo plano"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01CwhfkFdWU34NfCmiwUyVeE",
+    "sessionUpdate": "tool_call",
+    "name": "Bash",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Terminal",
+    "kind": "execute",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01CwhfkFdWU34NfCmiwUyVeE",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 15; echo slept"
+    },
+    "title": "sleep 15; echo slept"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01CwhfkFdWU34NfCmiwUyVeE",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 15; echo slept",
+     "description": "Espera 15 segundos e imprime texto"
+    },
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Espera 15 segundos e imprime texto"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "stdout": "",
+       "stderr": "",
+       "interrupted": false,
+       "isImage": false,
+       "noOutputExpected": false,
+       "backgroundTaskId": "b7i3yk0v8"
+      },
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01TzzpDToxW6txFkqFyfsj42",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01TzzpDToxW6txFkqFyfsj42",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "Command running in background with ID: b7i3yk0v8. Output is being written to: {TASKS}/b7i3yk0v8.output. You will be notified when it completes. To check interim output, use Read on that file path.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "```console\nCommand running in background with ID: b7i3yk0v8. Output is being written to: {TASKS}/b7i3yk0v8.output. You will be notified when it completes. To check interim output, use Read on that file path.\n```"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "stdout": "slept",
+       "stderr": "",
+       "interrupted": false,
+       "isImage": false,
+       "noOutputExpected": false
+      },
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01CwhfkFdWU34NfCmiwUyVeE",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01CwhfkFdWU34NfCmiwUyVeE",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "slept",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "```console\nslept\n```"
+      }
+     }
+    ]
+   }
+  ],
+  "t4_steered": [
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01YXP9riSegcCpwTB1Qctn2p",
+    "sessionUpdate": "tool_call",
+    "name": "Bash",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Terminal",
+    "kind": "execute",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01YXP9riSegcCpwTB1Qctn2p",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 300"
+    },
+    "title": "sleep 300"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01YXP9riSegcCpwTB1Qctn2p",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 300",
+     "run_in_background": true
+    }
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01YXP9riSegcCpwTB1Qctn2p",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 300",
+     "description": "Espera 300 segundos em segundo plano",
+     "run_in_background": true
+    },
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Espera 300 segundos em segundo plano"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01RMKdm5KTymgobCDGZApMfa",
+    "sessionUpdate": "tool_call",
+    "name": "Bash",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Terminal",
+    "kind": "execute",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01RMKdm5KTymgobCDGZApMfa",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 120"
+    },
+    "title": "sleep 120"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01RMKdm5KTymgobCDGZApMfa",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 120",
+     "run_in_background": true
+    }
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01RMKdm5KTymgobCDGZApMfa",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 120",
+     "description": "Espera 120 segundos em segundo plano",
+     "run_in_background": true
+    },
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Espera 120 segundos em segundo plano"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "stdout": "",
+       "stderr": "",
+       "interrupted": false,
+       "isImage": false,
+       "noOutputExpected": false,
+       "backgroundTaskId": "b6v21932z"
+      },
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01YXP9riSegcCpwTB1Qctn2p",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "stdout": "",
+       "stderr": "",
+       "interrupted": false,
+       "isImage": false,
+       "noOutputExpected": false,
+       "backgroundTaskId": "bf7ub5vs7"
+      },
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01RMKdm5KTymgobCDGZApMfa",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01YXP9riSegcCpwTB1Qctn2p",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "Command running in background with ID: b6v21932z. Output is being written to: {TASKS}/b6v21932z.output. You will be notified when it completes. To check interim output, use Read on that file path.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "```console\nCommand running in background with ID: b6v21932z. Output is being written to: {TASKS}/b6v21932z.output. You will be notified when it completes. To check interim output, use Read on that file path.\n```"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01RMKdm5KTymgobCDGZApMfa",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "Command running in background with ID: bf7ub5vs7. Output is being written to: {TASKS}/bf7ub5vs7.output. You will be notified when it completes. To check interim output, use Read on that file path.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "```console\nCommand running in background with ID: bf7ub5vs7. Output is being written to: {TASKS}/bf7ub5vs7.output. You will be notified when it completes. To check interim output, use Read on that file path.\n```"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01SqTK1VtqYDSqVVczQiXxzY",
+    "sessionUpdate": "tool_call",
+    "name": "Bash",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Terminal",
+    "kind": "execute",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01SqTK1VtqYDSqVVczQiXxzY",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 20; echo slept"
+    },
+    "title": "sleep 20; echo slept"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01SqTK1VtqYDSqVVczQiXxzY",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 20; echo slept",
+     "description": "Espera 20 segundos e imprime texto"
+    },
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Espera 20 segundos e imprime texto"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "stdout": "",
+       "stderr": "",
+       "interrupted": false,
+       "isImage": false,
+       "noOutputExpected": false,
+       "backgroundTaskId": "bkwix5n7o",
+       "backgroundedToDeliverMessage": true
+      },
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01SqTK1VtqYDSqVVczQiXxzY",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01SqTK1VtqYDSqVVczQiXxzY",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "Command was moved to the background (ID: bkwix5n7o) so that a message that arrived while it was running can reach you; it was not interrupted. Output is being written to: {TASKS}/bkwix5n7o.output. You will be notified when it completes. If it is still running after 30m in the background (plus the timeout it was started with, up to the background maximum), it will be stopped and you will be notified. It is running now: do not start a second copy while it runs. If it is no longer needed, stop it with TaskStop. To check interim output, use Read on that file path.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "```console\nCommand was moved to the background (ID: bkwix5n7o) so that a message that arrived while it was running can reach you; it was not interrupted. Output is being written to: {TASKS}/bkwix5n7o.output. You will be notified when it completes. If it is still running after 30m in the background (plus the timeout it was started with, up to the background maximum), it will be stopped and you will be notified. It is running now: do not start a second copy while it runs. If it is no longer needed, stop it with TaskStop. To check interim output, use Read on that file path.\n```"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "TaskStop"
+     }
+    },
+    "toolCallId": "toolu_017n6QjNG1Ypv55aNZ1WYNPJ",
+    "sessionUpdate": "tool_call",
+    "name": "TaskStop",
+    "rawInput": {},
+    "status": "pending",
+    "title": "TaskStop",
+    "kind": "other",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "TaskStop"
+     }
+    },
+    "toolCallId": "toolu_017n6QjNG1Ypv55aNZ1WYNPJ",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "task_id": "bf7ub5vs7"
+    }
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "message": "Successfully stopped task: bf7ub5vs7 (sleep 120)",
+       "task_id": "bf7ub5vs7",
+       "task_type": "local_bash",
+       "command": "sleep 120"
+      },
+      "toolName": "TaskStop"
+     }
+    },
+    "toolCallId": "toolu_017n6QjNG1Ypv55aNZ1WYNPJ",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "TaskStop"
+     }
+    },
+    "toolCallId": "toolu_017n6QjNG1Ypv55aNZ1WYNPJ",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "{\"message\":\"Successfully stopped task: bf7ub5vs7 (sleep 120)\",\"task_id\":\"bf7ub5vs7\",\"task_type\":\"local_bash\",\"command\":\"sleep 120\"}",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "{\"message\":\"Successfully stopped task: bf7ub5vs7 (sleep 120)\",\"task_id\":\"bf7ub5vs7\",\"task_type\":\"local_bash\",\"command\":\"sleep 120\"}"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01DkdqVc17pNPqWCGGBdsUZB",
+    "sessionUpdate": "tool_call",
+    "name": "Bash",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Terminal",
+    "kind": "execute",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01DkdqVc17pNPqWCGGBdsUZB",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 5; cat {TASKS}/bkwix5n7o.output"
+    },
+    "title": "sleep 5; cat {TASKS}/bkwix5n7o.output"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01DkdqVc17pNPqWCGGBdsUZB",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "sleep 5; cat {TASKS}/bkwix5n7o.output",
+     "description": "Lê a saída do comando de 20 segundos"
+    },
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Lê a saída do comando de 20 segundos"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "stdout": "",
+       "stderr": "",
+       "interrupted": false,
+       "isImage": false,
+       "noOutputExpected": false
+      },
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01DkdqVc17pNPqWCGGBdsUZB",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01DkdqVc17pNPqWCGGBdsUZB",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "(Bash completed with no output)"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01XsT4MzFhJThhSWRtCrR3zu",
+    "sessionUpdate": "tool_call",
+    "name": "Bash",
+    "rawInput": {},
+    "status": "pending",
+    "title": "Terminal",
+    "kind": "execute",
+    "content": []
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01XsT4MzFhJThhSWRtCrR3zu",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "cat {TASKS}/bkwix5n7o.output"
+    },
+    "title": "cat {TASKS}/bkwix5n7o.output"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01XsT4MzFhJThhSWRtCrR3zu",
+    "sessionUpdate": "tool_call_update",
+    "rawInput": {
+     "command": "cat {TASKS}/bkwix5n7o.output",
+     "description": "Lê a saída do comando concluído"
+    },
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Lê a saída do comando concluído"
+      }
+     }
+    ]
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolResponse": {
+       "stdout": "slept\n\n[exited with code 0]",
+       "stderr": "",
+       "interrupted": false,
+       "isImage": false,
+       "noOutputExpected": false
+      },
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01XsT4MzFhJThhSWRtCrR3zu",
+    "sessionUpdate": "tool_call_update"
+   },
+   {
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     }
+    },
+    "toolCallId": "toolu_01XsT4MzFhJThhSWRtCrR3zu",
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "rawOutput": "slept\n\n[exited with code 0]",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "```console\nslept\n\n[exited with code 0]\n```"
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

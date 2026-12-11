@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  ACP_BACKGROUND_FUNCTIONS,
   CAPABILITY_FUNCTIONS,
   capabilitiesFromCatalog,
   getChatCapabilities,
@@ -65,6 +66,7 @@ describe('chat capabilities (spec §0.2)', () => {
       autocompact: false,
       harnesses: false,
       harnessModels: false,
+      acpBackground: false,
     })
   })
 
@@ -94,6 +96,7 @@ describe('chat capabilities (spec §0.2)', () => {
       autocompact: false,
       harnesses: false,
       harnessModels: false,
+      acpBackground: false,
     })
   })
 
@@ -154,6 +157,26 @@ describe('chat capabilities (spec §0.2)', () => {
       caps(['harness::harnesses::list', 'harness::harnesses::models']),
     ).toMatchObject({ harnesses: true, harnessModels: true })
     expect(caps([])).toMatchObject({ harnesses: false, harnessModels: false })
+  })
+
+  it("turns the background tray on only with all four of acp-client's internal background functions (acp-agents §3)", () => {
+    expect(CAPABILITY_FUNCTIONS.acpBackground).toBe(
+      'acp-client::background::list',
+    )
+    const caps = (ids: string[]) =>
+      capabilitiesFromCatalog({
+        functions: ids.map((function_id) => ({ function_id })),
+      })
+    // The tray calls list, read and stop and observes on-changed: any one
+    // missing (an older or partial acp-client) keeps it off.
+    expect(ACP_BACKGROUND_FUNCTIONS).toContain(
+      CAPABILITY_FUNCTIONS.acpBackground,
+    )
+    for (const missing of ACP_BACKGROUND_FUNCTIONS) {
+      const rest = ACP_BACKGROUND_FUNCTIONS.filter((id) => id !== missing)
+      expect(caps(rest).acpBackground, missing).toBe(false)
+    }
+    expect(caps([...ACP_BACKGROUND_FUNCTIONS]).acpBackground).toBe(true)
   })
 
   it('turns auto-compact on with harness::autocompact::models, read with internal functions (D168)', async () => {

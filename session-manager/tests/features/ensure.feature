@@ -91,7 +91,7 @@ Feature: session::ensure — idempotently ensure a session exists
     And the response field "meta.kind" is "e2e"
 
   # Prevents: a chat losing which harness runs it — the Chat marks every
-  # conversation with its harness, and it is fixed for the session's life.
+  # conversation with its harness, which only session::set-harness changes later.
   Scenario: harness is applied when ensure creates the session and announced
     Given an observer "b1" of "session::on-created" delivering to "obs::created"
     When I call "session::ensure" with:
