@@ -89,6 +89,26 @@ visited pages, back/forward stack) and come back after a worker restart.
   logins, nothing written under `data_dir`, no history kept, not restored
   after a restart, and inactivity closes it for good instead of putting it
   to sleep. The console shows it in Chrome's dark private-window palette.
+- **A private tab through a proxy.** An incognito tab can send its traffic
+  through its own proxy while every other tab keeps the browser's network
+  path: `browser::sessions::start` with `incognito: true` and
+  `proxy: "socks5://127.0.0.1:1080"` (scheme `http`, `https`, `socks4` or
+  `socks5`), plus an optional `proxy_bypass` in Chromium's bypass-list
+  syntax. Use it to see a site from another network or region, or to keep
+  one identity's traffic apart from the rest. The proxy is set on the tab's
+  own browser context, so popups it opens use it too, and it goes away with
+  the tab. It carries the tab's HTTP(S) and WebSocket traffic, not WebRTC
+  UDP, which Chromium sends direct (a page can learn the host's own address
+  that way); with `socks4` Chromium also resolves hostnames itself, so use
+  `socks5` or `http(s)` when DNS must leave through the proxy too. A regular
+  tab refuses `proxy` (regular tabs share one profile and one network path).
+  Where a tab's traffic leaves from is the operator's call: only proxies
+  listed in `allowed_proxies` are accepted, and the list is empty by
+  default. Proxies that need a login are not supported (the worker does not
+  answer a proxy's login), and a `proxy` with a user or password in it is
+  refused; never put one there anyway, since iii traces record a call's
+  input. Point the tab at a proxy that needs none, such as a local
+  forwarder. Chromium engine only.
 - **Clearing data.** `browser::clear-data` clears the *site* a tab is on
   (its cookies, its storage, the shared cache) — the ⋮ menu's "Clear cookies
   and site data". `browser::clear-browser-data` (Settings → Clear browser
@@ -599,6 +619,7 @@ browser:
   allow_history_access: true
   allow_cookie_import: true
   allow_attach: false       # true = allow sessions::attach into a running browser's real profile
+  allowed_proxies: []       # proxies an incognito tab may use, e.g. ['socks5://127.0.0.1:1080']; empty = none
 
   scrapling:
     security_mode: safe        # safe | compat; compat is Tier-1 certified builds only

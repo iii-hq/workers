@@ -2868,3 +2868,298 @@ async fn doctor_is_not_ok_when_the_executable_prints_no_version() {
 
     client.shutdown_async().await;
 }
+
+/// A loopback HTTP forward proxy that answers every request itself with a
+/// page titled `title`, recording each request line (`GET http://… HTTP/1.1`).
+fn recording_http_proxy(title: &'static str) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                if let Some(line) = read_request_line(&mut stream) {
+                    log.lock().unwrap().push(line);
+                    answer_page(&mut stream, title);
+                }
+            });
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+/// A loopback SOCKS5 proxy (no auth, CONNECT only) that answers every
+/// tunnelled HTTP request itself with a page titled `title`, recording
+/// `host:port request-line` for each.
+fn recording_socks5_proxy(title: &'static str) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let mut s = stream;
+                let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+                let mut head = [0u8; 2];
+                s.read_exact(&mut head).ok()?;
+                let mut methods = vec![0u8; head[1] as usize];
+                s.read_exact(&mut methods).ok()?;
+                s.write_all(&[5, 0]).ok()?;
+                let mut req = [0u8; 4];
+                s.read_exact(&mut req).ok()?;
+                let host = match req[3] {
+                    1 => {
+                        let mut ip = [0u8; 4];
+                        s.read_exact(&mut ip).ok()?;
+                        std::net::Ipv4Addr::from(ip).to_string()
+                    }
+                    3 => {
+                        let mut len = [0u8; 1];
+                        s.read_exact(&mut len).ok()?;
+                        let mut name = vec![0u8; len[0] as usize];
+                        s.read_exact(&mut name).ok()?;
+                        String::from_utf8_lossy(&name).into_owned()
+                    }
+                    4 => {
+                        let mut ip = [0u8; 16];
+                        s.read_exact(&mut ip).ok()?;
+                        std::net::Ipv6Addr::from(ip).to_string()
+                    }
+                    _ => return None,
+                };
+                let mut port = [0u8; 2];
+                s.read_exact(&mut port).ok()?;
+                let port = u16::from_be_bytes(port);
+                s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).ok()?;
+                let line = read_request_line(&mut s)?;
+                log.lock().unwrap().push(format!("{host}:{port} {line}"));
+                answer_page(&mut s, title);
+                Some(())
+            });
+        }
+    });
+    (format!("socks5://{addr}"), seen)
+}
+
+fn read_request_line(stream: &mut std::net::TcpStream) -> Option<String> {
+    use std::io::Read;
+    // A speculative connection that never sends must not hold a thread.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let mut head = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut buf).ok()?;
+        if n == 0 {
+            return None;
+        }
+        head.extend_from_slice(&buf[..n]);
+    }
+    let text = String::from_utf8_lossy(&head);
+    text.lines().next().map(str::to_string)
+}
+
+fn answer_page(stream: &mut std::net::TcpStream, title: &str) {
+    use std::io::Write;
+    let html = format!("<!doctype html><title>{title}</title><p>{title}</p>");
+    let _ = stream.write_all(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+            html.len()
+        )
+        .as_bytes(),
+    );
+}
+
+/// An incognito tab opened with `proxy` sends its traffic through that
+/// proxy (HTTP and SOCKS5), while a regular tab and a private tab without one
+/// go direct and never reach it, as does a host on a tab's `proxy_bypass`.
+/// `.test` never resolves, so a page that loads can only have come through
+/// a proxy. A proxy outside
+/// `allowed_proxies`, one on a regular tab, and one with a login are refused.
+#[tokio::test]
+async fn incognito_tab_through_its_own_proxy() {
+    let (http_proxy, http_seen) = recording_http_proxy("via-http-proxy");
+    let (socks_proxy, socks_seen) = recording_socks5_proxy("via-socks5-proxy");
+    let seed = format!(
+        "browser:\n  allowed_proxies:\n    - {}\n    - {}\n",
+        serde_json::to_string(&http_proxy).unwrap(),
+        serde_json::to_string(&socks_proxy).unwrap()
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+
+    let try_call = |function_id: &str, payload: serde_json::Value| {
+        let client = &client;
+        let function_id = function_id.to_string();
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id,
+                    payload,
+                    action: None,
+                    timeout_ms: Some(60_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let try_call = &try_call;
+        async move { try_call(function_id, payload).await.expect("call failed") }
+    };
+    let stop = |session_id: String| {
+        let call = &call;
+        async move {
+            call(
+                "browser::sessions::stop",
+                json!({ "session_id": session_id }),
+            )
+            .await;
+        }
+    };
+    let title = |session_id: String| {
+        let call = &call;
+        async move {
+            let out = call(
+                "browser::evaluate",
+                json!({ "session_id": session_id, "expression": "document.title" }),
+            )
+            .await;
+            out["value"].as_str().unwrap_or_default().to_string()
+        }
+    };
+
+    // Each private tab leaves through the proxy it was opened with.
+    let via_http = call(
+        "browser::sessions::start",
+        json!({ "incognito": true, "proxy": http_proxy, "url": "http://proxied.test/through-http" }),
+    )
+    .await;
+    assert!(via_http["error"].is_null(), "{via_http}");
+    let via_http_id = via_http["session_id"].as_str().expect("id").to_string();
+    assert_eq!(title(via_http_id.clone()).await, "via-http-proxy");
+
+    let via_socks = call(
+        "browser::sessions::start",
+        json!({ "incognito": true, "proxy": socks_proxy, "url": "http://proxied.test/through-socks" }),
+    )
+    .await;
+    assert!(via_socks["error"].is_null(), "{via_socks}");
+    let via_socks_id = via_socks["session_id"].as_str().expect("id").to_string();
+    assert_eq!(title(via_socks_id.clone()).await, "via-socks5-proxy");
+
+    // A regular tab and a private tab without a proxy go direct: the name
+    // does not resolve, the tab shows Chromium's error page.
+    for payload in [
+        json!({ "url": "http://proxied.test/direct-regular" }),
+        json!({ "incognito": true, "url": "http://proxied.test/direct-private" }),
+    ] {
+        let direct = call("browser::sessions::start", payload).await;
+        assert!(direct["error"].is_string(), "{direct}");
+        stop(direct["session_id"].as_str().expect("id").to_string()).await;
+    }
+
+    // A host on the tab's bypass list skips its proxy and goes direct.
+    let bypassed = call(
+        "browser::sessions::start",
+        json!({
+            "incognito": true,
+            "proxy": http_proxy,
+            "proxy_bypass": "bypassed.test",
+            "url": "http://bypassed.test/skip"
+        }),
+    )
+    .await;
+    assert!(bypassed["error"].is_string(), "{bypassed}");
+    // Closed again: past `max_sessions` live tabs an idle incognito tab
+    // closes for good to make room.
+    stop(bypassed["session_id"].as_str().expect("id").to_string()).await;
+
+    // The first private tab keeps its proxy for later navigations.
+    let again = call(
+        "browser::navigate",
+        json!({ "session_id": via_http_id, "url": "http://proxied.test/again" }),
+    )
+    .await;
+    assert_eq!(again["ok"], true, "{again}");
+
+    let http_seen = http_seen.lock().unwrap().clone();
+    let socks_seen = socks_seen.lock().unwrap().clone();
+    assert!(
+        http_seen
+            .iter()
+            .any(|l| l.starts_with("GET http://proxied.test/through-http ")),
+        "{http_seen:?}"
+    );
+    assert!(
+        http_seen
+            .iter()
+            .any(|l| l.starts_with("GET http://proxied.test/again ")),
+        "{http_seen:?}"
+    );
+    assert!(
+        socks_seen
+            .iter()
+            .any(|l| l.starts_with("proxied.test:80 GET /through-socks ")),
+        "{socks_seen:?}"
+    );
+    for line in http_seen.iter().chain(socks_seen.iter()) {
+        assert!(
+            !line.contains("direct-") && !line.contains("bypassed.test"),
+            "a direct request reached a proxy: {line}"
+        );
+    }
+    assert!(
+        !http_seen.iter().any(|l| l.contains("through-socks")),
+        "{http_seen:?}"
+    );
+    assert!(
+        !socks_seen
+            .iter()
+            .any(|l| l.contains("through-http") || l.contains("again")),
+        "{socks_seen:?}"
+    );
+
+    // Refused: a regular tab with a proxy, a proxy the operator did not
+    // list, and one with a login (whose password the error never repeats).
+    let regular = try_call("browser::sessions::start", json!({ "proxy": http_proxy })).await;
+    let error = format!("{:?}", regular.expect_err("regular tab refused"));
+    assert!(error.contains("incognito: true"), "{error}");
+    let unlisted = try_call(
+        "browser::sessions::start",
+        json!({ "incognito": true, "proxy": "socks5://127.0.0.1:9" }),
+    )
+    .await;
+    let error = format!("{:?}", unlisted.expect_err("unlisted proxy refused"));
+    assert!(error.contains("not in `allowed_proxies`"), "{error}");
+    let with_login = try_call(
+        "browser::sessions::start",
+        json!({
+            "incognito": true,
+            "proxy": http_proxy.replace("http://", "http://user:s3cret@")
+        }),
+    )
+    .await;
+    let error = format!("{:?}", with_login.expect_err("login refused"));
+    assert!(error.contains("credentials"), "{error}");
+    assert!(!error.contains("s3cret"), "{error}");
+
+    // Doctor counts the allowlist, never shows it.
+    let doctor = call("browser::doctor", json!({})).await;
+    assert_eq!(doctor["allowed_proxy_count"], 2, "{doctor}");
+
+    client.shutdown_async().await;
+}

@@ -77,6 +77,8 @@ on navigation; re-snapshot before acting after any page change.
   gives the tab a lifetime. `incognito: true` opens a PRIVATE tab: its own
   browser context, no shared logins, nothing saved to disk, no history, and
   inactivity closes it for good — use it when a login must not be kept.
+  Add `proxy` (`socks5://host:port` etc.) to send only that private tab's
+  traffic through a proxy the operator listed in `allowed_proxies`.
 - `browser::sessions::list` — every tab, live or asleep (`active`), with its
   current URL and whether it is incognito.
 - `browser::sessions::stop` — close a tab for good; idempotent. An attached
