@@ -3694,6 +3694,171 @@ async fn a_redelivered_final_reply_step_writes_the_description_once() {
     assert!(patch_metas(&calls).is_empty(), "{calls:?}");
 }
 
+/// A reply the output limit cut (`stop_reason: length`) holding `content`.
+fn cut_reply(content: Value) -> Value {
+    json!({"role": "assistant", "stop_reason": "length",
+        "model": "fake", "provider": "fake", "timestamp": 2,
+        "usage": {"input": 10, "output": 16384, "cost_usd": 0.1},
+        "content": content})
+}
+
+fn reasoning() -> Value {
+    json!([{"type": "thinking", "text": "First read the module, then plan the change..."}])
+}
+
+/// The output-limit notes the step wrote for the model.
+fn length_cut_notes(calls: &[(String, Value)]) -> Vec<&Value> {
+    calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "session::append"
+                && data["custom"]["custom_type"] == crate::window::MODEL_NOTICE
+                && data["custom"]["data"]["kind"] == LENGTH_CUT_NOTICE_KIND
+        })
+        .map(|(_, data)| data)
+        .collect()
+}
+
+/// Step 1 of a turn whose last `cuts` replies were cut before any call or text.
+async fn step_one_after_cuts(deps: Deps, cuts: u32) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    record.length_cuts = cuts;
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one(deps).await
+}
+
+/// A reply cut at the output limit while reasoning, or with nothing in it,
+/// decided nothing: the turn goes on with a note the model reads, under the
+/// fixed id `e_<turn>_<step>_length_cut` the session store dedupes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_cut_before_any_call_or_text_goes_on_with_a_note() {
+    for content in [reasoning(), json!([])] {
+        let (result, calls, turn) = generate(cut_reply(content.clone())).await;
+        assert_eq!(result.unwrap().next_step, Some(2), "{content} {turn}");
+        assert!(queues_a_step(&calls), "{calls:?}");
+        assert!(turn["result"].is_null(), "{turn}");
+        assert_eq!(turn["length_cuts"], 1, "{turn}");
+        let notes = length_cut_notes(&calls);
+        assert_eq!(notes.len(), 1, "{calls:?}");
+        assert_eq!(notes[0]["entry_id"], "e_t1_1_length_cut");
+        assert_eq!(notes[0]["custom"]["data"]["message"]["role"], "user");
+        let text = notes[0]["custom"]["data"]["text"].as_str().unwrap();
+        assert!(text.contains("maximum output length"), "{text}");
+    }
+}
+
+/// Two continuations in a row at most: the third cut reply ends the turn as
+/// a reply with no call does, with no note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_third_cut_reply_in_a_row_ends_the_turn() {
+    let after = |cuts: u32| {
+        run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(cut_reply(reasoning())),
+            json!({}),
+            move |deps: Deps| step_one_after_cuts(deps, cuts),
+        )
+    };
+    let (result, _, turn) = after(1).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(turn["length_cuts"], 2, "{turn}");
+
+    let (result, calls, turn) = after(2).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "", "{turn}");
+    assert!(!queues_a_step(&calls), "{calls:?}");
+    assert!(length_cut_notes(&calls).is_empty(), "{calls:?}");
+}
+
+/// A step that does anything else ends the streak, so a later cut reply has
+/// both continuations again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_that_does_anything_else_resets_the_cut_streak() {
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(false, Some(true))),
+        json!({}),
+        |deps: Deps| step_one_after_cuts(deps, 2),
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(turn["length_cuts"], 0, "{turn}");
+}
+
+/// A failed generation is no reply: its retry leaves the cut streak as it
+/// was, so cut, cut, error, cut still ends the turn on the third cut. If the
+/// error reset it, the two retries would reset each other up to the step cap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_generation_error_keeps_the_cut_streak() {
+    let failed = json!({"role": "assistant", "stop_reason": "error",
+        "error_kind": "transient", "error_message": "overloaded",
+        "model": "fake", "provider": "fake", "timestamp": 2, "content": []});
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(failed),
+        json!({}),
+        |deps: Deps| step_one_after_cuts(deps, 2),
+    )
+    .await;
+    result.unwrap();
+    assert_eq!(turn["transient_resumes"], 1, "{turn}");
+    assert_eq!(turn["length_cuts"], 2, "{turn}");
+}
+
+/// A cut step after a kept reply goes on too, and the reply stays kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_step_after_a_kept_reply_goes_on_and_keeps_it() {
+    let (result, calls, turn) = generate_keeping(cut_reply(reasoning())).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(length_cut_notes(&calls).len(), 1, "{calls:?}");
+    assert_eq!(
+        turn["kept_reply"], "Paris is the capital of France.",
+        "{turn}"
+    );
+}
+
+/// A reply cut after it wrote text still ends the turn on that text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_cut_after_writing_text_still_ends_on_it() {
+    let mut content = reasoning();
+    content
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type": "text", "text": "The fix is in"}));
+    let (result, calls, turn) = generate(cut_reply(content)).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "The fix is in", "{turn}");
+    assert!(!queues_a_step(&calls), "{calls:?}");
+    assert!(length_cut_notes(&calls).is_empty(), "{calls:?}");
+}
+
+/// Under the submit_result fallback a cut reply takes the contract's own
+/// retry, as before: a validation nudge, not the note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn under_submit_result_a_cut_reply_keeps_the_validation_retry() {
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(cut_reply(reasoning())),
+        json!({}),
+        step_one_under_json,
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(turn["validation_retries"], 1, "{turn}");
+    assert_eq!(turn["length_cuts"], 0, "{turn}");
+    assert!(length_cut_notes(&calls).is_empty(), "{calls:?}");
+}
+
 /// A reply that calls `harness::agent::extend` for `workflow-run`.
 fn extend_reply() -> Value {
     json!({"role": "assistant", "stop_reason": "function_call",
