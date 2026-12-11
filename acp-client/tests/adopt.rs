@@ -7,12 +7,18 @@ mod support;
 use std::time::Duration;
 
 use acp_client::config::check_agent;
+use acp_client::history::{APPEND_MANY_TIMEOUT_MS, HistoryAnswer, HistoryStatus};
 use acp_client::runtime::{AdoptRefusal, AdoptRequest, AdoptResponse, RunTimings, SESSION_SCOPE};
 use acp_client::turn::iii_cli_note;
+use acp_client::writer::WRITE_TIMEOUT_MS;
 use serde_json::{Value, json};
+use support::replays::{
+    agent_chunk, antigravity_replay, opencode_replay, untimed, untimed_rows, user_chunk,
+};
 use support::{Started, boot, boot_with, eventually, fast_run, path_folder};
 
 const ADOPT: &str = "acp-fake::harness::adopt";
+const ADOPTED: AdoptResponse = AdoptResponse::Adopted { history: None };
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -27,6 +33,7 @@ async fn adopt(s: &Started, session: &str, id: &str, cwd: &str) -> AdoptResponse
         session_id: session.into(),
         agent_session_id: id.into(),
         cwd: cwd.into(),
+        history: false,
     };
     s.manager.adopt("fake", req).await.unwrap()
 }
@@ -58,10 +65,7 @@ fn session_gets(s: &Started) -> Vec<Value> {
 async fn adopt_writes_the_row_a_turn_resumes() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     let folder = folder(&s);
-    assert_eq!(
-        adopt(&s, "s1", "fake-7", &folder).await,
-        AdoptResponse::Adopted
-    );
+    assert_eq!(adopt(&s, "s1", "fake-7", &folder).await, ADOPTED);
     let fingerprint = check_agent("fake", &s.config["agents"]["fake"])
         .unwrap()
         .fingerprint();
@@ -88,7 +92,7 @@ async fn an_id_that_is_not_a_plain_token_is_refused() {
     let longest = "x".repeat(128);
     for (session, id) in [("s2", "A-b_9"), ("s3", longest.as_str())] {
         let answer = adopt(&s, session, id, &folder).await;
-        assert_eq!(answer, AdoptResponse::Adopted, "{id:?}");
+        assert_eq!(answer, ADOPTED, "{id:?}");
     }
 }
 
@@ -188,10 +192,7 @@ async fn a_turn_accepted_during_the_scan_makes_adopt_refuse() {
 async fn a_session_another_chat_continues_is_refused() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     let folder = folder(&s);
-    assert_eq!(
-        adopt(&s, "s1", "fake-7", &folder).await,
-        AdoptResponse::Adopted
-    );
+    assert_eq!(adopt(&s, "s1", "fake-7", &folder).await, ADOPTED);
     s.host
         .answer("session::get", json!({"meta": {"session_id": "s1"}}));
     let answer = adopt(&s, "s2", "fake-7", &folder).await;
@@ -204,15 +205,9 @@ async fn a_session_another_chat_continues_is_refused() {
 async fn a_session_whose_chat_is_gone_can_be_adopted_again() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     let folder = folder(&s);
-    assert_eq!(
-        adopt(&s, "s1", "fake-7", &folder).await,
-        AdoptResponse::Adopted
-    );
+    assert_eq!(adopt(&s, "s1", "fake-7", &folder).await, ADOPTED);
     s.host.answer("session::get", Value::Null);
-    assert_eq!(
-        adopt(&s, "s2", "fake-7", &folder).await,
-        AdoptResponse::Adopted
-    );
+    assert_eq!(adopt(&s, "s2", "fake-7", &folder).await, ADOPTED);
 }
 
 #[tokio::test]
@@ -226,10 +221,7 @@ async fn another_agents_row_with_the_same_id_does_not_count() {
             "cwd": "/tmp", "acp_session_id": "fake-7",
         }),
     );
-    assert_eq!(
-        adopt(&s, "s1", "fake-7", &folder(&s)).await,
-        AdoptResponse::Adopted
-    );
+    assert_eq!(adopt(&s, "s1", "fake-7", &folder(&s)).await, ADOPTED);
     assert_eq!(session_gets(&s), Vec::<Value>::new());
 }
 
@@ -240,6 +232,7 @@ async fn an_unknown_agent_is_an_error() {
         session_id: "s1".into(),
         agent_session_id: "fake-7".into(),
         cwd: folder(&s),
+        history: false,
     };
     let error = s.manager.adopt("nope", req).await.unwrap_err();
     assert_eq!(error, "acp-client has no agent nope");
@@ -249,6 +242,7 @@ async fn an_unknown_agent_is_an_error() {
 async fn the_function_answers_adopted_and_tolerates_the_callers_key() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     let folder = folder(&s);
+    let starts = s.agent.envs().len();
     let answer = s
         .host
         .invoke(
@@ -257,6 +251,7 @@ async fn the_function_answers_adopted_and_tolerates_the_callers_key() {
         )
         .await;
     assert_eq!(answer, Ok(json!({"status": "adopted"})));
+    assert_eq!(s.agent.envs().len(), starts);
 }
 
 #[tokio::test]
@@ -385,10 +380,7 @@ async fn the_resume_runs_in_the_chats_folder() {
     let folder = folder(&s);
     let sub = format!("{folder}/sub");
     std::fs::create_dir(&sub).unwrap();
-    assert_eq!(
-        adopt(&s, "s1", "fake-7", &sub).await,
-        AdoptResponse::Adopted
-    );
+    assert_eq!(adopt(&s, "s1", "fake-7", &sub).await, ADOPTED);
     run_turn(&s, "t1", json!({})).await;
     // The row's folder is a record; a turn runs where the chat is.
     assert_eq!(logged(&s, "session/resume")[0]["cwd"], folder);
@@ -669,4 +661,313 @@ async fn a_release_forgets_the_adoption() {
         methods_since(&s, mark),
         ["initialize", "session/new", "session/prompt"]
     );
+}
+
+async fn adopt_history(s: &Started, session: &str, id: &str) -> Result<AdoptResponse, String> {
+    let req = AdoptRequest {
+        session_id: session.into(),
+        agent_session_id: id.into(),
+        cwd: folder(s),
+        history: true,
+    };
+    s.manager.adopt("fake", req).await
+}
+
+/// Every chat exists and has no message yet.
+fn empty_chats(s: &Started) {
+    s.host.answer_with("session::get", |payload| {
+        Ok(json!({"meta": {"session_id": payload["session_id"], "message_count": 0}}))
+    });
+}
+
+/// The writes among the host calls from `since` on.
+fn writes(s: &Started, since: usize) -> Vec<String> {
+    let written = ["session::append-many", "session::append", "state::set"];
+    let calls = s.host.calls().split_off(since).into_iter();
+    calls
+        .map(|(id, _)| id)
+        .filter(|id| written.contains(&id.as_str()))
+        .collect()
+}
+
+/// The `messages` of every `session::append-many`, flattened.
+fn appended(s: &Started) -> Vec<Value> {
+    let calls = s.host.calls().into_iter();
+    calls
+        .filter(|(id, _)| id == "session::append-many")
+        .flat_map(|(_, p)| p["messages"].as_array().cloned().unwrap_or_default())
+        .collect()
+}
+
+fn user_texts(rows: &[Value]) -> Vec<String> {
+    let users = rows.iter().filter(|r| r["role"] == "user");
+    users
+        .map(|r| {
+            r["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+fn note_text() -> String {
+    iii_cli_note(fast_run().turn_idle.unwrap())
+}
+
+fn loading(before: Vec<Value>) -> Value {
+    json!({"before": {"session/load": before}})
+}
+
+fn loaded(messages: usize, first_message: &str) -> AdoptResponse {
+    AdoptResponse::Adopted {
+        history: Some(HistoryAnswer {
+            history: HistoryStatus::Loaded,
+            messages,
+            first_message: Some(first_message.into()),
+        }),
+    }
+}
+
+#[tokio::test]
+async fn adopt_with_history_writes_the_replay_then_its_notice_then_the_row() {
+    let s = boot(
+        loading(opencode_replay(&note_text())),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    empty_chats(&s);
+    let since = s.host.calls().len();
+    let answer = s
+        .host
+        .invoke(
+            ADOPT,
+            json!({"session_id": "s1", "agent_session_id": "ses_7", "cwd": folder(&s),
+                   "history": true, "_caller_worker_id": "w"}),
+        )
+        .await;
+    assert_eq!(
+        answer,
+        Ok(
+            json!({"status": "adopted", "history": "loaded", "messages": 6, "first_message": "Remember the word cobalt for later."})
+        )
+    );
+    assert_eq!(
+        writes(&s, since),
+        ["session::append-many", "session::append", "state::set"]
+    );
+    let calls = s.host.calls().split_off(since);
+    let payload = |f: &str| calls.iter().find(|(id, _)| id == f).unwrap().1.clone();
+    let many = payload("session::append-many");
+    assert_eq!(many["session_id"], "s1");
+    assert!(many.get("origin").is_none(), "{many}");
+    assert_eq!(
+        untimed(&appended(&s)),
+        untimed_rows(opencode_replay(&note_text()), "acp-fake")
+    );
+    let timeouts = s.host.timeouts().split_off(since);
+    let waits = |f: &str| timeouts.iter().find(|(id, _)| id == f).unwrap().1;
+    assert_eq!(waits("session::append-many"), APPEND_MANY_TIMEOUT_MS);
+    assert_eq!(waits("session::append"), WRITE_TIMEOUT_MS);
+    assert_eq!(
+        payload("session::append"),
+        json!({"session_id": "s1", "entry_id": "e_continued", "custom": {"custom_type": "notice", "data": {"reason": "continued",
+            "message": "Earlier messages of this session, as Fake replays them. Fake does not say when each was sent."}}})
+    );
+    assert_eq!(row(&s)["acp_session_id"], "ses_7");
+    assert_eq!(s.methods(), ["initialize", "session/load"]);
+}
+
+#[tokio::test]
+async fn both_agents_replays_show_the_persons_messages_without_the_note() {
+    for replay in [
+        opencode_replay(&note_text()),
+        antigravity_replay(&note_text()),
+    ] {
+        let s = boot(loading(replay), json!({}), fast_run()).await;
+        empty_chats(&s);
+        adopt_history(&s, "s1", "ses_7").await.unwrap();
+        let rows = appended(&s);
+        assert_eq!(
+            user_texts(&rows),
+            [
+                "Remember the word cobalt for later.",
+                "Which word did I give you?",
+                "Read notes.txt in this folder."
+            ]
+        );
+        let serialized = json!(rows).to_string();
+        assert!(!serialized.contains("[Note from iii"), "{serialized}");
+    }
+}
+
+#[tokio::test]
+async fn a_cut_history_starts_with_its_notice() {
+    let mut before = Vec::new();
+    for i in 0..1001 {
+        before.push(user_chunk(&format!("u{i}"), None));
+        before.push(agent_chunk(&format!("a{i}"), None));
+    }
+    let s = boot(loading(before), json!({}), fast_run()).await;
+    empty_chats(&s);
+    let since = s.host.calls().len();
+    assert_eq!(
+        adopt_history(&s, "s1", "ses_7").await,
+        Ok(loaded(2000, "u1"))
+    );
+    let mut expected = vec!["session::append"];
+    expected.extend(["session::append-many"; 10]);
+    expected.extend(["session::append", "state::set"]);
+    assert_eq!(writes(&s, since), expected);
+    let calls = s.host.calls().split_off(since);
+    let first = &calls
+        .iter()
+        .find(|(id, _)| id == "session::append")
+        .unwrap()
+        .1;
+    assert_eq!(first["entry_id"], "e_continued_cut");
+    assert_eq!(
+        first["custom"]["data"],
+        json!({"reason": "history_cut", "message": "Fake holds more of this session than fits here: its earliest messages are not shown."})
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_load_is_adopted_without_history() {
+    let init = json!({"result": {"agentCapabilities": {"sessionCapabilities": {"resume": {}}}}});
+    let s = boot(
+        json!({"answers": {"initialize": init}}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    empty_chats(&s);
+    let since = s.host.calls().len();
+    let answer = s
+        .host
+        .invoke(
+            ADOPT,
+            json!({"session_id": "s1", "agent_session_id": "ses_7", "cwd": folder(&s), "history": true}),
+        )
+        .await;
+    assert_eq!(
+        answer,
+        Ok(json!({"status": "adopted", "history": "none", "messages": 0}))
+    );
+    assert_eq!(writes(&s, since), ["state::set"]);
+}
+
+#[tokio::test]
+async fn a_load_that_fails_after_replaying_writes_nothing_and_still_adopts() {
+    let mut script = loading(opencode_replay(&note_text()));
+    script["answers"] =
+        json!({"session/load": {"error": {"code": -32603, "message": "session gone"}}});
+    let s = boot(script, json!({}), fast_run()).await;
+    empty_chats(&s);
+    let since = s.host.calls().len();
+    let answer = s
+        .host
+        .invoke(
+            ADOPT,
+            json!({"session_id": "s1", "agent_session_id": "ses_7", "cwd": folder(&s), "history": true}),
+        )
+        .await;
+    assert_eq!(
+        answer,
+        Ok(json!({"status": "adopted", "history": "failed", "messages": 0}))
+    );
+    assert_eq!(writes(&s, since), ["state::set"]);
+    assert_eq!(row(&s)["adopted"], true);
+}
+
+#[tokio::test]
+async fn a_chat_that_already_has_messages_gets_no_history() {
+    let empty = || AdoptResponse::Adopted {
+        history: Some(HistoryAnswer {
+            history: HistoryStatus::Empty,
+            messages: 0,
+            first_message: None,
+        }),
+    };
+    for lookup_fails in [false, true] {
+        let s = boot(
+            loading(opencode_replay(&note_text())),
+            json!({}),
+            fast_run(),
+        )
+        .await;
+        if lookup_fails {
+            s.host
+                .answer_with("session::get", |_| Err("lookup failed".into()));
+        } else {
+            s.host.answer(
+                "session::get",
+                json!({"meta": {"session_id": "s1", "message_count": 2}}),
+            );
+        }
+        let since = s.host.calls().len();
+        assert_eq!(
+            adopt_history(&s, "s1", "ses_7").await,
+            Ok(empty()),
+            "{lookup_fails}"
+        );
+        assert_eq!(writes(&s, since), ["state::set"], "{lookup_fails}");
+    }
+}
+
+#[tokio::test]
+async fn in_use_and_started_refuse_before_any_agent_starts() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let starts = s.agent.envs().len();
+    assert_eq!(adopt(&s, "s1", "fake-7", &folder(&s)).await, ADOPTED);
+    empty_chats(&s);
+    let answer = adopt_history(&s, "s2", "fake-7").await.unwrap();
+    assert_eq!(refused(&answer), Some(AdoptRefusal::InUse));
+    s.turn("s3", "t1", json!({})).await.unwrap();
+    s.completed("s3", "t1").await;
+    let answer = adopt_history(&s, "s3", "fake-8").await.unwrap();
+    assert_eq!(refused(&answer), Some(AdoptRefusal::Started));
+    assert_eq!(s.agent.envs().len(), starts + 1);
+    let methods = s.methods();
+    assert!(!methods.iter().any(|m| m == "session/load"), "{methods:?}");
+}
+
+#[tokio::test]
+async fn two_adopts_of_one_session_at_once_write_one_history() {
+    let before = vec![user_chunk("hi", None), agent_chunk("hello", None)];
+    let s = boot(loading(before), json!({}), fast_run()).await;
+    empty_chats(&s);
+    let (a, b) = tokio::join!(
+        adopt_history(&s, "s1", "ses_7"),
+        adopt_history(&s, "s2", "ses_7")
+    );
+    let answers = [a.unwrap(), b.unwrap()];
+    let won = answers
+        .iter()
+        .position(|a| *a == loaded(2, "hi"))
+        .expect("one adopts");
+    assert_eq!(refused(&answers[1 - won]), Some(AdoptRefusal::InUse));
+    let chat = ["s1", "s2"][won];
+    let calls = s.host.calls();
+    assert!(calls.iter().any(|(id, _)| id == "session::append-many"));
+    let appends = calls
+        .iter()
+        .filter(|(id, _)| id.starts_with("session::append"));
+    for (_, payload) in appends {
+        assert_eq!(payload["session_id"], chat, "{payload}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_write_fails_the_adopt_saves_no_row_and_is_not_retried() {
+    let s = boot(loading(vec![user_chunk("hi", None)]), json!({}), fast_run()).await;
+    empty_chats(&s);
+    s.host
+        .answer_with("session::append-many", |_| Err("append failed".into()));
+    let since = s.host.calls().len();
+    let e = adopt_history(&s, "s1", "ses_7").await.unwrap_err();
+    assert!(e.contains("append failed"), "{e}");
+    assert_eq!(writes(&s, since), ["session::append-many"]);
+    assert_eq!(s.host.state_value(SESSION_SCOPE, "s1"), None);
 }

@@ -162,7 +162,7 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
             entry,
             "adopt",
             // Names no agent, so a rename keeps it registered.
-            "Before a Chat session's first turn, name the session this ACP agent already has, started outside iii, that the turn resumes. Answers refused with a reason when it cannot.".to_string(),
+            "Before a Chat session's first turn, name the session this ACP agent already has, started outside iii, that the turn resumes. Answers refused with a reason when it cannot. With history: true, it first copies the session's earlier messages, as the agent replays them on ACP session/load, into a chat that has no message yet (up to about 2.5 minutes), and answers history: loaded | none | failed with messages and first_message.".to_string(),
             serde_json::to_value(schemars::schema_for!(AdoptRequest)).expect("a schema serializes"),
             handler(manager, &entry.key, |m, key, input| async move {
                 let request: AdoptRequest = serde_json::from_value(input)

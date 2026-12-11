@@ -41,6 +41,8 @@ struct State {
     answers: HashMap<String, Value>,
     answer_fns: HashMap<String, AnswerFn>,
     calls: Vec<(String, Value)>,
+    /// Each call's `timeout_ms`, beside `calls`.
+    timeouts: Vec<(String, u64)>,
     /// `state::*` calls made to fail or wait, in order of matching.
     faults: Vec<StateFault>,
 }
@@ -191,6 +193,10 @@ impl FakeHost {
         self.state().calls.clone()
     }
 
+    pub fn timeouts(&self) -> Vec<(String, u64)> {
+        self.state().timeouts.clone()
+    }
+
     pub fn state_value(&self, scope: &str, key: &str) -> Option<Value> {
         self.state().store.get(&(scope.into(), key.into())).cloned()
     }
@@ -257,6 +263,7 @@ impl Host for FakeHost {
         let f = {
             let mut s = self.state();
             s.calls.push((function_id.into(), payload.clone()));
+            s.timeouts.push((function_id.into(), timeout_ms));
             s.answer_fns.get(function_id).cloned()
         };
         if let Some(f) = f {

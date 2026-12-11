@@ -9,6 +9,7 @@ use std::path::Path;
 use std::pin::pin;
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, timeout_at};
@@ -17,13 +18,14 @@ use crate::builtin::{iii_cli_env, missing_adapter};
 use crate::cache::AgentCache;
 use crate::config::AgentEntry;
 use crate::elicitation;
+use crate::host::Host;
 use crate::manager::Manager;
 use crate::probe::{MAX_DETAIL_CHARS, initialize_params, with_stderr};
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::transcript::{End, Mapper, StopReason, Write, cap, content_lines};
 use crate::turn::{NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT};
-use crate::writer::now_ms;
+use crate::writer::{WRITE_TIMEOUT_MS, now_ms};
 
 pub const MAX_UPDATE_BYTES: usize = 256 * 1024;
 pub const MAX_REPLAY_BYTES: usize = 4 * 1024 * 1024;
@@ -32,6 +34,10 @@ pub const BATCH_ROWS: usize = 200;
 pub const BATCH_BYTES: usize = 1024 * 1024;
 pub const FIRST_MESSAGE_CHARS: usize = 300;
 pub const LOAD_BUDGET: Duration = Duration::from_secs(60);
+pub const WRITE_BUDGET: Duration = Duration::from_secs(60);
+pub const APPEND_MANY_TIMEOUT_MS: u64 = 30_000;
+pub const CUT_NOTICE_ID: &str = "e_continued_cut";
+pub const CONTINUED_NOTICE_ID: &str = "e_continued";
 
 /// The earlier conversation iii put in a prompt starts within this many
 /// characters of the note's end.
@@ -371,6 +377,98 @@ pub fn batches(rows: &[Value]) -> Vec<&[Value]> {
         out.push(&rows[start..]);
     }
     out
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryStatus {
+    Loaded,
+    #[serde(rename = "none")]
+    Empty,
+    Failed,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct HistoryAnswer {
+    pub history: HistoryStatus,
+    pub messages: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_message: Option<String>,
+}
+
+/// Writes the rows, framed by their notices, into a chat that has no message
+/// yet. A failed or late write is an error and nothing is retried:
+/// `session::append-many` is not idempotent.
+pub(crate) async fn write_history(
+    host: &dyn Host,
+    session_id: &str,
+    name: &str,
+    history: &History,
+) -> Result<HistoryAnswer, String> {
+    let empty = HistoryAnswer {
+        history: HistoryStatus::Empty,
+        messages: 0,
+        first_message: None,
+    };
+    if history.rows.is_empty() {
+        return Ok(empty);
+    }
+    // A failed lookup counts too: nothing goes into a chat whose messages are not known.
+    let chat = host
+        .call("session::get", json!({"session_id": session_id}), 10_000)
+        .await;
+    if !chat.is_ok_and(|chat| chat["meta"]["message_count"] == 0) {
+        return Ok(empty);
+    }
+    let deadline = Instant::now() + WRITE_BUDGET;
+    let notice = |entry_id: &str, reason: &str, message: String| {
+        json!({"session_id": session_id, "entry_id": entry_id,
+               "custom": {"custom_type": "notice", "data": {"reason": reason, "message": message}}})
+    };
+    if history.cut {
+        let message = format!(
+            "{name} holds more of this session than fits here: its earliest messages are not shown."
+        );
+        let payload = notice(CUT_NOTICE_ID, "history_cut", message);
+        write(host, deadline, "session::append", payload, WRITE_TIMEOUT_MS).await?;
+    }
+    for messages in batches(&history.rows) {
+        let payload = json!({"session_id": session_id, "messages": messages});
+        let own = APPEND_MANY_TIMEOUT_MS;
+        write(host, deadline, "session::append-many", payload, own).await?;
+    }
+    let message = format!(
+        "Earlier messages of this session, as {name} replays them. {name} does not say when each was sent."
+    );
+    let payload = notice(CONTINUED_NOTICE_ID, "continued", message);
+    write(host, deadline, "session::append", payload, WRITE_TIMEOUT_MS).await?;
+    Ok(HistoryAnswer {
+        history: HistoryStatus::Loaded,
+        messages: history.messages,
+        first_message: history.first_message.clone(),
+    })
+}
+
+/// One write of `write_history`, waiting `own_ms` or the budget left, the smaller.
+async fn write(
+    host: &dyn Host,
+    deadline: Instant,
+    function_id: &str,
+    payload: Value,
+    own_ms: u64,
+) -> Result<(), String> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(format!(
+            "Could not write the earlier messages of this session within {} s.",
+            WRITE_BUDGET.as_secs()
+        ));
+    }
+    let timeout_ms = own_ms.min(u64::try_from(left.as_millis()).unwrap_or(u64::MAX));
+    host.call(function_id, payload, timeout_ms)
+        .await
+        .map(drop)
+        .map_err(|e| format!("Could not write the earlier messages of this session: {e}"))
 }
 
 #[derive(Debug, PartialEq)]

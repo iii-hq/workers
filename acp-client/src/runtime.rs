@@ -25,6 +25,7 @@ use crate::background::{Attached, Background};
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
+use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
 use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
@@ -201,12 +202,18 @@ pub struct AdoptRequest {
     pub agent_session_id: String,
     /// The folder the agent session ran in, where the chat resumes it.
     pub cwd: String,
+    /// Copies the session's earlier messages, as the agent replays them on ACP `session/load`, into the chat before it is bound, when the chat has no message yet.
+    #[serde(default)]
+    pub history: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum AdoptResponse {
-    Adopted,
+    Adopted {
+        #[serde(flatten)]
+        history: Option<HistoryAnswer>,
+    },
     Refused {
         reason: AdoptRefusal,
         message: String,
@@ -234,6 +241,13 @@ pub(crate) fn is_session_id(id: &str) -> bool {
 /// can run.
 pub(crate) fn is_folder(path: &str) -> bool {
     Path::new(path).is_absolute() && Path::new(path).is_dir()
+}
+
+fn started(name: &str) -> AdoptResponse {
+    AdoptResponse::Refused {
+        reason: AdoptRefusal::Started,
+        message: format!("This chat has already run, so it cannot continue a {name} session."),
+    }
 }
 
 pub(crate) fn cannot_resume(name: &str) -> String {
@@ -613,46 +627,34 @@ impl Manager {
         {
             return refuse(AdoptRefusal::CannotResume, cannot_resume(name));
         }
-        let _adopting = self.runs.adopting.lock().await;
         let host = self.host().as_ref();
         let session_id = &req.session_id;
-        let started = || {
-            refuse(
-                AdoptRefusal::Started,
-                format!("This chat has already run, so it cannot continue a {name} session."),
-            )
+        let loaded = if req.history {
+            if let Some(refused) = self.taken_elsewhere(key, name, session_id, id).await? {
+                return Ok(refused);
+            }
+            Some(self.load_history(&entry, id, cwd).await)
+        } else {
+            None
         };
-        // Any row counts: a release clears the session and the turn but keeps the row.
-        let ran = lock(&self.runs.conversations).contains_key(session_id)
-            || load_row(host, session_id).await?.is_some();
-        if ran {
-            return started();
+        let _adopting = self.runs.adopting.lock().await;
+        if let Some(refused) = self.taken_elsewhere(key, name, session_id, id).await? {
+            return Ok(refused);
         }
-        for value in state_list(host, SESSION_SCOPE).await? {
-            // As in the boot sweep: an unreadable row holds no session to protect.
-            let Ok(row) = serde_json::from_value::<SessionRow>(value) else {
-                continue;
-            };
-            if row.session_id == *session_id
-                || row.agent != key
-                || row.acp_session_id.as_ref() != Some(id)
-            {
-                continue;
+        let nothing = |history| HistoryAnswer {
+            history,
+            messages: 0,
+            first_message: None,
+        };
+        let history = match loaded {
+            None => None,
+            Some(Loaded::Replayed(h)) => Some(write_history(host, session_id, name, &h).await?),
+            Some(Loaded::CannotLoad) => Some(nothing(HistoryStatus::Empty)),
+            Some(Loaded::Failed(error)) => {
+                tracing::warn!(agent = %key, %session_id, %error, "the agent could not load the session's earlier messages");
+                Some(nothing(HistoryStatus::Failed))
             }
-            let chat = host
-                .call(
-                    "session::get",
-                    json!({"session_id": row.session_id}),
-                    10_000,
-                )
-                .await?;
-            if !chat.is_null() {
-                return refuse(
-                    AdoptRefusal::InUse,
-                    format!("Another chat already continues this {name} session."),
-                );
-            }
-        }
+        };
         let row = SessionRow {
             session_id: session_id.clone(),
             agent: key.to_string(),
@@ -665,9 +667,52 @@ impl Manager {
         save_row(host, &row).await?;
         // A turn accepted since the check above may have loaded the row before this save.
         if lock(&self.runs.conversations).contains_key(session_id) {
-            return started();
+            return Ok(started(name));
         }
-        Ok(AdoptResponse::Adopted)
+        Ok(AdoptResponse::Adopted { history })
+    }
+
+    /// `started` or `in_use`, when either applies.
+    async fn taken_elsewhere(
+        &self,
+        key: &str,
+        name: &str,
+        session_id: &str,
+        id: &str,
+    ) -> Result<Option<AdoptResponse>, String> {
+        let host = self.host().as_ref();
+        // Any row counts: a release clears the session and the turn but keeps the row.
+        let ran = lock(&self.runs.conversations).contains_key(session_id)
+            || load_row(host, session_id).await?.is_some();
+        if ran {
+            return Ok(Some(started(name)));
+        }
+        for value in state_list(host, SESSION_SCOPE).await? {
+            // As in the boot sweep: an unreadable row holds no session to protect.
+            let Ok(row) = serde_json::from_value::<SessionRow>(value) else {
+                continue;
+            };
+            if row.session_id == session_id
+                || row.agent != key
+                || row.acp_session_id.as_deref() != Some(id)
+            {
+                continue;
+            }
+            let chat = host
+                .call(
+                    "session::get",
+                    json!({"session_id": row.session_id}),
+                    10_000,
+                )
+                .await?;
+            if !chat.is_null() {
+                return Ok(Some(AdoptResponse::Refused {
+                    reason: AdoptRefusal::InUse,
+                    message: format!("Another chat already continues this {name} session."),
+                }));
+            }
+        }
+        Ok(None)
     }
 
     /// False when `turn_id` is not running in that session of `key`.
