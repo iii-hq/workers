@@ -1114,6 +1114,15 @@ impl SessionService {
                 message.role()
             )));
         }
+        if (req.provider.is_some() || req.model.is_some())
+            && !message.set_served_by(req.provider, req.model)
+        {
+            return Err(SessionError::InvalidEntryKind(format!(
+                "entry {} has role {:?}; `provider` and `model` apply only to assistant messages",
+                req.entry_id,
+                message.role()
+            )));
+        }
         if let Some(new_details) = req.details {
             match message.as_mut() {
                 AgentMessage::FunctionResult { details, .. } => *details = new_details,
@@ -2226,6 +2235,8 @@ mod tests {
                     stop_reason: None,
                     streaming: false,
                     timestamp: None,
+                    provider: None,
+                    model: None,
                     expected_revision: None,
                     origin: None,
                 },
@@ -2288,6 +2299,8 @@ mod tests {
             stop_reason,
             streaming,
             timestamp: None,
+            provider: None,
+            model: None,
             expected_revision: None,
             origin: None,
         };
@@ -2333,6 +2346,105 @@ mod tests {
                 .expect_err("a user entry has no stream");
             assert!(matches!(err, SessionError::InvalidEntryKind(_)), "{err}");
         }
+    }
+
+    /// A reply appended before the router resolved its provider gets the
+    /// served provider and model on the final write; an empty value keeps
+    /// the stored one; a user entry refuses both.
+    #[tokio::test]
+    async fn update_message_records_who_served_the_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store, &WorkerConfig::default());
+        let (created, _) = service
+            .create(CreateRequest {
+                title: None,
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let id = created.session_id;
+        let placeholder: AgentMessage = serde_json::from_value(serde_json::json!({
+            "role": "assistant", "content": [], "stop_reason": "end",
+            "streaming": true, "model": "claude-code/claude-opus", "provider": "",
+            "timestamp": 1
+        }))
+        .unwrap();
+        let mut entry_ids = vec![];
+        for message in [placeholder, user_text("hi")] {
+            let (appended, _) = service
+                .append(
+                    AppendRequest {
+                        session_id: id.clone(),
+                        message: Some(message),
+                        custom: None,
+                        parent_id: None,
+                        entry_id: None,
+                        origin: None,
+                    },
+                    false,
+                )
+                .await
+                .expect("append");
+            entry_ids.push(appended.entry_id);
+        }
+        let update = |entry_id: &str, provider: &str, model: &str| UpdateMessageRequest {
+            session_id: id.clone(),
+            entry_id: entry_id.into(),
+            content: vec![],
+            details: None,
+            usage: None,
+            stop_reason: Some(crate::types::StopReason::End),
+            streaming: false,
+            timestamp: None,
+            provider: Some(provider.into()),
+            model: Some(model.into()),
+            expected_revision: None,
+            origin: None,
+        };
+        let service = &service;
+        let stored = || {
+            let get = GetMessageRequest {
+                session_id: id.clone(),
+                entry_id: entry_ids[0].clone(),
+                include_image_data: None,
+            };
+            async move {
+                match service.get_message(get).await.unwrap().unwrap().entry {
+                    SessionEntry::Message { message, .. } => {
+                        serde_json::to_value(*message).unwrap()
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+
+        service
+            .update_message(update(&entry_ids[0], "claude-code", "claude-opus"), false)
+            .await
+            .expect("final write");
+        let message = stored().await;
+        assert_eq!(message["provider"], "claude-code");
+        assert_eq!(message["model"], "claude-opus");
+
+        service
+            .update_message(update(&entry_ids[0], "", ""), false)
+            .await
+            .expect("empty keeps");
+        let message = stored().await;
+        assert_eq!(message["provider"], "claude-code");
+        assert_eq!(message["model"], "claude-opus");
+
+        let mut on_user = update(&entry_ids[1], "claude-code", "m");
+        on_user.stop_reason = None;
+        let err = service
+            .update_message(on_user, false)
+            .await
+            .expect_err("a user entry has no provider");
+        assert!(matches!(err, SessionError::InvalidEntryKind(_)), "{err}");
     }
 
     #[tokio::test]
