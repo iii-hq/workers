@@ -39,12 +39,16 @@ import {
 } from '@/components/shadcn/dialog'
 import { Checkbox } from '@/components/ui/Checkbox'
 import { Hint } from '@/components/ui/Hint'
-import { SegmentedControl } from '@/components/ui/ModeToggle'
+import { Input } from '@/components/ui/Input'
 import { SearchField } from '@/components/ui/SearchField'
+import { Select, type SelectOption } from '@/components/ui/Select'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
+  type AgentSession,
+  type AgentSessions,
+  attachSession,
   type ConversationPreview,
   type ConversationSource,
   continueHarness,
@@ -55,11 +59,15 @@ import {
   discoveryNotices,
   type ExternalConversation,
   importConversation,
+  listAgentSessions,
+  listedHarnesses,
   type PreviewMessage,
   previewConversation,
   previewNotices,
   projectName,
   promptText,
+  searchSessions,
+  sessionConversation,
   titleFromPrompt,
 } from '@/lib/conversation-import'
 import { errText } from '@/lib/errors'
@@ -104,7 +112,9 @@ export function summaryText(value: ImportSummary): string {
   if (value.imported === 0) return `Nothing imported${failures}`
   const commands =
     value.commands === 0 ? '' : ` · ${plural(value.commands, 'command')}`
-  return `Imported ${plural(value.imported, 'chat')} · ${plural(value.messages, 'message')}${commands}${failures}`
+  const messages =
+    value.messages === 0 ? '' : ` · ${plural(value.messages, 'message')}`
+  return `Imported ${plural(value.imported, 'chat')}${messages}${commands}${failures}`
 }
 
 /** "2h ago" for a source timestamp, in the sidebar's own elapsed copy. */
@@ -409,6 +419,7 @@ function RowStatusLabel({ status }: { status: RowStatus }) {
 
 export function HistoryRow({
   conversation,
+  fullFolder,
   selected,
   open,
   status,
@@ -419,7 +430,9 @@ export function HistoryRow({
   onOpen,
   onKeyDown,
 }: {
-  conversation: ExternalConversation
+  conversation: Omit<ExternalConversation, 'source'>
+  /** Show the whole folder (`homePath(cwd)`) in place of its last segment: a listed source spans many folders, and the row's folder becomes the chat's. */
+  fullFolder?: boolean
   selected: boolean
   open: boolean
   status?: RowStatus
@@ -433,8 +446,12 @@ export function HistoryRow({
   const title = conversationTitle(conversation)
   const project = projectName(conversation.cwd)
   const meta = [
-    // A title that fell back to the project already names it.
-    project && !title.startsWith(`${project} · `) ? project : null,
+    fullFolder
+      ? conversation.cwd && homePath(conversation.cwd)
+      : // A title that fell back to the project already names it.
+        project && !title.startsWith(`${project} · `)
+        ? project
+        : null,
     whenLabel(conversation.updated_at, now),
     conversation.message_count === undefined
       ? null
@@ -923,6 +940,51 @@ export function DiscoveryFailed({
   )
 }
 
+export function SessionsUnavailable({
+  agent,
+  answer,
+  onRetry,
+}: {
+  agent: string
+  answer: Exclude<AgentSessions, { status: 'ok' }>
+  onRetry: () => void
+}) {
+  if (answer.status === 'unsupported') {
+    return <Placeholder icon={FolderX} title={answer.message} />
+  }
+  if (answer.status === 'sign_in') {
+    return (
+      <Placeholder
+        icon={TriangleAlert}
+        title={`Sign in to ${agent}`}
+        actions={
+          <Button variant="secondary" onClick={onRetry}>
+            Check again
+          </Button>
+        }
+      >
+        {answer.message}
+      </Placeholder>
+    )
+  }
+  return (
+    <Placeholder
+      role="alert"
+      icon={TriangleAlert}
+      tone="alert"
+      title={`${agent} could not list its sessions`}
+      actions={
+        <Button variant="secondary" onClick={onRetry}>
+          <RotateCw aria-hidden />
+          Retry
+        </Button>
+      }
+    >
+      {answer.message}
+    </Placeholder>
+  )
+}
+
 const LEFT_BEHIND =
   'Messages and commands come across; reasoning, attachments and subagents stay behind.'
 
@@ -938,6 +1000,7 @@ export function ImportFooter({
   onRetryFailed,
   onOpen,
   continueIn,
+  listedIn,
 }: {
   phase: 'browse' | 'importing' | 'done'
   selectedCount: number
@@ -950,6 +1013,8 @@ export function ImportFooter({
     checked: boolean
     onChange: (checked: boolean) => void
   } | null
+  /** The agent a listed source's sessions continue in: every row continues, so there is no choice. */
+  listedIn?: string
   onCancel: () => void
   onImport: () => void
   onImportMore: () => void
@@ -1034,9 +1099,11 @@ export function ImportFooter({
         ) : null}
         <p className="flex items-start gap-2 text-body leading-5 text-ink-faint">
           <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
-          {continueIn?.checked
-            ? `${continueIn.name} picks each session up with everything it remembers. Close the session where it is open first.`
-            : LEFT_BEHIND}
+          {listedIn
+            ? `Each chat opens empty, and ${listedIn} picks the session up with everything it remembers. Close the session where it is open first.`
+            : continueIn?.checked
+              ? `${continueIn.name} picks each session up with everything it remembers. Close the session where it is open first.`
+              : LEFT_BEHIND}
         </p>
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-2">
@@ -1044,9 +1111,11 @@ export function ImportFooter({
           Cancel
         </Button>
         <Button disabled={!canImport} onClick={onImport}>
-          {selectedCount === 0
-            ? 'Import'
-            : `Import ${plural(selectedCount, 'chat')}`}
+          {listedIn
+            ? `Continue in ${listedIn}`
+            : selectedCount === 0
+              ? 'Import'
+              : `Import ${plural(selectedCount, 'chat')}`}
         </Button>
       </div>
     </div>
@@ -1063,6 +1132,11 @@ export function ImportConversationsDialog({
   onImported: (id: string) => void
 }) {
   const [source, setSource] = useState<ConversationSource>('codex')
+  // The listed source picked; null means the file source `source`.
+  const [agentId, setAgentId] = useState<string | null>(null)
+  const [sessions, setSessions] = useState<AgentSessions | null>(null)
+  const [folderDraft, setFolderDraft] = useState('')
+  const [folder, setFolder] = useState('')
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState('')
   const [retry, setRetry] = useState(0)
@@ -1088,6 +1162,14 @@ export function ImportConversationsDialog({
   const caps = useChatCapabilities(open)
   const catalog = useHarnessCatalog(open && caps.harnesses)
   const agent = continueHarness(source, catalog, caps.adoptHarnesses)
+  const listed = listedHarnesses(catalog, caps.sessionHarnesses)
+  // An agent that leaves the catalogue drops the dialog back to the file source.
+  const listedAgent = listed.find((h) => h.id === agentId) ?? null
+  const listedAgentId = listedAgent?.id ?? null
+  const sourceOptions: SelectOption<string>[] = [
+    ...SOURCE_OPTIONS,
+    ...listed.map((h) => ({ value: h.id, label: h.name })),
+  ]
   const [continueInAgent, setContinueInAgent] = useState(true)
   const continuing = agent !== null && continueInAgent
 
@@ -1108,7 +1190,13 @@ export function ImportConversationsDialog({
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly reruns the same discovery request.
   useEffect(() => {
     generation.current += 1
-    if (!open) return
+    if (!open) {
+      // Closing forgets a picked agent: the next opening starts no agent until one is picked.
+      setAgentId(null)
+      return
+    }
+    // Search must never reach the agent; only the listing effect reads it.
+    if (listedAgentId) return
     let cancelled = false
     setLoading(true)
     // A new search keeps the current list on screen until the next one lands;
@@ -1139,12 +1227,12 @@ export function ImportConversationsDialog({
     return () => {
       cancelled = true
     }
-  }, [open, source, search, retry])
+  }, [open, source, search, retry, listedAgentId])
 
   useEffect(() => {
     setPreview(null)
     setPreviewError('')
-    if (!openId || !open) {
+    if (!openId || !open || listedAgentId) {
       setPreviewLoading(false)
       return
     }
@@ -1163,10 +1251,45 @@ export function ImportConversationsDialog({
     return () => {
       cancelled = true
     }
-  }, [source, openId, open])
+  }, [source, openId, open, listedAgentId])
 
-  const conversations = discovery?.conversations ?? []
-  const openConversation = conversations.find((c) => c.id === openId) ?? null
+  // biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly asks the agent again.
+  useEffect(() => {
+    if (!open || !listedAgentId) return
+    let cancelled = false
+    setSelected(new Set())
+    setStatus({})
+    setFailures({})
+    setSummary(null)
+    setPhase('browse')
+    setError('')
+    setSessions(null) // unmounts SessionsUnavailable, so Retry and Check again are gone while the agent is asked
+    setLoading(true)
+    void listAgentSessions(listedAgentId, folder || undefined).then(
+      (answer) => {
+        if (cancelled) return
+        setSessions(answer)
+        setOpenId(
+          answer.status === 'ok'
+            ? (answer.sessions[0]?.agent_session_id ?? null)
+            : null,
+        )
+        setLoading(false)
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [open, listedAgentId, folder, retry])
+
+  const conversations: Omit<ExternalConversation, 'source'>[] = listedAgent
+    ? sessions?.status === 'ok'
+      ? searchSessions(sessions.sessions, search).map(sessionConversation)
+      : []
+    : (discovery?.conversations ?? [])
+  // Only PreviewPane reads it, and only for a file source.
+  const openConversation =
+    discovery?.conversations.find((c) => c.id === openId) ?? null
   const selectedIds = conversations
     .filter((c) => selected.has(c.id))
     .map((c) => c.id)
@@ -1175,13 +1298,24 @@ export function ImportConversationsDialog({
   const someSelected = selectedIds.length > 0 && !allSelected
   const notices = discovery ? discoveryNotices(discovery) : null
 
-  function switchSource(next: ConversationSource) {
-    if (busy || next === source) return
+  function switchSource(next: string) {
+    if (busy || next === (listedAgentId ?? source)) return
     setQuery('')
     setSearch('')
     setOpenId(null)
     setStep('list')
-    setSource(next)
+    setFolderDraft('')
+    setFolder('')
+    setSessions(null)
+    const file = SOURCE_OPTIONS.find((o) => o.value === next)
+    if (file) {
+      setAgentId(null)
+      setSource(file.value)
+    } else {
+      setAgentId(next)
+      // The file list's footer, skipped count and notices all read `discovery`.
+      setDiscovery(null)
+    }
   }
 
   function toggle(id: string) {
@@ -1254,8 +1388,13 @@ export function ImportConversationsDialog({
 
   async function importIds(ids: string[]) {
     if (ids.length === 0) return
+    const listedRows: AgentSession[] | null =
+      listedAgent && sessions?.status === 'ok' ? sessions.sessions : null
+    // Every listed row, not only the searched ones, so "Retry failed" still titles a row the search now hides.
     const titles = new Map(
-      conversations.map((c) => [c.id, conversationTitle(c)]),
+      (listedRows ? listedRows.map(sessionConversation) : conversations).map(
+        (c) => [c.id, conversationTitle(c)],
+      ),
     )
     setPhase('importing')
     setStep('list')
@@ -1275,15 +1414,26 @@ export function ImportConversationsDialog({
       })
       setStatus((value) => ({ ...value, [id]: 'importing' }))
       try {
-        const result = await importConversation(
-          source,
-          id,
-          continuing ? agent.id : undefined,
-        )
-        imported += 1
-        messages += result.total_messages
-        commands += result.imported_commands ?? 0
-        lastSessionId = result.session_id
+        if (listedAgent && listedRows) {
+          const session = listedRows.find((s) => s.agent_session_id === id)
+          const title = titles.get(id)
+          // The run blocks every way the list can change (busy); a row that is gone fails like any other row.
+          if (!session || title === undefined)
+            throw new Error('This session is no longer in the list.')
+          const result = await attachSession(listedAgent.id, session, title)
+          imported += 1
+          lastSessionId = result.session_id
+        } else {
+          const result = await importConversation(
+            source,
+            id,
+            continuing ? agent.id : undefined,
+          )
+          imported += 1
+          messages += result.total_messages
+          commands += result.imported_commands ?? 0
+          lastSessionId = result.session_id
+        }
         setStatus((value) => ({ ...value, [id]: 'done' }))
       } catch (e) {
         failed += 1
@@ -1315,10 +1465,15 @@ export function ImportConversationsDialog({
   const showSkeleton = loading && !discovery
   const unavailable = discovery !== null && !discovery.available
   const noResults =
-    discovery?.available === true && conversations.length === 0 && !loading
-  const countLabel = discovery?.available
-    ? `${conversations.length}${discovery.next_cursor ? '+' : ''}`
-    : ''
+    (listedAgent ? sessions?.status === 'ok' : discovery?.available === true) &&
+    conversations.length === 0 &&
+    !loading
+  const countLabel =
+    listedAgent && sessions?.status === 'ok'
+      ? `${conversations.length}${sessions.truncated ? '+' : ''}`
+      : discovery?.available
+        ? `${conversations.length}${discovery.next_cursor ? '+' : ''}`
+        : ''
 
   return (
     <Dialog
@@ -1333,21 +1488,20 @@ export function ImportConversationsDialog({
             Import chats
           </DialogTitle>
           <DialogDescription className="mt-1 font-inter text-sm text-ink-faint">
-            Pick up Codex and Claude Code sessions from this machine where they
-            left off.
+            Pick up your agents' sessions from this machine where they left off.
           </DialogDescription>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 pt-4 pb-3">
-          <SegmentedControl
-            variant="radio"
+          <Select
             aria-label="History source"
-            value={source}
+            className="shrink-0"
+            value={listedAgentId ?? source}
+            options={sourceOptions}
             onChange={switchSource}
-            options={SOURCE_OPTIONS}
           />
           <SearchField
-            className="min-w-[12rem] flex-1"
+            className="min-w-32 flex-1"
             name="import-search"
             aria-label="Search by title or project"
             placeholder="Search by title or project"
@@ -1361,12 +1515,38 @@ export function ImportConversationsDialog({
             }}
             disabled={busy || unavailable}
           />
+          {listedAgent ? (
+            <Input
+              className="min-w-32 flex-1"
+              aria-label="Filter by folder path"
+              placeholder="Filter by folder path"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              enterKeyHint="search"
+              value={folderDraft}
+              onChange={setFolderDraft}
+              disabled={busy || loading}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  setFolder(folderDraft.trim())
+                }
+              }}
+            />
+          ) : null}
         </div>
 
         <div className="@container flex min-h-0 flex-1 flex-col border-t border-border px-5 pt-3">
           {error ? (
             <DiscoveryFailed
               error={error}
+              onRetry={() => setRetry((value) => value + 1)}
+            />
+          ) : listedAgent && sessions && sessions.status !== 'ok' ? (
+            <SessionsUnavailable
+              agent={listedAgent.name}
+              answer={sessions}
               onRetry={() => setRetry((value) => value + 1)}
             />
           ) : unavailable ? (
@@ -1397,6 +1577,19 @@ export function ImportConversationsDialog({
                 {discovery?.next_cursor
                   ? 'None of the newest histories match. Older ones have not been searched yet.'
                   : 'Search matches chat titles and folders.'}
+              </Placeholder>
+            ) : listedAgent ? (
+              <Placeholder
+                icon={MessagesSquare}
+                title={
+                  folder
+                    ? `No ${listedAgent.name} sessions in this folder`
+                    : `No ${listedAgent.name} sessions`
+                }
+              >
+                {folder
+                  ? 'Check the folder, or clear it and press Enter to list every folder.'
+                  : "Some agents list only one folder's sessions. Type its path above and press Enter."}
               </Placeholder>
             ) : (
               <Placeholder
@@ -1434,7 +1627,9 @@ export function ImportConversationsDialog({
                           className="size-4 animate-spin motion-reduce:animate-none"
                           aria-hidden
                         />
-                        Reading {conversationSources[source]} history
+                        {listedAgent
+                          ? `Asking ${listedAgent.name} for its sessions`
+                          : `Reading ${conversationSources[source]} history`}
                       </span>
                     </>
                   ) : (
@@ -1488,6 +1683,7 @@ export function ImportConversationsDialog({
                     <HistoryRow
                       key={conversation.id}
                       conversation={conversation}
+                      fullFolder={listedAgent !== null}
                       selected={selected.has(conversation.id)}
                       open={conversation.id === openId}
                       status={status[conversation.id]}
@@ -1497,7 +1693,9 @@ export function ImportConversationsDialog({
                       onToggle={() => toggle(conversation.id)}
                       onOpen={() => {
                         setOpenId(conversation.id)
-                        setStep('preview')
+                        // A listed session has no preview step: opening it ticks it.
+                        if (listedAgent) toggle(conversation.id)
+                        else setStep('preview')
                       }}
                       onKeyDown={(event) => rowKeyDown(conversation.id, event)}
                     />
@@ -1549,24 +1747,42 @@ export function ImportConversationsDialog({
                       </Hint>
                     ) : null}
                   </p>
+                ) : listedAgent &&
+                  sessions?.status === 'ok' &&
+                  sessions.truncated ? (
+                  <p className="flex h-8 shrink-0 items-center gap-1.5 border-t border-border px-3 font-inter text-xs text-ink-faint">
+                    <Info className="size-4 shrink-0" aria-hidden />
+                    {`${listedAgent.name} has more sessions than this list shows. Type a folder to narrow it.`}
+                  </p>
                 ) : null}
               </div>
               <div
                 data-step={step}
                 className="flex min-h-0 flex-col pb-3 data-[step=list]:hidden @2xl:data-[step=list]:flex"
               >
-                <PreviewPane
-                  source={source}
-                  conversation={openConversation}
-                  preview={preview}
-                  error={previewError}
-                  loading={previewLoading || showSkeleton}
-                  selected={openId !== null && selected.has(openId)}
-                  busy={busy}
-                  continuing={continuing}
-                  onToggle={openId ? () => toggle(openId) : undefined}
-                  onBack={() => setStep('list')}
-                />
+                {listedAgent ? (
+                  <section
+                    aria-label="Preview"
+                    className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-card-edge"
+                  >
+                    <Placeholder icon={MessagesSquare} title="No preview">
+                      {`${listedAgent.name} keeps each session's messages to itself. The chat opens empty, and ${listedAgent.name} picks up where the session left off.`}
+                    </Placeholder>
+                  </section>
+                ) : (
+                  <PreviewPane
+                    source={source}
+                    conversation={openConversation}
+                    preview={preview}
+                    error={previewError}
+                    loading={previewLoading || showSkeleton}
+                    selected={openId !== null && selected.has(openId)}
+                    busy={busy}
+                    continuing={continuing}
+                    onToggle={openId ? () => toggle(openId) : undefined}
+                    onBack={() => setStep('list')}
+                  />
+                )}
               </div>
             </div>
           )}
@@ -1580,7 +1796,7 @@ export function ImportConversationsDialog({
             progress={progress}
             summary={summary}
             continueIn={
-              agent
+              !listedAgent && agent
                 ? {
                     name: agent.name,
                     checked: continueInAgent,
@@ -1588,6 +1804,7 @@ export function ImportConversationsDialog({
                   }
                 : null
             }
+            listedIn={listedAgent?.name}
             onCancel={() => onOpenChange(false)}
             onImport={() => void importIds(selectedIds)}
             onImportMore={importMore}

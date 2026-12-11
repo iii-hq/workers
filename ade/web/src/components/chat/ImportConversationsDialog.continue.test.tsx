@@ -35,6 +35,13 @@ let failFirstImport = false
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches:
+      query === '(max-width: 767px)' ||
+      query === '(prefers-reduced-motion: reduce)',
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
   failFirstImport = false
   mocks.call.mockReset().mockImplementation(async (id) => {
     if (id === 'ade::conversations::discover')
@@ -125,20 +132,119 @@ const imports = () =>
     .filter(([id]) => id === 'ade::conversations::import')
     .map(([, payload]) => payload)
 
-async function openOnClaudeCode() {
+async function openDialog(onImported = vi.fn(), open = true) {
   await act(async () =>
     root.render(
       <TooltipProvider>
         <ImportConversationsDialog
-          open
+          open={open}
           onOpenChange={vi.fn()}
-          onImported={vi.fn()}
+          onImported={onImported}
         />
       </TooltipProvider>,
     ),
   )
   await flush()
-  await click(button('Claude Code'))
+}
+const sourceSelect = () => {
+  // The phone Select's trigger; today's segmented control carries the same label but no popup.
+  const trigger = document.querySelector<HTMLElement>(
+    'button[aria-label="History source"][aria-haspopup]',
+  )
+  if (!trigger) throw new Error('no source select')
+  return trigger
+}
+async function pickSource(name: string) {
+  await click(sourceSelect())
+  await click(button(name)) // the sheet's row, the last match in the document
+}
+async function openOnClaudeCode() {
+  await openDialog()
+  await pickSource('Claude Code')
+}
+const sourceNames = () =>
+  [...document.querySelectorAll('input[type="radio"]')].map((input) =>
+    input.closest('label')?.textContent?.trim(),
+  )
+const listings = () =>
+  mocks.call.mock.calls.filter(([id]) => id.endsWith('::harness::sessions'))
+const sessionCalls = (harness = 'acp-opencode') =>
+  mocks.call.mock.calls
+    .filter(([id]) => id === `${harness}::harness::sessions`)
+    .map(([, payload]) => payload)
+const attaches = () =>
+  mocks.call.mock.calls
+    .filter(([id]) => id === 'ade::conversations::attach')
+    .map(([, payload]) => payload)
+const folderInput = () => {
+  const input = document.querySelector<HTMLInputElement>(
+    'input[aria-label="Filter by folder path"]',
+  )
+  if (!input) throw new Error('no folder field')
+  return input
+}
+const row = (id: string) => document.querySelector(`[data-import-row="${id}"]`)
+const retryButtons = () =>
+  [...document.querySelectorAll('button')].filter(
+    (b) => b.textContent?.trim() === 'Retry',
+  )
+async function typeInto(input: HTMLInputElement, value: string) {
+  const setValue = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    'value',
+  )?.set
+  await act(async () => {
+    setValue?.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await flush()
+}
+async function pressEnter(input: HTMLInputElement) {
+  await act(async () =>
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  )
+  await flush()
+}
+const listed = {
+  agent_session_id: 'ses_1',
+  cwd: '/work/app',
+  title: 'Fix the parser',
+  updated_at: '2026-12-10T09:00:00Z',
+}
+function withAgents(
+  sessions: (payload: unknown, id: string) => unknown,
+  attach: () => Promise<unknown> = async () => ({ session_id: 'chat-1' }),
+) {
+  setChatCapabilitiesForTests({
+    harnesses: true,
+    adoptHarnesses: ['acp-claude', 'acp-grok', 'acp-opencode'],
+    sessionHarnesses: ['acp-claude', 'acp-grok', 'acp-opencode'],
+  })
+  const agent = (id: string, name: string, state: 'ready' | 'sign_in') => ({
+    id,
+    name,
+    description: '',
+    worker: 'acp-client',
+    state,
+    capabilities: ALL_HARNESS_CAPABILITIES,
+  })
+  setHarnessCatalogForTests({
+    default: 'iii',
+    harnesses: [
+      BUILT_IN_HARNESS,
+      agent('acp-claude', 'Claude Code', 'ready'),
+      agent('acp-opencode', 'OpenCode', 'ready'),
+      agent('acp-grok', 'Grok Build', 'sign_in'),
+    ],
+  })
+  const files = mocks.call.getMockImplementation()
+  mocks.call.mockImplementation(async (id, payload) => {
+    if (id.endsWith('::harness::sessions')) return sessions(payload, id)
+    if (id === 'ade::conversations::attach') return attach()
+    return files?.(id, payload)
+  })
 }
 
 it('continues in the agent by default, and imports a copy with the box off', async () => {
@@ -212,19 +318,8 @@ it('continues a Codex history in Codex', async () => {
       },
     ],
   })
-  await act(async () =>
-    root.render(
-      <TooltipProvider>
-        <ImportConversationsDialog
-          open
-          onOpenChange={vi.fn()}
-          onImported={vi.fn()}
-        />
-      </TooltipProvider>,
-    ),
-  )
-  await flush()
-  await click(button('Codex'))
+  await openDialog()
+  await pickSource('Codex')
   expect(button('Continue in Codex').textContent?.trim()).toBe(
     'Continue in Codex',
   )
@@ -236,4 +331,191 @@ it('continues a Codex history in Codex', async () => {
   expect(imports()).toEqual([
     { source: 'codex', id: history.id, continue_in: 'acp-codex' },
   ])
+})
+
+it('lists an agent’s own sessions and continues the chosen one in it', async () => {
+  withAgents(() => ({ status: 'ok', sessions: [listed], truncated: false }))
+  const onImported = vi.fn()
+  await openDialog(onImported)
+  expect(listings()).toEqual([]) // opening starts no agent
+  await click(sourceSelect())
+  // Claude Code's own agent is not offered twice; the signed-out agent is offered.
+  expect(sourceNames()).toEqual([
+    'Codex',
+    'Claude Code',
+    'OpenCode',
+    'Grok Build',
+  ])
+  const previews = () =>
+    mocks.call.mock.calls.filter(([id]) => id === 'ade::conversations::preview')
+      .length
+  const previewsBefore = previews() // the Codex list opened first and previewed its first row
+  await click(button('OpenCode'))
+  expect(sessionCalls()).toEqual([{}])
+  expect(document.body.textContent).toContain('Fix the parser')
+  expect(document.body.textContent).toContain('No preview')
+  await click(
+    document.querySelector<HTMLElement>(
+      '[data-import-row="ses_1"] [aria-label^="Select "]',
+    )!,
+  )
+  await click(button('Continue in OpenCode'))
+  expect(attaches()).toEqual([
+    {
+      harness: 'acp-opencode',
+      agent_session_id: 'ses_1',
+      cwd: '/work/app',
+      title: 'Fix the parser',
+    },
+  ])
+  expect(imports()).toEqual([])
+  expect(previews()).toBe(previewsBefore)
+  await click(button('Open chat'))
+  expect(onImported).toHaveBeenCalledWith('chat-1')
+})
+
+it('asks the agent again only when a folder is entered, one list at a time, and searches on the client', async () => {
+  let answerFolder: (answer: unknown) => void = () => {}
+  const rows = [
+    listed,
+    { ...listed, agent_session_id: 'ses_2', title: 'Ship the docs' },
+  ]
+  withAgents((payload) =>
+    (payload as { cwd?: string }).cwd === undefined
+      ? { status: 'ok', sessions: rows, truncated: true }
+      : new Promise((resolve) => {
+          answerFolder = resolve
+        }),
+  )
+  await openDialog()
+  await pickSource('OpenCode')
+  expect(document.body.textContent).toContain(
+    'OpenCode has more sessions than this list shows. Type a folder to narrow it.',
+  )
+  await typeInto(
+    document.querySelector<HTMLInputElement>('input[name="import-search"]')!,
+    'docs',
+  )
+  expect(row('ses_1')).toBeNull()
+  expect(row('ses_2')).not.toBeNull()
+  const folder = folderInput()
+  await typeInto(folder, '/work/app')
+  expect(sessionCalls()).toEqual([{}])
+  await pressEnter(folder)
+  expect(sessionCalls()).toEqual([{}, { cwd: '/work/app' }])
+  // While the agent is asked, the field is disabled.
+  expect(folder.disabled).toBe(true)
+  await act(async () =>
+    answerFolder({ status: 'ok', sessions: rows, truncated: false }),
+  )
+  await flush()
+  expect(folder.disabled).toBe(false)
+  expect(row('ses_2')).not.toBeNull()
+  expect(document.body.textContent).not.toContain(
+    'has more sessions than this list shows',
+  )
+})
+
+it('tells the person to type a folder when an agent lists nothing without one', async () => {
+  withAgents((payload) => ({
+    status: 'ok',
+    sessions: (payload as { cwd?: string }).cwd ? [listed] : [],
+    truncated: false,
+  }))
+  await openDialog()
+  await pickSource('OpenCode')
+  expect(document.body.textContent).toContain('No OpenCode sessions')
+  expect(document.body.textContent).toContain(
+    "Some agents list only one folder's sessions. Type its path above and press Enter.",
+  )
+  expect(document.querySelector('[role="alert"]')).toBeNull()
+  await typeInto(folderInput(), '/work/app')
+  await pressEnter(folderInput())
+  expect(row('ses_1')).not.toBeNull()
+})
+
+it('says a list that failed, and offers no retry while the agent is asked again', async () => {
+  let answerAgain: (answer: unknown) => void = () => {}
+  let asked = 0
+  withAgents(() => {
+    asked += 1
+    if (asked === 1) throw new Error('The agent exited before it answered.')
+    return new Promise((resolve) => {
+      answerAgain = resolve
+    })
+  })
+  await openDialog()
+  await pickSource('OpenCode')
+  expect(document.body.textContent).toContain(
+    'OpenCode could not list its sessions',
+  )
+  expect(document.body.textContent).toContain(
+    'The agent exited before it answered.',
+  )
+  await click(button('Retry'))
+  expect(sessionCalls()).toEqual([{}, {}])
+  expect(document.body.textContent).toContain(
+    'Asking OpenCode for its sessions',
+  )
+  expect(retryButtons()).toEqual([])
+  expect(folderInput().disabled).toBe(true)
+  await act(async () =>
+    answerAgain({ status: 'ok', sessions: [listed], truncated: false }),
+  )
+  await flush()
+  expect(row('ses_1')).not.toBeNull()
+})
+
+it('offers a signed-out agent and shows its sign-in sentence in place of its list', async () => {
+  withAgents(() => ({
+    status: 'sign_in',
+    message: 'Sign in on this computer, then check again.',
+  }))
+  await openDialog()
+  await pickSource('Grok Build')
+  expect(sessionCalls('acp-grok')).toEqual([{}])
+  expect(document.body.textContent).toContain('Sign in to Grok Build')
+  expect(document.body.textContent).toContain(
+    'Sign in on this computer, then check again.',
+  )
+  expect(document.querySelector('[data-import-row]')).toBeNull()
+})
+
+it('keeps a refused session selected, with its sentence, after Import more', async () => {
+  let refuse = true
+  withAgents(
+    () => ({ status: 'ok', sessions: [listed], truncated: false }),
+    async () => {
+      if (refuse) {
+        refuse = false
+        throw new Error('Another chat already continues this OpenCode session.')
+      }
+      return { session_id: 'chat-1' }
+    },
+  )
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(
+    document.querySelector<HTMLElement>(
+      '[data-import-row="ses_1"] [aria-label^="Select "]',
+    )!,
+  )
+  await click(button('Continue in OpenCode'))
+  expect(document.body.textContent).toContain('Nothing imported · 1 failed')
+  await click(button('Import more'))
+  expect(button('Continue in OpenCode').hasAttribute('disabled')).toBe(false)
+  expect(document.body.textContent).toContain(
+    'Another chat already continues this OpenCode session.',
+  )
+})
+
+it('forgets the picked agent when the dialog closes', async () => {
+  withAgents(() => ({ status: 'ok', sessions: [listed], truncated: false }))
+  await openDialog()
+  await pickSource('OpenCode')
+  expect(sessionCalls()).toEqual([{}])
+  await openDialog(vi.fn(), false)
+  await openDialog()
+  expect(listings()).toHaveLength(1) // still only the first pick's list: reopening starts no agent
+  expect(sourceSelect().textContent?.trim()).toBe('Codex')
 })
