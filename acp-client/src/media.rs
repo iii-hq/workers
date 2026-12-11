@@ -292,6 +292,26 @@ fn blank(value: &mut Value, known: &[&str], in_image: bool) {
     }
 }
 
+/// `update` carries what [`Pictures::prepare`] resolves: a message chunk's
+/// `image`, `resource` or `resource_link`, or an image in a tool call's
+/// content. Any other is the same prepared or not.
+pub fn carries_pictures(update: &Value) -> bool {
+    match update.get("sessionUpdate").and_then(Value::as_str) {
+        Some("agent_message_chunk") => matches!(
+            update["content"]["type"].as_str(),
+            Some("image" | "resource" | "resource_link")
+        ),
+        Some("tool_call" | "tool_call_update") => {
+            update["content"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item["type"] == "content" && item["content"]["type"] == "image")
+            })
+        }
+        _ => false,
+    }
+}
+
 /// A picture to park: its kind and its bytes as base64.
 struct Picture {
     kind: Kind,

@@ -364,3 +364,76 @@ async fn a_tool_snapshot_a_later_one_replaced_is_deleted_at_the_turns_end() {
     .await;
     assert_eq!(deleted(&s.host), ["a_1"]);
 }
+
+async fn cancel(s: &Started) {
+    let payload = json!({"session_id": "s1", "turn_id": "t1", "_caller_worker_id": "w"});
+    let answer = s.host.invoke("acp-fake::harness::cancel", payload).await;
+    assert_eq!(answer.unwrap(), json!({"cancelling": true}));
+}
+
+/// Parks the first `ok` pictures as `a_1`, `a_2`…; the next ones hang, as
+/// a hung engine does, for the call's 30 s.
+fn parks_then_hangs(host: &FakeHost, ok: usize) {
+    let n = Arc::new(AtomicUsize::new(0));
+    host.answer_with("session::put-attachment", move |_| {
+        let i = n.fetch_add(1, Ordering::SeqCst);
+        match i < ok {
+            true => Ok(json!({"attachment": {"attachment_id": format!("a_{}", i + 1)}})),
+            false => Err(support::HANG.into()),
+        }
+    });
+}
+
+#[tokio::test]
+async fn a_stop_while_pictures_are_parked_ends_the_turn_and_deletes_what_was_parked() {
+    let picture = json!({"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": b64(PNG)}});
+    let updates = json!([
+        {"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mimeType": "image/png", "data": b64(PNG)}},
+        {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Screenshots", "kind": "other", "status": "pending"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress", "content": [picture, picture]},
+    ]);
+    let script = json!({"prompts": [{"updates": updates, "then": "stall"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    parks_then_hangs(&s.host, 2);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    support::eventually("the third picture is being parked", || async {
+        parked(&s.host).len() == 3
+    })
+    .await;
+    let asked = std::time::Instant::now();
+    cancel(&s).await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert!(asked.elapsed() < std::time::Duration::from_secs(3));
+    assert!(s.methods().iter().any(|m| m == "session/cancel"));
+    // The reply's picture was written; the tool's first one, parked, never
+    // was: it goes. The update the stop dropped is written as its lines.
+    let entries = s.host.transcript("s1");
+    assert_eq!(entries[0]["message"]["content"][0]["attachment_id"], "a_1");
+    support::eventually("the unused picture is deleted", || async {
+        !deleted(&s.host).is_empty()
+    })
+    .await;
+    assert_eq!(deleted(&s.host), ["a_2"]);
+}
+
+#[tokio::test]
+async fn an_agent_that_ignores_the_stop_is_killed_on_time_while_a_picture_is_parked() {
+    let image = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mimeType": "image/png", "data": b64(PNG)}});
+    let script = json!({"ignore_cancel": true, "prompts": [{"updates": [image], "then": "stall"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    parks_then_hangs(&s.host, 0);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    support::eventually("the picture is being parked", || async {
+        parked(&s.host).len() == 1
+    })
+    .await;
+    let asked = std::time::Instant::now();
+    cancel(&s).await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert!(asked.elapsed() < std::time::Duration::from_secs(3));
+    let entries = s.host.transcript("s1");
+    assert_eq!(
+        entries[0]["message"]["content"],
+        json!([{"type": "text", "text": "[image: image/png, not shown]"}])
+    );
+}
