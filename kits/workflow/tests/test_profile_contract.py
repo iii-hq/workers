@@ -1125,7 +1125,7 @@ class ProfileContractTests(unittest.TestCase):
         head, body = self.core[len("---\n"):].split("\n---\n", 1)
         self.assertIn("extends: iii", head.splitlines())
         # 0.2.0: the lean core; what it does not hold is a module or the program, loaded on demand.
-        self.assertLessEqual(len(body), 13500)
+        self.assertLessEqual(len(body), 13800)
         self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])
 
     def test_the_core_loads_the_program_alone_on_its_triggers(self):
@@ -1765,8 +1765,13 @@ class ProfileContractTests(unittest.TestCase):
         # Measured on the application-build suite: every session that lost points had not opened its page in a browser.
         self.assertHasAll(self.core, [
             "What the goal delivers to run (a worker's functions, a page a person sees) is also checked running, when "
-            "this session can start it: call its functions, and open its page in a real browser and use it as its user "
-            'would (`engine::functions::list {"prefix":"browser::"}` finds the browser); then stop what you started.',
+            'this session can start it: start it with `shell::exec_bg {"command":"node","args":["src/index.mjs"],'
+            '"cwd":"<dir>"}` (the program itself, never `&` or `nohup`; `env` sets its variables; a `shell::exec` that '
+            "leaves a process behind hangs until its limit), call its functions, and open its page in a real browser and "
+            'use it as its user would (`engine::functions::list {"prefix":"browser::"}` finds the browser); then stop it '
+            'with `shell::kill {"job_id":…}`.',
+            "A goal that names its own tool for running commands (a container or sandbox function) runs its commands, "
+            "checks and git through that tool, never through `shell::exec`.",
             "A passing test does not show that a page works; what you could not run goes under Not checked."])
 
     def test_no_wake_is_left_armed_at_the_report(self):
