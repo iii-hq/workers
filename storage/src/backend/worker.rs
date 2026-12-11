@@ -256,7 +256,9 @@ fn provider_failure(function_id: &str, error: &Value, context: Failure) -> Backe
             if context.sized
                 && cap.is_some_and(|cap| size > cap)
                 && context.body.is_none_or(|body| body == size)
-                && context.length.is_none_or(|length| size <= length) =>
+                && context.length.is_none_or(|length| size <= length)
+                // No object has more than `u64::MAX - offset` bytes past it.
+                && context.offset.is_none_or(|offset| size <= u64::MAX - offset) =>
         {
             BackendError::ObjectTooLarge {
                 actual_size: size,
@@ -1415,6 +1417,29 @@ mod tests {
             .await
             .unwrap_err();
         assert!(is_provider_error(list));
+    }
+
+    #[tokio::test]
+    async fn too_large_for_a_span_that_cannot_exist_is_a_provider_error() {
+        // From offset u64::MAX no object has more than 0 bytes left.
+        let caller = Canned::new(Ok(json!({
+            "error": { "code": "OBJECT_TOO_LARGE", "size": 10485761 }
+        })));
+        let err = backend(caller)
+            .get(GetReq {
+                key: "k".into(),
+                range: Some(ByteRange {
+                    offset: u64::MAX,
+                    length: None,
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, BackendError::Provider { inner_code: Some(code), .. } if code == "OBJECT_TOO_LARGE"),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
