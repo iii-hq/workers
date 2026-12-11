@@ -43,9 +43,10 @@ impl RpcError {
         matches!(self, Self::Remote { code, .. } if *code == Self::AUTH_REQUIRED)
     }
 
-    /// The agent's sentence when another client has the session open;
-    /// `data.reason` is the only stable field.
-    pub fn in_use(&self) -> Option<&str> {
+    /// The agent's sentence when another client has the session open, or
+    /// the whole error when that sentence is blank; `data.reason` is the
+    /// only stable field.
+    pub fn in_use(&self) -> Option<String> {
         match self {
             Self::Remote {
                 message,
@@ -53,8 +54,13 @@ impl RpcError {
                 ..
             } if data["reason"] == "thread_active_writer" => {
                 // The ACP SDK adds this prefix, not the agent.
-                Some(message.strip_prefix("Invalid request: ").unwrap_or(message))
-                    .filter(|sentence| !sentence.trim().is_empty())
+                let sentence = message.strip_prefix("Invalid request: ").unwrap_or(message);
+                // Blank still counts: the reason decides, and the agent still holds the session.
+                Some(if sentence.trim().is_empty() {
+                    self.to_string()
+                } else {
+                    sentence.to_string()
+                })
             }
             _ => None,
         }
@@ -417,15 +423,23 @@ mod tests {
         };
         let held = json!({"reason": "thread_active_writer", "threadId": "t"});
         assert_eq!(
-            error("Invalid request: busy", Some(held.clone())).in_use(),
+            error("Invalid request: busy", Some(held.clone()))
+                .in_use()
+                .as_deref(),
             Some("busy")
         );
-        assert_eq!(error("busy", Some(held.clone())).in_use(), Some("busy"));
         assert_eq!(
-            error("Invalid request: ", Some(held.clone())).in_use(),
-            None
+            error("busy", Some(held.clone())).in_use().as_deref(),
+            Some("busy")
         );
-        assert_eq!(error("", Some(held)).in_use(), None);
+        for blank in [
+            error("Invalid request: ", Some(held.clone())),
+            error("", Some(held)),
+        ] {
+            let sentence = blank.in_use();
+            assert_eq!(sentence, Some(blank.to_string()));
+            assert!(!sentence.unwrap().trim().is_empty());
+        }
         assert_eq!(
             error("busy", Some(json!({"reason": "archived"}))).in_use(),
             None

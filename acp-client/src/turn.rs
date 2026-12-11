@@ -120,7 +120,7 @@ impl From<RpcError> for Failure {
         if error.is_auth_required() {
             Failure::SignIn
         } else if let Some(sentence) = error.in_use() {
-            Failure::InUse(sentence.to_string())
+            Failure::InUse(sentence)
         } else {
             Failure::Other(error.to_string())
         }

@@ -514,6 +514,27 @@ async fn a_session_open_in_another_client_fails_the_turn_and_stays_adopted() {
 }
 
 #[tokio::test]
+async fn an_in_use_refusal_with_no_sentence_still_keeps_the_session() {
+    let refused = json!({
+        "code": -32600,
+        "message": "",
+        "data": {"reason": "thread_active_writer", "threadId": "fake-7", "details": "thread fake-7 already has an active writer"},
+    });
+    let script = json!({"answers": {"session/resume": {"error": refused}}});
+    let s = boot(script, json!({}), fast_run()).await;
+    adopt(&s, "s1", "fake-7", &folder(&s)).await;
+    let mark = s.log().len();
+    let report = run_turn(&s, "t1", json!({})).await;
+    assert_eq!(report["status"], "failed");
+    assert_eq!(methods_since(&s, mark), ["initialize", "session/resume"]);
+    let reason = report["reason"].as_str().unwrap_or_default();
+    assert!(!reason.trim().is_empty(), "{report}");
+    let row = row(&s);
+    assert_eq!(row["acp_session_id"], "fake-7");
+    assert_eq!(row["adopted"], true);
+}
+
+#[tokio::test]
 async fn a_load_refused_as_in_use_fails_the_turn_too() {
     let sentence = "This session is in use by another client. Close it there, then try again.";
     let refused = json!({
