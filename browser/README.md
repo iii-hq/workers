@@ -420,6 +420,13 @@ which reads back what a crawl retained). They share one response envelope —
 parse layer above is reachable inline, without a second call. When the
 `Content-Type` header names no charset, safe-mode HTTP fetches of an HTML page
 read it from a `<meta>` tag in the first 4096 bytes, and `encoding` reports it.
+In safe mode, `browser::fetch` with `format` turns a PDF, Word, Excel,
+PowerPoint, OpenDocument, EPUB or RTF response into markdown by sending its
+bytes to `document::to-markdown`. That needs the document worker
+(`iii call compose::add worker=document`); without it the call fails and says
+so. A converted document is cut at 64 KiB (less per URL in bulk), and
+`browser::fetch` cannot read the rest. A scanned PDF comes back nearly empty;
+`browser::fetch` cannot OCR it.
 
 Three fetch tiers, cheapest first; escalate only when the cheaper one fails:
 

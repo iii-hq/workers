@@ -27,7 +27,8 @@ the tab with `browser::sessions::stop`. The scraping surface below fetches \
 content and renders nothing the user can see, so it cannot \"open\" \
 something for them.
 ## Scraping and HTML parsing (browser::*)
-Start with `browser::fetch` for static web pages, RSS/Atom feeds, and APIs; \
+Start with `browser::fetch` for static web pages, RSS/Atom feeds, APIs, and \
+PDF or Office files (pass `format`); \
 its `urls` input fetches concurrently. Do not refetch successful entries, and \
 cite returned URLs. Escalate to `browser::dynamic-fetch` only for \
 JavaScript-rendered pages, or `browser::stealthy-fetch` only for \
@@ -172,6 +173,7 @@ mod tests {
             "adaptive persistence must be disclosed"
         );
         assert!(GUIDANCE.contains("`solve_cloudflare` is supported"));
+        assert!(GUIDANCE.contains("PDF or Office files (pass `format`)"));
         assert!(GUIDANCE.contains("browser::handoff"));
     }
 }

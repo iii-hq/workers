@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::config::{SecurityMode, SharedConfig, WorkerConfig};
 use crate::scrapling::crawl::{self, CrawlOpts, CrawlOutcome};
 use crate::scrapling::crawl_feed::{self, CrawlFeedHub, FeedSummary, IiiFeedSink};
+use crate::scrapling::documents;
 use crate::scrapling::fetch::{self, HttpMode, HttpOptions};
 use crate::scrapling::page::{self, PageData};
 use crate::scrapling::raw_browser::{RawBrowser, RawBrowserOptions};
@@ -173,10 +174,20 @@ pub async fn op_fetch(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
         .max(1);
     let body_budget =
         (config.scrapling.security_mode == SecurityMode::Safe).then_some(page::SAFE_BODY_BUDGET);
+    let wants_content = matches!(
+        request.get("format").and_then(Value::as_str),
+        Some("markdown" | "text")
+    );
+    let timeout_ms = config.max_timeout_ms;
     fetch_targets(&request, concurrency, body_budget, |url| {
-        let opts = &opts;
-        let policy = &policy;
-        async move { fetch::fetch_page(&url, opts, policy).await }
+        let (opts, policy, iii) = (&opts, &policy, &ctx.iii);
+        async move {
+            let mut page = fetch::fetch_page(&url, opts, policy).await?;
+            if wants_content && documents::is_document(&page) {
+                documents::convert(iii, &mut page, timeout_ms).await?;
+            }
+            Ok(page)
+        }
     })
     .await
 }
@@ -730,5 +741,35 @@ mod tests {
         assert_eq!(results[1], json!({"url": "b", "error": "boom"}));
         assert_eq!(results[2]["url"], "c");
         assert_eq!(results[2]["content"].as_str().unwrap().len(), per_page);
+    }
+
+    #[tokio::test]
+    async fn safe_bulk_divides_the_budget_between_converted_documents() {
+        let out = fetch_targets(
+            &json!({"urls": ["a", "b"], "format": "markdown"}),
+            2,
+            Some(page::SAFE_BODY_BUDGET),
+            |url| async move {
+                Ok(PageData {
+                    url,
+                    document_markdown: Some("a".repeat(40_000)),
+                    ..Default::default()
+                })
+            },
+        )
+        .await
+        .unwrap();
+        for content in out["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["content"].as_str().unwrap())
+        {
+            assert!(
+                content.len() == page::SAFE_BODY_BUDGET / 2
+                    && content.ends_with("or fetch one URL]"),
+                "{content}"
+            );
+        }
     }
 }
