@@ -61,6 +61,23 @@ pub struct ImportResult {
     pub imported_commands: usize,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AttachRequest {
+    /// The harness whose agent owns the session (`acp-opencode`): the chat runs on it.
+    pub harness: String,
+    /// The agent's own id of the session, as `<harness>::harness::sessions` lists it.
+    pub agent_session_id: String,
+    /// The session's folder, as listed: the chat runs there.
+    pub cwd: String,
+    /// The chat's title, as the dialog shows it.
+    pub title: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AttachResult {
+    pub session_id: String,
+}
+
 fn handler_error(error: impl std::fmt::Display) -> Error {
     Error::Handler(error.to_string())
 }
@@ -123,6 +140,19 @@ pub fn register(iii: &Arc<IIIClient>) {
         })
         .description(
             "Create a new editable ADE conversation from a local history, commands included.",
+        )
+        .metadata(json!({"internal":true})),
+    );
+
+    let client = iii.clone();
+    iii.register_function(
+        "ade::conversations::attach",
+        RegisterFunction::new_async(move |req: AttachRequest| {
+            let client = client.clone();
+            async move { attach(&client, req).await.map_err(handler_error) }
+        })
+        .description(
+            "Create an empty ADE conversation that continues an agent's own session, as `<harness>::harness::sessions` lists it.",
         )
         .metadata(json!({"internal":true})),
     );
@@ -358,6 +388,41 @@ async fn import_transcript(
     })
 }
 
+/// The `session::create` request of an attach; a blank title is refused here, before anything exists.
+fn attach_payload(req: &AttachRequest, imported_at: i64) -> Result<Value> {
+    let title = req.title.trim();
+    anyhow::ensure!(!title.is_empty(), "A chat needs a title.");
+    Ok(create_payload(
+        title,
+        &req.harness,
+        &req.agent_session_id,
+        Some(req.cwd.as_str()),
+        Some((req.harness.as_str(), req.cwd.as_str())),
+        imported_at,
+    ))
+}
+
+/// An empty chat on the agent, in the session's folder, bound to the agent's own session: its
+/// first message resumes it. Nothing is copied; the agent remembers the earlier messages.
+async fn attach(iii: &IIIClient, req: AttachRequest) -> Result<AttachResult> {
+    let imported_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
+    let payload = attach_payload(&req, imported_at)?;
+    let created = rpc(iii, "session::create", payload).await?;
+    let session_id = created["session_id"]
+        .as_str()
+        .context("Created session ID is missing")?
+        .to_owned();
+    adopt_or_discard(
+        iii,
+        &req.harness,
+        &session_id,
+        &req.agent_session_id,
+        &req.cwd,
+    )
+    .await?;
+    Ok(AttachResult { session_id })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,6 +566,66 @@ mod tests {
         let plain: ImportRequest =
             serde_json::from_value(json!({"source":"claude-code", "id":ID})).unwrap();
         assert_eq!(plain.continue_in, None);
+    }
+
+    fn attach_request(title: &str) -> AttachRequest {
+        AttachRequest {
+            harness: "acp-opencode".into(),
+            agent_session_id: "ses_1".into(),
+            cwd: "/work/app".into(),
+            title: title.into(),
+        }
+    }
+
+    #[test]
+    fn the_attach_request_tolerates_the_callers_key() {
+        let request: AttachRequest = serde_json::from_value(json!({
+            "harness":"acp-opencode", "agent_session_id":"ses_1", "cwd":"/work/app",
+            "title":"Fix login", "_caller_worker_id":"w"
+        }))
+        .unwrap();
+        assert_eq!(request.harness, "acp-opencode");
+        assert_eq!(request.agent_session_id, "ses_1");
+        assert_eq!(request.cwd, "/work/app");
+        assert_eq!(request.title, "Fix login");
+        // Every key is required.
+        assert!(
+            serde_json::from_value::<AttachRequest>(
+                json!({"harness":"acp-opencode", "agent_session_id":"ses_1", "cwd":"/work/app"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_attached_chat_runs_on_its_agent_in_the_session_folder() {
+        assert_eq!(
+            attach_payload(&attach_request("  Fix login "), 7).unwrap(),
+            json!({
+                "title": "Fix login",
+                "harness": "acp-opencode",
+                "metadata": {
+                    "surface": "console",
+                    "external_source": "acp-opencode",
+                    "external_session_id": "ses_1",
+                    "source_cwd": "/work/app",
+                    "imported_at": 7,
+                    "fs_scope": {"root": "/work/app"},
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn a_blank_title_is_refused_when_the_payload_is_built() {
+        for title in ["", "   "] {
+            assert_eq!(
+                attach_payload(&attach_request(title), 7)
+                    .unwrap_err()
+                    .to_string(),
+                "A chat needs a title."
+            );
+        }
     }
 
     #[test]
@@ -720,6 +845,82 @@ mod tests {
             .to_owned();
         assert_eq!(deleted.lock().unwrap().last(), Some(&refused));
         assert_eq!(sessions.lock().unwrap().len(), 4);
+
+        // An attach creates an empty chat on the agent, in the session's folder, and binds it.
+        *adopt_answer.lock().unwrap() = json!({"status":"adopted"});
+        let attach_to = |harness: &str| AttachRequest {
+            harness: harness.into(),
+            agent_session_id: "ses_1".into(),
+            cwd: "/work/app".into(),
+            title: "Fix login".into(),
+        };
+        // A blank title is refused before anything is created.
+        let before = sessions.lock().unwrap().len();
+        let blank = AttachRequest {
+            title: "  ".into(),
+            ..attach_to("acp-claude")
+        };
+        assert_eq!(
+            attach(&iii, blank)
+                .await
+                .map(|_| ())
+                .unwrap_err()
+                .to_string(),
+            "A chat needs a title."
+        );
+        assert_eq!(sessions.lock().unwrap().len(), before);
+        let attached = attach(&iii, attach_to("acp-claude")).await.unwrap();
+        {
+            let stored = sessions.lock().unwrap();
+            let chat = &stored[&attached.session_id];
+            assert_eq!(chat["title"], "Fix login");
+            assert_eq!(chat["harness"], "acp-claude");
+            assert_eq!(chat["metadata"]["external_source"], "acp-claude");
+            assert_eq!(chat["metadata"]["fs_scope"], json!({"root": "/work/app"}));
+            assert!(chat.get("messages").is_none());
+        }
+        assert_eq!(
+            adopt_requests.lock().unwrap().last(),
+            Some(&json!({
+                "session_id": attached.session_id,
+                "agent_session_id": "ses_1",
+                "cwd": "/work/app",
+            }))
+        );
+        assert_eq!(sessions.lock().unwrap().len(), 5);
+
+        // The same session again: adopt's sentence, and the second chat is removed.
+        *adopt_answer.lock().unwrap() = json!({
+            "status":"refused", "reason":"in_use",
+            "message":"Another chat already continues this Fake session."
+        });
+        let error = attach(&iii, attach_to("acp-claude"))
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Another chat already continues this Fake session."
+        );
+        let refused = adopt_requests.lock().unwrap().last().unwrap()["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(refused, attached.session_id);
+        assert_eq!(deleted.lock().unwrap().last(), Some(&refused));
+        assert_eq!(sessions.lock().unwrap().len(), 5);
+
+        // A harness with no worker behind it leaves no chat either.
+        let error = attach(&iii, attach_to("acp-nothing"))
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("Could not ask acp-nothing to continue the session:")
+        );
+        assert_eq!(sessions.lock().unwrap().len(), 5);
         iii.shutdown_async().await;
     }
 }
