@@ -997,6 +997,7 @@ export function MessageList({
         wasTailGlideOverridden(lastGlideWriteRef.current, {
           scrollTop: current,
           scrollHeight: currentContainer.scrollHeight,
+          clientHeight: currentContainer.clientHeight,
         })
       ) {
         glideOverriddenRef.current = true
@@ -1029,6 +1030,7 @@ export function MessageList({
       lastGlideWriteRef.current = {
         scrollTop: currentContainer.scrollTop,
         scrollHeight: currentContainer.scrollHeight,
+        clientHeight: currentContainer.clientHeight,
       }
       animationFrameRef.current = requestAnimationFrame(step)
     }

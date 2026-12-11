@@ -143,7 +143,11 @@ describe('scrollTopAfterPrepend', () => {
 describe('tail glide override', () => {
   it('has nothing to compare before the first step', () => {
     expect(
-      wasTailGlideOverridden(null, { scrollTop: 2406, scrollHeight: 3772 }),
+      wasTailGlideOverridden(null, {
+        scrollTop: 2406,
+        scrollHeight: 3772,
+        clientHeight: 600,
+      }),
     ).toBe(false)
   })
 
@@ -152,8 +156,8 @@ describe('tail glide override', () => {
   it('catches the browser putting a step back', () => {
     expect(
       wasTailGlideOverridden(
-        { scrollTop: 3073, scrollHeight: 3772 },
-        { scrollTop: 2406, scrollHeight: 3772 },
+        { scrollTop: 3073, scrollHeight: 3772, clientHeight: 600 },
+        { scrollTop: 2406, scrollHeight: 3772, clientHeight: 600 },
       ),
     ).toBe(true)
   })
@@ -161,8 +165,8 @@ describe('tail glide override', () => {
   it('ignores sub-pixel rounding at fractional zoom', () => {
     expect(
       wasTailGlideOverridden(
-        { scrollTop: 2832.4, scrollHeight: 3772 },
-        { scrollTop: 2831.5, scrollHeight: 3772 },
+        { scrollTop: 2832.4, scrollHeight: 3772, clientHeight: 600 },
+        { scrollTop: 2831.5, scrollHeight: 3772, clientHeight: 600 },
       ),
     ).toBe(false)
   })
@@ -172,8 +176,26 @@ describe('tail glide override', () => {
   it('does not count a layout change as an override', () => {
     expect(
       wasTailGlideOverridden(
-        { scrollTop: 3400, scrollHeight: 3772 },
-        { scrollTop: 3100, scrollHeight: 3364 },
+        { scrollTop: 3400, scrollHeight: 3772, clientHeight: 600 },
+        { scrollTop: 3100, scrollHeight: 3364, clientHeight: 600 },
+      ),
+    ).toBe(false)
+  })
+
+  it('ignores a reader scrolling forward during a glide', () => {
+    expect(
+      wasTailGlideOverridden(
+        { scrollTop: 500, scrollHeight: 3772, clientHeight: 600 },
+        { scrollTop: 540, scrollHeight: 3772, clientHeight: 600 },
+      ),
+    ).toBe(false)
+  })
+
+  it('ignores a clamp caused by a taller viewport', () => {
+    expect(
+      wasTailGlideOverridden(
+        { scrollTop: 1550, scrollHeight: 2000, clientHeight: 400 },
+        { scrollTop: 1400, scrollHeight: 2000, clientHeight: 600 },
       ),
     ).toBe(false)
   })

@@ -88,10 +88,11 @@ export function nextTailScrollTop(
 /** Rounding at fractional zoom moves a written offset by about a pixel, never more. */
 export const TAIL_GLIDE_OVERRIDE_DISTANCE_PX = 2
 
-/** Where a glide step left the list: the offset it read back and the height then. */
+/** Where a glide step left the list: the offset it read back and the geometry then. */
 export interface TailGlideWrite {
   scrollTop: number
   scrollHeight: number
+  clientHeight: number
 }
 
 /**
@@ -99,9 +100,11 @@ export interface TailGlideWrite {
  * write. WebKit scrolls on its own thread and can put a write back to the
  * position it last scrolled to, so a glide that keeps reading `scrollTop`
  * restarts from there every few frames: the list judders between that
- * position and the tail and never reaches it. A changed scrollHeight is the
- * one legitimate reason the offset moves by itself (a shrinking list clamps
- * it), so only an unchanged layout counts as an override.
+ * position and the tail and never reaches it. A changed scrollHeight or
+ * clientHeight legitimately moves the offset by itself (a shrinking list or
+ * a taller viewport clamps it), so only an unchanged geometry counts. And
+ * only a move back toward the top counts: the revert always lands behind the
+ * glide, while a reader's downward wheel moves the offset forward.
  */
 export function wasTailGlideOverridden(
   previous: TailGlideWrite | null,
@@ -109,9 +112,9 @@ export function wasTailGlideOverridden(
 ): boolean {
   if (previous === null) return false
   if (previous.scrollHeight !== current.scrollHeight) return false
+  if (previous.clientHeight !== current.clientHeight) return false
   return (
-    Math.abs(current.scrollTop - previous.scrollTop) >
-    TAIL_GLIDE_OVERRIDE_DISTANCE_PX
+    previous.scrollTop - current.scrollTop > TAIL_GLIDE_OVERRIDE_DISTANCE_PX
   )
 }
 
