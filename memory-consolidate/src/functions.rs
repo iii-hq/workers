@@ -289,7 +289,7 @@ async fn run_locked<T: ConsolidationTransport + ?Sized>(
         if cfg.promote_decisions_enabled && dry_run {
             let named = rows.iter().filter(|r| crate::promote::candidate(r)).count();
             report.notes.push(format!(
-                "dry-run: promote tier unevaluated; {named} unpinned memories name a ticket key"
+                "dry-run: promote tier unevaluated; {named} candidate lines name a ticket key"
             ));
         }
         if cfg.promote_decisions_enabled && !dry_run {
