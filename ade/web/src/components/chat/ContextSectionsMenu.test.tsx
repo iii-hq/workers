@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import { ContextSectionsMenu } from './ContextSectionsMenu'
 
@@ -15,7 +15,7 @@ beforeEach(() => {
   root = createRoot(document.body.appendChild(document.createElement('div')))
   act(() =>
     root?.render(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <ContextSectionsMenu phone={false} />
       </TooltipProvider>,
     ),
@@ -63,6 +63,7 @@ describe('the Sections menu', () => {
       'images',
       'tracking',
       'project',
+      'changes',
       'tickets',
       'observers',
     ])

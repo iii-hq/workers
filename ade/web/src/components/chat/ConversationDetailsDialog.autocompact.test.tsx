@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import type { ChatProject } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
@@ -67,7 +67,7 @@ function render(
   root = createRoot(host)
   act(() => {
     root?.render(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <ConversationDetailsDialog
           open
           conversation={base}

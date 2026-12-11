@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import type { ModelOption } from '@/types/chat'
 import { ModelPicker, ModelPickerPanel } from './ModelPicker'
@@ -89,7 +89,7 @@ describe('ModelPickerPanel', () => {
       // The selected row keeps its wash under the pointer; every other row
       // takes the lighter hover wash. Neither draws a ring.
       expect(row).toContain(
-        selected ? 'hover:bg-surface-selected' : 'hover:bg-surface-hover',
+        selected ? 'hover:bg-surface-active' : 'hover:bg-surface-hover',
       )
       expect(row.includes('bg-surface-selected')).toBe(selected)
       expect(row).not.toContain('ring-rule-focus')

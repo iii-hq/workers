@@ -218,7 +218,7 @@ export const withFakeIiiClient: Decorator = (Story) => {
  */
 export function LabFrame({
   children,
-  className = 'h-[560px] w-full max-w-[560px]',
+  className = 'h-140 w-full max-w-140',
 }: {
   children: ReactNode
   className?: string

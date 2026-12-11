@@ -1,4 +1,4 @@
-import { Download } from 'lucide-react'
+import { Download } from '@iii-workers/icons'
 import { useCallback, useState } from 'react'
 import {
   DropdownMenu,
@@ -6,6 +6,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
+import { Pressable } from '@/components/ui/Pressable'
 import { downloadConversationAsMarkdown } from '@/lib/export-session'
 import { downloadConversationWithSubagents } from '@/lib/export-session-full'
 import { cn } from '@/lib/utils'
@@ -60,15 +61,13 @@ export function ExportSessionButton({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild disabled={disabled || busy}>
-        <button
-          type="button"
+        <Pressable
           disabled={disabled || busy}
           aria-label={busy ? 'exporting session' : 'export session'}
           className={cn(
             // `self-stretch`: the hit box is the full height of the header
             // group, not the 11px glyph box (WCAG 2.2 SC 2.5.8).
             'group relative flex self-stretch items-center gap-1 text-ink-faint hover:text-ink',
-            'focus-visible:outline focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50',
             disabled && 'opacity-50 cursor-not-allowed hover:text-ink-faint',
             className,
           )}
@@ -81,12 +80,12 @@ export function ExportSessionButton({
           <span
             className={cn(
               'font-sans text-sm @max-5xl:hidden',
-              exported && 'text-accent',
+              exported && 'text-accent-ink',
             )}
           >
             {busy ? 'exporting…' : exported ? 'exported' : 'export'}
           </span>
-        </button>
+        </Pressable>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem

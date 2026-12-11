@@ -10,7 +10,7 @@
  * (the Live badge breathes while any are) and how many failed.
  */
 
-import { Check, Copy, LocateFixed, X } from 'lucide-react'
+import { Check, Copy, LocateFixed, X } from '@iii-workers/icons'
 import { useMemo } from 'react'
 import { formatSpanLabel } from '../lib/spanLabel'
 import type { TraceChatLink } from '../lib/traceChatLink'
@@ -21,10 +21,10 @@ import {
   getWorkerName,
   useCopyToClipboard,
 } from '../lib/traceUtils'
-import { Hint } from '../ui/Hint'
 import { Button } from '../ui/shadcn/button'
 import { cn } from '../ui/utils'
 import { LiveBadge } from './LiveBadge'
+import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/shadcn/tooltip'
 
 interface TraceHeaderProps {
   data: WaterfallData
@@ -143,8 +143,7 @@ export function TraceHeader({
             <StatCell key={cell.label} {...cell} />
           ))}
         </dl>
-        <Hint label="Copy trace id">
-          <button
+        <Tooltip><TooltipTrigger render={<button
             type="button"
             onClick={() => copy('traceId', traceId)}
             aria-label="copy trace id"
@@ -159,12 +158,10 @@ export function TraceHeader({
                 aria-hidden
               />
             )}
-          </button>
-        </Hint>
+          </button>} /><TooltipContent side="bottom">Copy trace id</TooltipContent></Tooltip>
         <LiveBadge live={live} />
         {chatLink?.turnId && onOpenMessage ? (
-          <Hint label="Open the chat at this trace's message">
-            <Button
+          <Tooltip><TooltipTrigger render={<Button
               type="button"
               variant="ghost"
               size="icon-sm"
@@ -172,11 +169,9 @@ export function TraceHeader({
               aria-label="go to message"
             >
               <LocateFixed />
-            </Button>
-          </Hint>
+            </Button>} /><TooltipContent side="bottom">Open the chat at this trace's message</TooltipContent></Tooltip>
         ) : null}
-        <Hint label="Close (Esc)">
-          <Button
+        <Tooltip><TooltipTrigger render={<Button
             type="button"
             variant="ghost"
             size="icon-sm"
@@ -184,8 +179,7 @@ export function TraceHeader({
             aria-label="close trace detail"
           >
             <X />
-          </Button>
-        </Hint>
+          </Button>} /><TooltipContent side="bottom">Close (Esc)</TooltipContent></Tooltip>
       </div>
     </div>
   )

@@ -1,5 +1,5 @@
 /* The conversation list on the sidebar's own rhythm rather than the tree
-   recipe's: 36px rows, a 10px inset on both edges, rounded-sm and 14px
+   recipe's: 36px rows, a 10px inset on both edges, rounded-md and 14px
    titles — the same box as the New chat / Add project / Search rows above,
    so a selected chat and a hovered nav row paint one identical wash. These
    live here, not as Tailwind utilities on the container, because
@@ -20,7 +20,7 @@
 }
 
 .conversation-tree .iii-ui-tree-item {
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   font-family: var(--font-inter);
   font-size: 0.875rem;
   /* 2px between rows: a selected row and a hovered neighbour stay two shapes. */
@@ -31,16 +31,24 @@
   font-size: 0.75rem;
 }
 
-/* One wash for the sidebar, from the palette: hover is the `accent` tint
-   (the nav rows use the same, ConversationSidebar's NAV_ROW) and the open
-   chat is the `secondary` step, so it still reads as selected under the
-   pointer; the selected rule comes last so a hovered open chat keeps it. */
-.conversation-tree .iii-ui-tree-item:hover {
-  background: var(--accent);
+/* The interaction steps from index.css: hover is `surface-hover` (the nav
+   rows use the same, ConversationSidebar's NAV_ROW), the open chat is
+   `surface-selected`, and the open chat under the pointer steps up once to
+   `surface-active`, so selected never reads as hovered. */
+@media (hover: hover) and (pointer: fine) {
+  .conversation-tree .iii-ui-tree-item:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 .conversation-tree .iii-ui-tree-item[aria-current="page"] {
-  background: var(--secondary);
+  background: var(--color-surface-selected);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .conversation-tree .iii-ui-tree-item[aria-current="page"]:hover {
+    background: var(--color-surface-active);
+  }
 }
 
 /* ── row menu and pin ─────────────────────────────────────────────── */
@@ -49,7 +57,7 @@
    keep the cluster in flow and the row washed so the trigger does not
    vanish from under its own menu. */
 .conversation-tree .iii-ui-tree-item[data-menu-open] {
-  background: var(--accent);
+  background: var(--color-surface-selected);
 }
 
 .conversation-tree .iii-ui-tree-item[data-menu-open] .iii-ui-tree-item__action {
@@ -75,12 +83,12 @@
 
 /* An inactive sub-agent reads quieter than the live ones above it, until it
    is pointed at or open. */
-.conversation-tree .iii-ui-tree-item[data-inactive]:not(
-    :hover,
-    [aria-current="page"]
-  )
-  .iii-ui-tree-item__label {
-  color: var(--color-ink-ghost);
+@media (hover: hover) and (pointer: fine) {
+  .conversation-tree
+    .iii-ui-tree-item[data-inactive]:not(:hover, [aria-current="page"])
+    .iii-ui-tree-item__label {
+    color: var(--color-ink-ghost);
+  }
 }
 
 /* Sub-agents hang off a guide line from their parent's glyph, so whose
@@ -114,9 +122,11 @@
   color: var(--color-ink-ghost);
 }
 
-.conversation-tree .conversation-inactive-toggle:hover {
-  color: var(--color-ink-faint);
-  background: transparent;
+@media (hover: hover) and (pointer: fine) {
+  .conversation-tree .conversation-inactive-toggle:hover {
+    color: var(--color-ink-faint);
+    background: transparent;
+  }
 }
 
 .conversation-tree .conversation-inactive-toggle__chevron {
@@ -148,13 +158,15 @@
 }
 
 /* An archived chat or project reads quieter than the live list above it. */
-.conversation-tree .iii-ui-tree-item[data-archived]:not(
-    :hover,
-    [aria-current="page"]
-  )
-  .iii-ui-tree-item__label,
 .conversation-project-header[data-archived] span {
   color: var(--color-ink-ghost);
+}
+@media (hover: hover) and (pointer: fine) {
+  .conversation-tree
+    .iii-ui-tree-item[data-archived]:not(:hover, [aria-current="page"])
+    .iii-ui-tree-item__label {
+    color: var(--color-ink-ghost);
+  }
 }
 
 /* ── the trailing edge ────────────────────────────────────────────── */
@@ -315,8 +327,10 @@
   margin-top: 0;
 }
 
-.conversation-project-header:hover {
-  background: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .conversation-project-header:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 /* The plus shows with the pointer on the project; touch keeps it visible. */
@@ -358,8 +372,10 @@
   color: var(--color-ink-ghost);
 }
 
-.conversation-tree .conversation-project-more:hover {
-  color: var(--color-ink);
+@media (hover: hover) and (pointer: fine) {
+  .conversation-tree .conversation-project-more:hover {
+    color: var(--color-ink);
+  }
 }
 
 .conversation-tree .conversation-project-empty {
@@ -367,8 +383,10 @@
   cursor: default;
 }
 
-.conversation-tree .conversation-project-empty:hover {
-  background: transparent;
+@media (hover: hover) and (pointer: fine) {
+  .conversation-tree .conversation-project-empty:hover {
+    background: transparent;
+  }
 }
 
 /* ── scroll edges ─────────────────────────────────────────────────── */

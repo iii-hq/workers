@@ -166,6 +166,31 @@ describe('OpenFolderPicker target folder', () => {
     expect(onAdded).toHaveBeenCalledWith(`${HOME}/code/iii-effects-design`)
   })
 
+  it('passing the pointer over a subfolder does not change what Add folder adds', async () => {
+    await mount()
+    await type('~/code/iii-effects-design/')
+    expect(footer()).toContain('~/code/iii-effects-design')
+    // The pointer crosses the listed children on its way to the button.
+    const rows = [...document.body.querySelectorAll('[role="option"]')]
+    expect(rows.length).toBeGreaterThan(0)
+    await act(async () => {
+      for (const row of rows) {
+        row.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))
+        row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      }
+    })
+    await settle()
+    expect(highlighted()).toEqual([])
+    expect(footer()).not.toContain('/web')
+    expect(footer()).not.toContain('packages')
+    const addButton = [...document.body.querySelectorAll('button')].find((b) =>
+      b.textContent?.startsWith('Add folder'),
+    ) as HTMLButtonElement
+    await act(async () => addButton.click())
+    await settle()
+    expect(onAdded).toHaveBeenCalledWith(`${HOME}/code/iii-effects-design`)
+  })
+
   it('a typed path ending in / adds that folder on Enter', async () => {
     await mount()
     await type('~/code/iii-effects-design/')

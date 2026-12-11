@@ -131,15 +131,15 @@ describe('JudgeRoutingForm', () => {
   it('keeps an unregistered stored provider selectable and warns that calls will fail', async () => {
     const { container } = await mount({ provider: 'missing' })
     expect(row(container, 'missing').getAttribute('aria-pressed')).toBe('true')
-    expect(description(container, 'missing')).toBe('judge-missing is not running')
+    expect(description(container, 'missing')).toBe('missing is not running')
     const alert = container.querySelector('[role="alert"][data-variant="warn"]')
-    expect(alert?.textContent).toContain('judge-missing is not running')
+    expect(alert?.textContent).toContain('missing is not running')
     expect(alert?.textContent).toContain('provider_unavailable')
   })
 
   it('treats an empty entry as the built-in default and reports it against the registry', async () => {
     const { container } = await mount({}, engine({ functions: [] }))
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain('judge-typesafe is not running')
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Jev is not running')
   })
 
   it('surfaces a listing failure with a retry that asks the engine again', async () => {

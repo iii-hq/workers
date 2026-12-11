@@ -1,4 +1,4 @@
-import { ChevronRight, CornerLeftUp, File, FolderOpen } from 'lucide-react'
+import { ChevronRight, CornerLeftUp, File, FolderOpen } from '@iii-workers/icons'
 import { useMemo } from 'react'
 import type { FlatTree } from './coder'
 

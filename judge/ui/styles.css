@@ -67,7 +67,7 @@
 }
 
 [data-iii-ui='judge'] .judge-ui-form-judge-label {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui='judge'] .judge-ui-form-judge-description {
@@ -240,7 +240,7 @@
 }
 
 /* The session's judge would not be used: not running, or no usable key.
-   A 6px amber dot says so beside its mark, here and on its row. */
+   A 6px amber dot says so beside its mark on its row. */
 [data-iii-ui='judge'] .judge-ui-session-dot {
   display: inline-block;
   flex: 0 0 auto;
@@ -249,6 +249,21 @@
   margin-inline-end: 2px;
   border-radius: var(--radius-full);
   background: var(--color-warn);
+}
+
+/* On the trigger the dot is a badge on the mark's top corner, not one more
+   thing in the row: mark, words, caret. Ringed in the card's surface so it
+   reads apart from the glyph under it. */
+[data-iii-ui='judge'] .judge-ui-session-trigger {
+  position: relative;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-trigger > .judge-ui-session-dot {
+  position: absolute;
+  top: 6px;
+  left: 19px;
+  margin: 0;
+  box-shadow: 0 0 0 2px var(--color-popover-surface);
 }
 
 /* A composer too narrow for three named pickers (the composer is its own
@@ -361,7 +376,15 @@
 }
 
 [data-iii-ui='judge'] .judge-ui-session-head-title {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
+}
+
+/* The title and, beside it, the help that says what a decision model is. */
+[data-iii-ui='judge'] .judge-ui-session-head-lead {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
 }
 
 /* Off is a switch under the head, on the same inset and type as the rows.
@@ -555,7 +578,7 @@
 
 /* One weight everywhere: a selected or hovered row never reflows. */
 [data-iii-ui='judge'] .judge-ui-session-option-label {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 /* The designation, the model, or what is wrong, in the same quiet ink:
@@ -659,7 +682,7 @@
 [data-iii-ui='judge'] .judge-ui-session-emptystate-title {
   color: var(--color-ink);
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
 }
 
@@ -703,9 +726,11 @@
   border-top: 1px solid var(--color-popover-edge);
 }
 
+/* The two actions keep their full width: a shrunk button let its label
+   run out past the hover fill. */
 [data-iii-ui='judge'] .judge-ui-session-foot-action {
   display: inline-flex;
-  min-width: 0;
+  flex: 0 0 auto;
   height: 32px;
   align-items: center;
   gap: 8px;
@@ -781,7 +806,7 @@
   color: var(--color-ink);
   font-family: var(--font-sans);
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -838,7 +863,7 @@
 
 [data-iii-ui='judge'] .judge-ui-session-settings .iii-ui-settings-section__title {
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 20px;
 }
 
@@ -923,7 +948,7 @@
   color: var(--color-ink);
   font-family: var(--font-sans);
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1058,7 +1083,7 @@
 [data-iii-ui='judge'] .judge-ui-session-help-title {
   color: var(--color-ink);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 20px;
 }
 
@@ -1093,7 +1118,7 @@
 
 [data-iii-ui='judge'] .judge-ui-session-help-item-title {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui='judge'] .judge-ui-session-help-foot {

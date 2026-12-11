@@ -1,5 +1,5 @@
 import { Button, type Host } from '@iii-dev/console-ui'
-import { ExternalLink } from 'lucide-react'
+import { ExternalLink } from '@iii-workers/icons'
 import { useState } from 'react'
 import { startBrowserSession } from '../lib/browser'
 import { openBrowserPane } from '../overlay/overlay-store'

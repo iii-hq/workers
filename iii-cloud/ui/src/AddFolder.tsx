@@ -3,7 +3,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, EmptyState, IconButton, SearchField, Select, Skeleton, TerminalCommandLine } from '@iii-dev/console-ui'
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw } from '@iii-workers/icons'
 import { useState } from 'react'
 import { AddRow, PathField, Where } from './AddParts'
 import { type Listed, ReadFailure, type useAccountProjects, useFolders } from './AddProject'

@@ -113,7 +113,7 @@ export function DialogContent({ className, ...props }: DialogContentProps) {
   return (
     <BaseDialogContent
       className={cn(
-        'max-h-[85vh] overflow-y-auto overscroll-contain p-6 sm:max-w-2xl',
+        'max-h-[85dvh] overflow-y-auto overscroll-contain p-6 sm:max-w-2xl',
         className,
       )}
       {...props}

@@ -1,4 +1,4 @@
-import { Plus, RefreshCw } from 'lucide-react'
+import { Plus, RefreshCw } from '@iii-workers/icons'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
 import { ProjectDot } from '@/components/projects/ProjectDot'
@@ -9,8 +9,8 @@ import {
   PanelDialogHeader,
   PanelDialogTitle,
 } from '@/components/ui/FormDialog'
-import { Hint } from '@/components/ui/Hint'
-import { QuietIconButton } from '@/components/ui/QuietIconButton'
+import { IconButton } from '@/components/ui/IconButton'
+import { Pressable } from '@/components/ui/Pressable'
 import {
   Table,
   TableBody,
@@ -260,12 +260,11 @@ function ProjectsTab({
         <ul className="flex flex-col gap-2">
           {rows.map((row) => (
             <li key={row.key}>
-              <button
-                type="button"
+              <Pressable
                 data-project-account-row={row.key}
                 disabled={!row.project}
                 onClick={() => row.project && onOpenProject(row.project)}
-                className="flex w-full flex-col gap-1 rounded-lg border border-border px-3 py-2.5 text-left text-xs text-ink-faint enabled:hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+                className="flex w-full flex-col gap-1 rounded-md border border-border px-3 py-2.5 text-left text-xs text-ink-faint enabled:hover:bg-surface-hover disabled:opacity-100"
               >
                 <span className="flex items-center gap-2 text-sm font-medium text-ink">
                   {row.project ? (
@@ -284,7 +283,7 @@ function ProjectsTab({
                   {row.account}
                 </span>
                 <span>{row.low}</span>
-              </button>
+              </Pressable>
             </li>
           ))}
         </ul>
@@ -372,18 +371,17 @@ function AccountsTab({
         <span className="text-xs text-ink-faint" data-accounts-read="">
           {readAt ? readAgo(readAt, now) : null}
         </span>
-        <Hint label="Read the usage again">
-          <QuietIconButton
-            aria-label="Read the usage again"
-            disabled={data.refreshing}
-            onClick={() => void refreshClaudeAccounts(true)}
-          >
-            <RefreshCw
-              aria-hidden
-              className={data.refreshing ? 'size-4 animate-spin' : 'size-4'}
-            />
-          </QuietIconButton>
-        </Hint>
+        <IconButton
+          label="Read the usage again"
+          size="sm"
+          disabled={data.refreshing}
+          onClick={() => void refreshClaudeAccounts(true)}
+        >
+          <RefreshCw
+            aria-hidden
+            className={data.refreshing ? 'size-4 animate-spin' : 'size-4'}
+          />
+        </IconButton>
         <span className="flex-1" />
         <Button size="sm" onClick={actions.openAdd}>
           <Plus aria-hidden />

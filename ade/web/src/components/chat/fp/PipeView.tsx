@@ -60,7 +60,7 @@ export function PipeStepList({
         return (
           <li
             key={`${i}-${step.function}`}
-            className="px-3 py-1.5 font-mono text-[12.5px]"
+            className="px-3 py-1.5 font-mono text-body"
           >
             <div className="flex items-center gap-2">
               <span className="w-4 shrink-0 text-right text-ink-ghost">
@@ -103,7 +103,7 @@ export function PipeView({ input, output, running }: PipeViewProps) {
     : null
 
   return (
-    <div className="border-t border-border bg-bg">
+    <div className="border-t border-border">
       <MetaRow>
         {/* only claim ok once receipts exist — approval previews render
  this view before the pipe has run */}
@@ -135,7 +135,7 @@ export function PipeView({ input, output, running }: PipeViewProps) {
       </MetaRow>
       <PipeStepList through={req.through} receipts={receipts} />
       {running ? (
-        <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost animate-pulse">
+        <div className="px-3 py-3 font-mono text-body text-ink-ghost animate-pulse">
           · piping…
         </div>
       ) : res?.value_preview ? (
@@ -143,7 +143,7 @@ export function PipeView({ input, output, running }: PipeViewProps) {
           <Eyebrow as="div" className="px-3 pt-2 text-ink-ghost">
             preview
           </Eyebrow>
-          <pre className="overflow-x-auto whitespace-pre-wrap break-all px-3 py-2 font-mono text-[12.5px] leading-[1.55] text-ink">
+          <pre className="overflow-x-auto whitespace-pre-wrap break-all px-3 py-2 font-mono text-body leading-[1.55] text-ink">
             {res.value_preview}
           </pre>
         </div>

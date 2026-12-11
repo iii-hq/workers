@@ -6,7 +6,7 @@
 // host's settings (see hooks/useTraceViews); the component renders nothing
 // when the host keeps none, so the tab degrades to plain filters.
 
-import { ChevronDown, Circle, SlidersVertical } from 'lucide-react'
+import { ChevronDown, Circle, SlidersVertical } from '@iii-workers/icons'
 import { useState } from 'react'
 import type { TracesView } from '../lib/tracesViews'
 import { Button } from '../ui/shadcn/button'

@@ -1,15 +1,13 @@
 @import "@fontsource/geist/400.css";
 @import "@fontsource/geist/500.css";
 @import "@fontsource/geist/600.css";
-@import "@fontsource/inter/400.css";
-@import "@fontsource/inter/500.css";
-@import "@fontsource/inter/600.css";
+/* Variable faces: the weight tokens (450 / 550) sit between the static
+   cuts, and Inter's optical-size axis tightens small text on its own. */
+@import "@fontsource-variable/inter/opsz.css";
+@import "@fontsource-variable/geist-mono/index.css";
 @import "@fontsource/chivo-mono/400.css";
 @import "@fontsource/chivo-mono/500.css";
 @import "@fontsource/chivo-mono/600.css";
-@import "@fontsource/geist-mono/400.css";
-@import "@fontsource/geist-mono/500.css";
-@import "@fontsource/geist-mono/600.css";
 @import "tailwindcss";
 @import "./styles/ui-recipes.css";
 @import "./styles/icon-motion.css";
@@ -27,116 +25,193 @@
   &:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *)
 );
 
+/* Inter's stand-in while the web font downloads: Arial scaled and given
+   Inter's vertical metrics (Inter 4: ascender 1984, descender 494, gap 0
+   per 2048 units), so the swap changes the letterforms but no line breaks
+   or heights. size-adjust is Inter 450 over Arial at 14px (107.12%,
+   measured); the overrides are each metric / size-adjust. One regular face
+   for every weight: medium and semibold land within 1.5% of Inter's width,
+   where Arial Bold would run 7% wide. */
+@font-face {
+  font-family: "Inter Variable Fallback";
+  src: local("Arial"), local("ArialMT");
+  size-adjust: 107.12%;
+  ascent-override: 90.44%;
+  descent-override: 22.52%;
+  line-gap-override: 0%;
+}
+
 /* ── Design system ───────────────────────────────────────────────────────
    The single palette the whole console paints with: the shadcn semantic
-   variables (`--background`, `--primary`, `--muted`, `--border`, …) in
-   oklch, light on `:root` and dark on `.dark` / `[data-theme="dark"]`.
+   variables (`--background`, `--primary`, `--muted`, `--border`, …) of the
+   shadcn preset b1YmqwEoy (nova, neutral, blue), light on `:root` and dark
+   on `.dark` / `[data-theme="dark"]`.
    Every console token below (`--color-ink`, `--color-surface`, `--color-edge`,
    …) is an alias onto one of these, so a legacy `text-ink` and a shadcn
    `text-foreground` are the same colour, and a worker's `var(--color-*)`
-   follows the theme for free. Change a colour here, never in the aliases. */
+   follows the theme for free. Change a colour here, never in the aliases.
+
+   Where to change what (every screen and every worker page follows):
+     colour        the shadcn preset variables per theme, just below
+     text size     `--text-meta … --text-lg`        (Type scale)
+     corner        `--radius` (one value, the steps scale from it)
+     control size  `--spacing-control-xs … -touch`  (Control heights)
+     shadow        `--shadow-*`                     (Elevation)
+     motion        `--duration-*`, `--ease-*`
+   Components read these and nothing else: one `Button` (variant + size
+   props) in components/shadcn/button.tsx, one `Pressable` for custom
+   rows and hit areas. Feature code never writes a raw `<button>`, a hex,
+   or a bracketed px value; the conformance tests in src/lib hold that. */
+/* ── Palette: the shadcn preset b1YmqwEoy ──────────────────────────────
+   style nova, base colour neutral, theme blue (`shadcn apply --preset
+   b1YmqwEoy --only theme`, 2026-12-08). These shadcn variables are the
+   only colour source: every console token is an alias onto one of them.
+   To retheme, change the values here (or re-run the preset), never an
+   alias or a call site. Beyond shadcn's set the console needs four status
+   hues, taken from the same Tailwind palette the preset is built on:
+   success (green), warning (amber), skill (purple) and the searched
+   list's pick (the primary). */
 :root {
-  --background: oklch(0.99 0 0);
-  --foreground: oklch(0 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0 0 0);
-  --popover: oklch(0.99 0 0);
-  --popover-foreground: oklch(0 0 0);
-  --primary: oklch(0 0 0);
-  --primary-foreground: oklch(1 0 0);
-  --secondary: oklch(0.94 0 0);
-  --secondary-foreground: oklch(0 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.44 0 0);
-  --accent: oklch(0.94 0 0);
-  --accent-foreground: oklch(0 0 0);
-  --destructive: oklch(0.63 0.19 23.03);
-  --destructive-foreground: oklch(1 0 0);
-  /* The console's two other status hues, beside `destructive`. */
-  --success: #356f3d;
-  --warning: #a87a00;
-  --border: oklch(0.92 0 0);
-  --input: oklch(0.94 0 0);
-  --ring: oklch(0 0 0);
-  /* The dimming layer behind a modal surface (the palette, dialogs). */
-  --scrim: oklch(0 0 0 / 55%);
-  --chart-1: oklch(0.81 0.17 75.35);
-  --chart-2: oklch(0.55 0.22 264.53);
-  --chart-3: oklch(0.72 0 0);
-  --chart-4: oklch(0.92 0 0);
-  --chart-5: oklch(0.56 0 0);
-  --sidebar: oklch(0.99 0 0);
-  --sidebar-foreground: oklch(0 0 0);
-  --sidebar-primary: oklch(0 0 0);
-  --sidebar-primary-foreground: oklch(1 0 0);
-  --sidebar-accent: oklch(0.94 0 0);
-  --sidebar-accent-foreground: oklch(0 0 0);
-  --sidebar-border: oklch(0.94 0 0);
-  --sidebar-ring: oklch(0 0 0);
-  --font-sans: Inter, ui-sans-serif, sans-serif, system-ui;
+  --font-sans:
+    "Inter Variable", "Inter Variable Fallback", Inter, ui-sans-serif,
+    sans-serif, system-ui;
   --font-serif: Georgia, serif;
-  --font-mono: "Geist Mono", monospace;
-  --radius: 0.9rem;
-  --shadow-x: 0px;
-  --shadow-y: 1px;
-  --shadow-blur: 2px;
-  --shadow-spread: 0px;
-  --shadow-opacity: 0.18;
-  --shadow-color: hsl(0 0% 0%);
-  --shadow-2xs: 0px 1px 2px 0px hsl(0 0% 0% / 0.09);
-  --shadow-xs: 0px 1px 2px 0px hsl(0 0% 0% / 0.09);
+  --font-mono: "Geist Mono Variable", "Geist Mono", monospace;
+  /* The preset's base corner; every --radius-* step is a multiple. */
+  --radius: 0.625rem;
+  /* Shadows: small and quiet. `xs` / `sm` are the everyday touch (a
+     button, a field, a card resting on the canvas), `md`+ only for what
+     floats (menus, popovers, dialogs). Inset shadows press a track or a
+     well into the surface; `--inset-highlight` is the 1px top sheen on a
+     filled button or a dark card. Dark mode re-weights them below. */
+  --shadow-2xs: 0 1px 0 0 oklch(0 0 0 / 0.03);
+  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.05);
   --shadow-sm:
-    0px 1px 2px 0px hsl(0 0% 0% / 0.18), 0px 1px 2px -1px hsl(0 0% 0% / 0.18);
-  --shadow:
-    0px 1px 2px 0px hsl(0 0% 0% / 0.18), 0px 1px 2px -1px hsl(0 0% 0% / 0.18);
+    0 1px 3px 0 oklch(0 0 0 / 0.07), 0 1px 2px -1px oklch(0 0 0 / 0.07);
+  --shadow: 0 1px 3px 0 oklch(0 0 0 / 0.07), 0 1px 2px -1px oklch(0 0 0 / 0.07);
   --shadow-md:
-    0px 1px 2px 0px hsl(0 0% 0% / 0.18), 0px 2px 4px -1px hsl(0 0% 0% / 0.18);
+    0 4px 6px -1px oklch(0 0 0 / 0.07), 0 2px 4px -2px oklch(0 0 0 / 0.05);
   --shadow-lg:
-    0px 1px 2px 0px hsl(0 0% 0% / 0.18), 0px 4px 6px -1px hsl(0 0% 0% / 0.18);
+    0 10px 15px -3px oklch(0 0 0 / 0.08), 0 4px 6px -4px oklch(0 0 0 / 0.05);
   --shadow-xl:
-    0px 1px 2px 0px hsl(0 0% 0% / 0.18), 0px 8px 10px -1px hsl(0 0% 0% / 0.18);
-  --shadow-2xl: 0px 1px 2px 0px hsl(0 0% 0% / 0.45);
-  --tracking-normal: -0.025em;
+    0 20px 25px -5px oklch(0 0 0 / 0.08), 0 8px 10px -6px oklch(0 0 0 / 0.05);
+  --shadow-2xl: 0 25px 50px -12px oklch(0 0 0 / 0.18);
+  --inset-shadow-2xs: inset 0 1px 0 0 oklch(0 0 0 / 0.04);
+  --inset-shadow-xs: inset 0 1px 1px 0 oklch(0 0 0 / 0.05);
+  --inset-shadow-sm: inset 0 2px 4px 0 oklch(0 0 0 / 0.05);
+  --inset-highlight: inset 0 1px 0 0 oklch(1 0 0 / 0.16);
   --spacing: 0.25rem;
+  --scrim: oklch(0 0 0 / 55%);
+
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.488 0.243 264.376);
+  --primary-foreground: oklch(0.97 0.014 254.604);
+  --secondary: oklch(0.967 0.001 286.375);
+  --secondary-foreground: oklch(0.21 0.006 285.885);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(1 0 0);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.809 0.105 251.813);
+  --chart-2: oklch(0.623 0.214 259.815);
+  --chart-3: oklch(0.546 0.245 262.881);
+  --chart-4: oklch(0.488 0.243 264.376);
+  --chart-5: oklch(0.424 0.199 265.638);
+  --sidebar: oklch(
+    0.985 0 0
+  ); /* neutral-50: the menu bar, chat list and active tab */
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.546 0.245 262.881);
+  --sidebar-primary-foreground: oklch(0.97 0.014 254.604);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+
+  --success: oklch(0.627 0.194 149.214);
+  --warning: oklch(0.666 0.179 58.318);
+  --skill: oklch(0.558 0.288 302.321);
+  --pick: var(--primary);
+  --pick-wash: color-mix(in oklab, var(--primary) 10%, transparent);
+  /* Ink added to the accent for the selected and active steps: small on
+     white, where a few percent already reads; more in the dark. */
+  --state-step-1: 3%;
+  --state-step-2: 6%;
 }
 
 .dark,
 [data-theme="dark"] {
-  --background: oklch(0 0 0);
-  --foreground: oklch(1 0 0);
-  --card: oklch(0.14 0 0);
-  --card-foreground: oklch(1 0 0);
-  --popover: oklch(0.18 0 0);
-  --popover-foreground: oklch(1 0 0);
-  --primary: oklch(1 0 0);
-  --primary-foreground: oklch(0 0 0);
-  --secondary: oklch(0.25 0 0);
-  --secondary-foreground: oklch(1 0 0);
-  --muted: oklch(0.23 0 0);
-  --muted-foreground: oklch(0.72 0 0);
-  --accent: oklch(0.32 0 0);
-  --accent-foreground: oklch(1 0 0);
-  --destructive: oklch(0.69 0.2 23.91);
-  --destructive-foreground: oklch(0 0 0);
-  --success: #36c98f;
-  --warning: #f5a524;
-  --border: oklch(0.26 0 0);
-  --input: oklch(0.32 0 0);
-  --ring: oklch(0.72 0 0);
-  --scrim: oklch(0 0 0 / 30%);
-  --chart-1: oklch(0.81 0.17 75.35);
-  --chart-2: oklch(0.58 0.21 260.84);
-  --chart-3: oklch(0.56 0 0);
-  --chart-4: oklch(0.44 0 0);
-  --chart-5: oklch(0.92 0 0);
-  --sidebar: oklch(0.145 0 0); /* neutral-950 */
-  --sidebar-foreground: oklch(1 0 0);
-  --sidebar-primary: oklch(1 0 0);
-  --sidebar-primary-foreground: oklch(0 0 0);
-  --sidebar-accent: oklch(0.32 0 0);
-  --sidebar-accent-foreground: oklch(1 0 0);
-  --sidebar-border: oklch(0.269 0 0); /* neutral-800 */
-  --sidebar-ring: oklch(0.72 0 0);
+  --scrim: oklch(0 0 0 / 40%);
+
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(
+    0.235 0 0
+  ); /* a step above --card: overlays stand clear of cards */
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.424 0.199 265.638);
+  --primary-foreground: oklch(0.97 0.014 254.604);
+  --secondary: oklch(0.274 0.006 286.033);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(1 0 0);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.809 0.105 251.813);
+  --chart-2: oklch(0.623 0.214 259.815);
+  --chart-3: oklch(0.546 0.245 262.881);
+  --chart-4: oklch(0.488 0.243 264.376);
+  --chart-5: oklch(0.424 0.199 265.638);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.623 0.214 259.815);
+  --sidebar-primary-foreground: oklch(0.97 0.014 254.604);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+
+  --success: oklch(0.723 0.219 149.579);
+  --warning: oklch(0.769 0.188 70.08);
+  --skill: oklch(0.627 0.265 303.9);
+  --pick: var(--primary);
+  --pick-wash: color-mix(in oklab, var(--primary) 18%, transparent);
+  --state-step-1: 6%;
+  --state-step-2: 11%;
+
+  --shadow-2xs: 0 1px 0 0 oklch(0 0 0 / 0.2);
+  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.3);
+  --shadow-sm:
+    0 1px 3px 0 oklch(0 0 0 / 0.35), 0 1px 2px -1px oklch(0 0 0 / 0.35);
+  --shadow: 0 1px 3px 0 oklch(0 0 0 / 0.35), 0 1px 2px -1px oklch(0 0 0 / 0.35);
+  --shadow-md:
+    0 4px 6px -1px oklch(0 0 0 / 0.35), 0 2px 4px -2px oklch(0 0 0 / 0.3);
+  --shadow-lg:
+    0 10px 15px -3px oklch(0 0 0 / 0.4), 0 4px 6px -4px oklch(0 0 0 / 0.3);
+  --shadow-xl:
+    0 20px 25px -5px oklch(0 0 0 / 0.45), 0 8px 10px -6px oklch(0 0 0 / 0.3);
+  --shadow-2xl: 0 25px 50px -12px oklch(0 0 0 / 0.6);
+  --inset-shadow-2xs: inset 0 1px 0 0 oklch(0 0 0 / 0.2);
+  --inset-shadow-xs: inset 0 1px 1px 0 oklch(0 0 0 / 0.25);
+  --inset-shadow-sm: inset 0 2px 4px 0 oklch(0 0 0 / 0.3);
+  --inset-highlight: inset 0 1px 0 0 oklch(1 0 0 / 0.06);
 }
 
 /* `static`: every token here reaches :root even when no utility uses it.
@@ -175,11 +250,32 @@
   --color-paper-2: var(--card);
   --color-surface: var(--muted);
   --color-card-highlight: var(--muted);
+  /* Interaction states. The preset's muted, accent and secondary are one
+     grey, so a hover on a filled control, a selected row and a hovered
+     row would all read the same. Three steps instead, each the preset
+     accent with a little more ink (darker in light, lighter in dark), the
+     share set per theme by --state-step-1/2 in the palette blocks:
+       surface-hover     hover / keyboard highlight on a bare surface
+       surface-selected  the current or selected item, a pressed toggle
+       surface-active    hover on a filled or selected control, pressed */
   --color-surface-hover: var(--accent);
-  --color-surface-selected: var(--accent);
-  --color-surface-active: var(--secondary);
+  --color-surface-selected: color-mix(
+    in oklab,
+    var(--accent),
+    var(--foreground) var(--state-step-1)
+  );
+  --color-surface-active: color-mix(
+    in oklab,
+    var(--accent),
+    var(--foreground) var(--state-step-2)
+  );
   /* The dimming layer behind modal surfaces: `bg-scrim`. */
   --color-scrim: var(--scrim);
+  /* The image viewer's backdrop: dark enough to look at a picture on. */
+  --color-scrim-strong: oklch(0 0 0 / 85%);
+  /* The searched list's pick: `bg-pick-wash`, `text-pick`. */
+  --color-pick: var(--pick);
+  --color-pick-wash: var(--pick-wash);
 
   /* ── Ink ramp ──────────────────────────────────────────────────────── */
   --color-ink: var(--foreground);
@@ -198,14 +294,13 @@
   );
 
   /* ── Border ramp ──────────────────────────────────────────────────────
-     rule/rule-2/rule-strong resolve to transparent in both themes (legacy
-     `border-rule*` utilities become inert 1px transparent borders, so
-     layout never shifts). Hierarchy is carried by the surface fills above.
-     The one stroke every control shares is rule-focus, the design-system
-     `ring`. */
-  --color-rule: transparent;
-  --color-rule-2: transparent;
-  --color-rule-strong: transparent;
+     The preset's strokes, nothing else: `--border` for lines and outlines,
+     `--input` for anything you type into or tick, and the preset's
+     `ring-foreground/10` (the *-edge tokens) around a card, popover or
+     dialog. The old rule names alias onto them. */
+  --color-rule: var(--border);
+  --color-rule-2: var(--border);
+  --color-rule-strong: var(--input);
   /* Half-strength, like the shadcn `ring-ring/50`: a focus line, never a
      solid primary stroke. */
   --color-rule-focus: color-mix(in oklab, var(--ring) 50%, transparent);
@@ -213,12 +308,14 @@
   /* The structural strokes: the design-system `border` on panels, cards,
      popovers and dialogs, `input` on form controls. */
   --color-edge: var(--border);
-  --color-card-edge: var(--border);
+  --color-card-edge: color-mix(in oklab, var(--foreground) 10%, transparent);
   --color-card-surface: var(--card);
   --color-popover-surface: var(--popover);
-  --color-popover-edge: var(--border);
-  --color-dialog-surface: var(--background);
-  --color-dialog-edge: var(--border);
+  --color-popover-edge: color-mix(in oklab, var(--foreground) 10%, transparent);
+  /* A dialog is lifted like a card (the reference's sheets sit at the
+     cards' grey), not cut from the canvas. */
+  --color-dialog-surface: var(--popover);
+  --color-dialog-edge: color-mix(in oklab, var(--foreground) 10%, transparent);
   --color-control-edge: var(--input);
 
   /* The console's accent is a FILL (live state, gauges, primary actions,
@@ -233,6 +330,10 @@
     var(--background)
   );
   --color-accent-muted: color-mix(in oklab, var(--primary) 10%, transparent);
+  /* The accent as INK (a glyph, a link, an id in mono): the fill blue in
+     light, where it reads on white, and a lighter step in dark, where the
+     fill blue sank into the black (the ƒ on a function call). */
+  --color-accent-ink: var(--primary);
   --color-accent-border: color-mix(in oklab, var(--primary) 35%, transparent);
 
   /* The error color — every error surface (text-alert, StatusDot,
@@ -241,7 +342,7 @@
   --color-alert: var(--destructive);
   --color-alert-muted: color-mix(in oklab, var(--destructive) 10%, transparent);
   --color-warn: var(--warning);
-  --color-warn-muted: rgba(168, 122, 0, 0.12);
+  --color-warn-muted: color-mix(in oklab, var(--warning) 12%, transparent);
   /* Status as small text (11–12px): the same hues pushed to AA on the
      surface ramp. A dot, a mark or a badge keeps the base tone. */
   --color-alert-strong: color-mix(
@@ -249,30 +350,71 @@
     var(--destructive) 85%,
     var(--foreground)
   );
-  --color-warn-strong: #7a5700;
+  --color-warn-strong: color-mix(
+    in oklab,
+    var(--warning) 70%,
+    var(--foreground)
+  );
   /* Diff additions (coder update-file echoes) — the palette's only green.
      Desaturated to sit with alert/warn; 5.3:1 on cream at 12px (AA). */
   --color-ok: var(--success);
-  --color-ok-muted: rgba(53, 111, 61, 0.12);
+  --color-ok-muted: color-mix(in oklab, var(--success) 12%, transparent);
+  /* Skills and the agents that carry them: the seed purple, as a glyph,
+     a chip tint (`bg-skill/10`) or a 12px label. */
+  --color-skill: var(--skill);
   /* Session scope (working directory) — the folder mark in the chat
      timeline's activity-kind trail, beside ƒ (accent), observer (warn) and
      registration (ok). Tailwind sky-500, identical in both themes so the
      folder reads the same wherever the marker appears. Single use: never a
      fill, a border, or body text. */
-  --color-workdir: #0ea5e9;
-  --color-workdir-muted: rgba(14, 165, 233, 0.12);
+  --color-workdir: var(--chart-2);
+  --color-workdir-muted: color-mix(in oklab, var(--chart-2) 12%, transparent);
   /* ── Glyph tones ──────────────────────────────────────────────────────
      Identity tints for a 16px glyph beside a label — the agent-profile
      color in the conversation tree, a folder or scope mark in a worker's
      navigation tree. Deliberately vivid, and each one holds at least 3:1
      against the sidebar in its theme so the glyph stays legible. A tone
      is never a fill, a border, a selection state, or text. */
-  --color-glyph-blue: #2563eb;
-  --color-glyph-purple: #7c3aed;
-  --color-glyph-teal: #0d9488;
-  --color-glyph-green: #15803d;
-  --color-glyph-amber: #b7791f;
-  --color-glyph-rose: #e11d48;
+  --color-glyph-blue: oklch(0.64 0.172 252);
+  --color-glyph-blue-deep: oklch(0.55 0.148 252);
+  --color-glyph-purple: oklch(0.64 0.19 292);
+  --color-glyph-purple-deep: oklch(0.55 0.247 292);
+  --color-glyph-teal: oklch(0.66 0.102 192);
+  --color-glyph-teal-deep: oklch(0.57 0.088 192);
+  --color-glyph-green: oklch(0.66 0.156 152);
+  --color-glyph-green-deep: oklch(0.57 0.135 152);
+  --color-glyph-amber: oklch(0.74 0.143 72);
+  --color-glyph-amber-deep: oklch(0.65 0.125 72);
+  --color-glyph-rose: oklch(0.64 0.226 14);
+  --color-glyph-rose-deep: oklch(0.55 0.198 14);
+  /* ── Project colours ─────────────────────────────────────────────────
+     The twelve project swatches (chat-projects §0.6), each a top-to-bottom
+     gradient painted on the folder mark. The first six ids are the
+     original hues, kept so stored projects stay valid. */
+  --color-project-blue-top: #91d2ff; /* Sky */
+  --color-project-blue-bottom: #369de0;
+  --color-project-purple-top: #d7bfff; /* Lavender */
+  --color-project-purple-bottom: #9c73dc;
+  --color-project-peach-top: #ffceb2; /* Peach */
+  --color-project-peach-bottom: #ed9873;
+  --color-project-green-top: #ade9cf; /* Mint */
+  --color-project-green-bottom: #55b995;
+  --color-project-rose-top: #ffc0dc; /* Rose */
+  --color-project-rose-bottom: #dc79a5;
+  --color-project-periwinkle-top: #bcc9ff; /* Periwinkle */
+  --color-project-periwinkle-bottom: #788be2;
+  --color-project-amber-top: #ffe19a; /* Honey */
+  --color-project-amber-bottom: #dda63c;
+  --color-project-teal-top: #9ce5ea; /* Aqua */
+  --color-project-teal-bottom: #43adb9;
+  --color-project-coral-top: #ffb2ac; /* Coral */
+  --color-project-coral-bottom: #e47170;
+  --color-project-matcha-top: #c8e5a5; /* Matcha */
+  --color-project-matcha-bottom: #88b656;
+  --color-project-orchid-top: #e7b5ee; /* Orchid */
+  --color-project-orchid-bottom: #bd75cb;
+  --color-project-titanium-top: #cfd4de; /* Titanium */
+  --color-project-titanium-bottom: #8e99ad;
   /* ── Account tones ───────────────────────────────────────────────────
      The five colours the tmux worker stores for a Claude Code account
      (chat-projects §4.4): its dot, its chip and its pin. The apps' values
@@ -341,23 +483,26 @@
   /* The trace charts' error fill: a saturated red with white type, kept
      apart from `--color-alert` (whose dark coral sits too close to the
      salmon worker) so a failed span is unmistakable beside any worker. */
-  --color-trace-error: #d4232a;
-  --color-trace-error-ink: #ffffff;
+  --color-trace-error: var(--destructive);
+  --color-trace-error-ink: var(--destructive-foreground);
 
   /* ── Radii ────────────────────────────────────────────────────────────
-     One `--radius` (0.9rem, on :root above) and the shadcn steps off it:
-     sm = radius − 4px, md = radius − 2px, lg = radius, xl = radius + 4px.
-     `xs` is the console's compact step for chips and menu rows, `none`
-     keeps frame edges square and `full` is for dots and round buttons. */
+     The shadcn preset b1YmqwEoy's corners: one `--radius` (0.625rem) and
+     every step a multiple of it, so changing `--radius` re-rounds the whole
+     app. sm 6 · md 8 · lg 10 · xl 14 · 2xl 18 · 3xl 22 · 4xl 26 (px).
+     `xs`, `field` and `composer` are older names kept as aliases onto the
+     scale so no call site has to move. */
   --radius-none: 0px;
-  --radius-xs: calc(var(--radius) - 8px);
-  /* Text fields, selects and input groups: a 32px control on the 0.9rem
-     radius reads as a pill, so they take a fixed 8px corner. */
-  --radius-field: 0.5rem;
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-xs: calc(var(--radius) * 0.4);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+  --radius-field: var(--radius-md);
+  --radius-composer: var(--radius-2xl);
   --radius-full: 9999px;
 
   /* ── Elevation ──────────────────────────────────────────────────────
@@ -378,16 +523,21 @@
   --shadow-2xl: var(--shadow-2xl);
   /* The console's two elevation names: a raised card and a floating
      popover, on the design-system scale. */
+  --inset-shadow-highlight: var(--inset-highlight);
   --shadow-raised: var(--shadow-md);
-  --shadow-floating: var(--shadow-lg);
+  /* A floating surface (menu, popover, dialog, a worker's overlay window)
+     casts a wider, softer drop than a card, so an overlay reads as above
+     the page rather than as one more panel on it. */
+  --shadow-floating:
+    0 16px 36px -12px oklch(0 0 0 / 0.16), 0 4px 10px -4px oklch(0 0 0 / 0.08);
   /* `lift` is the crisp-edged instrument surface (the chat composer): a lit
      inset top edge, an inset hairline ring, a 1px outer edge, and two tight
      drops. The ingredients are theme tokens so the composed value below
      stays a single source; the dark block only re-tints them. */
-  --iii-ui-lift-highlight: rgba(255, 255, 255, 0.7);
+  --iii-ui-lift-highlight: oklch(1 0 0 / 0.7);
   --iii-ui-lift-ring: transparent;
-  --iii-ui-lift-edge: var(--border);
-  --iii-ui-lift-drop: rgba(24, 24, 24, 0.08);
+  --iii-ui-lift-edge: var(--color-card-edge);
+  --iii-ui-lift-drop: oklch(0 0 0 / 0.06);
   --shadow-lift:
     inset 0 1px 0 0 var(--iii-ui-lift-highlight),
     inset 0 0 0 1px var(--iii-ui-lift-ring),
@@ -439,24 +589,73 @@
   --text-swap-blur: var(--blur-small);
   --text-swap-ease: var(--ease-in-out);
 
-  /* Type scale, by role. Sizes only (no line-height), so `text-body` renders
-     exactly what the brackets it replaces did. `xs` and `sm` are Tailwind's
-     12 / 14px; `meta` is the 11px floor (metadata, eyebrows, key caps) and
-     `body` the 13px console body (rows, labels, buttons). Never a bracket. */
+  /* ── Type ─────────────────────────────────────────────────────────────
+     One step per role. Each size carries its own line height and tracking,
+     so `text-body` is the whole recipe: 13px on a 20px line, tracked the
+     way Inter is drawn for that size (small text opens up, large text
+     closes in). A `leading-*` or `tracking-*` class still wins where a
+     layout needs it. Never a bracketed size.
+       meta 11/16   metadata, eyebrows, key caps (the floor)
+       xs   12/16   secondary labels, badges
+       body 13/20   rows, labels, buttons
+       sm   14/20   the default UI text
+       base 16/24   reading text, the composer
+       lg   18/28   dialog and page titles */
   --text-meta: 0.6875rem;
+  --text-meta--line-height: 1rem;
+  --text-meta--letter-spacing: 0.005em;
   --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-xs--letter-spacing: 0em;
   --text-body: 0.8125rem;
+  --text-body--line-height: 1.25rem;
+  --text-body--letter-spacing: -0.003em;
   --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
+  --text-sm--letter-spacing: -0.006em;
   --text-base: 1rem;
+  --text-base--line-height: 1.5rem;
+  --text-base--letter-spacing: -0.011em;
   --text-lg: 1.125rem;
+  --text-lg--line-height: 1.75rem;
+  --text-lg--letter-spacing: -0.014em;
+  --text-xl--letter-spacing: -0.017em;
+  --text-2xl--letter-spacing: -0.019em;
+  --text-3xl--letter-spacing: -0.021em;
 
-  /* Letter-spacing: the design system's slightly tight default. */
-  --tracking-tighter: calc(var(--tracking-normal) - 0.05em);
-  --tracking-tight: calc(var(--tracking-normal) - 0.025em);
-  --tracking-normal: var(--tracking-normal);
-  --tracking-wide: calc(var(--tracking-normal) + 0.025em);
-  --tracking-wider: calc(var(--tracking-normal) + 0.05em);
-  --tracking-widest: calc(var(--tracking-normal) + 0.1em);
+  /* Weights. Text is regular (450) or medium (550); semibold (600) is the
+     ceiling for headings. There is no bold: `font-bold` and heavier
+     resolve to semibold, and the conformance test keeps them out of code. */
+  --font-weight-normal: 450;
+  --font-weight-medium: 550;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 600;
+  --font-weight-extrabold: 600;
+  --font-weight-black: 600;
+
+  /* Letter-spacing utilities, relative to the size's own tracking. */
+  --tracking-tighter: -0.04em;
+  --tracking-tight: -0.02em;
+  --tracking-normal: 0em;
+  --tracking-wide: 0.02em;
+  --tracking-wider: 0.04em;
+  --tracking-widest: 0.08em;
+
+  /* ── Control heights ──────────────────────────────────────────────────
+     Every clickable or typeable control sits on one of these heights, so a
+     button, an input, a select and an icon button beside each other line
+     up. Tailwind reads them as `h-control-md`, `size-control-sm`,
+     `min-h-control-touch`; worker CSS as `var(--spacing-control-md)`.
+       xs 24    toolbar chips, inline row actions
+       sm 28    compact toolbars, header icon actions
+       md 32    the default: buttons, inputs, selects, tabs
+       lg 36    dialog footers, page-level actions
+       touch 44 any control under a finger (pointer-coarse, narrow panes) */
+  --spacing-control-xs: 1.5rem;
+  --spacing-control-sm: 1.75rem;
+  --spacing-control-md: 2rem;
+  --spacing-control-lg: 2.25rem;
+  --spacing-control-touch: 2.75rem;
 
   --spacing-gutter: 24px;
   --spacing-section-x: 36px;
@@ -468,42 +667,81 @@
 [data-theme="dark"],
 .dark {
   color-scheme: dark;
+  --color-accent-ink: oklch(0.707 0.165 254.624);
   /* The palette flips on the design-system variables above; every alias
      follows. Only the console-only tones (status, glyph, worker, syntax)
      and the elevation ingredients are re-tuned here. */
 
   /* Elevation carries more weight here — on near-black the shadow is the
      only depth cue, plus an inset white hairline for the lit top edge. */
-  --shadow-raised:
-    0 1px 0 rgba(255, 255, 255, 0.025) inset, 0 8px 24px rgba(0, 0, 0, 0.18);
+  --shadow-raised: var(--inset-highlight), var(--shadow-md);
   --shadow-floating:
-    0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 12px 32px rgba(0, 0, 0, 0.28);
-  /* Lift on near-black: a faint white rim and heavier drops. */
-  --iii-ui-lift-highlight: rgba(255, 255, 255, 0.05);
-  --iii-ui-lift-ring: rgba(255, 255, 255, 0.02);
-  --iii-ui-lift-edge: rgba(0, 0, 0, 0.12);
-  --iii-ui-lift-drop: rgba(0, 0, 0, 0.18);
+    var(--inset-highlight), 0 20px 44px -12px oklch(0 0 0 / 0.75),
+    0 6px 14px -6px oklch(0 0 0 / 0.5);
+  /* Overlays sit on a stronger edge than cards (and `--popover` is a step
+     lighter than `--card` above): in the dark a floating window on a card
+     of the same grey was only told apart by its shadow, which black barely
+     shows. */
+  --color-popover-edge: color-mix(in oklab, var(--foreground) 15%, transparent);
+  --color-dialog-edge: color-mix(in oklab, var(--foreground) 15%, transparent);
+  /* Lift in the dark: the lit top edge, the preset hairline (white 10%,
+     which a black edge never showed) and heavier drops. */
+  --iii-ui-lift-highlight: oklch(1 0 0 / 0.06);
+  --iii-ui-lift-ring: transparent;
+  --iii-ui-lift-edge: var(--color-card-edge);
+  --iii-ui-lift-drop: oklch(0 0 0 / 0.3);
   --color-alert-muted: color-mix(in oklab, var(--destructive) 12%, transparent);
   --color-warn: var(--warning);
-  --color-warn-muted: rgba(245, 165, 36, 0.12);
+  --color-warn-muted: color-mix(in oklab, var(--warning) 12%, transparent);
   --color-alert-strong: color-mix(
     in oklab,
     var(--destructive) 85%,
     var(--foreground)
   );
-  --color-warn-strong: #d49b00;
+  --color-warn-strong: var(--warning);
   --color-ok: var(--success);
-  --color-ok-muted: rgba(54, 201, 143, 0.12);
-  --color-workdir: #0ea5e9;
-  --color-workdir-muted: rgba(14, 165, 233, 0.14);
+  --color-ok-muted: color-mix(in oklab, var(--success) 12%, transparent);
+  --color-workdir: var(--chart-2);
+  --color-workdir-muted: color-mix(in oklab, var(--chart-2) 14%, transparent);
   /* Glyph tones brighten on near-black so the tint reads as strongly as
      it does on cream. */
-  --color-glyph-blue: #3b82f6;
-  --color-glyph-purple: #8b5cf6;
-  --color-glyph-teal: #14b8a6;
-  --color-glyph-green: #22c55e;
-  --color-glyph-amber: #eab308;
-  --color-glyph-rose: #f43f5e;
+  --color-glyph-blue: oklch(0.7 0.149 252);
+  --color-glyph-blue-deep: oklch(0.6 0.165 252);
+  --color-glyph-purple: oklch(0.7 0.158 292);
+  --color-glyph-purple-deep: oklch(0.6 0.22 292);
+  --color-glyph-teal: oklch(0.714 0.113 192);
+  --color-glyph-teal-deep: oklch(0.614 0.097 192);
+  --color-glyph-green: oklch(0.714 0.173 152);
+  --color-glyph-green-deep: oklch(0.614 0.149 152);
+  --color-glyph-amber: oklch(0.77 0.152 72);
+  --color-glyph-amber-deep: oklch(0.67 0.132 72);
+  --color-glyph-rose: oklch(0.7 0.179 14);
+  --color-glyph-rose-deep: oklch(0.6 0.221 14);
+  /* Project colours: the lighter dark-theme pair of each swatch. */
+  --color-project-blue-top: #b0e2ff; /* Sky */
+  --color-project-blue-bottom: #56b6ef;
+  --color-project-purple-top: #e4ceff; /* Lavender */
+  --color-project-purple-bottom: #ad8aeb;
+  --color-project-peach-top: #ffdcc5; /* Peach */
+  --color-project-peach-bottom: #f5a486;
+  --color-project-green-top: #c6f4df; /* Mint */
+  --color-project-green-bottom: #78cfb0;
+  --color-project-rose-top: #ffd0e5; /* Rose */
+  --color-project-rose-bottom: #e98cb9;
+  --color-project-periwinkle-top: #ced7ff; /* Periwinkle */
+  --color-project-periwinkle-bottom: #8a9def;
+  --color-project-amber-top: #ffeabb; /* Honey */
+  --color-project-amber-bottom: #ebc166;
+  --color-project-teal-top: #b9f0f1; /* Aqua */
+  --color-project-teal-bottom: #71ccd5;
+  --color-project-coral-top: #ffc9c3; /* Coral */
+  --color-project-coral-bottom: #f18f8d;
+  --color-project-matcha-top: #def0bc; /* Matcha */
+  --color-project-matcha-bottom: #a6ce7b;
+  --color-project-orchid-top: #f1cef7; /* Orchid */
+  --color-project-orchid-bottom: #d595e0;
+  --color-project-titanium-top: #dfe3eb; /* Titanium */
+  --color-project-titanium-bottom: #a8b2c4;
   /* Account tones: the apps' dark values (the prototypes'). */
   --color-account-blue: #3b82f6;
   --color-account-green: #36c98f;
@@ -541,8 +779,8 @@
   --color-worker-8-border: #7d8591;
   --color-worker-8-ink: #0b0b0d;
   --color-worker-ink: #0a0a0a;
-  --color-trace-error: #e5393e;
-  --color-trace-error-ink: #ffffff;
+  --color-trace-error: var(--destructive);
+  --color-trace-error-ink: var(--destructive-foreground);
   /* Syntax tones, dark: Vesper, the palette the console's Monaco editor
      (`lib/monaco.ts`) and the trace panes (`.code-theme-editor`) already
      wear: grey keywords, mint strings, peach for everything that names or
@@ -569,7 +807,7 @@
     --syntax-plain: var(--color-ink);
     --syntax-key: var(--color-ink);
     --syntax-string: var(--color-ink-faint);
-    --syntax-literal: var(--color-accent);
+    --syntax-literal: var(--color-accent-ink);
     --syntax-literal-style: italic;
     --syntax-punctuation: var(--color-ink-ghost);
     --syntax-comment: var(--color-ink-ghost);
@@ -592,11 +830,50 @@
     overflow: hidden;
   }
 
+  /* Phone baseline (mobile-native): no grey flash on tap (every control
+     draws its own :active), no font inflation in landscape, and no
+     pull-to-refresh / rubber band on the app shell — its panes scroll on
+     their own and keep their bounce (`overscroll-behavior: contain`). */
+  html {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    overscroll-behavior: none;
+  }
+
+  /* Controls answer the tap at once (no double-tap-zoom wait) and a long
+     press does not select their label or pop the link callout. Content
+     text stays selectable. */
+  button,
+  a,
+  [role="button"],
+  [role="tab"],
+  [role="option"],
+  [role="menuitem"],
+  [role="menuitemcheckbox"],
+  [role="menuitemradio"] {
+    touch-action: manipulation;
+  }
+
+  button,
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="menuitemcheckbox"],
+  [role="menuitemradio"] {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
   body {
     @apply bg-background text-foreground;
-    font-size: 14px;
-    line-height: 20px;
-    letter-spacing: var(--tracking-normal);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    letter-spacing: var(--text-sm--letter-spacing);
+    font-weight: var(--font-weight-normal);
+    /* Inter's optical size follows the font size on its own. */
+    font-optical-sizing: auto;
   }
 
   ::selection {
@@ -641,16 +918,6 @@
     cursor: pointer;
   }
 
-  /* The theme flip: one short crossfade of the whole page (the hook
-     starts a view transition around the swap). Normal blending, so the
-     mid-fade never flashes lighter than either theme. */
-  ::view-transition-old(root),
-  ::view-transition-new(root) {
-    animation-duration: 180ms;
-    animation-timing-function: var(--motion-ease-standard);
-    mix-blend-mode: normal;
-  }
-
   /* Scrollbars stay system-default — no ::-webkit-scrollbar restyling. */
 
   /* flatten the native optgroup label so it doesn't introduce bold/italic
@@ -658,7 +925,7 @@
      most optgroup styling and will keep its italic default — accepted. */
   select optgroup {
     font-style: normal;
-    font-weight: 400;
+    font-weight: var(--font-weight-normal);
     color: var(--color-ink-faint);
     font-family: inherit;
   }
@@ -752,7 +1019,7 @@
 .configuration-surface .iii-ui-settings-section__title {
   font-family: var(--font-inter);
   font-size: 1rem;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.5rem;
 }
 
@@ -775,14 +1042,14 @@
 
 .configuration-surface .iii-ui-settings-list {
   border-width: 1px 0;
-  border-color: var(--muted);
+  border-color: var(--border);
   border-radius: 0;
   background: transparent;
 }
 
 .configuration-surface .iii-ui-settings-row + .iii-ui-settings-row,
 .configuration-surface .iii-ui-settings-list[data-dividers="all"] > * + * {
-  border-top-color: var(--muted);
+  border-top-color: var(--border);
 }
 
 .configuration-surface .iii-ui-settings-row__inner {
@@ -802,13 +1069,13 @@
 }
 
 .configuration-surface .iii-ui-segmented {
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   padding: 2px;
   background: var(--muted);
 }
 
 .configuration-surface .iii-ui-segmented__item {
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 0.25rem 0.875rem;
 }
 
@@ -915,7 +1182,7 @@
   margin-bottom: 8px;
   color: var(--color-ink-faint);
   font-size: 0.875rem;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   letter-spacing: 0;
   line-height: 1.25rem;
   text-transform: none;
@@ -931,7 +1198,7 @@
   color: var(--color-ink-faint);
   font-family: var(--font-inter);
   font-size: 0.875rem;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 
 .configuration-surface .iii-observability-ui .obs-tabs {
@@ -941,15 +1208,17 @@
 
 .configuration-surface .iii-observability-ui .obs-tabs button {
   padding: 6px 14px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: 0.875rem;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 1.25rem;
 }
 
-.configuration-surface .iii-observability-ui .obs-tabs button:hover {
-  background: transparent;
-  box-shadow: none;
+@media (hover: hover) and (pointer: fine) {
+  .configuration-surface .iii-observability-ui .obs-tabs button:hover {
+    background: transparent;
+    box-shadow: none;
+  }
 }
 
 .configuration-surface .iii-observability-ui .obs-tabs button.is-active {
@@ -999,7 +1268,7 @@
 .configuration-surface .iii-observability-ui .obs-meter__label,
 .configuration-surface .iii-observability-ui .obs-toggle {
   font-size: 0.875rem;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 1.25rem;
 }
 
@@ -1010,7 +1279,7 @@
 
 .configuration-surface .iii-observability-ui .obs-meter__value {
   font-size: 0.875rem;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .configuration-surface .iii-observability-ui .obs-meter {
@@ -1029,7 +1298,7 @@
   > div
   > strong {
   font-size: 0.9375rem;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 1.25rem;
 }
 
@@ -1041,9 +1310,9 @@
 .configuration-surface .iii-observability-ui .obs-signal-panel select,
 .configuration-surface .iii-observability-ui .obs-unit-field select {
   border-color: var(--obs-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   font-size: 0.875rem;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 
 .configuration-surface .iii-observability-ui .obs-field input:focus,
@@ -1083,9 +1352,9 @@
 }
 
 .configuration-surface .iii-observability-ui .obs-button {
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   font-size: 0.875rem;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .configuration-surface .iii-observability-ui .obs-button--secondary {
@@ -1094,9 +1363,11 @@
   color: var(--color-ink);
 }
 
-.configuration-surface .iii-observability-ui .obs-button:hover {
-  background: var(--obs-surface);
-  filter: none;
+@media (hover: hover) and (pointer: fine) {
+  .configuration-surface .iii-observability-ui .obs-button:hover {
+    background: var(--color-surface-hover);
+    filter: none;
+  }
 }
 
 .configuration-surface .iii-observability-ui .obs-card__icon {
@@ -1234,7 +1505,7 @@
 
 @keyframes pulse-dot {
   0% {
-    box-shadow: 0 0 0 0 var(--color-accent);
+    box-shadow: 0 0 0 0 var(--pulse-dot-color, var(--color-accent));
   }
   100% {
     box-shadow: 0 0 0 8px transparent;
@@ -1834,7 +2105,10 @@
 
 .composer-editor {
   outline: none;
-  min-height: 96px;
+  /* Two lines and a breath: 96px left a band of empty card under the
+     placeholder, 64px read a touch cramped. The editor still grows as you
+     type, up to max-height. */
+  min-height: 68px;
   max-height: 240px;
   overflow-y: auto;
   font-family: var(--font-sans);
@@ -1909,8 +2183,8 @@
   margin: 0.375rem 0;
   padding: 0.625rem 0.875rem;
   border: 1px solid var(--color-rule-2);
-  border-radius: 6px;
-  background: var(--color-bg);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
   font-family: var(--font-code);
   font-size: 12.5px;
   line-height: 1.55;
@@ -2041,12 +2315,12 @@
   }
 }
 
-/* Send / stop is one 34px disc at every width: on a phone a 44px fill
-   outweighed the whole toolbar. A finger still gets 44px: the disc's
-   invisible ring (5px each side) takes the tap on touch screens. */
+/* Send / stop is one 32px square at every width, the same height as the
+   pickers beside it so the toolbar shares one baseline. A finger still gets
+   44px: the invisible ring (6px each side) takes the tap on touch screens. */
 .composer-shell .composer-action {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
 }
 
 @media (pointer: coarse) {
@@ -2058,8 +2332,8 @@
   .composer-shell .composer-action::before {
     content: "";
     position: absolute;
-    inset: -5px;
-    border-radius: 9999px;
+    inset: -6px;
+    border-radius: var(--radius-lg);
   }
 }
 
@@ -2173,4 +2447,36 @@
   [data-ext-overlays] {
     --overlay-inset-top: 93px;
   }
+}
+
+/* The project folder mark's gradient stops (ProjectDot): the swatch's two
+   ends, set per instance as --folder-top / --folder-bottom. */
+.project-folder-stop-top {
+  stop-color: var(--folder-top);
+}
+
+.project-folder-stop-bottom {
+  stop-color: var(--folder-bottom);
+}
+
+/* iOS zooms the page into any field under 16px on focus and never zooms
+   back. On a touch screen every text field is at least 16px, whatever a
+   component or a worker sheet set (hence unlayered and !important): this is
+   the fix for the zoom, never `maximum-scale` (zoom stays available). */
+@media (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
+  textarea,
+  select,
+  [contenteditable="true"],
+  [contenteditable="plaintext-only"] {
+    font-size: max(16px, 1em) !important;
+  }
+}
+
+/* The phone header sits under the status bar / Dynamic Island once the page
+   covers the whole screen (viewport-fit=cover): its 56px stay its content
+   and the inset is added above them. Unlayered so it outranks `h-14`. */
+.app-safe-top {
+  box-sizing: content-box;
+  padding-top: env(safe-area-inset-top, 0px);
 }

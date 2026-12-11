@@ -16,7 +16,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ChevronDown, CircleAlert, History, LoaderCircle } from 'lucide-react'
+import { ChevronDown, CircleAlert, History, LoaderCircle } from '@iii-workers/icons'
 import { useId, useState } from 'react'
 import type { EvalApi } from '../../../api'
 import type { Lifecycle, LifecycleStatus, ReviewChange, SuggestionReview } from '../../../types'

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, Check, Copy, X } from 'lucide-react'
+import { ArrowUp, Check, Copy, X } from '@iii-workers/icons'
 import { useEffect, useMemo } from 'react'
 import { useFunctionCallRenderers, useTraceSource } from '../host'
 import { spanRawRedactor } from '../lib/functionCallFromSpan'
@@ -11,7 +11,6 @@ import {
   getWorkerName,
   useCopyToClipboard,
 } from '../lib/traceUtils'
-import { Hint } from '../ui/Hint'
 import { Button } from '../ui/shadcn/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/shadcn/tabs'
 import { cn } from '../ui/utils'
@@ -22,6 +21,7 @@ import { SpanLinksTab } from './SpanLinksTab'
 import { SpanLogsTab } from './SpanLogsTab'
 import { SpanOtelLogsTab } from './SpanOtelLogsTab'
 import { SpanTagsTab } from './SpanTagsTab'
+import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/shadcn/tooltip'
 
 interface SpanPanelProps {
   span: VisualizationSpan | null
@@ -170,8 +170,7 @@ export function SpanPanel({
             <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
               <span className="truncate">{worker}</span>
               <span aria-hidden>·</span>
-              <Hint label="Copy span id">
-                <button
+              <Tooltip><TooltipTrigger render={<button
                   type="button"
                   onClick={() => copyToClipboard('spanId', span.span_id)}
                   className="group/id inline-flex shrink-0 items-center gap-1 rounded-sm font-mono tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -186,12 +185,10 @@ export function SpanPanel({
                       aria-hidden
                     />
                   )}
-                </button>
-              </Hint>
+                </button>} /><TooltipContent side="bottom">Copy span id</TooltipContent></Tooltip>
             </div>
           </div>
-          <Hint label="Close (Esc)">
-            <Button
+          <Tooltip><TooltipTrigger render={<Button
               type="button"
               variant="ghost"
               size="icon-sm"
@@ -200,8 +197,7 @@ export function SpanPanel({
               className="-mt-0.5 -mr-1.5"
             >
               <X />
-            </Button>
-          </Hint>
+            </Button>} /><TooltipContent side="bottom">Close (Esc)</TooltipContent></Tooltip>
         </div>
 
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">

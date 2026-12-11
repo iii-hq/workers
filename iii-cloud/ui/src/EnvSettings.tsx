@@ -20,7 +20,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { ChevronDown, ChevronRight, ChevronUp, CircleCheck, Cloud, KeyRound } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronUp, CircleCheck, Cloud, KeyRound } from '@iii-workers/icons'
 import { Fragment, type ReactNode, useId, useState } from 'react'
 import { cloudWrite, useCloud } from './api'
 import { clock } from './asked'

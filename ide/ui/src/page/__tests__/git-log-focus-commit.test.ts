@@ -27,6 +27,8 @@ vi.mock('@iii-dev/console-ui', () => {
     TabsTrigger: Pass,
     Toolbar: Pass,
     Tooltip: Pass,
+    TooltipContent: Pass,
+    TooltipTrigger: Pass,
   }
 })
 vi.mock('@iii-dev/console-ui/hooks', () => ({

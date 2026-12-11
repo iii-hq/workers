@@ -4,10 +4,11 @@ import {
   ChevronRight,
   LoaderCircle,
   Square,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { JumpPill } from '@/components/ui/JumpPill'
+import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import { BackgroundStatusDot } from './BackgroundStatusDot'
 import {
@@ -92,9 +93,8 @@ export function MonitorCard({
   if (!live) {
     const last = events.at(-1)
     return (
-      <button
-        type="button"
-        className="flex w-full min-w-0 flex-col gap-1 rounded-xl bg-card px-3 py-2 text-start ring-1 ring-card-edge transition-colors duration-(--motion-duration-control) hover:bg-surface-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      <Pressable
+        className="flex w-full min-w-0 flex-col gap-1 rounded-xl bg-card px-3 py-2 text-start ring-1 ring-card-edge transition-colors duration-(--motion-duration-control) hover:bg-surface-hover"
         data-monitor-card={item.id}
         data-state={item.state}
         aria-label={`${title}: ${monitorOutcome(item)}. Show its events`}
@@ -128,7 +128,7 @@ export function MonitorCard({
             <MonitorEventRow event={last} />
           </ul>
         ) : null}
-      </button>
+      </Pressable>
     )
   }
 
@@ -194,7 +194,7 @@ export function MonitorCard({
               className="fill-current"
             />
           )}
-          {stopping ? 'Stopping…' : 'Stop'}
+          {stopping ? 'Stopping' : 'Stop'}
         </Button>
       </div>
       {stopError ? (

@@ -17,6 +17,7 @@ const GROUP_LABELS: Record<ContextGroup, string> = {
   images: 'Images',
   tracking: 'Tracking',
   project: 'Project',
+  changes: 'Changes',
   tickets: 'Tickets',
   observers: 'Observers',
 }

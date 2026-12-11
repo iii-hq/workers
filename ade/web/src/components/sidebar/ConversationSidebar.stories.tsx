@@ -221,6 +221,8 @@ const HARNESS_CAPS = {
   attachments: true,
   compact: true,
   stop: true,
+  switch_from: false,
+  switch_to: false,
 }
 const harness = (id: string, name: string) => ({
   id,

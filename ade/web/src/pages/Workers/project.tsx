@@ -5,7 +5,7 @@ import {
   RotateCw,
   ShieldCheck,
   Square,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
@@ -62,10 +62,11 @@ export function WorkerPill({
   onClick: () => void
 }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="muted"
+      size="sm"
       onClick={onClick}
-      className="wk-press inline-flex h-7 items-center gap-2 rounded-lg border border-border bg-muted px-3 font-inter text-body font-medium text-foreground transition-[background-color,color,border-color] duration-150 ease-out outline-none hover:border-input hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="wk-press gap-2"
     >
       <span
         aria-hidden
@@ -73,7 +74,7 @@ export function WorkerPill({
       />
       {name}
       <span className="sr-only">{state}</span>
-    </button>
+    </Button>
   )
 }
 
@@ -258,7 +259,7 @@ export function ProjectView({
         <div className="wk-actions">
           <Button
             variant="ghost"
-            className="wk-press font-inter"
+            className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('up')}
           >
@@ -267,7 +268,7 @@ export function ProjectView({
           </Button>
           <Button
             variant="ghost"
-            className="wk-press font-inter"
+            className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('restart')}
           >
@@ -276,7 +277,7 @@ export function ProjectView({
           </Button>
           <Button
             variant="ghost"
-            className="wk-press font-inter"
+            className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('down')}
           >
@@ -285,7 +286,7 @@ export function ProjectView({
           </Button>
           <Button
             variant="outline"
-            className="wk-press font-inter"
+            className="wk-press"
             onClick={() => void validate()}
           >
             <ShieldCheck data-icon="inline-start" />
@@ -366,7 +367,7 @@ export function ProjectView({
               <CardAction>
                 <Button
                   variant="outline"
-                  className="wk-press font-inter"
+                  className="wk-press"
                   disabled={busy}
                   onClick={() => void update(outdated.map((c) => c.name))}
                 >
@@ -438,7 +439,7 @@ export function ProjectView({
                           {newer ? (
                             <Button
                               variant="ghost"
-                              className="wk-press font-inter"
+                              className="wk-press"
                               disabled={busy}
                               onClick={(event) => {
                                 event.stopPropagation()
@@ -525,7 +526,7 @@ export function ProjectView({
                 </p>
                 <Button
                   variant="destructive"
-                  className="wk-press shrink-0 font-inter"
+                  className="wk-press shrink-0"
                   disabled={busy}
                   onClick={() => void stopDaemon()}
                 >

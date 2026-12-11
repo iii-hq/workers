@@ -11,7 +11,10 @@
      the terminal, branches, hashes, paths, counts). The console keeps
      Geist first and Monaco for code; the IDE re-points both families here,
      so its own rules and the shared components inside it follow. */
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  /* "Inter Variable" first, as the console has it: a Mac with static Inter
+     installed has no 450 face, so plain "Inter" rounded every 450 up to a
+     heavy 500. */
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --font-code: var(--font-mono);
   --shui-status-added: var(--color-ok);
@@ -25,7 +28,7 @@
   .t-ink { color: var(--color-ink); }
   .t-faint { color: var(--color-ink-faint); }
   .t-ghost { color: var(--color-ink-ghost); }
-  .t-accent { color: var(--color-accent); }
+  .t-accent { color: var(--color-accent-ink); }
   .t-warn { color: var(--color-warn); }
   .num { font-variant-numeric: tabular-nums; }
   .r { text-align: right; }
@@ -51,7 +54,7 @@
     justify-content: center;
     padding: 0;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink-faint);
     cursor: pointer;
@@ -69,8 +72,8 @@
     .shui-search-file .name, .shui-search-path .name, .shui-search-file .dir, .shui-search-path .dir, .shui-scm-row-main .dir,
     .shui-search-match .text, .shui-scm-folder span, .shui-scm-row-main .name, .shui-timeline-turn-main .label,
     .shui-timeline-turn-main .meta, .shui-agent-tag, .shui-etab .open, .shui-etab .open .label, .shui-etab-chip, .shui-diff-chip,
-    .shui-review-notice-title, .shui-review-notice-detail, .shui-pane-notice-path, .shui-launcher-path,
-    .shui-launcher-recent-row .dir, .shui-launcher-row-detail, .shui-browser-entry, .shui-quick-open-row .name, .shui-quick-open-row .dir,
+    .shui-review-notice-title, .shui-review-notice-detail, .shui-pane-notice-path,
+    .shui-browser-entry, .shui-quick-open-row .name, .shui-quick-open-row .dir,
     .shui-chat-summary-file .path, .shui-file-change-path,
     .shui-terminal-pane-cwd, .shui-terminal-error, .shui-file-changes-title-state) {
     overflow: hidden;
@@ -138,7 +141,7 @@
   .shui-resolved-argv { font-family: var(--font-mono); word-break: break-all; }
   .shui-inline-code {
     padding: 2px 6px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-surface);
     font-size: 12px;
     color: var(--color-ink);
@@ -170,14 +173,14 @@
   .shui-match .loc { color: var(--color-ink-faint); }
   .shui-match .shui-pre { margin-top: 2px; }
   .shui-hl {
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: color-mix(in oklab, var(--color-accent) 15%, transparent);
-    color: var(--color-accent);
+    color: var(--color-accent-ink);
   }
   .shui-doclink {
     width: fit-content;
     font-size: 12px;
-    color: var(--color-accent);
+    color: var(--color-accent-ink);
     text-decoration: none;
   }
   .shui-doclink:hover { text-decoration: underline; }
@@ -187,7 +190,7 @@
     gap: 8px;
     margin-top: 4px;
     padding: 8px 12px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-bg);
   }
   .shui-denial-list {
@@ -210,7 +213,7 @@
     --shui-file-row-stagger: calc(var(--motion-duration-fast) / 3);
     container-type: inline-size;
     overflow: hidden;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-bg);
     color: var(--color-ink);
     font-family: var(--font-sans);
@@ -245,7 +248,7 @@
     overflow: hidden;
     min-width: 0;
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
   }
   .shui-file-changes-title-state {
     grid-area: 1 / 1;
@@ -369,7 +372,7 @@
   }
   button.shui-file-change-path { padding: 0; color: inherit; }
   button.shui-file-change-path:hover {
-    color: var(--color-accent);
+    color: var(--color-accent-ink);
     text-decoration: underline;
     text-underline-offset: 3px;
   }
@@ -452,7 +455,7 @@
     min-height: 26px;
     padding: 3px 8px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-surface);
     color: var(--color-ink-faint);
     font: inherit;
@@ -471,7 +474,7 @@
     outline-offset: 2px;
   }
   .shui-chat-summary-pill .files-icon {
-    color: var(--color-accent);
+    color: var(--color-accent-ink);
   }
   .shui-chat-summary-pill .chevron {
     transition: transform var(--motion-duration-fast) var(--motion-ease-standard);
@@ -487,7 +490,7 @@
     padding: 0;
     overflow: hidden;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-panel-raised);
     color: inherit;
     box-shadow: var(--shadow-floating);
@@ -526,7 +529,7 @@
     width: 100%;
     min-height: 32px;
     padding: 5px 7px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     color: var(--color-ink);
     font-family: var(--font-mono);
   }
@@ -549,7 +552,7 @@
     height: 24px;
     min-height: 24px;
     padding: 0 6px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     font-size: 12px;
     color: var(--color-ink-ghost);
   }
@@ -713,7 +716,7 @@
     min-width: 0;
     padding: 0;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink-faint);
     cursor: pointer;
@@ -775,7 +778,7 @@
     height: 24px;
     padding: 0 4px 0 2px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: inherit;
     font: inherit;
@@ -814,7 +817,7 @@
     min-width: 24px;
     min-height: 24px;
     padding: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
   }
   .shui-view-actions > button[data-active] { color: var(--color-ink); background: var(--color-surface-selected); }
   .shui-search-file .count {
@@ -849,7 +852,7 @@
     gap: 6px;
     margin: 2px 8px 4px;
     padding: 6px 8px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-warn-muted);
     color: var(--color-warn);
     font: 400 12px / 16px var(--font-sans);
@@ -988,7 +991,7 @@
     height: 34px;
     padding: 0 4px 0 10px;
     border: 1px solid var(--color-rule);
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-surface);
     transition: border-color var(--motion-duration-fast) var(--motion-ease-standard);
   }
@@ -1007,7 +1010,7 @@
   .shui-search-input input::placeholder { color: var(--color-ink-faint); }
   .shui-search-input input:disabled { color: var(--color-ink-faint); cursor: default; }
   .shui-search-toggles { display: inline-flex; align-items: center; gap: 1px; flex: none; }
-  .shui-search-toggle { width: 20px; height: 20px; border-radius: 6px; }
+  .shui-search-toggle { width: 20px; height: 20px; border-radius: var(--radius-sm); }
   .shui-search-toggle.active {
     color: var(--color-ink);
     background: var(--color-surface-selected);
@@ -1052,7 +1055,7 @@
   }
   .shui-search-section .count {
     font-family: var(--font-mono);
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
     font-variant-numeric: tabular-nums;
   }
   .shui-search-file,
@@ -1122,7 +1125,7 @@
     height: 20px;
     padding: 0;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink-faint);
     cursor: pointer;
@@ -1223,7 +1226,7 @@
     min-width: 20px;
     min-height: 20px;
     padding: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
   }
   .shui-scm-status {
     text-align: center;
@@ -1455,7 +1458,7 @@
   .shui-repo-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   .shui-repo-fieldset { margin: 0; padding: 0; border: 0; }
   .shui-repo-label { padding: 0; font: 500 12px / 16px var(--font-sans); color: var(--color-ink-faint); }
-  .shui-repo-optional { margin-left: 4px; font-weight: 400; opacity: 0.75; }
+  .shui-repo-optional { margin-left: 4px; font-weight: var(--font-weight-normal); opacity: 0.75; }
   .shui-repo-cta { width: 100%; justify-content: center; }
   .shui-repo-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-left: -8px; }
   .shui-repo-note { margin: 0; font: 400 12px / 18px var(--font-sans); color: var(--color-ink-faint); overflow-wrap: anywhere; text-wrap: pretty; }
@@ -1467,7 +1470,7 @@
   .shui-repo-callout-title { margin: 0; font: 500 13px / 19px var(--font-sans); color: var(--color-ink); }
   .shui-repo-path { margin: 0; font: 400 12px / 18px var(--font-mono); color: var(--color-ink-faint); overflow-wrap: anywhere; }
   .shui-repo-path:empty { display: none; }
-  .shui-repo-path strong { font-weight: 500; color: var(--color-ink); }
+  .shui-repo-path strong { font-weight: var(--font-weight-medium); color: var(--color-ink); }
 
   .shui-repo-command {
     display: flex;
@@ -1670,7 +1673,7 @@
     gap: 6px;
     height: 28px;
     padding-right: 6px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     white-space: nowrap;
   }
   .shui-ctree-row:hover { background: var(--color-surface-hover); }
@@ -1684,7 +1687,7 @@
     justify-content: center;
     padding: 0;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink-ghost);
     cursor: pointer;
@@ -1701,7 +1704,7 @@
     gap: 6px;
     padding: 0;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink);
     font: 500 13px / 20px var(--font-sans);
@@ -1721,11 +1724,11 @@
     text-overflow: ellipsis;
     color: var(--color-ink-ghost);
     font-size: 11px;
-    font-weight: 400;
+    font-weight: var(--font-weight-normal);
     font-variant-numeric: tabular-nums;
   }
-  .shui-ctree-row[data-kind="group"] .name { font-weight: 600; }
-  .shui-ctree-row[data-kind="folder"] .name { font-weight: 400; }
+  .shui-ctree-row[data-kind="group"] .name { font-weight: var(--font-weight-semibold); }
+  .shui-ctree-row[data-kind="folder"] .name { font-weight: var(--font-weight-normal); }
   .shui-ctree-row[data-status="untracked"] .name { color: var(--color-ink-faint); }
   .shui-ctree-row[data-status="deleted"] .name { color: var(--color-ink-faint); text-decoration: line-through; }
   .shui-ctree-actions { display: none; align-items: center; gap: 1px; flex: none; }
@@ -1768,7 +1771,7 @@
   .shui-generate-split { display: inline-flex; align-items: center; }
   .shui-generate { gap: 6px; padding: 0 8px; }
   .shui-generate svg { width: 16px; height: 16px; }
-  .shui-generate.stop svg { color: var(--color-accent); }
+  .shui-generate.stop svg { color: var(--color-accent-ink); }
   .shui-generate-more { width: 24px; min-width: 24px; }
   .shui-commit-message {
     box-sizing: border-box;
@@ -1776,7 +1779,7 @@
     min-height: 116px;
     padding: 8px 10px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-surface);
     color: var(--color-ink);
     font: 400 13px / 20px var(--font-sans);
@@ -1797,7 +1800,7 @@
   .shui-commit-link {
     padding: 0 4px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink);
     font: 500 11px / 16px var(--font-sans);
@@ -1963,7 +1966,7 @@
     max-width: 440px;
     padding: 24px 24px 0;
     /* lint-allow radius — the console's dialog corner, matched on purpose */
-    border-radius: 16px;
+    border-radius: var(--radius-2xl);
     font-family: var(--font-sans);
   }
   .shui-new-worker { max-width: 520px; }
@@ -1991,7 +1994,7 @@
   .shui-text-dialog-label { font: 500 12px / 16px var(--font-sans); color: var(--color-ink-faint); }
   .shui-rollback-dialog { display: flex; flex-direction: column; gap: 12px; }
   .shui-rollback-dialog > p { margin-top: -6px; }
-  .shui-rollback-tree { display: flex; flex-direction: column; box-sizing: border-box; min-height: 0; padding: 4px; border-radius: 6px; background: var(--color-surface); }
+  .shui-rollback-tree { display: flex; flex-direction: column; box-sizing: border-box; min-height: 0; padding: 4px; border-radius: var(--radius-sm); background: var(--color-surface); }
   .shui-rollback-options { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .shui-rollback-summary { margin-left: auto; font: 400 12px / 16px var(--font-sans); color: var(--color-ink-faint); font-variant-numeric: tabular-nums; }
   .shui-checkout-files { margin: 0; padding: 4px 8px; list-style: none; font: 400 12px / 18px var(--font-mono); color: var(--color-ink); }
@@ -2023,7 +2026,7 @@
   .shui-new-worker-template-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
   .shui-new-worker-template-title { font: 500 13px / 18px var(--font-sans); color: var(--color-ink); }
   .shui-new-worker-template-description { font: 400 12px / 17px var(--font-sans); color: var(--color-ink-faint); text-wrap: pretty; }
-  .shui-new-worker-template-check { flex: none; width: 16px; height: 16px; margin-top: 1px; color: var(--color-accent); opacity: 0; }
+  .shui-new-worker-template-check { flex: none; width: 16px; height: 16px; margin-top: 1px; color: var(--color-accent-ink); opacity: 0; }
   .shui-new-worker-template:has(:checked) .shui-new-worker-template-check { opacity: 1; }
   .shui-new-worker-templates-empty { margin: 0; padding: 14px 12px; font: 400 12px / 17px var(--font-sans); color: var(--color-ink-faint); }
   .shui-new-worker-source { display: flex; align-items: center; gap: 4px; margin-top: -2px; font: 400 11px / 16px var(--font-mono); color: var(--color-ink-faint); }
@@ -2104,7 +2107,7 @@
     max-height: 200px;
     overflow: auto;
     padding: 8px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-surface);
     font: 400 11px / 16px var(--font-mono);
     color: var(--color-ink-faint);
@@ -2179,7 +2182,7 @@
 
   /* stash and history lists */
   .shui-log-rows { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-  .shui-log-row { display: flex; align-items: stretch; gap: 6px; min-height: 44px; padding-left: 4px; border-radius: 6px; }
+  .shui-log-row { display: flex; align-items: stretch; gap: 6px; min-height: 44px; padding-left: 4px; border-radius: var(--radius-sm); }
   .shui-log-row:hover { background: var(--color-surface-hover); }
   .shui-log-row[data-selected] { background: var(--color-surface-selected); }
   /* The row a context menu was opened on, and the rows its actions reach
@@ -2202,7 +2205,7 @@
     gap: 2px;
     padding: 5px 6px 5px 4px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink);
     font: 500 13px / 18px var(--font-sans);
@@ -2242,7 +2245,7 @@
     height: 18px;
     padding: 0 5px;
     overflow: hidden;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-surface);
     color: var(--color-ink-faint);
     font: 500 11px / 1 var(--font-mono);
@@ -2328,7 +2331,7 @@
     height: 28px;
     padding: 0 6px 0 4px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink);
     font: 500 13px / 20px var(--font-sans);
@@ -2348,7 +2351,7 @@
     white-space: nowrap;
     color: var(--color-ink-ghost);
     font-size: 11px;
-    font-weight: 400;
+    font-weight: var(--font-weight-normal);
   }
 
   /* touch: rows and their actions grow to finger size, actions stay visible */
@@ -2370,7 +2373,7 @@
     min-height: 46px;
     padding: 6px 8px;
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-surface);
     color: var(--color-ink);
     font: 400 12.5px / 17px var(--font-sans);
@@ -2397,8 +2400,298 @@
     color: var(--color-ink-faint);
   }
 
-  /* the composer's worktree switcher: a quiet chip in the project strip,
-     right after the folder, and its menu, laid out like the model picker's */
+  /* ── the composer's branch picker (BranchPicker.tsx) ──────────────────
+     The chip matches the folder chip before it; the popover matches the
+     folder picker: a heading, a borderless search over a hairline, 32px
+     rows in Inter, the check on the current one, nothing else. */
+  .shui-bp-root { display: inline-flex; min-width: 0; }
+  .shui-bp-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 18rem;
+    height: var(--spacing-control-sm);
+    padding: 0 6px 0 8px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--color-ink-faint);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    font-weight: var(--font-weight-normal);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      color var(--motion-duration-fast) var(--motion-ease-standard),
+      background-color var(--motion-duration-fast) var(--motion-ease-standard);
+  }
+  .shui-bp-chip:hover,
+  .shui-bp-chip[data-popup-open] { background: var(--color-surface-hover); color: var(--color-ink); }
+  .shui-bp-chip:focus-visible { outline: 2px solid var(--color-rule-focus); outline-offset: 1px; }
+  .shui-bp-chip:disabled { cursor: default; opacity: 0.5; }
+  .shui-bp-chip-icon { flex: none; width: 16px; height: 16px; }
+  /* GitHub's mark on the Create repository chip, painted in the chip's ink. */
+  .shui-bp-github {
+    display: inline-block;
+    background-color: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22black%22%3E%3Cpath d=%22M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12%22/%3E%3C/svg%3E") center / 15px 15px no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22black%22%3E%3Cpath d=%22M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12%22/%3E%3C/svg%3E") center / 15px 15px no-repeat;
+  }
+  .shui-bp-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .shui-bp-caret {
+    color: var(--color-muted-foreground);
+    transition: rotate var(--motion-duration-control) var(--motion-ease-standard);
+  }
+  .shui-bp-chip[data-popup-open] .shui-bp-caret { rotate: 180deg; }
+  .shui-bp-warn { color: var(--color-warn); }
+  .shui-bp-dirty {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-full);
+    background: var(--shui-status-modified);
+  }
+  @media (pointer: coarse) {
+    .shui-bp-chip { position: relative; }
+    .shui-bp-chip::after { content: ""; position: absolute; inset: -4px -4px -12px; }
+  }
+
+  .shui-bp {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    width: min(22.5rem, calc(100vw - 24px));
+    max-height: min(28rem, var(--available-height, 28rem));
+    padding: 4px;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    /* transitions.dev menu dropdown: grows out of the chip's corner (Base UI
+       sets --transform-origin from the trigger) with a fade and a 0.97 → 1
+       scale, closes a little faster to 0.99. A transition, not the shared
+       100ms keyframes: Base UI drops [data-starting-style] after the first
+       frame is painted, so a heavy first render can't eat the motion, and
+       nothing slides sideways. */
+    transform-origin: var(--transform-origin, bottom left);
+    animation: none;
+    transition:
+      transform var(--motion-duration-panel) var(--motion-ease-enter),
+      opacity var(--motion-duration-panel) var(--motion-ease-enter);
+    will-change: transform, opacity;
+  }
+  .shui-bp[data-starting-style] { opacity: 0; transform: scale(0.97); }
+  .shui-bp[data-ending-style] {
+    opacity: 0;
+    transform: scale(0.99);
+    transition-duration: var(--motion-duration-control);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .shui-bp { transition: none; }
+  }
+  .shui-bp-title {
+    flex: none;
+    padding: 6px 8px 4px;
+    color: var(--color-ink-faint);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    font-weight: var(--font-weight-medium);
+  }
+  .shui-bp-search {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    min-height: var(--spacing-control-md);
+    margin-bottom: 4px;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--color-rule);
+  }
+  .shui-bp-search-icon { flex: none; width: 16px; height: 16px; color: var(--color-ink-ghost); }
+  .shui-bp-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-ink);
+    font: inherit;
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    outline: none;
+  }
+  .shui-bp-input::placeholder { color: var(--color-ink-ghost); }
+  .shui-bp-list {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: 4px;
+  }
+  .shui-bp-section { display: flex; flex: none; flex-direction: column; }
+  .shui-bp-section + .shui-bp-section { margin-top: 4px; }
+  .shui-bp-heading {
+    padding: 6px 8px 4px;
+    color: var(--color-ink-faint);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    font-weight: var(--font-weight-medium);
+  }
+  .shui-bp-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: var(--spacing-control-md);
+    padding: 0 8px;
+    border-radius: var(--radius-md);
+    color: var(--color-ink);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    cursor: pointer;
+    user-select: none;
+  }
+  .shui-bp-row[data-active] { background: var(--color-surface-hover); }
+  .shui-bp-row[aria-disabled="true"] { cursor: default; opacity: 0.55; }
+  .shui-bp-icon { flex: none; width: 16px; height: 16px; color: var(--color-ink-faint); }
+  .shui-bp-row[aria-current="true"] .shui-bp-icon { color: var(--color-ink); }
+  .shui-bp-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .shui-bp-prefix { color: var(--color-ink-faint); }
+  .shui-bp-strong { font-weight: var(--font-weight-medium); }
+  .shui-bp-trail {
+    display: inline-flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    margin-left: auto;
+  }
+  .shui-bp-meta {
+    flex: none;
+    color: var(--color-ink-faint);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    white-space: nowrap;
+  }
+  .shui-bp-row > .shui-bp-meta:last-child { margin-left: auto; }
+  .shui-bp-trail:has(.shui-bp-folder) { flex-shrink: 0; }
+  .shui-bp-folder { max-width: 7rem; overflow: hidden; text-overflow: ellipsis; }
+  .shui-bp-check { flex: none; width: 16px; height: 16px; color: var(--color-ink); }
+  /* Merge and Delete: over the row's trailing edge while it is the active one. */
+  .shui-bp-actions {
+    position: absolute;
+    top: 50%;
+    right: 4px;
+    display: none;
+    align-items: center;
+    gap: 2px;
+    padding-left: 12px;
+    translate: 0 -50%;
+    background: linear-gradient(to right, transparent, var(--color-surface-hover) 12px);
+  }
+  .shui-bp-row[data-active]:hover .shui-bp-actions { display: inline-flex; }
+  .shui-bp-row[data-active]:hover .shui-bp-trail { visibility: hidden; }
+  .shui-bp-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--spacing-control-xs);
+    height: var(--spacing-control-xs);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-ink-faint);
+    cursor: pointer;
+  }
+  .shui-bp-action > svg { width: 16px; height: 16px; }
+  .shui-bp-action:hover { background: var(--color-surface-active); color: var(--color-ink); }
+  .shui-bp-action[data-tone="alert"]:hover { color: var(--color-alert); }
+  .shui-bp-action[aria-disabled="true"] { cursor: default; opacity: 0.5; }
+  @media (pointer: coarse) {
+    .shui-bp-row { min-height: var(--spacing-control-touch); }
+    .shui-bp-actions { position: static; display: inline-flex; translate: none; padding: 0; background: none; }
+  }
+  /* Still reading: the chip's footprint, no text to jump when it lands. */
+  .shui-bp-chip[data-loading] { cursor: default; }
+  .shui-bp-chip[data-loading]:hover { background: transparent; color: var(--color-ink-faint); }
+  .shui-bp-chip-skeleton {
+    width: 6rem;
+    height: 10px;
+    border-radius: var(--radius-full);
+    background: var(--color-surface-hover);
+  }
+  /* Create branch: a row of its own under a hairline, always there. */
+  .shui-bp-actions-foot {
+    flex: none;
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--color-rule);
+  }
+  .shui-bp-create {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    text-align: left;
+  }
+  .shui-bp-create:hover:not(:disabled) { background: var(--color-surface-hover); }
+  .shui-bp-create:focus-visible { outline: 2px solid var(--color-rule-focus); outline-offset: -2px; }
+  .shui-bp-create:disabled { cursor: default; opacity: 0.5; }
+  .shui-bp-create .shui-bp-icon { color: var(--color-ink-faint); }
+  /* The Create branch dialog: title and where it starts, the name, the buttons. */
+  .shui-bp-dialog { width: min(26rem, calc(100vw - 32px)); }
+  .shui-bp-dialog-form { display: flex; flex-direction: column; gap: 16px; }
+  .shui-bp-dialog-head { display: flex; flex-direction: column; gap: 6px; }
+  .shui-bp-dialog-error {
+    margin: -8px 0 0;
+    color: var(--color-warn);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+  }
+  .shui-bp-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; }
+  /* The repository setup, in a dialog of the setup's own width. */
+  .shui-bp-repo-dialog { width: min(34rem, calc(100vw - 32px)); max-height: min(44rem, calc(100vh - 48px)); overflow-y: auto; }
+  .shui-bp-merge { padding: 4px 0 8px; }
+  .shui-bp-merge .shui-scm-commit { padding: 0 8px; }
+  .shui-bp-note {
+    margin: 0;
+    padding: 8px;
+    color: var(--color-ink-faint);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+  }
+  .shui-bp-note[data-tone="warn"] { color: var(--color-warn); }
+  .shui-bp-status { flex: none; padding-top: 2px; }
+  .shui-bp-more { padding: 6px 8px; }
+  .shui-bp-foot {
+    flex: none;
+    min-width: 0;
+    margin: 4px 0 0;
+    padding: 8px 8px 4px;
+    overflow: hidden;
+    border-top: 1px solid var(--color-rule);
+    color: var(--color-ink-faint);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .shui-bp-skeleton { display: flex; flex-direction: column; padding-bottom: 4px; }
+  .shui-bp-skeleton-row { display: flex; align-items: center; gap: 8px; min-height: var(--spacing-control-md); padding: 0 8px; }
+  .shui-bp-skeleton-icon,
+  .shui-bp-skeleton-bar {
+    flex: none;
+    height: 10px;
+    border-radius: var(--radius-full);
+    background: var(--color-surface-hover);
+  }
+  .shui-bp-skeleton-icon { width: 16px; height: 16px; border-radius: var(--radius-sm); }
+
+  /* the IDE header's worktree switcher: a quiet chip right after the
+     folder, and its menu, laid out like the model picker's */
   .shui-wt-switcher { display: inline-flex; min-width: 0; }
   .shui-wt-chip {
     display: inline-flex;
@@ -2546,10 +2839,10 @@
   .shui-wt-menu-foot > .spacer { flex: 1 1 0; }
   .shui-wt-menu-foot kbd { min-width: 18px; justify-content: center; }
   .shui-wt-sep { flex: none; margin: 4px 4px; }
-  .shui-wt-create-name { color: var(--color-ink); font-weight: 500; }
+  .shui-wt-create-name { color: var(--color-ink); font-weight: var(--font-weight-medium); }
   /* tooltips: a heading line, quieter lines under it, paths in mono */
   .shui-tip-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; text-align: left; }
-  .shui-tip-title { font-weight: 500; }
+  .shui-tip-title { font-weight: var(--font-weight-medium); }
   .shui-tip-line { opacity: 0.72; }
   .shui-tip-path { font-family: var(--font-mono); overflow-wrap: anywhere; }
   /* the branches: the console's compact tree (one line a row), flat in the
@@ -2701,7 +2994,7 @@
   .shui-timeline-turn-main .chevron {
     color: var(--color-ink-faint);
   }
-  .shui-timeline-turn-main .label { min-width: 0; flex: 0 1 auto; font-weight: 600; }
+  .shui-timeline-turn-main .label { min-width: 0; flex: 0 1 auto; font-weight: var(--font-weight-semibold); }
   .shui-timeline-turn-main .meta {
     flex: none;
     min-width: 0;
@@ -2716,9 +3009,9 @@
     gap: 3px;
     flex: none;
     padding: 0 5px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-accent-muted);
-    color: var(--color-accent);
+    color: var(--color-accent-ink);
     font: 500 11px / 16px var(--font-sans);
   }
   .shui-agent-tag {
@@ -2745,7 +3038,7 @@
     height: 28px;
     padding: 0;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink-faint);
     cursor: pointer;
@@ -2783,7 +3076,7 @@
     height: 28px;
     padding: 0;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink-faint);
     cursor: pointer;
@@ -2859,7 +3152,7 @@
     flex: none;
     max-width: 120px;
     padding: 0 5px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-surface-active);
     color: var(--color-ink-faint);
     font: 500 11px / 16px var(--font-sans);
@@ -2874,7 +3167,7 @@
     margin: 0 4px 0 2px;
     padding: 0;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink-faint);
     cursor: pointer;
@@ -2914,6 +3207,9 @@
        as the sans fallback. lint-allow font-family */
     font-family: "Inter", var(--font-sans);
     font-size: 13px;
+    /* The launcher sizes itself to the room it really has: its column can be
+       narrow while the frame around it is wide (the dock beside the editor). */
+    container: shui-launcher / inline-size;
   }
   .shui-editor-head {
     display: flex;
@@ -3057,7 +3353,7 @@
     min-width: 0;
     max-width: 200px;
     padding: 2px 4px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     color: var(--color-ink-faint);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -3076,7 +3372,7 @@
     height: 22px;
     padding: 0 6px;
     border: 1px solid var(--color-rule-focus);
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-surface);
     color: var(--color-ink);
     font: 400 12px / 16px var(--font-mono);
@@ -3090,7 +3386,7 @@
     height: 22px;
     padding: 0 6px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink-faint);
     font: 400 12px / 16px var(--font-sans);
@@ -3163,7 +3459,7 @@
     font-size: 13px;
     text-align: center;
   }
-  .shui-whole-file-title { color: var(--color-ink); font-weight: 500; }
+  .shui-whole-file-title { color: var(--color-ink); font-weight: var(--font-weight-medium); }
   .shui-whole-file-detail {
     font-family: var(--font-mono);
     font-size: 12px;
@@ -3186,7 +3482,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-surface);
     color: var(--color-ink-faint);
   }
@@ -3199,7 +3495,7 @@
   .shui-review-notice-title {
     color: var(--color-ink);
     font-size: 13px;
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
     line-height: 18px;
   }
   .shui-review-notice-detail {
@@ -3235,7 +3531,7 @@
   .shui-pane-notice-title {
     margin: 0;
     font-size: 15px;
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
     line-height: 1.35;
     color: var(--color-ink);
   }
@@ -3299,10 +3595,11 @@
   .shui-launcher-title {
     margin: 0;
     font-size: 26px;
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
     line-height: 32px;
     letter-spacing: -0.01em;
     color: var(--color-ink);
+    text-wrap: balance;
   }
   /* The folder: the picker's own trigger (icon, name, the browse dialog)
      and the full path beside it, one centered line that wraps on a narrow pane. */
@@ -3317,6 +3614,8 @@
   }
   .shui-launcher-picker { max-width: min(18rem, 60vw); }
   .shui-launcher-path {
+    display: flex;
+    min-width: 0;
     max-width: 100%;
     font-family: var(--font-mono);
     font-size: 13px;
@@ -3334,7 +3633,7 @@
     margin: 0 0 6px;
     padding: 0 12px;
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
     line-height: 20px;
     color: var(--color-ink-faint);
   }
@@ -3360,8 +3659,11 @@
       background-color var(--motion-duration-fast) var(--motion-ease-standard),
       color var(--motion-duration-fast) var(--motion-ease-standard);
   }
-  .shui-launcher-row:hover { background: var(--color-surface-hover); }
-  .shui-launcher-row:active { background: var(--color-surface-active); }
+  .shui-launcher-row:not(:disabled):hover { background: var(--color-surface-hover); }
+  .shui-launcher-row:not(:disabled):active { background: var(--color-surface-active); }
+  /* Rows that need a folder wait for one: quiet, and not a target. */
+  .shui-launcher-row:disabled { cursor: default; }
+  .shui-launcher-row:disabled :is(.shui-launcher-row-title, .shui-launcher-icon) { color: var(--color-ink-ghost); }
   .shui-launcher-row:focus-visible {
     outline: 1px solid var(--color-rule-focus);
     outline-offset: -1px;
@@ -3370,7 +3672,7 @@
     color: var(--color-ink-faint);
     transition: color var(--motion-duration-fast) var(--motion-ease-standard);
   }
-  .shui-launcher-row:hover .shui-launcher-icon { color: var(--color-ink); }
+  .shui-launcher-row:not(:disabled):hover .shui-launcher-icon { color: var(--color-ink); }
   .shui-launcher-row-text {
     display: flex;
     flex: 1;
@@ -3380,24 +3682,66 @@
   }
   .shui-launcher-row-title {
     font-size: 16px;
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
     line-height: 20px;
   }
+  /* Help text wraps to two lines on a narrow pane rather than ending in "…". */
   .shui-launcher-row-detail {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
     font-size: 13px;
     line-height: 18px;
     color: var(--color-ink-faint);
   }
-  .shui-launcher-recent-row { min-height: 40px; padding: 6px 12px; }
+  /* Middle truncation: the head gives way first, the end stays whole
+     (file names and paths differ at the end). */
+  .shui-launcher-middle {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .shui-launcher-middle-head {
+    flex: 0 1 auto;
+    min-width: 2ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .shui-launcher-middle-tail { flex: none; }
+  /* Too narrow for the end and a little head: the whole name is cut from
+     its start, so one "…" leads and the very end still shows. */
+  .shui-launcher-middle[data-narrow] .shui-launcher-middle-tail {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    direction: rtl;
+  }
+  .shui-launcher-middle-tail > bdi { direction: ltr; unicode-bidi: isolate; }
+  .shui-launcher-recent-row { min-height: 48px; padding: 6px 12px; }
+  /* Name over its folder: both stay visible at any width. */
+  .shui-launcher-recent-text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    text-align: left;
+  }
   .shui-launcher-recent-row .name {
-    flex-shrink: 0;
     font-family: var(--font-mono);
     font-size: 14px;
+    line-height: 20px;
   }
   .shui-launcher-recent-row .dir {
-    min-width: 0;
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: 12px;
+    line-height: 16px;
     color: var(--color-ink-ghost);
   }
 
@@ -3423,7 +3767,7 @@
     white-space: nowrap;
   }
   .shui-browser-crumb-group { display: inline-flex; align-items: center; gap: 2px; }
-  .shui-browser-crumb { padding: 1px 4px; color: inherit; border-radius: 6px; }
+  .shui-browser-crumb { padding: 1px 4px; color: inherit; border-radius: var(--radius-sm); }
   .shui-browser-crumb:hover,
   .shui-browser-entry:hover { color: var(--color-ink); background: var(--color-surface-active); }
   .shui-browser-list {
@@ -3444,7 +3788,7 @@
     color: var(--color-ink-faint);
     font-family: var(--font-mono);
     font-size: 12px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
   }
   .shui-browser-entry.dir { color: var(--color-ink); }
   .shui-browser-empty { grid-column: 1 / -1; padding: 12px 8px; font-size: 12px; }
@@ -3463,7 +3807,7 @@
     padding: 0;
     overflow: hidden;
     border: 1px solid var(--color-rule);
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-panel-raised);
     box-shadow: var(--shadow-floating);
     container-type: inline-size;
@@ -3527,7 +3871,7 @@
     min-height: 36px;
     padding: 0 12px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink);
     text-align: left;
@@ -3551,8 +3895,8 @@
     color: var(--color-ink-faint);
   }
   .shui-quick-open-row .dir-text { unicode-bidi: plaintext; }
-  .shui-quick-open-row .hit { background: none; color: var(--color-ink); font-weight: 600; }
-  .shui-quick-open-row .dir .hit { color: var(--color-ink); font-weight: 500; }
+  .shui-quick-open-row .hit { background: none; color: var(--color-ink); font-weight: var(--font-weight-semibold); }
+  .shui-quick-open-row .dir .hit { color: var(--color-ink); font-weight: var(--font-weight-medium); }
   .shui-quick-open-row .enter { width: 16px; height: 16px; flex: none; margin-left: auto; color: var(--color-ink-faint); }
   .shui-quick-open-note {
     margin: 0;
@@ -3647,7 +3991,7 @@
     min-width: 64px;
     max-width: 200px;
     height: 28px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     color: var(--color-ink-faint);
     transition:
       color var(--motion-duration-fast) var(--motion-ease-standard),
@@ -3663,7 +4007,7 @@
     height: 100%;
     padding: 0 4px 0 8px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: inherit;
     font: 500 13px / 20px var(--font-sans);
@@ -3683,7 +4027,7 @@
     margin-right: 4px;
     padding: 0;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-ink-faint);
     cursor: pointer;
@@ -3705,7 +4049,7 @@
     color: var(--color-ink);
     font: 500 13px / 20px var(--font-sans);
     border: 1px solid var(--color-rule-focus);
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-bg);
     outline: none;
   }
@@ -3824,7 +4168,7 @@
     color: inherit;
     font: inherit;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: color-mix(in srgb, currentColor 12%, transparent);
     cursor: pointer;
   }
@@ -3840,7 +4184,7 @@
     padding: 2px;
     opacity: 0;
     transition: opacity var(--motion-duration-fast) var(--motion-ease-standard);
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: color-mix(in srgb, var(--color-bg) 88%, transparent);
     box-shadow: var(--shadow-raised);
     backdrop-filter: blur(6px);
@@ -4056,7 +4400,7 @@
     .shui-git-wt[aria-selected="true"] .shui-git-wt-actions { visibility: visible; }
   }
   /* speed search: the letters typed, and where they matched */
-  .shui-git-hit { background: transparent; color: var(--color-accent); text-decoration: underline; text-underline-offset: 2px; }
+  .shui-git-hit { background: transparent; color: var(--color-accent-ink); text-decoration: underline; text-underline-offset: 2px; }
   .shui-git-speed {
     position: absolute;
     top: 6px;
@@ -4098,8 +4442,8 @@
      console tree's flex column, and focus shows on the selected row alone */
   .shui-vlist.shui-git-tree { display: block; }
   .shui-vlist.shui-git-tree:focus-visible { box-shadow: none; }
-  .shui-git-node { color: var(--color-ink); font-weight: 400; cursor: default; user-select: none; }
-  .shui-git-node[data-kind="section"] { font-weight: 600; }
+  .shui-git-node { color: var(--color-ink); font-weight: var(--font-weight-normal); cursor: default; user-select: none; }
+  .shui-git-node[data-kind="section"] { font-weight: var(--font-weight-semibold); }
   .shui-git-node[data-remote] { color: var(--color-ink-faint); }
   /* the current branch is marked by its ✓, not a second selection */
   .shui-git-node[aria-current="true"]:not([aria-selected="true"], :hover) { background: transparent; }
@@ -4201,7 +4545,7 @@
   }
   .shui-bchanges-desc { flex: none; margin: 0; padding: 2px 10px 4px; color: var(--color-ink-faint); font: 400 12px / 18px var(--font-sans); }
   .shui-bchanges-desc code { color: var(--color-ink); font: 600 11.5px / 18px var(--font-mono); }
-  .shui-bchanges-swap { padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; cursor: pointer; }
+  .shui-bchanges-swap { padding: 0; border: 0; background: none; color: var(--color-accent-ink); font: inherit; cursor: pointer; }
   .shui-bchanges-swap:hover { text-decoration: underline; }
   .shui-bchanges-tools { display: flex; flex: none; align-items: center; gap: 2px; padding: 0 4px 4px; }
   .shui-bchanges-spacer { flex: 1 1 auto; }
@@ -4322,10 +4666,10 @@
   .shui-git-ref[data-kind="tag"]::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--color-ink-faint); }
   .shui-git-ref[data-kind="remote"] { color: var(--color-ink-faint); }
   .shui-git-ref-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .shui-git-ref[data-current] { background: var(--color-surface-selected); color: var(--color-ink); font-weight: 600; }
+  .shui-git-ref[data-current] { background: var(--color-surface-selected); color: var(--color-ink); font-weight: var(--font-weight-semibold); }
   .shui-git-ref[data-more] { flex: none; min-width: 0; max-width: none; }
   .shui-git-ref[data-more]::before { display: none; }
-  .shui-git-ref-remote { flex: none; color: var(--color-ink-faint); font-weight: 400; }
+  .shui-git-ref-remote { flex: none; color: var(--color-ink-faint); font-weight: var(--font-weight-normal); }
   .shui-git-status {
     flex: none;
     margin: 0;
@@ -4397,7 +4741,7 @@
   .shui-git-file-status[data-status="added"] { color: var(--color-ok); }
   .shui-git-file-status[data-status="deleted"] { color: var(--color-alert); }
   .shui-git-file-status[data-status="modified"],
-  .shui-git-file-status[data-status="renamed"] { color: var(--color-accent); }
+  .shui-git-file-status[data-status="renamed"] { color: var(--color-accent-ink); }
   .shui-git-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .shui-git-file[aria-current="true"] { background: var(--color-surface-selected); }
   .shui-git-file-list:focus-within .shui-git-file[aria-current="true"] { background: var(--color-accent-muted); }
@@ -4511,7 +4855,7 @@
     padding: 0 8px 0 4px;
     border: 0;
     background: transparent;
-    color: var(--color-accent);
+    color: var(--color-accent-ink);
     font: 500 14px / 20px var(--font-sans);
     cursor: pointer;
     touch-action: manipulation;
@@ -4544,6 +4888,13 @@
   .shui-git-details > .shui-git-files[data-sized] { flex: none; height: var(--files-height); max-height: calc(100% - 64px); }
   /* details hidden: the files take the pane */
   .shui-git-details:not([data-info]) > .shui-git-files { flex: 1 1 auto; max-height: none; }
+
+  /* ── the launcher in a narrow column (its own width, not the frame's) ─ */
+  @container shui-launcher (max-width: 560px) {
+    .shui-launcher { gap: 24px; }
+    .shui-launcher-title { font-size: 22px; line-height: 28px; }
+    .shui-launcher-groups { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  }
 
   /* ── narrow panels: phones, and desktop panels split small ────────── */
   @container shui-page (max-width: 720px) {

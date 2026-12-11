@@ -177,7 +177,7 @@ describe('spawn activity display', () => {
     expect(html).toContain('data-activity-status-tone="neutral"')
     expect(html).not.toContain('Completed')
     expect(html).not.toContain('Done')
-    expect(html).not.toContain('lucide-circle-check')
+    expect(html).not.toContain('data-iii-icon="circle-check"')
   })
 
   it('shows one status flag: the badge, with no dot beside the detail line', () => {
@@ -294,7 +294,7 @@ describe('observe receipt display', () => {
     expect(html).toContain('Open details')
     expect(html).toContain('size-6')
     expect(html).toContain('bg-ok-muted')
-    expect(html).toContain('stroke-ok')
+    expect(html).toContain('text-ok')
     expect(html).toContain('animate-pulse')
   })
 

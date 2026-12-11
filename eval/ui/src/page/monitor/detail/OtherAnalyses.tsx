@@ -2,7 +2,7 @@
 // analyzed again is read next to what it replaces: the rail lists them, Compare puts two side by side.
 import { Button, Chip, Select } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { GitCompareArrows } from 'lucide-react'
+import { GitCompareArrows } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useId, useMemo, useState } from 'react'
 import type { EvalApi } from '../../../api'
 import { statusPresentation } from '../../../model'

@@ -31,7 +31,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { Bot, Network, Plus, RefreshCw, SquareTerminal } from 'lucide-react'
+import { Bot, Network, Plus, RefreshCw, SquareTerminal } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createApi } from '../lib/api'
 import { clip, clipMiddle, killSessionDescription } from '../lib/kill-session'

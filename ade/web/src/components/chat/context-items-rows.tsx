@@ -19,20 +19,25 @@ import {
   ImageIcon,
   ListTree,
   Share,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import type { ReactNode } from 'react'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
-import { Hint } from '@/components/ui/Hint'
 import {
   ImageThumbnailButton,
   ImageViewer,
   useImageViewer,
 } from '@/components/ui/ImageViewer'
+import { Pressable } from '@/components/ui/Pressable'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
@@ -61,18 +66,22 @@ export function ItemMenu({
   if (entries.length === 0) return null
   return (
     <DropdownMenu>
-      <Hint label="More actions">
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            className={uiClasses.treeItemAction}
-            aria-label={label}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <EllipsisVertical aria-hidden />
-          </button>
-        </DropdownMenuTrigger>
-      </Hint>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger asChild>
+              <Pressable
+                className={uiClasses.treeItemAction}
+                aria-label={label}
+                onClick={(event) => event.stopPropagation()}
+              >
+                <EllipsisVertical aria-hidden />
+              </Pressable>
+            </DropdownMenuTrigger>
+          }
+        />
+        <TooltipContent side="bottom">More actions</TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="end">
         {entries.map((entry) => (
           <DropdownMenuItem key={entry.label} onSelect={entry.onSelect}>
@@ -197,14 +206,13 @@ export function ImageGrid({
         <ImageGridTile key={image.key} image={image} sessionId={sessionId} />
       ))}
       {hidden > 0 && onShowMore ? (
-        <button
-          type="button"
+        <Pressable
           aria-label={`Show ${hidden} more images`}
           onClick={onShowMore}
-          className="flex aspect-square items-center justify-center rounded-sm bg-surface font-mono text-xs text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="flex aspect-square items-center justify-center rounded-sm bg-surface font-mono text-xs text-ink-faint hover:bg-surface-active hover:text-ink"
         >
           +{hidden}
-        </button>
+        </Pressable>
       ) : null}
     </div>
   )

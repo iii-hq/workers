@@ -11,7 +11,7 @@
  * "Rendered" section above the raw panes.
  */
 
-import { AlertCircle, SquareFunction } from 'lucide-react'
+import { AlertCircle, SquareFunction } from '@iii-workers/icons'
 import { type ReactNode, useMemo } from 'react'
 import {
   type FunctionCallMessage,

@@ -12,7 +12,7 @@
  */
 
 import type { FunctionCallMessage, FunctionCallRenderer, Host } from '@iii-dev/console-ui'
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { createSandboxFamilyRenderer, SandboxFunctionIdLabel } from '../index'
@@ -67,7 +67,7 @@ vi.mock('@iii-dev/console-ui', () => {
       </div>
     ),
     Tooltip: ({ children }: { children?: ReactNode }) => <>{children}</>,
-    TooltipTrigger: ({ children }: { children?: ReactNode }) => <>{children}</>,
+    TooltipTrigger: ({ render, children }: { render?: ReactElement; children?: ReactNode }) => render ?? <>{children}</>,
     TooltipContent: ({ children }: { children?: ReactNode }) => <span data-stub="tooltip-content">{children}</span>,
     CodeHighlight: ({ code, language }: { code: string; language: string }) => (
       <pre data-stub="code-highlight" data-language={language}>

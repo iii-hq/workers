@@ -101,9 +101,9 @@ import {
 import { Textarea as ShadcnTextarea } from '@/components/shadcn/textarea'
 import { Toggle } from '@/components/shadcn/toggle'
 import {
-  Tooltip as ShadcnTooltip,
-  TooltipContent as ShadcnTooltipContent,
-  TooltipTrigger as ShadcnTooltipTrigger,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { ActionLine, MetaRow } from '@/components/ui/ActivityMetadata'
 import { AnnotationLayer, AnnotationList } from '@/components/ui/Annotations'
@@ -183,6 +183,8 @@ import {
 } from '@/components/ui/Settings'
 import { SettingsDeck } from '@/components/ui/SettingsDeck'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { LiveBadge } from '@/components/ui/LiveBadge'
+import { ProjectDot as ProjectFolder } from '@/components/projects/ProjectDot'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import {
@@ -211,11 +213,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { TerminalCommandLine } from '@/components/ui/TerminalCommandLine'
 import { TerminalStream } from '@/components/ui/TerminalStream'
 import { StatusBar, Toolbar } from '@/components/ui/Toolbar'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/Tooltip'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { useTheme } from '@/hooks/use-theme'
 import type { IiiClient } from '@/lib/iii-client'
@@ -345,9 +342,11 @@ export const components: ConsoleApi['components'] = {
   ShadcnSkeleton,
   ShadcnSwitch,
   ShadcnTextarea,
-  ShadcnTooltip,
-  ShadcnTooltipContent,
-  ShadcnTooltipTrigger,
+  // Same component under its older Shadcn* name, for worker bundles
+  // published before the console's Tooltip became the shadcn one.
+  ShadcnTooltip: Tooltip,
+  ShadcnTooltipContent: TooltipContent,
+  ShadcnTooltipTrigger: TooltipTrigger,
   ShadcnBadge,
   ShadcnDropdownMenu,
   ShadcnDropdownMenuCheckboxItem,
@@ -380,6 +379,8 @@ export const components: ConsoleApi['components'] = {
   ShadcnTabsList,
   ShadcnTabsTrigger,
   Skeleton,
+  LiveBadge,
+  ProjectFolder,
   StatusDot,
   StatusPanel,
   Switch,

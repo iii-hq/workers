@@ -7,7 +7,7 @@
  * card, and a paused feed, so the state reads the same everywhere.
  */
 
-import type { LucideIcon } from 'lucide-react'
+import type { LucideIcon } from '@iii-workers/icons'
 import { cn } from '../ui/utils'
 
 interface LiveBadgeProps {

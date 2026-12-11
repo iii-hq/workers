@@ -314,14 +314,14 @@ describe('the Workflow section', () => {
     expect(read('plan')).toEqual(['pending', null, 'planpending', false])
     expect(phaseHeader('design')?.getAttribute('aria-label')).toBe('design phase, 1 failed, 0 of 2 done (running)')
     // The current phase leads with a spinner; the recipe stills it under reduced motion.
-    const spinner = phaseHeader('design')?.querySelector('svg.lucide-loader-circle')
+    const spinner = phaseHeader('design')?.querySelector('svg[data-iii-icon="loader-circle"]')
     expect(spinner?.getAttribute('class')).toContain(uiClasses.spin)
     expect(phaseHeader('design')?.getAttribute('aria-current')).toBe('step')
-    expect(phaseHeader('refute')?.querySelector('.lucide-loader-circle')).toBe(null)
+    expect(phaseHeader('refute')?.querySelector('[data-iii-icon="loader-circle"]')).toBe(null)
     expect(phaseHeader('refute')?.hasAttribute('aria-current')).toBe(false)
     // Phases fold without a chevron; the run row keeps its own.
-    expect(container?.querySelector('[data-workflow-phase] [class*="lucide-chevron"]')).toBeNull()
-    expect(runRow('r_kit')?.querySelector('.lucide-chevron-right')).not.toBeNull()
+    expect(container?.querySelector('[data-workflow-phase] [data-iii-icon^="chevron"]')).toBeNull()
+    expect(runRow('r_kit')?.querySelector('[data-iii-icon="chevron-right"]')).not.toBeNull()
     // Under its header a node leaves the phase out of its label, not its name.
     const minimal = inSection('button[aria-label="Open design:minimal in a new panel (running)"]')
     expect(minimal?.textContent).toContain('minimal')
@@ -429,7 +429,7 @@ describe('the Workflow section', () => {
     expect(container?.querySelectorAll('button[aria-label*="plan"]:not([aria-label^="Skip "])')).toHaveLength(1)
     const plan = phaseHeader('plan')
     expect(plan?.getAttribute('aria-label')).toBe('plan phase, Open plan in a new panel (running)')
-    expect(plan?.querySelector('.lucide-loader-circle')).not.toBeNull()
+    expect(plan?.querySelector('[data-iii-icon="loader-circle"]')).not.toBeNull()
     expect(plan?.getAttribute('aria-current')).toBe('step')
     expect(plan?.hasAttribute('aria-expanded')).toBe(false)
     // One live mark: the leading spinner, no trailing dot.
@@ -463,7 +463,7 @@ describe('the Workflow section', () => {
     }
     await render()
     const plan = phaseHeader('plan')
-    expect(plan?.querySelector('.lucide-loader-circle')).not.toBeNull()
+    expect(plan?.querySelector('[data-iii-icon="loader-circle"]')).not.toBeNull()
     expect(plan?.querySelector('[data-dot="warn"]')).not.toBeNull()
     expect(plan?.textContent).toContain('idle')
   })

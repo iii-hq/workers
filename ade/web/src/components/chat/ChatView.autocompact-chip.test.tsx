@@ -2,7 +2,7 @@
 import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
 import type { ChatBackend } from '@/lib/backend'

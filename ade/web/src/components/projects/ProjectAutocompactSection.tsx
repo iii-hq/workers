@@ -1,5 +1,6 @@
 import { type Ref, useId } from 'react'
 import { AutocompactTokenInput } from '@/components/chat/AutocompactTokenInput'
+import { Pressable } from '@/components/ui/Pressable'
 import {
   AUTOCOMPACT_PRESETS,
   fieldTokens,
@@ -80,7 +81,7 @@ export function ProjectAutocompactSection({
             <label
               key={segment.value}
               data-checked={checked || undefined}
-              className="relative flex h-8 cursor-pointer items-center justify-center rounded-md px-2 text-center text-[13px] font-medium text-ink-faint transition-colors duration-[var(--motion-duration-control)] hover:text-ink has-focus-visible:ring-3 has-focus-visible:ring-ring/50 data-checked:bg-background data-checked:text-ink data-checked:shadow-xs data-checked:ring-1 data-checked:ring-border pointer-coarse:h-11"
+              className="relative flex h-8 cursor-pointer items-center justify-center rounded-md px-2 text-center text-body font-medium text-ink-faint transition-colors duration-(--motion-duration-control) hover:text-ink has-focus-visible:ring-3 has-focus-visible:ring-ring/50 data-checked:bg-background dark:data-checked:bg-input/30 data-checked:text-ink data-checked:shadow-xs data-checked:ring-1 data-checked:ring-border pointer-coarse:h-11"
             >
               <input
                 ref={checked ? choiceRef : undefined}
@@ -119,21 +120,20 @@ export function ProjectAutocompactSection({
             {AUTOCOMPACT_PRESETS.map((preset) => {
               const selected = typed === preset
               return (
-                <button
+                <Pressable
                   key={preset}
-                  type="button"
                   data-autocompact-preset={preset}
                   aria-pressed={selected}
                   onClick={() => onTextChange(formatTokens(preset))}
                   className={cn(
-                    'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium tabular-nums focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 pointer-coarse:h-11',
+                    'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium tabular-nums pointer-coarse:h-11',
                     selected
-                      ? 'bg-secondary text-ink ring-1 ring-ink-faint/40'
-                      : 'text-ink-faint ring-1 ring-border hover:bg-muted hover:text-ink',
+                      ? 'bg-surface-selected text-ink ring-1 ring-ink-faint/40'
+                      : 'text-ink-faint ring-1 ring-border hover:bg-surface-hover hover:text-ink',
                   )}
                 >
                   {formatTokens(preset)}
-                </button>
+                </Pressable>
               )
             })}
           </fieldset>

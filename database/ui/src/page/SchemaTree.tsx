@@ -16,7 +16,7 @@ import {
   Search,
   Table2,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useState } from 'react'
 import {
   type ColumnInfo,

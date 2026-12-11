@@ -6,15 +6,16 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Button } from '@/components/shadcn/button'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { Dialog } from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
-import { DialogButton } from '@/components/ui/DialogButton'
 import {
   FormDialogContent,
   FormDialogDescription,
   FormDialogTitle,
 } from '@/components/ui/FormDialog'
+import { Pressable } from '@/components/ui/Pressable'
 import {
   addAccount,
   type ClaudeAccount,
@@ -64,22 +65,22 @@ function ColorChoice({
       {ACCOUNT_COLORS.map((token) => {
         const selected = token === value
         return (
-          // biome-ignore lint/a11y/useSemanticElements: a swatch row, as the project dialog's
-          <button
+          <Pressable
             key={token}
-            type="button"
             role="radio"
             aria-checked={selected}
             aria-label={colorName(token)}
             data-account-swatch={token}
             onClick={() => onChange(token)}
             className={cn(
-              'flex size-8 items-center justify-center rounded-full focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 pointer-coarse:size-11',
-              selected ? 'bg-surface-selected' : 'hover:bg-surface-hover',
+              'flex size-control-md items-center justify-center rounded-md pointer-coarse:size-control-touch',
+              selected
+                ? 'bg-surface-selected hover:bg-surface-active'
+                : 'hover:bg-surface-hover',
             )}
           >
             <AccountDot color={token} className="size-4" />
-          </button>
+          </Pressable>
         )
       })}
     </div>
@@ -227,19 +228,21 @@ export function AddAccountDialog({
           </p>
         ) : null}
         <div className="flex items-center justify-end gap-2">
-          <DialogButton
+          <Button
+            size="lg"
             type="button"
             variant="secondary"
             onClick={() => onOpenChange(false)}
           >
             Cancel
-          </DialogButton>
-          <DialogButton
+          </Button>
+          <Button
+            size="lg"
             type="submit"
             disabled={busy || !name.trim() || Boolean(problem)}
           >
             {CONTINUE_TO_SIGN_IN}
-          </DialogButton>
+          </Button>
         </div>
       </form>
     </Shell>
@@ -327,15 +330,16 @@ export function RenameAccountDialog({
           ) : null}
         </div>
         <div className="flex items-center justify-end gap-2">
-          <DialogButton type="button" variant="secondary" onClick={onClose}>
+          <Button size="lg" type="button" variant="secondary" onClick={onClose}>
             Cancel
-          </DialogButton>
-          <DialogButton
+          </Button>
+          <Button
+            size="lg"
             type="submit"
             disabled={busy || !name.trim() || Boolean(problem)}
           >
             {RENAME_BUTTON}
-          </DialogButton>
+          </Button>
         </div>
       </form>
     </Shell>
@@ -385,9 +389,9 @@ export function AccountColorDialog({
         </p>
       ) : null}
       <div className="flex justify-end">
-        <DialogButton variant="secondary" onClick={onClose}>
+        <Button size="lg" variant="secondary" onClick={onClose}>
           Cancel
-        </DialogButton>
+        </Button>
       </div>
     </Shell>
   )
@@ -441,10 +445,11 @@ export function RemoveAccountDialog({
         </p>
       ) : null}
       <div className="flex items-center justify-end gap-2">
-        <DialogButton variant="secondary" disabled={busy} onClick={onClose}>
+        <Button size="lg" variant="secondary" disabled={busy} onClick={onClose}>
           Cancel
-        </DialogButton>
-        <DialogButton
+        </Button>
+        <Button
+          size="lg"
           variant="destructive"
           disabled={busy}
           onClick={() => {
@@ -459,7 +464,7 @@ export function RemoveAccountDialog({
           }}
         >
           {removeButton(deleteFiles)}
-        </DialogButton>
+        </Button>
       </div>
     </Shell>
   )

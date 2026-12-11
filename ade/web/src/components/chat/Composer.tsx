@@ -1,13 +1,27 @@
-import { $getNodeByKey, $getRoot, type LexicalEditor } from 'lexical'
 import {
   BookOpen,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
+  Hammer,
   Loader2,
   Plus,
+  Sparkles,
   Square,
-} from 'lucide-react'
+} from '@iii-workers/icons'
+import {
+  $getNodeByKey,
+  $getRoot,
+  $getSelection,
+  $isNodeSelection,
+  $isRangeSelection,
+  COMMAND_PRIORITY_CRITICAL,
+  COPY_COMMAND,
+  CUT_COMMAND,
+  type LexicalEditor,
+  mergeRegister,
+  PASTE_COMMAND,
+} from 'lexical'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   createContext,
@@ -22,15 +36,24 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { PermissionModePicker } from '@/components/permissions/PermissionModePicker'
-import { Hint } from '@/components/ui/Hint'
+import { Button } from '@/components/shadcn/button'
+import { IconButton } from '@/components/ui/IconButton'
 import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
+import { Pressable } from '@/components/ui/Pressable'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
 } from '@/lib/attachments/draft-attachments'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
+import {
+  attachmentsFromPromptClipboard,
+  promptClipboardPayload,
+  readPromptClipboard,
+  writePromptClipboard,
+} from '@/lib/attachments/prompt-clipboard'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
+import type { ProjectColor } from '@/lib/backend/projects'
 import {
   markComposerUsed,
   onComposerAttach,
@@ -72,19 +95,31 @@ import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import './conversation-design.css'
-import { composerCardClass, toolbarIconButtonClass } from './composer-chrome'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
+import { composerCardClass } from './composer-chrome'
+import { stageComposerHandoff } from './composer-handoff'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
-import { LexicalShell } from './LexicalShell'
+import { LexicalShell, loadEditorText } from './LexicalShell'
 import {
   $insertAttachmentNodes,
+  $isAttachmentNode,
   AttachmentNode,
+  type AttachmentPlacement,
   attachmentIdOf,
 } from './lexical/AttachmentNode'
 import { ComposerAttachmentsContext } from './lexical/attachment-context'
 import { $fillComposerMarkdown } from './lexical/composer-markdown'
 import { effortOptionsFor, ModelPicker } from './ModelPicker'
 import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
-import { nextHistoryTarget } from './queue-history'
+import {
+  type HistoryTarget,
+  nextHistoryTarget,
+  queuedTargetFor,
+} from './queue-history'
 import { TOGGLE_FAST_BINDING, toggledSpeed } from './SpeedControl'
 import { useFileDrop } from './use-file-drop'
 
@@ -97,18 +132,24 @@ const WIDE_TOOLBAR_QUERY = '(min-width: 640px)'
 const STARTER_PROMPTS = [
   {
     label: 'Explain this project',
+    detail: 'Get a map of the architecture and where to start.',
     prompt: "Explain this project's architecture and where I should start.",
     icon: BookOpen,
+    tone: 'text-glyph-blue',
   },
   {
     label: 'Review my changes',
+    detail: "Find bugs and risky spots in what you've changed.",
     prompt: 'Review my current changes and identify issues I should fix.',
     icon: ClipboardCheck,
+    tone: 'text-glyph-green',
   },
   {
     label: 'Build a feature',
+    detail: 'Plan it with the agent, then build it step by step.',
     prompt: 'Help me plan and build a new feature: ',
-    icon: Plus,
+    icon: Hammer,
+    tone: 'text-glyph-amber',
   },
 ]
 
@@ -227,20 +268,22 @@ export interface ComposerSubmitPayload {
 
 /** Round icon action button (send / queue / stop) at the composer's edge. */
 const actionButtonClass = cn(
-  'composer-action inline-flex size-11 shrink-0 items-center justify-center rounded-full sm:size-10',
+  'composer-action inline-flex size-11 shrink-0 items-center justify-center rounded-lg sm:size-10',
   // Idle → armed eases the fill in; the press itself is the spring below.
   'transition-[background-color,color,box-shadow] duration-200 ease-out',
-  'focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
-  'disabled:pointer-events-none disabled:opacity-40',
+  'disabled:opacity-40',
 )
+
+/** The send / stop button: Pressable's focus ring, with motion's press spring. */
+const MotionPressable = motion.create(Pressable)
 
 /** Send/stop is armed: inverted ink fill (light chip in dark mode), lifted. */
 const actionReadyClass =
-  'bg-ink text-bg shadow-[0_1px_2px_rgb(0_0_0/0.16),0_2px_8px_-2px_rgb(0_0_0/0.24)] hover:bg-ink/90'
+  'bg-primary text-primary-foreground shadow-[0_1px_2px_rgb(0_0_0/0.16),0_2px_8px_-2px_rgb(0_0_0/0.24)] hover:bg-primary/90'
 
 /** Composer is empty: a quiet outlined chip that recedes into the surface. */
 const actionIdleClass =
-  'bg-transparent text-ink-faint ring-1 ring-edge ring-inset hover:bg-surface-hover/60 hover:text-ink'
+  'bg-transparent text-ink-faint ring-1 ring-edge ring-inset hover:bg-surface-hover hover:text-ink'
 
 /** The action's press: a quick spring, a touch of give on hover. */
 const actionPressVariants = {
@@ -256,12 +299,6 @@ const actionPressSpring = {
 } as const
 
 /** The project row chevron folds the editor away on phones. */
-const stripToggleClass = cn(
-  'ml-auto flex size-10 shrink-0 items-center justify-center rounded-full text-ink-faint sm:hidden',
-  'hover:bg-surface-hover hover:text-ink',
-  'focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
-)
-
 interface ComposerProps {
   model: ModelId | null
   modelOptions: ModelOption[]
@@ -295,7 +332,12 @@ interface ComposerProps {
   onSpeedChange?: (next: SpeedLevel) => void
   /** Show the per-session working-directory picker (real backend only). */
   showWorkingDir?: boolean
+  /** The working-directory picker's worker is still being probed: hold the
+   *  picker's place, disabled, so its arrival moves nothing. */
+  workingDirPending?: boolean
   workingDir?: string | null
+  /** A new chat's "No project" choice in the folder picker; absent hides it. */
+  workingDirNoProject?: { selected: boolean; onSelect: () => void }
   /** Show the memory bank picker (memory worker present, real backend). */
   showMemoryBank?: boolean
   /** This chat's memory bank; null = the worker's default bank. */
@@ -380,6 +422,9 @@ interface ComposerProps {
   /** The chat session this composer sends into: an insert addressed to that
       session (`host.chat.compose({ sessionId })`) reaches this composer. */
   sessionId?: string
+  /** The session the draft's chips are stored under (their `attachmentId`):
+      a copy names it so the chips can be fetched again in another tab. */
+  attachmentSessionId?: string
   /** Shown at the top of the card, above attachments: a side chat's quote. */
   header?: ReactNode
   /**
@@ -460,6 +505,8 @@ interface ComposerProps {
    * strip shows).
    */
   projectControls?: ReactNode
+  /** The chat's project colour: the folder chip's folder wears it. */
+  projectColor?: ProjectColor
   functionEntries?: FunctionEntry[]
   /**
    * File search under `workingDir` for the `@` / `#` menus. Absent (mock
@@ -511,6 +558,12 @@ interface ComposerProps {
   ) => void
   /** Which queued message is being browsed (`null` = live draft), for highlight. */
   onBrowseChange?: (id: string | null) => void
+  /**
+   * Load this queued message for editing (the strip's Edit). A new `nonce`
+   * is a new request; it is ignored while the draft holds the person's own
+   * text.
+   */
+  editQueuedRequest?: { id: string; nonce: number }
 }
 
 export function Composer({
@@ -527,6 +580,8 @@ export function Composer({
   speed,
   onSpeedChange,
   showWorkingDir,
+  workingDirPending = false,
+  workingDirNoProject,
   workingDir,
   showMemoryBank,
   memoryBank,
@@ -555,6 +610,7 @@ export function Composer({
   externalInput = true,
   composerId: composerIdProp,
   sessionId,
+  attachmentSessionId,
   header,
   compact = false,
   initialContent,
@@ -572,6 +628,7 @@ export function Composer({
   showSuggestions = false,
   composerControls,
   projectControls,
+  projectColor,
   functionEntries,
   searchFiles,
   mentionContext,
@@ -582,6 +639,7 @@ export function Composer({
   onReleaseQueued,
   onAbandonQueued,
   onBrowseChange,
+  editQueuedRequest,
 }: ComposerProps) {
   const [attachments, setAttachmentsState] = useState<Attachment[]>(
     initialAttachments ?? [],
@@ -608,7 +666,10 @@ export function Composer({
   }, [])
   const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
-  const hasProjectStrip = Boolean(showWorkingDir && onWorkingDirChange)
+  const workingDirShown = Boolean(
+    (showWorkingDir || workingDirPending) && onWorkingDirChange,
+  )
+  const hasProjectStrip = workingDirShown
   const cardHidden = collapsed && mobileLayout && hasProjectStrip
   const cardId = useId()
   const lexicalEditorRef = useRef<LexicalEditor | null>(null)
@@ -701,29 +762,21 @@ export function Composer({
   // Apply the pure ↑/↓ decision (see queue-history): load the chosen message
   // (returning its text for LexicalShell to insert) or return null to let the
   // arrow move the caret.
-  const handleHistoryNav = useCallback(
-    (direction: 'up' | 'down'): string | null => {
-      const result = nextHistoryTarget(
-        queuedForEdit ?? [],
-        browseId,
-        textRef.current,
-        direction,
-        attachmentsRef.current,
-      )
-      if (result.kind === 'noop') return null
-      const target = result.target.id
+  const loadHistoryTarget = useCallback(
+    (next: HistoryTarget): string => {
+      const target = next.id
       // Only a pristine message navigates (see queue-history: text and
       // chips), so leaving one means it is unchanged: it goes back to the
       // queue.
       if (browseId !== null && browseId !== target) onReleaseQueued?.(browseId)
       setBrowse(target)
       const browseToken = browseTokenRef.current
-      setAttachments(result.target.attachments)
-      textRef.current = result.target.text
-      setHasText(result.target.text.trim().length > 0)
+      setAttachments(next.attachments)
+      textRef.current = next.text
+      setHasText(next.text.trim().length > 0)
       // The shell loads the text when this returns; the chips go in after
       // it, at the head of the loaded message.
-      const chips = result.target.attachments
+      const chips = next.attachments
       if (chips.length > 0) {
         queueMicrotask(() => {
           lexicalEditorRef.current?.update(() => {
@@ -737,10 +790,9 @@ export function Composer({
           dropBrowsed()
         })
       }
-      return result.target.text
+      return next.text
     },
     [
-      queuedForEdit,
       browseId,
       setBrowse,
       setAttachments,
@@ -749,6 +801,44 @@ export function Composer({
       dropBrowsed,
     ],
   )
+
+  const handleHistoryNav = useCallback(
+    (direction: 'up' | 'down'): string | null => {
+      const result = nextHistoryTarget(
+        queuedForEdit ?? [],
+        browseId,
+        textRef.current,
+        direction,
+        attachmentsRef.current,
+      )
+      if (result.kind === 'noop') return null
+      return loadHistoryTarget(result.target)
+    },
+    [queuedForEdit, browseId, loadHistoryTarget],
+  )
+
+  // The queued strip's Edit: the same load as ↑, straight to that message,
+  // and only from an editor holding nothing of the person's own. A draft in
+  // progress keeps the focus and stays as it is.
+  const lastEditRequestRef = useRef(editQueuedRequest?.nonce)
+  useEffect(() => {
+    if (!editQueuedRequest) return
+    if (lastEditRequestRef.current === editQueuedRequest.nonce) return
+    lastEditRequestRef.current = editQueuedRequest.nonce
+    const editor = lexicalEditorRef.current
+    if (!editor) return
+    const result = queuedTargetFor(
+      queuedForEdit ?? [],
+      browseId,
+      textRef.current,
+      editQueuedRequest.id,
+      attachmentsRef.current,
+    )
+    if (result.kind === 'load') {
+      loadEditorText(editor, loadHistoryTarget(result.target))
+    }
+    editor.focus()
+  }, [editQueuedRequest, queuedForEdit, browseId, loadHistoryTarget])
 
   // Every gesture-driven change goes through here so the host hears about it
   // exactly once, with its reason. Browsed queue chips are not the draft, so
@@ -787,6 +877,23 @@ export function Composer({
       setBrowse(null)
     } else {
       if (empty) return
+      // Where the words are now: the sent bubble forms out of this spot
+      // (composer-handoff). The first block of the draft is the measure, so
+      // a long draft starts from its first line, not its whole box.
+      const words = shell.current?.querySelector<HTMLElement>(
+        '.composer-editor > :first-child',
+      )
+      const rect = words?.getBoundingClientRect()
+      stageComposerHandoff(
+        rect && rect.width > 0
+          ? {
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              height: rect.height,
+            }
+          : null,
+      )
       onSubmit({ text, attachments })
     }
     textRef.current = ''
@@ -823,14 +930,15 @@ export function Composer({
   }, [submitDisabled, model, claimDraftSend, handleSubmit])
 
   const handleAttach = useCallback(
-    (next: Attachment[]) => {
+    (next: Attachment[], placement: AttachmentPlacement = 'caret') => {
+      if (next.length === 0) return
       updateAttachments([...attachmentsRef.current, ...next], {
         reason: 'attach',
       })
       // The chips go into the draft where the caret is (the toolbar's
       // pointerdown is cancelled, so it is still there), or at its end.
       lexicalEditorRef.current?.update(() => {
-        $insertAttachmentNodes(next, 'caret')
+        $insertAttachmentNodes(next, placement)
       })
       // Chips land in the card; a fold would hide what was just added.
       if (collapsedRef.current) setFolded(false)
@@ -920,6 +1028,70 @@ export function Composer({
     )
     if (next !== attachmentsRef.current) setAttachments(next)
   }, [syncedAttachments, setAttachments])
+
+  // A prompt copied or cut from the draft takes its chips along: the words
+  // go as Lexical writes them, and the chips in the selection go beside
+  // them as a prompt entry (`lib/attachments/prompt-clipboard`). Pasting
+  // one — from here, another chat, or a sent message's Copy — attaches the
+  // same files again as fresh chips; the words paste as before
+  // (ComposerPastePlugin). CRITICAL and never claiming the copy, so
+  // Lexical's own handling still runs after.
+  const attachmentSessionIdRef = useRef(attachmentSessionId)
+  attachmentSessionIdRef.current = attachmentSessionId
+  const inputDisabledRef = useRef(inputDisabled)
+  inputDisabledRef.current = inputDisabled
+  const handleAttachRef = useRef(handleAttach)
+  handleAttachRef.current = handleAttach
+  useEffect(() => {
+    const editor = lexicalEditorRef.current
+    if (!editor) return
+    const onCopy = (event: ClipboardEvent | KeyboardEvent | null) => {
+      if (!(event instanceof ClipboardEvent) || !event.clipboardData) {
+        return false
+      }
+      const selection = $getSelection()
+      const nodes =
+        $isRangeSelection(selection) || $isNodeSelection(selection)
+          ? selection.getNodes()
+          : []
+      const ids = new Set(
+        nodes.filter($isAttachmentNode).map((node) => node.getId()),
+      )
+      const chips = attachmentsRef.current.filter((a) => ids.has(a.id))
+      const payload = promptClipboardPayload(
+        chips,
+        attachmentSessionIdRef.current,
+      )
+      if (payload) writePromptClipboard(event.clipboardData, payload)
+      return false
+    }
+    const onPaste = (event: ClipboardEvent | InputEvent | KeyboardEvent) => {
+      if (!(event instanceof ClipboardEvent)) return false
+      const payload = readPromptClipboard(event.clipboardData)
+      if (!payload || inputDisabledRef.current) return false
+      // Into an empty draft the chips lead, as they sat above the words of
+      // the message they came from; into a draft in progress, at the caret.
+      const placement: AttachmentPlacement =
+        textRef.current.trim() === '' && attachmentsRef.current.length === 0
+          ? 'start'
+          : 'caret'
+      void attachmentsFromPromptClipboard(payload).then((chips) => {
+        handleAttachRef.current(chips, placement)
+      })
+      // Chips alone carry no words: claim the paste, or Lexical would paste
+      // copies of the chip nodes themselves.
+      if (!event.clipboardData?.getData('text/plain')) {
+        event.preventDefault()
+        return true
+      }
+      return false
+    }
+    return mergeRegister(
+      editor.registerCommand(COPY_COMMAND, onCopy, COMMAND_PRIORITY_CRITICAL),
+      editor.registerCommand(CUT_COMMAND, onCopy, COMMAND_PRIORITY_CRITICAL),
+      editor.registerCommand(PASTE_COMMAND, onPaste, COMMAND_PRIORITY_CRITICAL),
+    )
+  }, [])
 
   const attachFiles = useCallback(
     async (files: File[]) => {
@@ -1095,53 +1267,60 @@ export function Composer({
   const renderActionButton = () =>
     isStreaming &&
     !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
-      <Hint label={stopping ? 'Stopping' : 'Stop generating'} side="top">
-        <motion.button
-          initial="rest"
-          animate="rest"
-          whileHover={reduceMotion ? undefined : 'hover'}
-          whileTap={reduceMotion ? undefined : 'pressed'}
-          variants={actionPressVariants}
-          transition={actionPressSpring}
-          type="button"
-          onClick={onStop}
-          disabled={stopping}
-          aria-label={stopping ? 'stopping' : 'stop generating'}
-          className={cn(actionButtonClass, actionReadyClass)}
-        >
-          {stopping ? (
-            <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
-          ) : (
-            <Square aria-hidden className="size-4 shrink-0 fill-current" />
-          )}
-        </motion.button>
-      </Hint>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <MotionPressable
+              initial="rest"
+              animate="rest"
+              whileHover={reduceMotion ? undefined : 'hover'}
+              whileTap={reduceMotion ? undefined : 'pressed'}
+              variants={actionPressVariants}
+              transition={actionPressSpring}
+              onClick={onStop}
+              disabled={stopping}
+              aria-label={stopping ? 'stopping' : 'stop generating'}
+              className={cn(actionButtonClass, actionReadyClass)}
+            >
+              {stopping ? (
+                <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
+              ) : (
+                <Square aria-hidden className="size-4 shrink-0 fill-current" />
+              )}
+            </MotionPressable>
+          }
+        />
+        <TooltipContent side="top">
+          {stopping ? 'Stopping' : 'Stop generating'}
+        </TooltipContent>
+      </Tooltip>
     ) : (
-      <Hint
-        label={`${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}
-        side="top"
-      >
-        <motion.button
-          initial="rest"
-          animate="rest"
-          whileHover={reduceMotion ? undefined : 'hover'}
-          whileTap={reduceMotion ? undefined : 'pressed'}
-          variants={actionPressVariants}
-          transition={actionPressSpring}
-          type="button"
-          onClick={handleSubmit}
-          disabled={submitDisabled}
-          aria-label={isStreaming ? 'queue message' : 'send message'}
-          className={cn(
-            actionButtonClass,
-            hasText || attachments.length > 0
-              ? actionReadyClass
-              : actionIdleClass,
-          )}
-        >
-          <SendGlyph />
-        </motion.button>
-      </Hint>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <MotionPressable
+              initial="rest"
+              animate="rest"
+              whileHover={reduceMotion ? undefined : 'hover'}
+              whileTap={reduceMotion ? undefined : 'pressed'}
+              variants={actionPressVariants}
+              transition={actionPressSpring}
+              onClick={handleSubmit}
+              disabled={submitDisabled}
+              aria-label={isStreaming ? 'queue message' : 'send message'}
+              className={cn(
+                actionButtonClass,
+                hasText || attachments.length > 0
+                  ? actionReadyClass
+                  : actionIdleClass,
+              )}
+            >
+              <SendGlyph />
+            </MotionPressable>
+          }
+        />
+        <TooltipContent side="top">{`${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}</TooltipContent>
+      </Tooltip>
     )
 
   const editor = (
@@ -1196,6 +1375,10 @@ export function Composer({
   const compactRow = compact && mobileLayout
   const attachInputRef = useRef<HTMLInputElement>(null)
 
+  /* The tray above the card (wider panes): the folder, the branch and,
+     at its right end, the harness. */
+  const showTray = !mobileLayout && !cardHidden && workingDirShown
+
   return (
     <div
       ref={shell}
@@ -1208,6 +1391,40 @@ export function Composer({
       className="learn-iii-composer composer-shell relative"
       data-composer-welcome={showSuggestions || undefined}
     >
+      {/* The tray above the card (wider panes): where the message runs —
+ the folder and a worker's project controls (the branch). */}
+      {showTray ? (
+        <div className="composer-tray flex min-w-0 items-center gap-2 font-inter text-sm text-ink-faint">
+          <div className="flex min-w-0 flex-1 items-center gap-0.5">
+            {
+              <>
+                <DirectoryPicker
+                  value={workingDir ?? null}
+                  color={projectColor}
+                  onChange={(dir) => onWorkingDirChange?.(dir)}
+                  locked={workingDirLocked}
+                  disabled={optionsDisabled || workingDirPending}
+                  externalError={workingDirError}
+                  defaultDir={defaultWorkingDir}
+                  worktrees={worktreePicker}
+                  noProject={workingDirNoProject}
+                  triggerAppearance="chip"
+                  popoverAlign="start"
+                  className="min-w-0 max-w-[55%] shrink-0 [&>button]:h-7 [&>button]:rounded-md [&>button]:px-2 [&>button]:text-sm [&>button]:text-ink-faint [&>button:hover]:bg-surface-hover [&>button:hover]:text-ink"
+                />
+                {projectControls}
+              </>
+            }
+          </div>
+          {/* Who answers sits at the tray's right end, opposite where the
+              message runs; the card's own row keeps only the model. */}
+          {harnessPicker ? (
+            <div className="flex shrink-0 items-center [&_button]:h-7 [&_button]:text-sm">
+              {harnessPicker}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div
         ref={card}
         className={cn(
@@ -1216,44 +1433,45 @@ export function Composer({
           dragging && 'ring-3 ring-ring/50',
         )}
       >
-        {showWorkingDir && onWorkingDirChange ? (
-          <div className="composer-project-context flex min-w-0 flex-nowrap items-center gap-1 px-3 pt-3 pb-1 font-inter text-xs text-ink-faint">
+        {/* Phone: the folder strip leads the card. Wider panes carry it in
+ the tray under the card instead (below). */}
+        {mobileLayout && workingDirShown ? (
+          <div className="composer-project-context flex min-w-0 flex-nowrap items-center gap-0.5 px-2 pt-2 pb-0.5 font-inter text-xs text-ink-faint">
             <DirectoryPicker
               value={workingDir ?? null}
-              onChange={onWorkingDirChange}
+              color={projectColor}
+              onChange={(dir) => onWorkingDirChange?.(dir)}
               locked={workingDirLocked}
-              disabled={optionsDisabled}
+              disabled={optionsDisabled || workingDirPending}
               externalError={workingDirError}
               defaultDir={defaultWorkingDir}
               worktrees={worktreePicker}
+              noProject={workingDirNoProject}
               triggerAppearance="chip"
               popoverAlign="start"
-              className="min-w-0 max-w-[55%] shrink-0 [&>button]:min-h-8 [&>button]:rounded-xl [&>button]:border [&>button]:border-border [&>button]:bg-background [&>button]:px-2.5 [&>button]:text-xs [&>button]:text-ink-faint [&>button:hover]:bg-muted dark:[&>button]:bg-transparent"
+              className="min-w-0 max-w-[55%] shrink-0 [&>button]:h-7 [&>button]:rounded-md [&>button]:px-2 [&>button]:text-xs [&>button]:text-ink-faint [&>button:hover]:bg-surface-hover [&>button:hover]:text-ink"
             />
             {projectControls}
-            <Hint
+            <IconButton
               label={collapsed ? 'Expand composer' : 'Collapse composer'}
-              side="top"
+              tooltipSide="top"
+              size="touch"
+              onClick={() => setFolded(!collapsedRef.current)}
+              aria-label={collapsed ? 'expand composer' : 'collapse composer'}
+              aria-expanded={!collapsed}
+              aria-controls={cardId}
+              className="relative ml-auto shrink-0 sm:hidden"
             >
-              <button
-                type="button"
-                onClick={() => setFolded(!collapsedRef.current)}
-                aria-label={collapsed ? 'expand composer' : 'collapse composer'}
-                aria-expanded={!collapsed}
-                aria-controls={cardId}
-                className={stripToggleClass}
-              >
-                <span
-                  className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-                  aria-hidden="true"
-                />
-                {collapsed ? (
-                  <ChevronUp className="size-4 shrink-0" aria-hidden />
-                ) : (
-                  <ChevronDown className="size-4 shrink-0" aria-hidden />
-                )}
-              </button>
-            </Hint>
+              <span
+                className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
+                aria-hidden="true"
+              />
+              {collapsed ? (
+                <ChevronUp className="size-4 shrink-0" aria-hidden />
+              ) : (
+                <ChevronDown className="size-4 shrink-0" aria-hidden />
+              )}
+            </IconButton>
           </div>
         ) : null}
 
@@ -1271,15 +1489,16 @@ export function Composer({
 
           {compactRow ? (
             <div className="flex items-end gap-1 p-1">
-              <button
-                type="button"
+              <Button
+                variant="quiet"
+                size="icon-touch"
                 onPointerDown={(event) => event.preventDefault()}
                 onClick={() => setMobileSettingsOpen(true)}
                 aria-label="attach files, model and settings"
-                className="relative flex size-11 shrink-0 items-center justify-center rounded-full text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                className="relative"
               >
                 <Plus className="size-5 shrink-0" aria-hidden />
-              </button>
+              </Button>
               <div className="composer-editor-slot min-w-0 flex-1">
                 {editor}
               </div>
@@ -1304,14 +1523,15 @@ export function Composer({
                 className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-1 px-2 pb-2 sm:hidden"
                 onPointerDown={(event) => event.preventDefault()}
               >
-                <button
-                  type="button"
+                <Button
+                  variant="quiet"
+                  size="icon-touch"
                   onClick={() => setMobileSettingsOpen(true)}
                   aria-label="attach files, model and settings"
-                  className="relative flex size-11 shrink-0 items-center justify-center rounded-full text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                  className="relative"
                 >
                   <Plus className="size-5 shrink-0" aria-hidden />
-                </button>
+                </Button>
                 {harnessPicker}
                 <ComposerActionsSlot layout="narrow">
                   {agentPicker}
@@ -1374,47 +1594,19 @@ export function Composer({
             />
           ) : null}
 
-          {/* Desktop toolbar: what the message goes out as on the left —
- the model (with its provider), a worker's controls, then the
- agent, memory and permission pickers; what you do with it on the right — injected
- actions, attach, and send, where the eye lands after typing. */}
-          {/* One row at every pane width: the model, then one Options pill
- for everything else the message goes out with (a worker's control
- such as the judge, the agent, the memory bank, the permission
- mode), each on its own named row in the popover. */}
+          {/* Desktop toolbar: on the left what the message goes out with —
+ attach, then a worker's controls (the judge), the agent, memory and
+ permissions, each folding to its icon as the row narrows
+ (`.composer-fold`); on the right what answers — the harness and its
+ model — then a worker's actions (the mic) and send. */}
           <div className="composer-desktop-toolbar hidden min-w-0 items-center gap-1 px-2 pb-2 sm:flex">
             <div className="flex min-w-0 flex-1 items-center gap-1">
-              {harnessPicker}
-              {!harnessControls.model ? null : lockedModel ? (
-                <LockedModelLabel
-                  label={lockedModel.label}
-                  hint={lockedModel.hint}
-                  className="max-w-[24rem]"
+              {harnessControls.attachments ? (
+                <AttachmentButton
+                  onAttach={handleAttach}
+                  disabled={inputDisabled}
                 />
-              ) : (
-                <ModelPicker
-                  value={model}
-                  options={modelOptions}
-                  openRequest={modelPickerOpenRequest}
-                  thinkingLevel={thinkingLevel}
-                  onChange={onModelChange}
-                  onThinkingLevelChange={onThinkingLevelChange}
-                  speed={speed}
-                  onSpeedChange={onSpeedChange}
-                  disabled={optionsDisabled || modelLocked}
-                  loading={catalogLoading}
-                  showRefresh={false}
-                  showReasoningEffort={harnessControls.effort}
-                  providers={modelProviders}
-                  showProviderConfiguration={modelProviders === undefined}
-                  triggerAppearance="subtle"
-                  className="min-w-0 max-w-[24rem]"
-                />
-              )}
-              {/* What the message goes out with, in the order it is
- decided: a worker's controls (the judge), the agent, memory and
- permissions. Each folds to its icon as the row narrows, least
- important first (see `.composer-fold`); none hides behind a menu. */}
+              ) : null}
               {composerControls ? (
                 <span
                   className="composer-fold flex min-w-0 shrink-0 items-center gap-1"
@@ -1458,18 +1650,37 @@ export function Composer({
                 </span>
               ) : null}
             </div>
-
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex min-w-0 items-center justify-end gap-1">
+              {showTray ? null : harnessPicker}
+              {!harnessControls.model ? null : lockedModel ? (
+                <LockedModelLabel
+                  label={lockedModel.label}
+                  hint={lockedModel.hint}
+                  className="max-w-[20rem]"
+                />
+              ) : (
+                <ModelPicker
+                  value={model}
+                  options={modelOptions}
+                  openRequest={modelPickerOpenRequest}
+                  thinkingLevel={thinkingLevel}
+                  onChange={onModelChange}
+                  onThinkingLevelChange={onThinkingLevelChange}
+                  speed={speed}
+                  onSpeedChange={onSpeedChange}
+                  disabled={optionsDisabled || modelLocked}
+                  loading={catalogLoading}
+                  showRefresh={false}
+                  showReasoningEffort={harnessControls.effort}
+                  providers={modelProviders}
+                  showProviderConfiguration={modelProviders === undefined}
+                  triggerAppearance="subtle"
+                  className="min-w-0 max-w-[20rem]"
+                />
+              )}
               <ComposerActionsSlot layout="wide">
                 {composerActions}
               </ComposerActionsSlot>
-              {harnessControls.attachments ? (
-                <AttachmentButton
-                  onAttach={handleAttach}
-                  disabled={inputDisabled}
-                  className={toolbarIconButtonClass}
-                />
-              ) : null}
               {/* ONE action button. Mid-stream the slot shows Stop, but the moment
  the composer holds queueable content (text or attachments) it
  flips to send — the editor advertises "queue a message…", and the
@@ -1484,38 +1695,63 @@ export function Composer({
  keystroke would shrink the stack and drop the composer mid-type. */}
       {showSuggestions && !inputDisabled && !isStreaming && !cardHidden ? (
         <section
-          className="composer-suggestions mt-4 flex flex-wrap justify-center gap-2"
+          className="composer-suggestions mt-6 flex flex-col gap-3"
           aria-label="Suggested prompts"
           data-dormant={hasText || attachments.length > 0 || undefined}
           inert={hasText || attachments.length > 0}
         >
-          {STARTER_PROMPTS.map(({ label, prompt, icon: Icon }) => (
-            <button
-              key={label}
-              type="button"
-              className="group/starter inline-flex h-9 items-center gap-2 rounded-full border border-border bg-transparent pr-4 pl-3.5 font-inter text-sm text-ink-faint transition-[background-color,border-color,color,scale] duration-150 ease-out hover:border-input hover:bg-muted hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring motion-safe:active:scale-96"
-              onClick={() => {
-                if (textRef.current.trim()) return
-                const target = lexicalEditorRef.current
-                // Commit the content before focus adds a history-merge tag,
-                // which the editor's draft-change listener deliberately skips.
-                target?.update(
-                  () => {
-                    $fillComposerMarkdown(prompt)
-                    $getRoot().getLastChild()?.selectEnd()
-                  },
-                  { discrete: true },
-                )
-                target?.focus()
-              }}
-            >
-              <Icon
-                aria-hidden
-                className="size-4 text-ink-ghost transition-colors duration-150 group-hover/starter:text-ink"
-              />
-              {label}
-            </button>
-          ))}
+          <p className="flex items-center gap-2 px-1 font-inter text-sm text-ink-faint">
+            <Sparkles aria-hidden className="size-4 text-glyph-amber" />
+            See what iii can do
+          </p>
+          {/* One card per starting point, as in a launcher: the mark and a
+ Try pill on top, then what it is and what it does. The whole card is
+ the button; the pill only says so. */}
+          <div className="composer-starters grid gap-3">
+            {STARTER_PROMPTS.map(
+              ({ label, detail, prompt, icon: Icon, tone }) => (
+                <Pressable
+                  key={label}
+                  aria-label={label}
+                  aria-description={detail}
+                  data-starter=""
+                  className="group/starter flex min-w-0 flex-col gap-3 rounded-2xl bg-card p-4 text-left ring-1 ring-card-edge transition-colors duration-150 hover:bg-surface-hover"
+                  onClick={() => {
+                    if (textRef.current.trim()) return
+                    const target = lexicalEditorRef.current
+                    // Commit the content before focus adds a history-merge tag,
+                    // which the editor's draft-change listener deliberately skips.
+                    target?.update(
+                      () => {
+                        $fillComposerMarkdown(prompt)
+                        $getRoot().getLastChild()?.selectEnd()
+                      },
+                      { discrete: true },
+                    )
+                    target?.focus()
+                  }}
+                >
+                  <span className="flex items-center justify-between gap-2">
+                    <Icon aria-hidden className={cn('size-5', tone)} />
+                    <span
+                      aria-hidden
+                      className="inline-flex h-7 items-center rounded-full px-3 font-inter text-sm text-ink ring-1 ring-border transition-colors duration-150 group-hover/starter:bg-surface-selected"
+                    >
+                      Try
+                    </span>
+                  </span>
+                  <span className="flex min-w-0 flex-col gap-1 font-inter">
+                    <span className="text-sm font-medium text-ink">
+                      {label}
+                    </span>
+                    <span className="text-pretty text-sm text-ink-faint">
+                      {detail}
+                    </span>
+                  </span>
+                </Pressable>
+              ),
+            )}
+          </div>
         </section>
       ) : null}
 

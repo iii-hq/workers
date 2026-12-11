@@ -4,16 +4,20 @@ import {
   ArrowDown,
   ArrowUp,
   Ellipsis,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useState } from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
-import { Hint } from '@/components/ui/Hint'
-import { QuietIconButton } from '@/components/ui/QuietIconButton'
 
 export interface ArrangeActions {
   /** Move up / Move down, the keyboard way to rearrange. */
@@ -77,20 +81,26 @@ export function GroupArrangeMenu({
   const [open, setOpen] = useState(false)
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
-      <Hint label="More" disabled={narrow}>
-        <DropdownMenuTrigger
-          aria-label={`more actions for project ${label}`}
+      <Tooltip disabled={narrow}>
+        <TooltipTrigger
           render={
-            <QuietIconButton
-              data-project-menu=""
-              data-menu-open={open || undefined}
-              size={narrow ? 'touch' : 'default'}
-            />
+            <DropdownMenuTrigger
+              aria-label={`more actions for project ${label}`}
+              render={
+                <Button
+                  variant="quiet"
+                  data-project-menu=""
+                  data-menu-open={open || undefined}
+                  size={narrow ? 'icon-touch' : 'icon-sm'}
+                />
+              }
+            >
+              <Ellipsis aria-hidden className="size-4" />
+            </DropdownMenuTrigger>
           }
-        >
-          <Ellipsis aria-hidden className="size-4" />
-        </DropdownMenuTrigger>
-      </Hint>
+        />
+        <TooltipContent side="bottom">More</TooltipContent>
+      </Tooltip>
       <ChatMenuContent align="end" sideOffset={6} className="min-w-44">
         <ArrangeMenuItems {...actions} noun="project" />
       </ChatMenuContent>

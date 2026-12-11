@@ -30,7 +30,7 @@ import {
   RefreshCw,
   Search,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type ReactNode,
   useCallback,
@@ -91,12 +91,12 @@ import {
 import { Cell } from './ui/Cell'
 import { EmptyState } from './ui/EmptyState'
 import { ErrorBoundary } from './ui/ErrorBoundary'
-import { Hint } from './ui/Hint'
 import { NEUTRAL_SURFACE } from './ui/neutral-surface'
 import { Skeleton } from './ui/Skeleton'
 import { StatusPanel } from './ui/StatusPanel'
 import { Button } from './ui/shadcn/button'
 import { cn } from './ui/utils'
+import { Tooltip, TooltipContent, TooltipTrigger } from './ui/shadcn/tooltip'
 
 const PAGE_SIZES = [25, 50, 100]
 
@@ -1039,16 +1039,14 @@ function TracesPage({
       <span className="truncate">
         {activeConversation?.title ?? sessionScope}
       </span>
-      <Hint label="Show all sessions">
-        <button
+      <Tooltip><TooltipTrigger render={<button
           type="button"
           onClick={() => setScopeDismissedFor(sessionScope)}
           aria-label="show all sessions"
           className="mr-1 flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           <X className="size-4" aria-hidden />
-        </button>
-      </Hint>
+        </button>} /><TooltipContent side="bottom">Show all sessions</TooltipContent></Tooltip>
     </span>
   ) : null
 

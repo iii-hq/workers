@@ -1,5 +1,5 @@
 import { type Host, ShadcnButton, ShadcnInput } from '@iii-dev/console-ui'
-import { Check, Plus, Trash2 } from 'lucide-react'
+import { Check, Plus, Trash2 } from '@iii-workers/icons'
 import { useId, useState } from 'react'
 import { inspectCustomModel } from '../lib/client'
 import { patchConfig, setPath } from '../lib/config'

@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client'
 import { AutocompactDialog } from '@/components/chat/AutocompactDialog'
 import { ContextUsage } from '@/components/chat/ContextUsage'
 import { Message } from '@/components/chat/Message'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { entrySegments } from '@/lib/sessions/entry-mapper'
@@ -120,7 +120,7 @@ const transcript = records.flatMap((record) => entrySegments(record))
 function App() {
   const [open, setOpen] = useState(!parameters.has('closed'))
   return (
-    <TooltipProvider delayDuration={0}>
+    <TooltipProvider delay={0}>
       <main className="flex min-h-dvh flex-col gap-6 bg-background p-6 text-ink">
         <section data-harness-meter="" className="flex items-center gap-4">
           <ContextUsage

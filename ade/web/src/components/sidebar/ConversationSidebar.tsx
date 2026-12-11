@@ -1,13 +1,12 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ChevronRight,
   Download,
-  FolderKanban,
+  MessageSquareText,
   Plus,
   Search,
-  SquarePen,
-} from 'lucide-react'
+} from '@iii-workers/icons'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   type CSSProperties,
   type DragEvent,
@@ -26,9 +25,10 @@ import {
 } from '@/components/chat/transcript-window'
 import { UsageFooter } from '@/components/chat/UsageFooter'
 import { ProjectMenu } from '@/components/projects/ProjectMenu'
-import { Button } from '@/components/ui/Button'
-import { Hint } from '@/components/ui/Hint'
+import { Button } from '@/components/shadcn/button'
+import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
+import { Pressable } from '@/components/ui/Pressable'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
@@ -86,6 +86,12 @@ interface ConversationSidebarProps {
   activeId: string | null
   /** Touch-sized rows and always-visible actions when the list is the whole narrow page. */
   narrow?: boolean
+  /**
+   * The host's collapse toggle sits at the right end of the first row (a
+   * PageSidebar with no title row): New chat stops short of it and the
+   * rows drop 2px so the two share one centre line.
+   */
+  toggleGutter?: boolean
   /** Start a conversation — the New chat row at the top of the sidebar. */
   onCreate?: () => void
   /** Browse for a folder to remember in the folder catalogue — the Add folder row. */
@@ -200,9 +206,6 @@ function ShortcutHint({ id }: { id: KeybindingActionId }) {
 }
 
 /** The quiet icon buttons beside the list title and along the bottom row. */
-const QUIET_ACTION =
-  'inline-flex shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[var(--motion-duration-control)] hover:bg-surface-hover/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
-
 function loadStringSet(storageKey: string): Set<string> {
   if (typeof window === 'undefined') return new Set()
   try {
@@ -243,6 +246,7 @@ export function ConversationSidebar({
   conversations,
   activeId,
   narrow = false,
+  toggleGutter = false,
   onCreate,
   onAddProject,
   onImport,
@@ -1069,8 +1073,7 @@ export function ConversationSidebar({
           <span className={uiClasses.treeItemLabel}>No conversations yet</span>
         </div>
       ) : item.kind === 'more' ? (
-        <button
-          type="button"
+        <Pressable
           className={cn(uiClasses.treeItem, 'conversation-project-more')}
           aria-expanded={item.expanded}
           onClick={() => toggleProjectExpanded(item.group.key)}
@@ -1078,7 +1081,7 @@ export function ConversationSidebar({
           <span className={uiClasses.treeItemLabel}>
             {item.expanded ? 'Show less' : `${item.hidden} more`}
           </span>
-        </button>
+        </Pressable>
       ) : item.kind === 'header' ? (
         renderHeader(item)
       ) : (
@@ -1095,36 +1098,40 @@ export function ConversationSidebar({
     >
       <nav
         aria-label="Chat actions"
-        className="flex flex-col gap-0.5 px-2 pt-1"
+        className={cn(
+          'flex flex-col gap-1 px-2',
+          toggleGutter ? 'pt-3' : 'pt-2.5',
+        )}
       >
         {onCreate ? (
-          <button
-            type="button"
+          <Pressable
             onClick={onCreate}
             title={hoverTitle('New chat', 'chat.new')}
-            className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
+            className={cn(
+              NAV_ROW,
+              narrow ? 'h-12 text-base' : 'h-8 text-sm',
+              toggleGutter && 'mr-8 w-auto',
+            )}
           >
-            {/* A compose mark, not a plus: the header's plus already means
-                "new workspace", and the phone header spells new chat this
- way too. */}
-            <SquarePen className="size-4 shrink-0" aria-hidden />
+            {/* The chat mark the workspace tabs wear for a chat. */}
+            <MessageSquareText className="size-4 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 truncate">New chat</span>
             {narrow ? null : <ShortcutHint id="chat.new" />}
-          </button>
+          </Pressable>
         ) : null}
         {onNewProject && projectsMode ? (
-          <button
-            type="button"
+          <Pressable
             onClick={onNewProject}
             className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
           >
-            <FolderKanban className="size-4 shrink-0" aria-hidden />
+            <Plus className="size-4 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 truncate">New project</span>
-          </button>
+          </Pressable>
         ) : null}
-        {onAddProject ? (
-          <button
-            type="button"
+        {/* New project picks its folder, so with it here Add folder would be a
+ second way to the same place; it stays only without projects. */}
+        {onAddProject && !(onNewProject && projectsMode) ? (
+          <Pressable
             onClick={onAddProject}
             title={hoverTitle('Add folder', 'project.add')}
             className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
@@ -1132,12 +1139,11 @@ export function ConversationSidebar({
             <Plus className="size-4 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 truncate">Add folder</span>
             {narrow ? null : <ShortcutHint id="project.add" />}
-          </button>
+          </Pressable>
         ) : null}
         {/* Search is the console's one search: the ⌘K palette, which lists
  every chat by name beside pages and commands. */}
-        <button
-          type="button"
+        <Pressable
           onClick={() => requestPaletteOpen()}
           aria-label="Search and commands"
           title={hoverTitle('Search and commands', 'palette.toggle')}
@@ -1146,25 +1152,23 @@ export function ConversationSidebar({
           <Search className="size-4 shrink-0" aria-hidden />
           <span className="min-w-0 flex-1 truncate">Search</span>
           {narrow ? null : <ShortcutHint id="palette.toggle" />}
-        </button>
+        </Pressable>
       </nav>
 
-      <div className="flex items-center justify-between gap-2 px-2 pt-3 pb-1 pl-[18px]">
+      <div className="flex items-center justify-between gap-2 px-2 pt-3 pb-1 pl-4.5">
         <h2 className="min-w-0 truncate font-inter text-base font-medium text-muted-foreground sm:text-sm">
           Chats
         </h2>
         <div className="flex items-center gap-0.5">
           {onImport ? (
-            <Hint label="Import chats" disabled={narrow}>
-              <button
-                type="button"
-                onClick={onImport}
-                aria-label="Import chats"
-                className={cn(QUIET_ACTION, narrow ? 'size-12' : 'size-7')}
-              >
-                <Download className="size-4" aria-hidden />
-              </button>
-            </Hint>
+            <IconButton
+              label="Import chats"
+              tooltip={narrow ? false : undefined}
+              size={narrow ? 'touch' : 'sm'}
+              onClick={onImport}
+            >
+              <Download className="size-4" aria-hidden />
+            </IconButton>
           ) : null}
           <ConversationFilterMenu
             view={effectiveView}
@@ -1187,7 +1191,7 @@ export function ConversationSidebar({
         className="conversation-list-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1"
       >
         {sections.length === 0 ? (
-          <div className="flex flex-col items-start gap-2 px-[10px] py-6 font-inter text-base text-ink-ghost sm:text-sm">
+          <div className="flex flex-col items-start gap-2 px-2.5 py-6 font-inter text-base text-ink-ghost sm:text-sm">
             {started.length === 0 ? (
               'No chats yet. Start one with New chat.'
             ) : (
@@ -1196,9 +1200,9 @@ export function ConversationSidebar({
  say so, and put the way back one click away. */}
                 No chats match these filters.
                 <Button
-                  variant="ghost"
+                  variant="quiet"
                   size="sm"
-                  className="-ml-3 h-7 px-3 text-xs"
+                  className="-ml-2.5"
                   onClick={() => changeView(viewDefaults)}
                 >
                   Clear filters
@@ -1260,8 +1264,7 @@ function InactiveToggle({
   onToggle: () => void
 }) {
   return (
-    <button
-      type="button"
+    <Pressable
       className={cn(uiClasses.treeItem, 'conversation-inactive-toggle')}
       style={{ '--iii-ui-tree-depth': depth } as CSSProperties}
       data-depth={depth}
@@ -1279,6 +1282,6 @@ function InactiveToggle({
       <span className={uiClasses.treeItemLabel}>
         {expanded ? 'Hide inactive' : `${inactive} inactive`}
       </span>
-    </button>
+    </Pressable>
   )
 }

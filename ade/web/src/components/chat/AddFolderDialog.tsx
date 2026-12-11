@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react'
+import { Plus } from '@iii-workers/icons'
 import { useCallback, useState } from 'react'
 import {
   Dialog,

@@ -1,14 +1,18 @@
-import { Ellipsis, Pencil, SquarePen, Trash2 } from 'lucide-react'
+import { Ellipsis, Pencil, SquarePen, Trash2 } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { Hint } from '@/components/ui/Hint'
-import { QuietIconButton } from '@/components/ui/QuietIconButton'
 import { refreshChatProjects } from '@/hooks/use-chat-projects'
 import { type ChatProject, deleteProject } from '@/lib/backend/projects'
 
@@ -51,22 +55,28 @@ export function ProjectMenu({
   return (
     <>
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-        <Hint label="More" disabled={narrow}>
-          <DropdownMenuTrigger
-            aria-label={`more actions for project ${project.name}`}
+        <Tooltip disabled={narrow}>
+          <TooltipTrigger
             render={
-              <QuietIconButton
-                // The header shows it with the pointer on the project; an
-                // open menu keeps it (conversation-tree.css).
-                data-project-menu=""
-                data-menu-open={menuOpen || undefined}
-                size={narrow ? 'touch' : 'default'}
-              />
+              <DropdownMenuTrigger
+                aria-label={`more actions for project ${project.name}`}
+                render={
+                  <Button
+                    variant="quiet"
+                    // The header shows it with the pointer on the project; an
+                    // open menu keeps it (conversation-tree.css).
+                    data-project-menu=""
+                    data-menu-open={menuOpen || undefined}
+                    size={narrow ? 'icon-touch' : 'icon-sm'}
+                  />
+                }
+              >
+                <Ellipsis aria-hidden className="size-4" />
+              </DropdownMenuTrigger>
             }
-          >
-            <Ellipsis aria-hidden className="size-4" />
-          </DropdownMenuTrigger>
-        </Hint>
+          />
+          <TooltipContent side="bottom">More</TooltipContent>
+        </Tooltip>
         <ChatMenuContent align="end" sideOffset={6} className="min-w-48">
           <ChatMenuItem onClick={onNewConversation}>
             <SquarePen aria-hidden />

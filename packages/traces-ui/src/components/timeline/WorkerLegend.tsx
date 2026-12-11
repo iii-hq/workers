@@ -18,7 +18,7 @@
  * that push the timeline down.
  */
 
-import { EyeOff } from 'lucide-react'
+import { EyeOff } from '@iii-workers/icons'
 import { useLayoutEffect, useRef, useState } from 'react'
 import {
   borderOnFill,

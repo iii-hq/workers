@@ -1,4 +1,4 @@
-import { LoaderCircle, Plus, RefreshCw, Scale } from 'lucide-react'
+import { LoaderCircle, Plus, RefreshCw, Scale } from '@iii-workers/icons'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {

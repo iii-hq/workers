@@ -1037,6 +1037,31 @@ pub async fn delete_queued(
     state_delete(iii, QUEUE_SCOPE, &queue_key(session_id, id), timeout_ms).await
 }
 
+/// Swap a queued row for `next` (`None` takes it out) only while it is
+/// still exactly `current`. The one way to take or rewrite a parked row: a
+/// drain delivering it and the console pulling it back for an edit cannot
+/// both win, so an edited message is never also sent in its original form,
+/// and nothing writes back a row that has already been delivered. `false`
+/// when the row is gone or was changed since it was read.
+pub async fn swap_queued(
+    iii: &IIIClient,
+    current: &QueuedMessage,
+    next: Option<&QueuedMessage>,
+    timeout_ms: u64,
+) -> Result<bool, HarnessError> {
+    let key = queue_key(&current.session_id, &current.id);
+    let expected = serde_json::to_value(current)
+        .map_err(|e| HarnessError::State(format!("queued message serialize: {e}")))?;
+    let value = match next {
+        Some(row) => serde_json::to_value(row)
+            .map_err(|e| HarnessError::State(format!("queued message serialize: {e}")))?,
+        None => Value::Null,
+    };
+    Ok(cas_value(iii, QUEUE_SCOPE, &key, Some(expected), value, timeout_ms)
+        .await?
+        .is_none())
+}
+
 fn queue_key(session_id: &str, id: &str) -> String {
     format!("{session_id}:{id}")
 }

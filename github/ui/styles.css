@@ -242,7 +242,7 @@
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--color-ink-faint);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   border-bottom: 1px solid var(--color-edge);
 }
 [data-iii-ui="github"] .gh-ui-rv-num {
@@ -256,7 +256,7 @@
   overflow-wrap: anywhere;
 }
 [data-iii-ui="github"] .gh-ui-rv-title a {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   text-decoration: none;
 }
 [data-iii-ui="github"] .gh-ui-rv-title a:hover {
@@ -579,7 +579,7 @@
   align-items: center;
   gap: 4px;
   margin-top: 12px;
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   text-decoration: underline;
   text-underline-offset: 2px;
 }

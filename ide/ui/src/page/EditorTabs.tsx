@@ -9,8 +9,8 @@
    menu carries the usual close verbs plus copy path, reveal and compare.
    The terminal, when docked in the editor area, is one more tab. */
 
-import { Tooltip } from '@iii-dev/console-ui'
-import { Ellipsis, GitBranch, GitCompareArrows, SquareTerminal, X } from 'lucide-react'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@iii-dev/console-ui'
+import { Ellipsis, GitBranch, GitCompareArrows, SquareTerminal, X } from '@iii-workers/icons'
 import { memo, useCallback, useEffect, useRef } from 'react'
 import { anchorFromEvent, type ContextMenuItem, useContextMenu } from './ContextMenu'
 import { diffSourceLabel } from './diff-source'
@@ -223,18 +223,23 @@ function EditorTabsView({
               <span className="label">{label}</span>
               {chip ? <span className="shui-etab-chip">{chip}</span> : null}
             </button>
-            <Tooltip label={dirty ? `Close ${name} (unsaved changes)` : `Close ${label}`}>
-              <button
-                type="button"
-                className="close"
-                aria-label={`close ${label}`}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  onClose(tab.id)
-                }}
-              >
-                <X aria-hidden className="shui-x-icon" />
-              </button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    className="close"
+                    aria-label={`close ${label}`}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onClose(tab.id)
+                    }}
+                  >
+                    <X aria-hidden className="shui-x-icon" />
+                  </button>
+                }
+              />
+              <TooltipContent side="bottom">{dirty ? `Close ${name} (unsaved changes)` : `Close ${label}`}</TooltipContent>
             </Tooltip>
           </div>
         )
@@ -251,10 +256,15 @@ function EditorTabsView({
             <SquareTerminal aria-hidden className="shui-etab-icon" />
             <span className="label">{terminal.title}</span>
           </button>
-          <Tooltip label="Close terminal">
-            <button type="button" className="close" aria-label="Close terminal" onClick={terminal.onClose}>
-              <X aria-hidden className="shui-x-icon" />
-            </button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button type="button" className="close" aria-label="Close terminal" onClick={terminal.onClose}>
+                  <X aria-hidden className="shui-x-icon" />
+                </button>
+              }
+            />
+            <TooltipContent side="bottom">Close terminal</TooltipContent>
           </Tooltip>
         </div>
       ) : null}
@@ -264,26 +274,31 @@ function EditorTabsView({
           copy path, reveal, compare), for people who never right-click. */}
       {tabs.tabs.length > 0 ? (
         <div className="shui-editor-tabbar-actions">
-          <Tooltip label="More editor actions">
-            <button
-              type="button"
-              className="shui-editor-tabbar-btn"
-              aria-label="More editor actions"
-              aria-haspopup="menu"
-              onClick={(event) =>
-                menu.open(
-                  anchorFromEvent({ currentTarget: event.currentTarget }),
-                  activeOpenTab
-                    ? itemsFor(activeOpenTab)
-                    : [
-                        { id: 'close-saved', label: 'Close saved', onSelect: onCloseSaved },
-                        { id: 'close-all', label: 'Close all', onSelect: onCloseAll },
-                      ],
-                )
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  className="shui-editor-tabbar-btn"
+                  aria-label="More editor actions"
+                  aria-haspopup="menu"
+                  onClick={(event) =>
+                    menu.open(
+                      anchorFromEvent({ currentTarget: event.currentTarget }),
+                      activeOpenTab
+                        ? itemsFor(activeOpenTab)
+                        : [
+                            { id: 'close-saved', label: 'Close saved', onSelect: onCloseSaved },
+                            { id: 'close-all', label: 'Close all', onSelect: onCloseAll },
+                          ],
+                    )
+                  }
+                >
+                  <Ellipsis aria-hidden />
+                </button>
               }
-            >
-              <Ellipsis aria-hidden />
-            </button>
+            />
+            <TooltipContent side="bottom">More editor actions</TooltipContent>
           </Tooltip>
         </div>
       ) : null}

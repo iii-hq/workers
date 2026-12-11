@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, Copy } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Copy } from '@iii-workers/icons'
 import { useMemo } from 'react'
 import { redactValue } from '../lib/redactAttributes'
 import type { VisualizationSpan } from '../lib/traceTransform'

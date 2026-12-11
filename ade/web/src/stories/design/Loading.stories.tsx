@@ -52,7 +52,7 @@ const traceTone: Record<
   TraceRow['status'],
   { dot: 'accent' | 'warn' | 'alert'; bar: string; label: string }
 > = {
-  ok: { dot: 'accent', bar: 'bg-ink', label: 'text-accent' },
+  ok: { dot: 'accent', bar: 'bg-ink', label: 'text-accent-ink' },
   warn: { dot: 'warn', bar: 'bg-warn', label: 'text-warn' },
   err: { dot: 'alert', bar: 'bg-alert', label: 'text-alert' },
 }

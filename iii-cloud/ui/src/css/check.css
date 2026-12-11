@@ -38,7 +38,7 @@
   font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-row[data-mark='work'] .iii-cloud-cs-label {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-label {
   display: inline-flex;
@@ -46,14 +46,14 @@
   align-items: baseline;
   gap: 6px;
   min-width: 0;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-row .iii-cloud-cs-label {
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-state {
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink-faint);
   white-space: nowrap;
   text-align: right;
@@ -136,7 +136,7 @@
   cursor: default;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-opt b {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-opt span {
   font-size: 12px;
@@ -200,7 +200,7 @@
   background: var(--color-alert-muted);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-stage[data-tone='alert'] .iii-cloud-cs-slabel {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-stage[data-tone='edge'] {
   color: var(--color-ink-faint);
@@ -241,7 +241,7 @@
   min-width: 0;
   font-family: var(--font-mono);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   overflow-wrap: anywhere;
 }
 
@@ -291,7 +291,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-choices [role='radio'][data-selected] {
   background: var(--color-surface-selected);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-changefoot {
   display: flex;
@@ -427,7 +427,7 @@
   justify-content: space-between;
   gap: 4px 12px;
   margin: 0;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-vnames {
   display: flex;
@@ -448,7 +448,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-cs-vline {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-cs-vals .iii-cloud-cs-sub {
   font-size: 13px;
@@ -503,7 +503,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-agenttitle {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-agentacts {
   display: flex;
@@ -558,11 +558,11 @@
   gap: 2px;
   min-width: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-lsub {
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   line-height: 1.4;
   color: var(--color-ink-faint);
 }
@@ -628,7 +628,7 @@
   line-height: 1.5;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-outdated {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
 }
 
@@ -654,7 +654,7 @@
   gap: 8px;
   margin: 0;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 /* The confirmation: what this deploy does, one row each. */
@@ -667,7 +667,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-does-head {
   padding: 8px 12px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-does ul {
   margin: 0;
@@ -827,7 +827,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-name {
   color: var(--color-ink);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 20px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-step:hover {
@@ -849,7 +849,7 @@
 /* The cards of the place take the one card skin (shell.css, .iii-cloud-place). */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-panel-head > a {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-count {
   background: var(--color-surface-selected);
@@ -858,7 +858,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 /* On a phone the filters take the row and Find the one under it, full width. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-ftools {
@@ -955,14 +955,14 @@
   color: var(--color-ink-faint);
   font: inherit;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-align: left;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead {
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead > span {
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead > svg {
   width: 14px;
@@ -995,7 +995,7 @@
   color: var(--color-ink);
   font: inherit;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-found {
@@ -1034,12 +1034,12 @@
   flex-direction: column;
   gap: 1px;
   min-width: 0;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fwhere {
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fwhere[data-mono] {
@@ -1055,7 +1055,7 @@
   background: var(--color-ok-muted);
   color: var(--color-ink);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-none {
   padding: 12px 14px;
@@ -1082,7 +1082,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-dhead h3 {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 24px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-dhead p {
@@ -1090,7 +1090,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-dtag {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-explain {
@@ -1117,7 +1117,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fix h4 {
   margin: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fixask {
   display: flex;

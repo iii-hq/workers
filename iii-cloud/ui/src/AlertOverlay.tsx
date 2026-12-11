@@ -5,7 +5,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, IconButton } from '@iii-dev/console-ui'
-import { X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { ago, PAGE_ID } from './model'
 import { Dot, Spinner, useNow } from './parts'

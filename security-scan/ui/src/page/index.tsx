@@ -12,13 +12,14 @@ import {
   SearchField,
   Select,
   Skeleton,
+  LiveBadge,
   StatusDot,
   StatusPanel,
   uiClasses,
 } from '@iii-dev/console-ui'
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { MessageSquare, RefreshCw, ShieldCheck, TriangleAlert } from 'lucide-react'
+import { MessageSquare, RefreshCw, ShieldCheck, TriangleAlert } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ScanRequestForm } from './ScanRequestForm'
 import { buildStatusOptions } from './security-dashboard.js'
@@ -412,18 +413,15 @@ export function SecurityScanPage({
         }
         actions={
           <>
-            <span
-              className="security-scan-ui-liveness"
-              aria-label={live ? 'live updates' : 'reconnecting'}
+            <LiveBadge
+              live={live}
+              label={live ? undefined : 'Offline'}
               title={
                 live
                   ? 'Run updates arrive through security-scan change notifications.'
                   : 'Live updates are unavailable. Runs refresh on reconnect, on tab focus, and on refresh.'
               }
-            >
-              <StatusDot tone={live ? 'accent' : 'ink'} pulse={live} />
-              <span>{live ? 'live' : 'offline'}</span>
-            </span>
+            />
             <Button
               variant="ghost"
               size="sm"

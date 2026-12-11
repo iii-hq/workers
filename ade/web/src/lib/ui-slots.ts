@@ -96,6 +96,7 @@ export const CONTEXT_PANEL_GROUPS = [
   'images',
   'tracking',
   'project',
+  'changes',
   'tickets',
   'observers',
 ] as const

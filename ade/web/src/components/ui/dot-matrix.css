@@ -30,7 +30,7 @@
 /* ── tones ───────────────────────────────────────────────────────────── */
 
 .dot-matrix[data-tone="blue"] {
-  --dm-tone: oklch(0.56 0.2 258);
+  --dm-tone: var(--chart-2);
 }
 .dot-matrix[data-tone="amber"] {
   --dm-tone: var(--warning);
@@ -42,7 +42,7 @@
   --dm-tone: var(--success);
 }
 .dot-matrix[data-tone="violet"] {
-  --dm-tone: oklch(0.53 0.21 293);
+  --dm-tone: var(--skill);
 }
 .dot-matrix[data-tone="grey"] {
   --dm-tone: var(--color-ink-faint);
@@ -52,17 +52,11 @@
 
 /* Light ground: a white-hot head would vanish, so the head deepens instead. */
 .dot-matrix {
-  --dm-hot: color-mix(in oklab, currentColor 80%, black);
+  --dm-hot: color-mix(in oklab, currentColor 80%, var(--color-ink));
 }
 
 :where(.dark, [data-theme="dark"]) .dot-matrix {
-  --dm-hot: color-mix(in oklab, currentColor 40%, white);
-}
-:where(.dark, [data-theme="dark"]) .dot-matrix[data-tone="blue"] {
-  --dm-tone: oklch(0.72 0.15 248);
-}
-:where(.dark, [data-theme="dark"]) .dot-matrix[data-tone="violet"] {
-  --dm-tone: oklch(0.72 0.16 295);
+  --dm-hot: color-mix(in oklab, currentColor 40%, var(--color-ink));
 }
 :where(.dark, [data-theme="dark"]) .dot-matrix[data-tone="grey"] {
   --dm-base: 0.26;

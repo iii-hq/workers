@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Copy, Search } from 'lucide-react'
+import { Check, ChevronRight, Copy, Search } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { redactAttributeEntries } from '../lib/redactAttributes'
 import type { VisualizationSpan } from '../lib/traceTransform'

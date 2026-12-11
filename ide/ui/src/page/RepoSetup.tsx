@@ -8,7 +8,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Checkbox, IconButton, Input, uiClasses } from '@iii-dev/console-ui'
 import { copyText, errorMessage } from '@iii-dev/console-ui/format'
-import { ArrowUpRight, Check, CircleCheck, CloudUpload, Copy, FolderGit2, Globe, LoaderCircle, Lock, X } from 'lucide-react'
+import { ArrowUpRight, Check, CircleCheck, CloudUpload, Copy, FolderGit2, Globe, LoaderCircle, Lock, X } from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { gitPush } from './git-actions'
 import {

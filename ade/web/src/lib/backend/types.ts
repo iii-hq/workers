@@ -396,6 +396,16 @@ export interface ChatBackend {
    */
   removeQueued?(sessionId: string, entryId: string): Promise<boolean>
   /**
+   * Move a still-parked message to just before another one, or to the end
+   * with `null` (`harness::move_queued`): the strip's drag and its send
+   * next. Resolves `false` when it already went to the agent.
+   */
+  moveQueued?(
+    sessionId: string,
+    entryId: string,
+    beforeEntryId: string | null,
+  ): Promise<boolean>
+  /**
    * Edit a still-parked queued message in place (`harness::edit_queued`),
    * preserving its delivery position — unlike remove + re-queue, which moves
    * it to the tail. `prompt` + `attachedBlocks` rebuild the content exactly

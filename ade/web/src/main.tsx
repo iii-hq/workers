@@ -1,4 +1,7 @@
+import * as Icons from '@iii-workers/icons'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+// Compatibility only: worker pages built outside this repo (the starter
+// templates) still import `lucide-react`; nothing in this repo does.
 import * as Lucide from 'lucide-react'
 import * as React from 'react'
 import { StrictMode } from 'react'
@@ -17,6 +20,7 @@ import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
 import { getIiiClient } from '@/lib/iii-client'
+import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
 import { initTelemetry } from '@/lib/telemetry'
 import { setUiAssetsStatus } from '@/lib/ui-slots'
@@ -31,6 +35,9 @@ import { Standalone } from './Standalone'
 // (main.test.ts guards both). Runs before the injectable-UI boot below —
 // getIiiClient() is exactly the SDK path that needs it.
 installRandomUUIDPolyfill()
+
+// Refresh buttons everywhere (console and worker pages) turn when pressed.
+installRefreshTurn()
 
 // Counts this tab as an open ADE from the start, whatever page it shows:
 // side chats end once every tab is closed (see the function).
@@ -49,8 +56,10 @@ const bootGlobal: NonNullable<Window['__III_CONSOLE__']> = {
   ReactDOM,
   ReactDOMClient,
   JsxRuntime,
-  // The whole icon set, so `lucide-react` can stay external in worker
-  // builds too (/vendor/lucide-react.js).
+  // The icon set (packages/icons, Iconly Bold), so `@iii-workers/icons`
+  // stays external in worker builds (/vendor/icons.js).
+  Icons,
+  // /vendor/lucide-react.js, for worker pages built outside this repo only.
   Lucide,
   api: null,
 }
@@ -106,6 +115,19 @@ window.addEventListener('hashchange', () => {
 })
 const Root = standalone ? Standalone : App
 
+// Agentation's annotation toolbar, in dev builds only (the import is dropped
+// from production). Annotations sync to the agentation MCP server on 4747
+// when one runs; without it the toolbar still copies its notes.
+const DevAgentation = import.meta.env.DEV
+  ? React.lazy(() =>
+      import('agentation').then(({ Agentation }) => ({
+        default: () => (
+          <Agentation endpoint="http://localhost:4747" appName="ADE" />
+        ),
+      })),
+    )
+  : null
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -121,6 +143,11 @@ createRoot(root).render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <Root injectableUiRuntime={injectableUiRuntime} />
+        {DevAgentation ? (
+          <React.Suspense fallback={null}>
+            <DevAgentation />
+          </React.Suspense>
+        ) : null}
       </TooltipProvider>
     </QueryClientProvider>
   </StrictMode>,

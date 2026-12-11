@@ -1,5 +1,5 @@
+import { Button } from '@/components/shadcn/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/Dialog'
-import { DialogButton } from '@/components/ui/DialogButton'
 import { cn } from '@/lib/utils'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -44,12 +44,12 @@ export function FullModeConfirmContent({
         Switch back to manual or auto from the mode picker at any time.
       </p>
       <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        <DialogButton type="button" variant="secondary" onClick={onCancel}>
+        <Button size="lg" type="button" variant="secondary" onClick={onCancel}>
           Cancel
-        </DialogButton>
-        <DialogButton type="button" variant="default" onClick={onConfirm}>
+        </Button>
+        <Button size="lg" type="button" onClick={onConfirm}>
           Enable full
-        </DialogButton>
+        </Button>
       </div>
     </div>
   )

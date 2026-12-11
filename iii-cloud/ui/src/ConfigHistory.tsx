@@ -3,7 +3,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Badge, Button, Chip, IconButton, Panel, Select, Skeleton } from '@iii-dev/console-ui'
-import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-react'
+import { ChevronDown, ChevronUp, ExternalLink } from '@iii-workers/icons'
 import { useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { clock } from './asked'

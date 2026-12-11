@@ -45,10 +45,10 @@ async function expectFailureNotice(page: Page) {
     failureSummary,
   )
   await expect(notice.locator('[data-failure-ownership]')).toContainText(
-    'not an iii or ADE failure',
+    'no credit left',
   )
-  const actions = notice.locator('[data-message-next-actions] li')
-  await expect(actions).toHaveCount(2)
+  const actions = notice.locator('[data-message-next-actions] [data-step]')
+  await expect(actions).toHaveCount(1)
   await expect(actions.first()).toContainText('Add credit')
   const details = notice.locator('[data-message-technical-details]')
   await expect(details).not.toHaveAttribute('open', '')

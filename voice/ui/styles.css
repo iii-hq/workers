@@ -5,25 +5,22 @@
  */
 
 /* ── the page (page `voice`) ─────────────────────────────────────────── */
-/* Settings-page style on the redesign canon: one ground (black in dark,
-   white in light), each section a titled group over one panel (black on a
-   neutral-900 hairline in dark, white on neutral-200 in light), rows
-   split by hairlines. Inter for everything a person reads; Geist Mono only
-   for ids and paths. Type: 14px rows, 13px hints, 16px group titles. */
+/* Settings-page style on the shared surfaces: the page header, sidebar
+   and main keep the console's own grounds (the same as every other worker
+   page), each section is a titled group over one shared card, rows split
+   by the card's hairline. Inter for everything a person reads; Geist Mono
+   only for ids and paths. Type: 14px rows, 13px hints, 16px group titles. */
 
 [data-iii-ui='voice'] .voice-shell {
   --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
-  --voice-ground: white;
-  --voice-panel: white;
-  --voice-line: var(--color-edge);
-  --voice-edge: color-mix(in srgb, var(--color-ink) 9%, transparent);
+  --voice-line: var(--color-card-edge);
+  --voice-edge: var(--color-card-edge);
   --voice-row-y: 14px;
   --voice-row-x: 16px;
   container-type: inline-size;
   min-width: 0;
   min-height: 0;
   color: var(--color-ink);
-  background: var(--voice-ground);
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
@@ -32,29 +29,9 @@
   -webkit-font-smoothing: antialiased;
 }
 
-[data-iii-ui='voice'] .voice-shell:is([data-theme='dark'] *) {
-  --voice-ground: black;
-  --voice-panel: black;
-  /* neutral-900 in dark: the popover edge is the public token for it. */
-  --voice-line: var(--color-popover-edge);
-  --voice-edge: var(--color-popover-edge);
-}
-
-/* The shared header, sidebar and main paint their own greys; on this page
-   they sit on the one ground, split by the page's hairline. */
-[data-iii-ui='voice'] .voice-shell > header,
-[data-iii-ui='voice'] .voice-shell aside,
-[data-iii-ui='voice'] .voice-shell main {
-  background: var(--voice-ground);
-}
-
-[data-iii-ui='voice'] .voice-shell > header {
-  border-bottom: 1px solid var(--voice-line);
-}
-
 [data-iii-ui='voice'] .voice-shell > header h1 {
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 [data-iii-ui='voice'] .voice-shell > header h1 + * {
@@ -75,19 +52,12 @@
   --voice-nav-active: color-mix(in srgb, var(--color-ink) 8%, transparent);
 }
 
-/* Dark: hover on neutral-900, the open section on neutral-800, so the two
-   never read as one. */
-[data-iii-ui='voice'] .voice-shell:is([data-theme='dark'] *) {
-  --voice-nav-hover: var(--color-panel-raised);
-  --voice-nav-active: color-mix(in srgb, var(--color-ink) 15%, black);
-}
-
 [data-iii-ui='voice'] .voice-side-label {
   min-width: 0;
   flex: 1 1 auto;
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui='voice'] .voice-nav {
@@ -116,7 +86,7 @@
   color: var(--color-ink-faint);
   font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-align: left;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -229,7 +199,7 @@
   margin: 0;
   color: var(--color-ink);
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.4;
 }
 
@@ -254,9 +224,6 @@
   gap: 0;
   padding: 0;
   overflow: visible;
-  background: var(--voice-panel);
-  /* The card's own hairline ring, in the page's edge colour. */
-  --tw-ring-color: var(--voice-edge);
 }
 
 [data-iii-ui='voice'] .voice-panel > * + * {
@@ -296,7 +263,7 @@
 [data-iii-ui='voice'] .voice-row-label {
   color: var(--color-ink);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui='voice'] .voice-row-hint {
@@ -398,7 +365,7 @@
 
 [data-iii-ui='voice'] .voice-option-label {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
 }
 
@@ -454,7 +421,7 @@
   border-color: var(--voice-edge);
   color: var(--color-ink);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui='voice'] .voice-status-dot {
@@ -489,7 +456,7 @@
 [data-iii-ui='voice'] .voice-table th {
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui='voice'] .voice-mono {
@@ -587,7 +554,7 @@
   gap: 12px;
   padding: 8px 12px;
   border: 1px solid var(--voice-line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 
@@ -840,7 +807,7 @@
 }
 
 [data-iii-ui='voice'] .voice-chip-btn.listening {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 
 [data-iii-ui='voice'] .voice-chip-copied,
@@ -904,7 +871,7 @@
   border: none;
   background: none;
   padding: 0.25rem 0.5rem;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: inherit;
   font: inherit;
   cursor: pointer;
@@ -1063,9 +1030,12 @@
 }
 
 /* ── recording bar ─────────────────────────────────────────────────── */
-/* While dictating, the composer toolbar becomes one row: the waveform
-   scrolling across, the clock, discard, and done. The console makes the
-   toolbar the bar's containing block and sets the inset to its padding. */
+/* While dictating, the composer toolbar becomes one row on the composer's
+   own surface (no band of another colour): a rounded track holding the
+   recording dot, the waveform and the clock, then discard and done. Every
+   part is the toolbar's control height, so nothing rises past the row and
+   Done sits exactly where Send does. The console makes the toolbar the
+   bar's containing block and sets the inset to its padding. */
 
 [data-iii-ui='voice'] .voice-recording-bar {
   position: absolute;
@@ -1073,9 +1043,9 @@
   z-index: 2;
   display: flex;
   align-items: center;
-  gap: 0.25rem;
-  padding-inline-start: 0.25rem;
-  background: var(--color-panel-raised);
+  gap: 0.375rem;
+  min-width: 0;
+  background: var(--color-popover-surface);
   animation: voice-bar-in var(--motion-duration-control) var(--motion-ease-enter);
 }
 
@@ -1090,11 +1060,41 @@
   pointer-events: none;
 }
 
+[data-iii-ui='voice'] .voice-recording-track {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--spacing-control-md);
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding-inline: 0.75rem 0.875rem;
+  border-radius: var(--radius-full);
+  /* a wash of ink, not a surface colour, so the track reads on whatever
+     the bar stands on (the composer card, the New chat dialog) */
+  background: color-mix(in oklab, var(--color-ink) 6%, transparent);
+  overflow: hidden;
+}
+
+/* recording: a small red dot that breathes; finishing: it goes quiet */
+[data-iii-ui='voice'] .voice-recording-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: var(--radius-full);
+  background: var(--color-alert);
+  animation: voice-rec-dot calc(var(--motion-duration-panel) * 6) var(--motion-ease-standard) infinite;
+}
+
+[data-iii-ui='voice'] .voice-recording-bar[data-status='stopping'] .voice-recording-dot {
+  background: var(--color-ink-ghost);
+  animation: none;
+}
+
 [data-iii-ui='voice'] .voice-recording-wave {
   flex: 1 1 auto;
   min-width: 0;
-  height: 1.5rem;
-  color: var(--color-ink-faint);
+  height: 1.25rem;
+  color: var(--color-ink);
 }
 
 [data-iii-ui='voice'] .voice-recording-wave > canvas {
@@ -1105,37 +1105,51 @@
 
 [data-iii-ui='voice'] .voice-recording-time {
   flex: none;
-  min-width: 2.75rem;
-  padding-inline: 0.5rem 0.25rem;
+  min-width: 2.25rem;
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
   text-align: end;
-  color: var(--color-ink-faint);
+  color: var(--color-muted-foreground);
 }
 
 [data-iii-ui='voice'] .voice-recording-cancel,
 [data-iii-ui='voice'] .voice-recording-done {
   flex: none;
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: 9999px;
+  position: relative;
+  width: var(--spacing-control-md);
+  height: var(--spacing-control-md);
+  min-width: 0;
+  padding: 0;
+  border-radius: var(--radius-full);
 }
 
-[data-iii-ui='voice'] .voice-recording-done {
-  position: relative;
+[data-iii-ui='voice'] .voice-recording-cancel {
+  color: var(--color-ink-faint);
+  background: transparent;
+}
+
+[data-iii-ui='voice'] .voice-recording-cancel:hover {
   color: var(--color-ink);
-  background: var(--color-surface-active);
+  background: var(--color-surface-hover);
+}
+
+/* Done wears the Send button's blue: it is the action that ends the take */
+[data-iii-ui='voice'] .voice-recording-done {
+  color: var(--color-accent-fg);
+  background: var(--color-accent);
 }
 
 [data-iii-ui='voice'] .voice-recording-done:hover {
-  color: var(--color-ink);
-  background: var(--color-surface-selected);
+  color: var(--color-accent-fg);
+  background: var(--color-accent-hover);
 }
 
 /* finishing: a thin arc runs round the check while the text is cleaned up */
 [data-iii-ui='voice'] .voice-recording-done.is-stopping {
-  color: var(--color-ink-faint);
+  color: var(--color-accent-fg);
+  background: var(--color-accent-muted);
   cursor: progress;
 }
 
@@ -1145,9 +1159,20 @@
   inset: 0;
   border-radius: inherit;
   border: 1.5px solid transparent;
-  border-top-color: var(--color-ink-faint);
+  border-top-color: var(--color-accent);
   pointer-events: none;
   animation: iii-ui-spin calc(var(--motion-duration-panel) * 4) linear infinite;
+}
+
+@keyframes voice-rec-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.35;
+  }
 }
 
 @keyframes voice-bar-in {
@@ -1161,10 +1186,15 @@
 }
 
 @media (pointer: coarse) {
+  [data-iii-ui='voice'] .voice-recording-track,
   [data-iii-ui='voice'] .voice-recording-cancel,
   [data-iii-ui='voice'] .voice-recording-done {
-    width: 2.75rem;
-    height: 2.75rem;
+    height: var(--spacing-control-touch);
+  }
+
+  [data-iii-ui='voice'] .voice-recording-cancel,
+  [data-iii-ui='voice'] .voice-recording-done {
+    width: var(--spacing-control-touch);
   }
 }
 
@@ -1209,13 +1239,14 @@
     animation: none;
   }
 
-  [data-iii-ui='voice'] .voice-recording-bar {
+  [data-iii-ui='voice'] .voice-recording-bar,
+  [data-iii-ui='voice'] .voice-recording-dot {
     animation: none;
   }
 
   [data-iii-ui='voice'] .voice-recording-done.is-stopping::after {
     animation: none;
-    border-color: var(--color-ink-faint);
+    border-color: var(--color-accent);
     opacity: 0.5;
   }
 

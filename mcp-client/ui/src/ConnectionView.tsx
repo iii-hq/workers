@@ -13,7 +13,7 @@ import {
   StatusDot,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { CircleCheck, Plus, X } from 'lucide-react'
+import { CircleCheck, Plus, X } from '@iii-workers/icons'
 import { type ComponentType, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Api } from './api'
 import {

@@ -1,8 +1,8 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Lock, X } from 'lucide-react'
+import { Lock, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { ChatView } from '@/components/chat/ChatView'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -255,8 +255,7 @@ export function DecisionSideChatPanel({
         </div>
         <div className="decision-side-chat-actions">
           <Button
-            variant="ghost"
-            size="sm"
+            variant="quiet"
             disabled={!canKeep || kept || keeping}
             aria-pressed={kept}
             onClick={onKeep}
@@ -308,8 +307,7 @@ export function DecisionSideChatPanel({
             />
           ) : null}
           <Button
-            variant="pill"
-            size="sm"
+            variant="secondary"
             title="Uses selected text, or the latest reply."
             disabled={!onUseAnswer || (!held && !proposal)}
             onClick={() => {

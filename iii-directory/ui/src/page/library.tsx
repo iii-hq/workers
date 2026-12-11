@@ -13,7 +13,7 @@ import {
   ShadcnKbd,
   ShadcnSkeleton,
 } from '@iii-dev/console-ui'
-import { ChevronRight, Plus, Search, SearchX, X } from 'lucide-react'
+import { ChevronRight, Plus, Search, SearchX, X } from '@iii-workers/icons'
 import type { KeyboardEvent, ReactNode, Ref } from 'react'
 import { useMemo, useRef } from 'react'
 import type { BrowserRow } from './browser'

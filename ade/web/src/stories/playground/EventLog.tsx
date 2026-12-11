@@ -176,7 +176,7 @@ function toneFor(kind: StreamEvent['kind']): string {
     case 'fcall-start':
     case 'fcall-end':
     case 'fcall-approval-cleared':
-      return 'text-accent'
+      return 'text-accent-ink'
     case 'assistant-token':
       return 'text-ink-ghost'
     case 'assistant-end':

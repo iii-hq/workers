@@ -7,7 +7,7 @@
  */
 
 import { FileDiff, SegmentedControl, StatusPanel, Tabs, TabsContent, TabsList, TabsTrigger } from '@iii-dev/console-ui'
-import { TriangleAlert } from 'lucide-react'
+import { TriangleAlert } from '@iii-workers/icons'
 import { useRef, useState } from 'react'
 import type { PlanRecord } from './api'
 import { type Choices, decisionLabel, effectiveDecision, hasConflictMarkers } from './model'

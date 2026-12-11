@@ -508,6 +508,9 @@ export interface SkillCatalogEntry {
 export interface SkillCatalogUpdate {
   available: boolean
   entries: SkillCatalogEntry[]
+  /** Set when the harness sent only what changed ("Available skills
+   *  changed: added …; removed …") instead of the whole index. */
+  change?: { added: string[]; removed: string[] }
 }
 
 export type Message =
@@ -675,6 +678,12 @@ export interface Conversation {
    * shown as a full-path banner, and re-scopable mid-conversation.
    */
   workingDir?: string | null
+  /**
+   * A new chat the person set to "No project": it starts unscoped, and the
+   * last-used folder is never pre-filled into it. Local to the draft;
+   * picking a folder clears it.
+   */
+  noProject?: boolean
   /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every

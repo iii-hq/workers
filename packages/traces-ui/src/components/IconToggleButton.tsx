@@ -2,8 +2,8 @@
 // toolbars. Filled with ink when `active`; outlined otherwise. The
 // `label` argument doubles as `aria-label` and as the tooltip text.
 
-import { Hint } from '../ui/Hint'
 import { cn } from '../ui/utils'
+import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/shadcn/tooltip'
 
 interface IconToggleButtonProps {
   active: boolean
@@ -19,8 +19,7 @@ export function IconToggleButton({
   children,
 }: IconToggleButtonProps) {
   return (
-    <Hint label={label}>
-      <button
+    <Tooltip><TooltipTrigger render={<button
         type="button"
         onClick={onClick}
         aria-label={label}
@@ -33,7 +32,6 @@ export function IconToggleButton({
         )}
       >
         {children}
-      </button>
-    </Hint>
+      </button>} /><TooltipContent side="bottom">{label}</TooltipContent></Tooltip>
   )
 }

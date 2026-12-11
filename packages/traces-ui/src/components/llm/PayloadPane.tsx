@@ -8,13 +8,13 @@
  * Geist Mono at 13px, loose leading, wide tracking.
  */
 
-import { Check, Copy, WrapText } from 'lucide-react'
+import { Check, Copy, WrapText } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { copyTextToClipboard } from '../../ui/clipboard'
-import { Hint } from '../../ui/Hint'
 import { Button } from '../../ui/shadcn/button'
 import { CodeHighlight, JsonHighlight } from '../../ui/syntax'
 import { cn } from '../../ui/utils'
+import { Tooltip, TooltipContent, TooltipTrigger } from '../../ui/shadcn/tooltip'
 
 /** Rendered lines above which the body clamps behind a "Show all" footer. */
 const CLAMP_LINES = 28
@@ -115,8 +115,7 @@ export function PayloadPane({
           {lineCount.toLocaleString('en-US')}{' '}
           {lineCount === 1 ? 'line' : 'lines'}
         </span>
-        <Hint label={wrap ? 'Scroll long lines' : 'Wrap long lines'}>
-          <Button
+        <Tooltip><TooltipTrigger render={<Button
             type="button"
             variant="ghost"
             size="icon-xs"
@@ -126,10 +125,8 @@ export function PayloadPane({
             className={cn(wrap && 'bg-muted text-foreground')}
           >
             <WrapText />
-          </Button>
-        </Hint>
-        <Hint label={copied ? 'Copied' : 'Copy'}>
-          <Button
+          </Button>} /><TooltipContent side="bottom">{wrap ? 'Scroll long lines' : 'Wrap long lines'}</TooltipContent></Tooltip>
+        <Tooltip><TooltipTrigger render={<Button
             type="button"
             variant="ghost"
             size="icon-xs"
@@ -137,8 +134,7 @@ export function PayloadPane({
             onClick={copy}
           >
             {copied ? <Check className="text-ok" /> : <Copy />}
-          </Button>
-        </Hint>
+          </Button>} /><TooltipContent side="bottom">{copied ? 'Copied' : 'Copy'}</TooltipContent></Tooltip>
       </div>
       {collapsed ? null : (
         <>

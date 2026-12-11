@@ -1,5 +1,13 @@
 import { copyText, errorMessage } from '@iii-dev/console-ui/format'
-import { Check, Copy, FileText, Plus, RotateCw, Undo2, X } from 'lucide-react'
+import {
+  Check,
+  Copy,
+  FileText,
+  Plus,
+  RotateCw,
+  Undo2,
+  X,
+} from '@iii-workers/icons'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { CodeEditor, type CodeEditorHandle } from '@/components/ui/CodeEditor'
@@ -846,7 +854,7 @@ function SettingsForm({
             </Button>
             <Button
               variant="ghost"
-              className="wk-press font-inter"
+              className="wk-press"
               disabled={!dirty || busy}
               onClick={discard}
             >
@@ -878,7 +886,7 @@ function SettingsForm({
             {errorCount ? (
               <Button
                 variant="ghost"
-                className="wk-validation-jump wk-press font-inter"
+                className="wk-validation-jump wk-press"
                 aria-describedby={validationSummaryId}
                 disabled={busy}
                 onClick={fixFirstError}
@@ -943,7 +951,7 @@ function SettingsForm({
                   {notice.retry === 'restart' ? (
                     <Button
                       variant="ghost"
-                      className="wk-press font-inter"
+                      className="wk-press"
                       disabled={busy}
                       onClick={onOpenLog}
                     >
@@ -1096,7 +1104,7 @@ function SettingsForm({
               {PREBUILT.test(draft.run) ? (
                 <Button
                   variant="secondary"
-                  className="wk-suggestion wk-press font-inter"
+                  className="wk-suggestion wk-press"
                   onClick={() =>
                     set({ run: `cargo run --locked --bin ${name}` })
                   }
@@ -1300,7 +1308,7 @@ function SettingsForm({
               action={
                 <Button
                   variant="destructive"
-                  className="wk-press font-inter"
+                  className="wk-press"
                   disabled={busy}
                   onClick={onRemove}
                 >

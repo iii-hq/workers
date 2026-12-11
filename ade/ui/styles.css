@@ -222,7 +222,7 @@
 }
 [data-iii-ui="console"] .console-worker-config-nested {
   padding: 12px 14px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
 }
 /* Square under a divider: a one-sided border on a rounded box bends at the corners. */
@@ -457,7 +457,7 @@
   .console-worker-config-collection-body {
   overflow: hidden;
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-panel-raised);
 }
 [data-iii-ui="console"]
@@ -595,7 +595,7 @@
 }
 [data-iii-ui="console"] .console-wd-proposal-title {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui="console"] .console-wd-proposal-path {
   margin-top: 3px;
@@ -617,8 +617,8 @@
  * The Directory page's recipe: Inter for everything a person reads (mono
  * only for ids, types and payloads), a flush sidebar with a hairline edge,
  * quiet sticky group heads, 14px rows with a small tinted tile, and one
- * centred document column (masthead → line tabs → panels). Dark mode is a
- * true black canvas with neutral-900 hairlines. Container queries, not
+ * centred document column (masthead → line tabs → panels). Both themes
+ * take the ADE palette as is. Container queries, not
  * media queries: under 700px the columns drill in (list OR document).
  *
  * Motion is reserved for state the eye should catch: an arrival wash that
@@ -632,27 +632,16 @@
   --cat-column: 880px;
   --cat-gutter: 24px;
   --cat-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  /* Light: lines you can actually see (Vercel's gray-alpha-200), and a
-     well for code that is a whisper, not a grey slab. */
-  --color-edge: color-mix(in srgb, var(--color-ink) 9%, var(--color-panel));
-  --cat-well: color-mix(in srgb, var(--color-ink) 2.5%, var(--color-panel));
+  /* Every colour is the ADE palette's (index.css): the canvas is
+     --color-panel, the list column --color-sidebar, anything framed a
+     card (--color-panel-raised + --color-card-edge) — no private greys. */
+  --cat-card: var(--color-panel-raised);
+  --cat-card-edge: var(--color-card-edge);
+  --cat-well: color-mix(in oklab, var(--color-surface) 60%, var(--color-panel-raised));
   container: catalog-shell / inline-size;
   font-family: var(--font-sans);
   color: var(--color-ink);
   background: var(--color-panel);
-}
-[data-iii-ui="console"] .console-catalog:is([data-theme="dark"] *) {
-  --color-panel: black;
-  --color-panel-raised: black;
-  --color-bg: black;
-  --color-sidebar: black;
-  --color-edge: var(--color-popover-edge);
-  --color-card-edge: var(--color-popover-edge);
-  --color-control-edge: var(--color-dialog-edge);
-  --color-surface: color-mix(in srgb, var(--color-ink) 7%, black);
-  --color-surface-hover: color-mix(in srgb, var(--color-ink) 9%, black);
-  --color-surface-selected: color-mix(in srgb, var(--color-ink) 12%, black);
-  --cat-well: color-mix(in srgb, var(--color-ink) 5%, black);
 }
 [data-iii-ui="console"] .console-catalog *,
 [data-iii-ui="console"] .console-catalog *::before,
@@ -678,9 +667,11 @@
   padding: 0;
   background: var(--color-edge);
 }
-[data-iii-ui="console"] .console-catalog-side,
 [data-iii-ui="console"] .console-catalog-main {
   background: var(--color-panel);
+}
+[data-iii-ui="console"] .console-catalog-side {
+  background: var(--color-sidebar);
 }
 
 /* --- sidebar ----------------------------------------------------------- */
@@ -689,24 +680,11 @@
   min-width: 0;
   padding-block: 8px;
 }
-/* The shared SearchField on the Linear search recipe: 32px, a stroke you
-   can find, no fill, Inter 13px. */
-[data-iii-ui="console"] .console-catalog-search input {
-  height: 32px;
-  border: 1px solid var(--color-control-edge);
-  border-radius: var(--radius-lg);
-  background: transparent;
-  box-shadow: none;
-  color: var(--color-ink);
-  font: 400 13px/1 var(--font-sans);
-}
-[data-iii-ui="console"] .console-catalog-search input::placeholder {
-  color: var(--color-ink-faint);
-}
-[data-iii-ui="console"] .console-catalog-search input:focus-visible {
-  border-color: var(--color-ink-faint);
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: 1px;
+/* The collapse toggle (28px) centres on the search row (8 + 36 + 8),
+   not on the sidebar's default 44px header. The drawer's toggle (placed
+   inline, narrow panes) keeps its own spot. */
+[data-iii-ui="console"] .console-catalog-side > button[aria-controls]:not([style]) {
+  top: 12px;
 }
 /* One quiet row: the family menu leading, the switch trailing. */
 [data-iii-ui="console"] .console-catalog-side-filters {
@@ -736,20 +714,17 @@
   margin-inline-start: 0;
   padding-inline-start: 2px;
 }
-/* Fold/unfold every group: a quiet 28px control, leading when it is the
-   first thing in the row, otherwise beside the filter menu. */
+/* Fold/unfold every group: a quiet 32px control at the end of the
+   Overview row (Functions) or beside the filter menu (Observers). */
 [data-iii-ui="console"] .console-catalog-fold-all {
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   color: var(--color-ink-faint);
 }
 [data-iii-ui="console"] .console-catalog-fold-all svg {
   width: 16px;
   height: 16px;
-}
-[data-iii-ui="console"] .console-catalog-fold-all:first-child {
-  margin-inline-start: -4px;
 }
 [data-iii-ui="console"] .console-catalog-filter {
   display: inline-flex;
@@ -765,7 +740,7 @@
   cursor: pointer;
 }
 [data-iii-ui="console"] .console-catalog-filter .k {
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink-faint);
 }
 [data-iii-ui="console"] .console-catalog-filter svg {
@@ -813,11 +788,16 @@
 /* --- list: groups, tree rows, rows (Linear density: 32px, one line) ---- */
 /* The Overview row: pinned above the worker groups, a hairline under it. */
 [data-iii-ui="console"] .console-catalog-pinned {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   padding-block-end: 6px;
   margin-block-end: 6px;
   border-block-end: 1px solid var(--color-edge);
 }
 [data-iii-ui="console"] .console-catalog-pinned .console-catalog-row {
+  flex: 1;
+  min-width: 0;
   padding-inline-start: 8px;
 }
 /* Outranks the generic row-icon pull (-20px) that sits later in the file. */
@@ -846,8 +826,8 @@
   min-height: 30px;
   padding: 0 8px 0 6px;
   border: 0;
-  border-radius: 6px;
-  background: var(--color-panel);
+  border-radius: var(--radius-sm);
+  background: var(--color-sidebar);
   color: var(--color-ink-faint);
   font: 500 13px/1 var(--font-sans);
   text-align: start;
@@ -871,11 +851,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 [data-iii-ui="console"] .console-catalog-group .count {
   margin-inline-start: auto;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   font-variant-numeric: tabular-nums;
 }
 [data-iii-ui="console"] .chevron {
@@ -904,7 +884,7 @@
   min-height: 32px;
   padding: 2px 8px 2px 28px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-ink);
   font: inherit;
@@ -998,16 +978,21 @@
   color: var(--color-alert-strong);
 }
 
-/* Nested rows hang off an indent guide (Linear's sub-issues). */
+/* Nested rows hang off an indent guide (Linear's sub-issues). The row
+   itself starts right of the guide, so its hover and selected wash stay
+   inside the indent instead of painting over the guide; the text sits
+   where it always did (24 + 12 = 36px in). */
 [data-iii-ui="console"] .console-catalog-row[data-nested] {
-  padding-inline-start: 36px;
+  width: calc(100% - 24px);
+  margin-inline-start: 24px;
+  padding-inline-start: 12px;
   font-size: 13px;
 }
 [data-iii-ui="console"] .console-catalog-row[data-nested]::before {
   content: "";
   position: absolute;
   inset-block: 0;
-  inset-inline-start: 15px;
+  inset-inline-start: -9px;
   width: 1px;
   background: var(--color-edge);
 }
@@ -1032,7 +1017,7 @@
   width: 24px;
   height: 24px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-ink-faint);
   cursor: pointer;
@@ -1093,23 +1078,7 @@
   font-size: 13px;
 }
 [data-iii-ui="console"] .console-catalog-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
   margin-inline-end: 4px;
-  padding: 0 8px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-full);
-  font: 500 13px/1 var(--font-sans);
-  color: var(--color-ink-faint);
-}
-[data-iii-ui="console"] .console-catalog-live .pip {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--color-ok);
-  outline: 3px solid var(--color-ok-muted);
 }
 
 /* --- buttons: outlines you can see, a shortcut that whispers ------------ */
@@ -1179,7 +1148,7 @@
  * and read by every token rule below. */
 [data-iii-ui="console"] {
   /* light-dark(Min Light, Vesper): the console sets color-scheme per theme. */
-  --syn-bg: light-dark(#ffffff, #101010);
+  --syn-bg: var(--color-panel-raised);
   --syn-fg: light-dark(#212121, #ffffff);
   --syn-punct: light-dark(#212121, #a0a0a0);
   --syn-op: light-dark(#d32f2f, #a0a0a0);
@@ -1193,7 +1162,7 @@
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--cat-card-edge);
   border-radius: var(--radius-lg);
   background: var(--syn-bg);
   color: var(--syn-fg);
@@ -1212,7 +1181,7 @@
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
 }
 [data-iii-ui="console"] .console-catalog-snippet .snippet-lang svg {
@@ -1222,7 +1191,7 @@
 [data-iii-ui="console"] .console-catalog-snippet figcaption button {
   width: 28px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--color-ink-faint);
 }
 @media (hover: hover) {
@@ -1354,7 +1323,7 @@
 [data-iii-ui="console"] .console-catalog-empty .title {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.3;
   letter-spacing: -0.01em;
   text-wrap: balance;
@@ -1371,9 +1340,10 @@
   margin: 16px 0 0;
   padding: 0;
   list-style: none;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--cat-card-edge);
   border-radius: var(--radius-xl);
   text-align: start;
+  background: var(--cat-card);
 }
 [data-iii-ui="console"] .console-catalog-empty .steps li {
   display: flex;
@@ -1401,7 +1371,7 @@
 }
 [data-iii-ui="console"] .console-catalog-empty .step-label {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui="console"] .console-catalog-empty .step-value {
   font-size: 13px;
@@ -1457,7 +1427,7 @@
 }
 [data-iii-ui="console"] .console-catalog-head .head-eyebrow {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
 }
 [data-iii-ui="console"] .console-catalog-head .head-title-line {
@@ -1471,18 +1441,63 @@
   margin: 0;
   min-width: 0;
   font-size: 20px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 28px;
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
 }
+[data-iii-ui="console"] .console-catalog-head .head-title-ns {
+  font-weight: var(--font-weight-medium);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="console"] .console-catalog-head .head-desc-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 72ch;
+}
 [data-iii-ui="console"] .console-catalog-head .head-desc {
   margin: 0;
-  max-width: 76ch;
+  max-width: 72ch;
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 24px;
   color: var(--color-ink-faint);
   text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+/* Long descriptions open on three lines; the toggle shows the rest. */
+[data-iii-ui="console"] .console-catalog-head .head-desc[data-folded] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+/* Code-like runs (ids, fields, JSON) in quiet mono chips. */
+[data-iii-ui="console"] .console-catalog-head .head-code {
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 20px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+[data-iii-ui="console"] .console-catalog-head .head-desc-toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-ink);
+  font: 500 13px/20px var(--font-sans);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  [data-iii-ui="console"] .console-catalog-head .head-desc-toggle:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 [data-iii-ui="console"] .console-catalog-head .head-actions {
   flex: none;
@@ -1497,8 +1512,9 @@
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   margin: 8px 0 0;
   overflow: hidden;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--cat-card-edge);
   border-radius: var(--radius-xl);
+  background: var(--cat-card);
 }
 [data-iii-ui="console"] .console-catalog-stats > div {
   min-width: 0;
@@ -1520,7 +1536,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 20px;
   color: var(--color-ink);
 }
@@ -1619,7 +1635,7 @@
 }
 [data-iii-ui="console"] .console-catalog-tablist .tab-count {
   font-size: 13px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   font-variant-numeric: tabular-nums;
   color: var(--color-ink-faint);
 }
@@ -1656,7 +1672,7 @@
 [data-iii-ui="console"] .console-fn-callit .callit-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui="console"] .console-catalog-facts .facts-head p {
   margin: 2px 0 0;
@@ -1666,8 +1682,9 @@
 [data-iii-ui="console"] .console-catalog-facts dl {
   margin: 0;
   overflow: hidden;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--cat-card-edge);
   border-radius: var(--radius-xl);
+  background: var(--cat-card);
 }
 [data-iii-ui="console"] .console-catalog-facts .fact {
   display: flex;
@@ -1701,8 +1718,9 @@
   align-items: center;
   gap: 14px;
   padding: 14px 16px;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--cat-card-edge);
   border-radius: var(--radius-xl);
+  background: var(--cat-card);
 }
 [data-iii-ui="console"] .console-catalog-target .copy {
   flex: 1;
@@ -1713,7 +1731,7 @@
 }
 [data-iii-ui="console"] .console-catalog-target .name {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }
 [data-iii-ui="console"] .console-catalog-target .desc {
@@ -1753,9 +1771,9 @@
   display: block;
   margin: 0;
   padding: 12px 14px;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--cat-card-edge);
   border-radius: var(--radius-lg);
-  background: var(--color-panel);
+  background: var(--cat-card);
   font-size: 13px;
   line-height: 1.55;
   max-height: 420px;
@@ -1848,7 +1866,7 @@
 [data-iii-ui="console"] .console-catalog-invoke-head h3 {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui="console"] .console-catalog-invoke-head .invoke-description {
   margin: 0;
@@ -1885,9 +1903,9 @@
 }
 [data-iii-ui="console"] .console-catalog-result-shell {
   overflow: hidden;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--cat-card-edge);
   border-radius: var(--radius-xl);
-  background: var(--color-panel);
+  background: var(--cat-card);
 }
 /* Each run's result enters once: it rises 4px into place (opacity only
    under reduced motion). */
@@ -1919,7 +1937,7 @@
   padding: 0 8px 0 14px;
   border-block-end: 1px solid var(--color-edge);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui="console"] .console-catalog-result-head > :first-child {
   display: inline-flex;
@@ -1931,7 +1949,7 @@
   align-items: center;
   gap: 12px;
   font-size: 13px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink-faint);
   font-variant-numeric: tabular-nums;
 }
@@ -1964,7 +1982,7 @@
   min-height: 28px;
   margin: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
 }
 [data-iii-ui="console"] .console-catalog-field-label h4 {
@@ -1979,7 +1997,7 @@
   min-height: 32px;
   padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-ink-faint);
   font: 400 13px/1 var(--font-sans);
@@ -2014,12 +2032,13 @@
   align-items: center;
   gap: 10px;
   padding: 8px 8px 8px 12px;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--cat-card-edge);
   border-radius: var(--radius-lg);
+  background: var(--cat-card);
 }
 [data-iii-ui="console"] .console-catalog-endpoint .method {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-glyph-blue);
 }
 [data-iii-ui="console"] .console-catalog-endpoint code {
@@ -2081,7 +2100,7 @@
 [data-iii-ui="console"] .console-catalog-schema-head .title {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui="console"] .console-catalog-schema-head .desc,
 [data-iii-ui="console"] .console-catalog-schema .desc,
@@ -2101,7 +2120,7 @@
 [data-iii-ui="console"] .console-catalog-schema-section .label {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui="console"] .console-catalog-schema-section .type-name {
   font-size: 13px;
@@ -2140,7 +2159,7 @@
   display: inline-block;
   padding-inline-start: var(--schema-indent);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }
 [data-iii-ui="console"] .console-catalog-schema .required {
@@ -2151,7 +2170,7 @@
   background: transparent;
   color: var(--color-ink-faint);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui="console"] .console-catalog-schema .type {
   font-size: 13px;
@@ -2295,7 +2314,7 @@
 [data-iii-ui="console"] .console-catalog-call-body .payload-label {
   margin: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
 }
 [data-iii-ui="console"] .console-catalog-calls-loading {
@@ -2323,8 +2342,9 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--cat-card-edge);
   border-radius: var(--radius-xl);
+  background: var(--cat-card);
 }
 [data-iii-ui="console"] .console-catalog-obscard {
   display: flex;
@@ -2350,7 +2370,7 @@
 }
 [data-iii-ui="console"] .console-catalog-obscard .name {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }
 [data-iii-ui="console"] .console-catalog-obscard .tag {
@@ -2433,7 +2453,7 @@
 [data-iii-ui="console"] .console-fn-overview-head h2 {
   margin: 0;
   font-size: 18px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 26px;
   letter-spacing: -0.01em;
 }
@@ -2471,7 +2491,7 @@
 [data-iii-ui="console"] .console-fn-section-head h3 {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui="console"] .console-fn-section-head .meta {
   margin-inline-start: auto;
@@ -2530,8 +2550,9 @@
   margin: 0;
   padding: 4px;
   list-style: none;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--cat-card-edge);
   border-radius: var(--radius-xl);
+  background: var(--cat-card);
 }
 [data-iii-ui="console"] .console-fn-feed-row,
 [data-iii-ui="console"] .console-fn-worker-row {
@@ -2542,7 +2563,7 @@
   min-height: 34px;
   padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-ink);
   font: inherit;

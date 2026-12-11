@@ -1,5 +1,5 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
-import { ImageOff, Maximize, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ImageOff, Maximize, X, ZoomIn, ZoomOut } from '@iii-workers/icons'
 import * as React from 'react'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
@@ -116,7 +116,7 @@ export function ImageViewer({
     >
       <DialogPrimitive.Portal>
         <PortalScope>
-          <DialogPrimitive.Backdrop className="iii-ui-motion-overlay fixed inset-0 z-50 bg-black/85" />
+          <DialogPrimitive.Backdrop className="iii-ui-motion-overlay fixed inset-0 z-50 bg-scrim-strong" />
           <DialogPrimitive.Popup
             ref={popupRef}
             className="iii-ui-motion-panel fixed inset-0 z-50 flex flex-col font-sans text-ink focus-visible:outline-none"
@@ -626,7 +626,7 @@ function Stage({
             // theme surface they were rendered for, not on the black scrim:
             // light-theme diagrams draw dark strokes and text.
             className={cn(
-              'outline -outline-offset-1 outline-black/10 dark:outline-white/10',
+              'outline -outline-offset-1 outline-foreground/10',
               'max-w-none shrink-0 origin-center select-none bg-bg',
               phase.kind === 'ready' ? 'opacity-100' : 'opacity-0',
               animated &&

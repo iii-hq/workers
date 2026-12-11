@@ -1,6 +1,7 @@
 import type { RefObject } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
+import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import {
   Select,
@@ -9,12 +10,12 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { Switch } from '@/components/shadcn/switch'
-import { DialogButton } from '@/components/ui/DialogButton'
 import {
   FormDialogContent,
   FormDialogTitle,
   FormSelectTrigger,
 } from '@/components/ui/FormDialog'
+import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
@@ -439,10 +440,9 @@ export function ConversationDetailsDialog({
               <ul aria-labelledby={`${ids}-history`} className="flex flex-col">
                 {history.map((entry) => (
                   <li key={`${entry.at_ms}:${entry.text}`}>
-                    <button
-                      type="button"
+                    <Pressable
                       onClick={() => editDescription(entry.text)}
-                      className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+                      className="flex min-h-control-lg w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-surface-hover pointer-coarse:min-h-control-touch"
                     >
                       <span className="w-10 shrink-0 font-mono text-meta text-ink-faint">
                         {entry.by === 'agent' ? 'agent' : 'you'}
@@ -453,7 +453,7 @@ export function ConversationDetailsDialog({
                       <span className="shrink-0 font-mono text-meta text-ink-faint tabular-nums">
                         {entry.at_ms ? shortAge(entry.at_ms, now) : ''}
                       </span>
-                    </button>
+                    </Pressable>
                   </li>
                 ))}
               </ul>
@@ -561,16 +561,17 @@ export function ConversationDetailsDialog({
           ) : null}
 
           <div className="flex items-center justify-end gap-2">
-            <DialogButton
+            <Button
+              size="lg"
               type="button"
               variant="secondary"
               onClick={() => onOpenChange(false)}
             >
               Cancel
-            </DialogButton>
-            <DialogButton type="submit" disabled={!canSave}>
+            </Button>
+            <Button size="lg" type="submit" disabled={!canSave}>
               Save
-            </DialogButton>
+            </Button>
           </div>
         </form>
       </FormDialogContent>

@@ -1,6 +1,6 @@
 import { Button, type Host, Input, uiClasses } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, ChevronRight, Copy, MailCheck } from 'lucide-react'
+import { Check, ChevronRight, Copy, MailCheck } from '@iii-workers/icons'
 import { useCallback, useId, useState } from 'react'
 import type { Condition } from './conditions'
 import type { Step, StepRecord, StepState, TourController } from './use-tour'

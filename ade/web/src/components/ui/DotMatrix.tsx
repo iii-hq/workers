@@ -242,10 +242,6 @@ export function DotMatrix({
   const pattern = shape ? onShape(activity, shape) : PATTERNS[activity]
   const phases = new Map(pattern.on)
   const lit = new Set(pattern.lit)
-  const style = {
-    '--dm-duration': `${pattern.duration}ms`,
-    ...(pattern.base !== undefined ? { '--dm-base': pattern.base } : {}),
-  } as CSSProperties
   return (
     <span
       className={cn('dot-matrix', className)}
@@ -256,7 +252,14 @@ export function DotMatrix({
       // Decorative: the row's accessible name carries the state.
       aria-hidden
       title={title}
-      style={style}
+      // An absent base keeps the stylesheet's (React drops undefined).
+      style={
+        {
+          '--dm-duration': `${pattern.duration}ms`,
+          '--dm-base':
+            pattern.base === undefined ? undefined : `${pattern.base}`,
+        } as CSSProperties
+      }
     >
       {ALL.map((cell) => {
         const phase = phases.get(cell)
@@ -268,22 +271,21 @@ export function DotMatrix({
           pattern.mode === 'draw'
             ? (phase ?? 0) * pattern.duration
             : -(1 - (phase ?? 0)) * pattern.duration
-        const dotStyle = on
-          ? ({
-              '--dm-delay': `${Math.round(delay)}ms`,
-              ...(pattern.mode === 'flicker'
-                ? {
-                    '--dm-dot-duration': `${Math.round(pattern.duration * (0.7 + (phase ?? 0) * 0.9))}ms`,
-                  }
-                : {}),
-            } as CSSProperties)
-          : undefined
+        const flicker = on && pattern.mode === 'flicker'
         return (
           <i
             key={cell}
             data-on={on || undefined}
             data-lit={lit.has(cell) || undefined}
-            style={dotStyle}
+            // An unlit dot sets neither; a flickering one runs at its own pace.
+            style={
+              {
+                '--dm-delay': on ? `${Math.round(delay)}ms` : undefined,
+                '--dm-dot-duration': flicker
+                  ? `${Math.round(pattern.duration * (0.7 + (phase ?? 0) * 0.9))}ms`
+                  : undefined,
+              } as CSSProperties
+            }
           />
         )
       })}

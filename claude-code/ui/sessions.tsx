@@ -37,7 +37,7 @@ import {
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format';
 import { useWorkerLive } from '@iii-dev/console-ui/hooks';
 import type { AgentTerminalApi } from '@iii-workers/agent-terminal-ui';
-import { MessageSquare, RefreshCw, Square, SquareTerminal } from 'lucide-react';
+import { MessageSquare, RefreshCw, Square, SquareTerminal } from '@iii-workers/icons';
 import { type FormEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 
 /** The console injects an untyped host object; this is the boundary. */

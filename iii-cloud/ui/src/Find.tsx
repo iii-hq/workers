@@ -1,7 +1,7 @@
 // The search and the filters of the pages that list things (Logs, and what the check found): one search field,
 // and the filter controls that sit beside it. A page brings its own rows.
 import { SearchField, Select } from '@iii-dev/console-ui'
-import { ListFilter } from 'lucide-react'
+import { ListFilter } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useState } from 'react'
 
 /**

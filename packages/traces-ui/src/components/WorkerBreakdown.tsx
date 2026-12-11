@@ -9,7 +9,7 @@
  * always on top.
  */
 
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { getWorkerColor } from '../lib/traceColors'
 import type { WaterfallData } from '../lib/traceTransform'

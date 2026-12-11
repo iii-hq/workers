@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 
 /* The worker's login_start / login_code / login_cancel, as fakes: no
    engine, no Anthropic. */
@@ -55,7 +55,7 @@ async function render(onMakeGlobal = vi.fn()) {
   root = createRoot(document.body.appendChild(document.createElement('div')))
   await act(async () =>
     root?.render(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <ClaudeSignInDialog
           target={target}
           onOpenChange={onOpenChange}

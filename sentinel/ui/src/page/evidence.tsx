@@ -16,7 +16,7 @@ import {
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import type { Host } from '@iii-dev/console-ui'
-import { Check, ChevronDown, Copy } from 'lucide-react'
+import { Check, ChevronDown, Copy } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import type { Client, EvidenceBundle, EvidenceSpan, OccurrenceSummary } from '../api'
 import { Dot } from './marks'

@@ -128,6 +128,7 @@ import {
   loadLastSpeed,
   loadLastThinkingLevel,
   loadNewChatDraft,
+  loadNewChatNoProject,
   saveActiveId,
   saveDraftText,
   saveLastModel,
@@ -328,7 +329,10 @@ export function emptyConversation(
     // folder (harness::filesystem::info) when none was ever picked — both
     // validated against the live shell and always visible in the picker chip,
     // so the folder a chat operates in is never hidden from the user.
+    // Unless the last new chat was set to "No project": then this one
+    // starts unscoped too, and is never pre-filled.
     workingDir: null,
+    ...(loadNewChatNoProject() ? { noProject: true } : {}),
     messages: [],
     started: false,
     status: 'idle',
@@ -1480,6 +1484,11 @@ export interface ConversationsApi {
    * list and the re-scope transcript notice — it is a default, not a choice.
    */
   prefillWorkingDir: (id: string, dir: string) => void
+  /**
+   * Start a draft with no project: clears its folder and keeps the
+   * last-used one from being pre-filled. Ignored once the chat has started.
+   */
+  chooseNoProject: (id: string) => void
   appendMessage: (id: string, message: Message) => void
   updateMessage: (id: string, messageId: string, patch: MessagePatch) => void
   compactConversation: (id: string, marker: Message) => void
@@ -3562,9 +3571,11 @@ export function useConversations(
           ?.read_only === true
       )
         return
-      editMeta(id, (c) =>
-        applyConversationMetadataPatch(c, { workingDir: dir }),
-      )
+      editMeta(id, (c) => {
+        const next = applyConversationMetadataPatch(c, { workingDir: dir })
+        // A folder picked for a "No project" draft ends its no-project state.
+        return dir && next.noProject ? { ...next, noProject: undefined } : next
+      })
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
       if (dir && serverEnabled)
@@ -3580,10 +3591,30 @@ export function useConversations(
   const prefillWorkingDir = useCallback(
     (id: string, dir: string) => {
       patchConversation(id, (c) =>
-        c.draft && c.workingDir == null ? { ...c, workingDir: dir } : c,
+        c.draft && c.workingDir == null && !c.noProject
+          ? { ...c, workingDir: dir }
+          : c,
       )
     },
     [patchConversation],
+  )
+
+  const chooseNoProject = useCallback(
+    (id: string) => {
+      const current = conversationsRef.current.find((c) => c.id === id)
+      if (!current?.draft) return
+      // Through setWorkingDir so a claimed worktree is released as well.
+      if (current.workingDir != null) setWorkingDir(id, null)
+      conversationsRef.current = conversationsRef.current.map((c) =>
+        c.id === id && c.draft
+          ? { ...c, workingDir: null, noProject: true }
+          : c,
+      )
+      patchConversation(id, (c) =>
+        c.draft ? { ...c, workingDir: null, noProject: true } : c,
+      )
+    },
+    [setWorkingDir, patchConversation],
   )
 
   /* The first ask names the chat twice: at once with its opening words
@@ -4145,6 +4176,7 @@ export function useConversations(
     setHarness,
     setWorkingDir,
     prefillWorkingDir,
+    chooseNoProject,
     appendMessage,
     updateMessage,
     compactConversation,

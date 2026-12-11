@@ -7,7 +7,7 @@ import {
   Switch,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { Check, RefreshCw } from 'lucide-react'
+import { Check, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { JudgeMark, judgeName } from '../session/judges'
 
@@ -142,7 +142,7 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
     registered: true,
   }))
   if (stored && !choices.some((choice) => choice.provider === stored)) {
-    choices.push({ provider: stored, where: `judge-${stored} is not running`, registered: false })
+    choices.push({ provider: stored, where: `${judgeName(stored)} is not running`, registered: false })
   }
   const providerError = props.errors?.get('/provider')
   const unassociatedErrors = [...(props.errors?.entries() ?? [])].filter(
@@ -274,7 +274,7 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
       ) : providers && !registered ? (
         <StatusPanel
           variant="warn"
-          headline={`judge-${effective} is not running`}
+          headline={`${judgeName(effective)} is not running`}
           detail="Calls answer provider_unavailable until that worker registers. Start it, then refresh, or pick a registered provider."
         />
       ) : null}

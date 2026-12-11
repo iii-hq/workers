@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, EmptyState, Panel, Skeleton } from '@iii-dev/console-ui'
-import { ExternalLink } from 'lucide-react'
+import { ExternalLink } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { useCloud } from './api'
 import { type DeploymentList, StateChip, useBars } from './EnvOverview'

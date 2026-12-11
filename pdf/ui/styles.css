@@ -22,7 +22,7 @@
   gap: 0.75rem;
   padding: 2.25rem 1.5rem;
   border: 1px dashed var(--color-rule);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-panel);
   transition:
     border-color var(--motion-duration-fast) var(--motion-ease-standard),
@@ -94,7 +94,7 @@
 [data-iii-ui="pdf"] .pdf-ui__doc-title {
   color: var(--color-ink);
   font-size: 0.95rem;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   margin: 0;
 }
 
@@ -111,7 +111,7 @@
   gap: 0.15rem;
   padding: 0.6rem 0.75rem;
   border: 1px solid var(--color-rule-2);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-panel);
 }
 
@@ -125,7 +125,7 @@
 [data-iii-ui="pdf"] .pdf-ui__section {
   color: var(--color-ink);
   font-size: 0.9rem;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   margin: 0 0 0.5rem;
 }
 
@@ -143,7 +143,7 @@
   align-items: baseline;
   gap: 0.6rem;
   padding: 0.35rem 0.6rem;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-panel);
   font-size: 0.85rem;
 }
@@ -168,7 +168,7 @@
   max-height: 34rem;
   overflow: auto;
   border: 1px solid var(--color-rule-2);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 1rem;
   background: var(--color-bg);
 }

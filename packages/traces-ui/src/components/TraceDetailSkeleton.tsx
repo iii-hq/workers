@@ -1,8 +1,8 @@
-import { ChevronRight, LocateFixed, X } from 'lucide-react'
+import { ChevronRight, LocateFixed, X } from '@iii-workers/icons'
 import type { TraceChatLink } from '../lib/traceChatLink'
-import { Hint } from '../ui/Hint'
 import { Skeleton } from '../ui/Skeleton'
 import { Button } from '../ui/shadcn/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/shadcn/tooltip'
 
 /**
  * Loading placeholder for the trace detail — mirrors the real composition
@@ -61,8 +61,7 @@ export function TraceDetailSkeleton({
         </div>
         <Skeleton className="h-6 w-20 rounded-md" />
         {chatLink?.turnId && onOpenMessage ? (
-          <Hint label="Open the chat at this trace's message">
-            <Button
+          <Tooltip><TooltipTrigger render={<Button
               type="button"
               variant="ghost"
               size="icon-sm"
@@ -70,11 +69,9 @@ export function TraceDetailSkeleton({
               aria-label="go to message"
             >
               <LocateFixed />
-            </Button>
-          </Hint>
+            </Button>} /><TooltipContent side="bottom">Open the chat at this trace's message</TooltipContent></Tooltip>
         ) : null}
-        <Hint label="Close (Esc)">
-          <Button
+        <Tooltip><TooltipTrigger render={<Button
             type="button"
             variant="ghost"
             size="icon-sm"
@@ -82,8 +79,7 @@ export function TraceDetailSkeleton({
             aria-label="close trace detail"
           >
             <X />
-          </Button>
-        </Hint>
+          </Button>} /><TooltipContent side="bottom">Close (Esc)</TooltipContent></Tooltip>
       </div>
 
       {/* ── view toolbar ── */}

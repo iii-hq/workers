@@ -1,5 +1,5 @@
 import { Button, Skeleton, uiClasses } from '@iii-dev/console-ui'
-import { Check, Plus, RefreshCw } from 'lucide-react'
+import { Check, Plus, RefreshCw } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { CODEX_JUDGE } from './engine'
 import { CODEX_RUNS, type ConfigureTarget, JudgeMark, judgeName, judgeRuns, judgeSummary } from './judges'

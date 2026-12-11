@@ -1,0 +1,238 @@
+{
+ "CornerDownRight": {
+  "file": "corner-down-right",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "CornerLeftUp": {
+  "file": "corner-left-up",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Cpu": {
+  "file": "cpu",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "cpu processor"
+ },
+ "Crosshair": {
+  "file": "crosshair",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Crown": {
+  "file": "crown",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Database": {
+  "file": "database",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Database",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Dog": {
+  "file": "dog",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "DollarSign": {
+  "file": "dollar-sign",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Dollar"
+ },
+ "Dot": {
+  "file": "dot",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Download": {
+  "file": "download",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Download",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Ellipsis": {
+  "file": "ellipsis",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "EllipsisVertical": {
+  "file": "ellipsis-vertical",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Equal": {
+  "file": "equal",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Eraser": {
+  "file": "eraser",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Eraser"
+ },
+ "Expand": {
+  "file": "expand",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ExternalLink": {
+  "file": "external-link",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Right Up Box"
+ },
+ "Eye": {
+  "file": "eye",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Show",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "EyeOff": {
+  "file": "eye-off",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Hide",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "File": {
+  "file": "file",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Paper",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "FileCheck": {
+  "file": "file-check",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Success Documents"
+ },
+ "FileClock": {
+  "file": "file-clock",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileCode": {
+  "file": "file-code",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileCog": {
+  "file": "file-cog",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileDiff": {
+  "file": "file-diff",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileDown": {
+  "file": "file-down",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Paper Download",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "FileImage": {
+  "file": "file-image",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileInput": {
+  "file": "file-input",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileJson": {
+  "file": "file-json",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileKey2": {
+  "file": "file-key-2",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileLock2": {
+  "file": "file-lock-2",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileMusic": {
+  "file": "file-music",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileOutput": {
+  "file": "file-output",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FilePen": {
+  "file": "file-pen",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Document pen"
+ },
+ "FilePlus": {
+  "file": "file-plus",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Paper Plus",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "FileQuestion": {
+  "file": "file-question",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileSearch": {
+  "file": "file-search",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileSpreadsheet": {
+  "file": "file-spreadsheet",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileStack": {
+  "file": "file-stack",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileSymlink": {
+  "file": "file-symlink",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileText": {
+  "alias": "File"
+ },
+ "FileUp": {
+  "file": "file-up",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Paper Upload",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "FileWarning": {
+  "file": "file-warning",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FileX": {
+  "file": "file-x",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Paper Fail"
+ }
+}

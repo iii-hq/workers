@@ -71,15 +71,15 @@
 }
 /* The number: the one going in 500, the live one in 600, the rest plain. */
 [data-iii-ui='iii-cloud'] .iii-cloud-dep[data-going] .iii-cloud-dnum {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep[data-live] .iii-cloud-dnum {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep > .iii-cloud-linkbtn {
   justify-self: start;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep > .iii-cloud-linkbtn:disabled {
   color: var(--color-ink-faint);
@@ -142,7 +142,7 @@
   }
   [data-iii-ui='iii-cloud'] .iii-cloud-dep-title {
     font-size: 14px;
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -381,7 +381,7 @@
   border-radius: var(--radius-full);
   background: var(--color-panel);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   color: var(--color-ink);
 }
 
@@ -406,5 +406,5 @@
   align-items: flex-start;
   gap: 2px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }

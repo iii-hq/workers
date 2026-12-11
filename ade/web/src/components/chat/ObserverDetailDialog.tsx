@@ -1,7 +1,8 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
-import { Check, ChevronRight, Copy } from 'lucide-react'
+import { Check, ChevronRight, Copy } from '@iii-workers/icons'
 import { type CSSProperties, type ReactNode, useState } from 'react'
 import { observerDisplayName } from '@/components/observer-activity/model'
+import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
   DialogClose,
@@ -10,9 +11,9 @@ import {
   DialogFooter,
   DialogTitle,
 } from '@/components/shadcn/dialog'
-import { DialogButton } from '@/components/ui/DialogButton'
-import { Hint } from '@/components/ui/Hint'
+import { IconButton } from '@/components/ui/IconButton'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
+import { Pressable } from '@/components/ui/Pressable'
 import { StatusDot } from '@/components/ui/StatusDot'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -273,28 +274,26 @@ function CopyableId({ value }: { value: string }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
       <span className="font-mono text-body break-all text-ink">{value}</span>
-      <Hint label={copied ? 'Copied' : 'Copy ID'}>
-        <button
-          type="button"
-          onClick={() => {
-            // Helper, not navigator.clipboard: the API is undefined over
-            // `http://<LAN-IP>` (insecure context) and the raw call no-ops.
-            void copyTextToClipboard(value).then((ok) => {
-              if (!ok) return
-              setCopied(true)
-              window.setTimeout(() => setCopied(false), 1200)
-            })
-          }}
-          className="shrink-0 rounded text-ink-faint transition-colors hover:text-ink"
-          aria-label={copied ? 'Copied' : 'Copy observer ID'}
-        >
-          {copied ? (
-            <Check size={16} aria-hidden />
-          ) : (
-            <Copy size={16} aria-hidden />
-          )}
-        </button>
-      </Hint>
+      <IconButton
+        label={copied ? 'Copied' : 'Copy observer ID'}
+        tooltip={copied ? 'Copied' : 'Copy ID'}
+        size="xs"
+        onClick={() => {
+          // Helper, not navigator.clipboard: the API is undefined over
+          // `http://<LAN-IP>` (insecure context) and the raw call no-ops.
+          void copyTextToClipboard(value).then((ok) => {
+            if (!ok) return
+            setCopied(true)
+            window.setTimeout(() => setCopied(false), 1200)
+          })
+        }}
+      >
+        {copied ? (
+          <Check size={16} aria-hidden />
+        ) : (
+          <Copy size={16} aria-hidden />
+        )}
+      </IconButton>
     </span>
   )
 }
@@ -405,7 +404,7 @@ export function ObserverDetailDialog({
                 <ObserverIcon
                   aria-hidden
                   className={cn(
-                    'size-[18px]',
+                    'size-4.5',
                     ended ? 'fill-ink-faint' : 'fill-warn',
                   )}
                 />
@@ -486,8 +485,7 @@ export function ObserverDetailDialog({
             ) : null}
 
             <section className="border-t border-dialog-edge px-5 py-3">
-              <button
-                type="button"
+              <Pressable
                 aria-expanded={details}
                 onClick={() => setDetails((open) => !open)}
                 className="-mx-1 flex items-center gap-1.5 rounded px-1 text-xs font-medium text-ink-faint transition-colors hover:text-ink"
@@ -500,7 +498,7 @@ export function ObserverDetailDialog({
                   )}
                 />
                 Technical details
-              </button>
+              </Pressable>
               {details ? (
                 <div className="mt-3 grid gap-3 pb-1 text-sm">
                   <div className="grid gap-1.5">
@@ -544,16 +542,17 @@ export function ObserverDetailDialog({
 
             <DialogFooter className="m-0 rounded-b-xl border-dialog-edge bg-transparent px-5 py-3">
               {ended ? null : (
-                <DialogButton
+                <Button
                   type="button"
                   variant="destructive"
+                  size="lg"
                   disabled={busy}
                   onClick={() => onDispose(observer.id)}
                 >
                   {busy ? 'Removing…' : 'Remove observer'}
-                </DialogButton>
+                </Button>
               )}
-              <DialogClose render={<DialogButton variant="secondary" />}>
+              <DialogClose render={<Button variant="secondary" size="lg" />}>
                 Close
               </DialogClose>
             </DialogFooter>

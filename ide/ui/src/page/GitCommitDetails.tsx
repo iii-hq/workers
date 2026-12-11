@@ -51,7 +51,7 @@ import {
   History,
   Pencil,
   Undo2,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type CSSProperties, memo, useRef, useState } from 'react'
 import { type GitAction, menuItems } from './ActionRail'
 import { useContextMenu } from './ContextMenu'

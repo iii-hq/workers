@@ -1,6 +1,10 @@
-import { type LucideIcon, Monitor, Moon, Sun } from 'lucide-react'
+import { type LucideIcon, Monitor, Moon, Sun } from '@iii-workers/icons'
 import { type CSSProperties, type KeyboardEvent, useState } from 'react'
-import { Hint } from '@/components/ui/Hint'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import type { ThemePreference } from '@/hooks/use-theme'
 import { cn } from '@/lib/utils'
 
@@ -84,7 +88,7 @@ export function ThemeSwitch({ value, onChange, className }: ThemeSwitchProps) {
       aria-label="Theme"
       onKeyDown={onKeyDown}
       className={cn(
-        'relative inline-flex h-8 shrink-0 items-center rounded-sm border border-muted bg-secondary px-1 py-0.5 dark:border-border dark:bg-card',
+        'relative inline-flex h-8 shrink-0 items-center rounded-full border border-input bg-secondary px-1 py-0.5 inset-shadow-2xs dark:bg-card',
         className,
       )}
     >
@@ -98,31 +102,36 @@ export function ThemeSwitch({ value, onChange, className }: ThemeSwitchProps) {
       {THEME_OPTIONS.map(({ value: option, label, Icon, motion }) => {
         const checked = option === value
         return (
-          <Hint key={option} label={label}>
-            {/* biome-ignore lint/a11y/useSemanticElements: a native radio cannot carry the glyph, the sliding disc or the roving tabindex this pill uses */}
-            <button
-              type="button"
-              role="radio"
-              aria-checked={checked}
-              aria-label={label}
-              data-value={option}
-              data-pop={checked && touched ? '' : undefined}
-              tabIndex={checked ? 0 : -1}
-              onClick={() => choose(option)}
-              className={cn(
-                'icon-host relative z-10 flex size-7 items-center justify-center rounded-full transition-colors duration-(--motion-duration-control) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-                checked
-                  ? 'text-foreground '
-                  : 'text-muted-foreground hover:text-foreground  ',
-              )}
-            >
-              <Icon
-                className={cn('icon-motion size-4', motion)}
-                strokeWidth={1.75}
-                aria-hidden
-              />
-            </button>
-          </Hint>
+          <Tooltip key={option}>
+            <TooltipTrigger
+              render={
+                // biome-ignore lint/a11y/useSemanticElements: a native radio cannot carry the glyph, the sliding disc or the roving tabindex this pill uses
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={checked}
+                  aria-label={label}
+                  data-value={option}
+                  data-pop={checked && touched ? '' : undefined}
+                  tabIndex={checked ? 0 : -1}
+                  onClick={() => choose(option)}
+                  className={cn(
+                    'icon-host relative z-10 flex size-7 items-center justify-center rounded-full transition-colors duration-(--motion-duration-control) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                    checked
+                      ? 'text-foreground '
+                      : 'text-muted-foreground hover:text-foreground  ',
+                  )}
+                >
+                  <Icon
+                    className={cn('icon-motion size-4', motion)}
+                    strokeWidth={1.75}
+                    aria-hidden
+                  />
+                </button>
+              }
+            />
+            <TooltipContent side="bottom">{label}</TooltipContent>
+          </Tooltip>
         )
       })}
     </div>

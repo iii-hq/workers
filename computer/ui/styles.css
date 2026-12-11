@@ -11,26 +11,25 @@
   font-family: var(--font-sans);
 }
 
-/* live / polling indicator (header actions): a StatusDot + mono label */
-[data-iii-ui="computer"] .cp-ui-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--color-ink-ghost);
-  white-space: nowrap;
-}
-
 /* the one problem panel, directly under the header */
+/* An error over the top of the rail and stage, never in the flow above
+   them: one that arrives late would otherwise push everything down under
+   the pointer. */
 [data-iii-ui="computer"] .cp-ui-problem {
-  margin: 8px 12px 0;
-  flex-shrink: 0;
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 20;
+  width: min(560px, calc(100% - 24px));
+  transform: translateX(-50%);
+  text-align: left;
+  box-shadow: var(--shadow-floating);
 }
 
 /* ── browser: rail + desktop stage ──────────────────────────────────── */
 
 [data-iii-ui="computer"] .cp-ui-browser {
+  position: relative;
   flex: 1;
   display: flex;
   min-height: 0;
@@ -102,7 +101,7 @@
   gap: 4px;
   width: 100%;
   padding: 7px 6px 7px 14px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 [data-iii-ui="computer"] .cp-ui-rail-row:hover {
   background: var(--color-surface-hover);
@@ -129,7 +128,7 @@
   padding: 0;
   background: none;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   text-align: left;
   cursor: pointer;
   color: inherit;
@@ -152,11 +151,11 @@
   white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
 }
 [data-iii-ui="computer"] .cp-ui-rail-row.active .cp-ui-rail-id {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui="computer"] .cp-ui-rail-meta {
   font-family: var(--font-mono);
@@ -207,14 +206,17 @@
 
 /* the launcher: the stage's start surface while no desktop is open (the
    browser worker's empty-stage hero, with the start form in it) */
+/* Anchored to the top, not centred: the launcher grows downward (an image
+   list arriving, an error under the button), and centring would move
+   everything above that by half of whatever appeared. */
 [data-iii-ui="computer"] .cp-ui-stage-launch {
   flex: 1;
   min-height: 0;
   overflow: auto;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  padding: 48px 24px;
+  padding: clamp(32px, 16vh, 160px) 24px 48px;
 }
 [data-iii-ui="computer"] .cp-ui-launch {
   display: flex;
@@ -232,7 +234,7 @@
 [data-iii-ui="computer"] .cp-ui-launch-title {
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
 }
 [data-iii-ui="computer"] .cp-ui-launch-body {
@@ -267,6 +269,154 @@
 [data-iii-ui="computer"] .cp-ui-launch-go {
   justify-content: center;
 }
+[data-iii-ui="computer"] .cp-ui-launch-error {
+  text-align: left;
+}
+[data-iii-ui="computer"] .cp-ui-launch-error-link {
+  display: block;
+  margin-top: 6px;
+  font-weight: var(--font-weight-medium);
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* sandbox image cards: a tick box over a hidden radio, name over a short ref */
+[data-iii-ui="computer"] .cp-ui-images {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  text-align: left;
+}
+[data-iii-ui="computer"] .cp-ui-images-label {
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="computer"] .cp-ui-images-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 264px;
+  overflow-y: auto;
+}
+[data-iii-ui="computer"] .cp-ui-image {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px 14px;
+  border: 1px solid var(--color-control-edge);
+  border-radius: var(--radius-lg);
+  background: transparent;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-duration-fast) var(--motion-ease-standard),
+    border-color var(--motion-duration-fast) var(--motion-ease-standard);
+}
+[data-iii-ui="computer"] .cp-ui-image:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui="computer"] .cp-ui-image[data-checked] {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-muted);
+}
+[data-iii-ui="computer"] .cp-ui-image:has(.cp-ui-image-input:focus-visible) {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
+[data-iii-ui="computer"] .cp-ui-image-input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+[data-iii-ui="computer"] .cp-ui-image-tick {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--color-ink-ghost);
+  border-radius: var(--radius-xs);
+  color: var(--color-accent-fg);
+}
+[data-iii-ui="computer"] .cp-ui-image[data-checked] .cp-ui-image-tick {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+}
+/* the tick: two borders of a small box, turned */
+[data-iii-ui="computer"] .cp-ui-image[data-checked] .cp-ui-image-tick::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  margin-top: -2px;
+  border: solid var(--color-accent-fg);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+[data-iii-ui="computer"] .cp-ui-image-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+[data-iii-ui="computer"] .cp-ui-image-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-ink);
+}
+[data-iii-ui="computer"] .cp-ui-image-tag {
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-ink-faint);
+  background: var(--color-surface-selected);
+}
+[data-iii-ui="computer"] .cp-ui-image-ref {
+  overflow: hidden;
+  font-family: var(--font-code);
+  font-size: var(--text-xs);
+  color: var(--color-ink-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="computer"] .cp-ui-image.is-loading {
+  cursor: default;
+}
+[data-iii-ui="computer"] .cp-ui-image-bar {
+  display: block;
+  width: 40%;
+  height: 10px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-selected);
+}
+[data-iii-ui="computer"] .cp-ui-image-bar.short {
+  width: 70%;
+  height: 8px;
+}
+[data-iii-ui="computer"] .cp-ui-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 [data-iii-ui="computer"] .cp-ui-launch-note {
   margin: 0;
   font-size: 12px;
@@ -299,7 +449,7 @@
   min-width: 0;
   font-family: var(--font-mono);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
 }
 /* The text needs its own box — ellipsis doesn't reach into a flex row. */
@@ -337,7 +487,7 @@
   justify-content: center;
   background: var(--color-surface);
   border: 1px solid var(--color-edge);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   outline: none;
 }
@@ -411,7 +561,7 @@
   border: 0;
   background: none;
   font: inherit;
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   cursor: pointer;
 }
 [data-iii-ui="computer"] .cp-ui-call-link:hover {
@@ -479,7 +629,7 @@
 }
 [data-iii-ui="computer"] .cp-ui-shot-img {
   max-width: 100%;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 [data-iii-ui="computer"] .cp-ui-shot-cap {
   font-size: 11px;
@@ -541,7 +691,7 @@
   position: absolute;
   top: 0;
   right: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   background: var(--color-panel);
   box-shadow: 0 0 0 1px var(--color-edge), var(--shadow-floating);
@@ -611,7 +761,7 @@
   display: flex;
   gap: 2px;
   padding: 2px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--color-panel-raised) 90%, transparent);
   box-shadow: var(--shadow-floating);
   opacity: 0;

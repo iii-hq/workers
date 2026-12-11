@@ -8,6 +8,7 @@ import {
   $getNodeByKey,
   $getRoot,
   $getSelection,
+  $isNodeSelection,
   $isParagraphNode,
   $isRangeSelection,
   CLICK_COMMAND,
@@ -245,13 +246,13 @@ function AttachmentPreview({
             data-attachment-preview={attachment.id}
             className={cn(
               NEUTRAL_SURFACE,
-              'origin-(--transform-origin) rounded-xl bg-popover p-1.5 shadow-md ring-1 ring-popover-edge data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+              'origin-(--transform-origin) rounded-lg bg-popover p-1.5 shadow-md ring-1 ring-popover-edge data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
             )}
           >
             <img
               src={src}
               alt={attachment.name}
-              className="block size-[150px] rounded-lg object-cover"
+              className="block size-37.5 rounded-lg object-cover"
             />
           </TooltipPrimitive.Popup>
         </TooltipPrimitive.Positioner>
@@ -282,7 +283,10 @@ function EditableAttachmentChip({
 
   useEffect(() => {
     const removeIfSelected = (event: KeyboardEvent): boolean => {
-      if (!isSelected) return false
+      // Only the chip on its own: a select-all that takes the chip along
+      // is a range, and Backspace there clears the whole range, not just
+      // this chip.
+      if (!isSelected || !$isNodeSelection($getSelection())) return false
       event.preventDefault()
       editor.update(() => {
         $getNodeByKey(nodeKey)?.remove()

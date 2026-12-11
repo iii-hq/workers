@@ -1,7 +1,7 @@
 'use client'
 
-import { LUCIDE } from '@iii-dev/native-ui-web/icons'
-import { Search } from 'lucide-react'
+import { ICONS } from '@iii-dev/native-ui-web/icons'
+import { Search } from '@iii-workers/icons'
 import { useDeferredValue, useState } from 'react'
 
 const norm = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, '')
@@ -33,7 +33,7 @@ export function IconGrid({ names }: { names: string[] }) {
       {shown.length ? (
         <ul className="icon-grid">
           {shown.map((name) => {
-            const Icon = LUCIDE[name]
+            const Icon = ICONS[name]
             return (
               <li key={name}>
                 <button

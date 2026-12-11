@@ -1,15 +1,21 @@
 import {
-  CircleQuestionMark,
   Menu,
   Plus,
   Search,
   Settings,
+  SquareHelp,
   SquarePen,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
-import { Hint } from '@/components/ui/Hint'
-import { KeyCombo } from '@/components/ui/KeyCombo'
-import { ThemeMenu } from '@/components/ui/ThemeMenu'
+import { Button } from '@/components/shadcn/button'
+import { Kbd } from '@/components/shadcn/kbd'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
+import { KeyHint } from '@/components/ui/KeyHint'
+import { ThemeSwitch } from '@/components/ui/ThemeSwitch'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
 import { MobileWorkspaceMenu } from '@/components/workspace/MobileWorkspaceMenu'
@@ -19,6 +25,7 @@ import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
 import { useConversationsCtx } from '@/lib/conversations-context'
+import { shortcutChord } from '@/lib/keybindings/chord'
 import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
 import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
@@ -32,20 +39,6 @@ import {
 
 // viewport: phone chrome — the two sm utilities here swap the phone header
 // (menu, panel dots, 48px touch targets) for the desktop menu bar.
-
-/**
- * The header's ghost control: a neutral icon button that only paints on
- * hover, pressed, or keyboard focus. Shared by the phone and desktop bars so
- * every control in the chrome answers the pointer the same way.
- */
-const GHOST_CONTROL =
-  'icon-host inline-flex shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors duration-[var(--motion-duration-control)] ease-[var(--motion-ease-standard)] hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 active:bg-secondary/70'
-
-/* The menu bar's one control recipe: 28px tall, an 8px radius, quiet ink.
- Nothing wears a fill at rest; a fill means the pointer or an open menu.
- A press gives a little (scale 0.97) so the bar feels like it listens. */
-const BAR_CONTROL =
-  'icon-host inline-flex h-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.97] aria-expanded:bg-surface-hover aria-expanded:text-foreground'
 
 export interface WorkspaceHeaderProps {
   workspace: UseWorkspaceTabsReturn
@@ -102,19 +95,20 @@ export function WorkspaceHeader({
 
   return (
     <>
-      <header className="grid h-14 shrink-0 grid-cols-[1fr_auto_1fr] items-center bg-card px-2 font-inter text-foreground sm:hidden">
+      <header className="app-safe-top grid h-14 shrink-0 grid-cols-[1fr_auto_1fr] items-center bg-sidebar px-2 font-inter text-foreground sm:hidden">
         <div className="flex items-center">
-          <button
-            type="button"
+          <Button
+            variant="quiet"
+            size="icon-touch"
             onClick={() => setMobileMenuOpen(true)}
             aria-label="open workspace menu"
-            className={cn(GHOST_CONTROL, 'size-12')}
+            className="icon-host"
           >
             <Menu
               className="icon-motion icon-motion--menu size-5"
               aria-hidden
             />
-          </button>
+          </Button>
         </div>
 
         <div className="flex h-12 min-w-12 items-center justify-center">
@@ -130,7 +124,7 @@ export function WorkspaceHeader({
                     // biome-ignore lint/suspicious/noArrayIndexKey: panel dots are positional
                     key={index}
                     className={cn(
-                      'size-1.5 rounded-full transition-colors duration-[var(--motion-duration-control)]',
+                      'size-1.5 rounded-full transition-colors duration-(--motion-duration-control)',
                       index === mobilePanelIndex
                         ? 'bg-primary '
                         : 'bg-secondary ',
@@ -154,19 +148,21 @@ export function WorkspaceHeader({
           {/* A phone has no ⌘K. Search is the console's way of reaching
  anything, so it gets a first-class affordance rather than a row
  buried in the workspace menu. */}
-          <button
-            type="button"
+          <Button
+            variant="quiet"
+            size="icon-touch"
             onClick={onOpenPalette}
             aria-label="search the ADE"
-            className={cn(GHOST_CONTROL, 'size-12')}
+            className="icon-host"
           >
             <Search
               className="icon-motion icon-motion--search size-5"
               aria-hidden
             />
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="quiet"
+            size="icon-touch"
             onClick={() => {
               if (mobileScreen === CHAT_SCREEN) {
                 createNew()
@@ -181,10 +177,7 @@ export function WorkspaceHeader({
             aria-disabled={mobileCreateBlocked || undefined}
             disabled={mobileCreateBlocked}
             title={mobileCreateBlocked ? limitTitle : undefined}
-            className={cn(
-              GHOST_CONTROL,
-              'size-12 disabled:pointer-events-none disabled:opacity-40',
-            )}
+            className="icon-host"
           >
             {mobileIsChat ? (
               <SquarePen
@@ -197,7 +190,7 @@ export function WorkspaceHeader({
                 aria-hidden
               />
             )}
-          </button>
+          </Button>
         </div>
       </header>
 
@@ -221,7 +214,7 @@ export function WorkspaceHeader({
  hairline along its foot separates it from the page — an inset
  shadow, so the active tab paints over it and opens into the page.
  Dark: the bar is a step lighter than the canvas; no line. */}
-      <header className="learn-iii-menu-bar hidden h-12 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 bg-muted px-3 dark:bg-card font-inter text-foreground shadow-[inset_0_-1px_0_var(--border)] sm:grid">
+      <header className="learn-iii-menu-bar hidden h-12 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 bg-sidebar px-3 font-inter text-foreground [--chrome-edge:var(--border)] dark:[--chrome-edge:color-mix(in_oklab,var(--foreground)_10%,var(--sidebar))] shadow-[inset_0_-1px_0_var(--chrome-edge)] sm:grid">
         <div className="flex h-full min-w-0 items-end gap-1">
           <span className="flex size-8 shrink-0 items-center justify-center self-center">
             {/* 20% under the 24px mark it replaced: 19.2px. */}
@@ -252,72 +245,71 @@ export function WorkspaceHeader({
           {/* Which engine this ADE talks to, always in view but quiet: a
  status dot and the engine's host:port as plain text, with the full
  address a click away. It is status, not an action. */}
-          <EngineIndicator
-            className={cn(
-              BAR_CONTROL,
-              'gap-2 bg-transparent px-2 font-mono text-xs font-normal tabular-nums',
-            )}
-          />
+          <EngineIndicator />
           {/* Search reads as a field: a hairline, no fill, the chord as a
  quiet hint at its end. */}
-          <button
-            type="button"
+          <Button
+            variant="hairline"
+            size="sm"
             onClick={onOpenPalette}
             aria-label={paletteTitle}
             title={paletteTitle}
             /* learn-iii-palette: tour anchor (workers/learn-iii). Do not remove. */
-            className={cn(
-              'learn-iii-palette',
-              BAR_CONTROL,
-              'ml-1 w-56 justify-start gap-2 pr-2 pl-2.5 text-sm font-normal ring-1 ring-border ring-inset',
-            )}
+            className="learn-iii-palette icon-host ml-1 w-56 justify-start"
           >
             <Search
               className="icon-motion icon-motion--search size-4 shrink-0"
               aria-hidden
             />
             <span className="min-w-0 flex-1 truncate text-left">Search</span>
-            <KeyCombo
-              binding={paletteBinding}
-              className="gap-0.5"
-              capClassName="min-w-0 bg-transparent px-0 py-0 text-xs font-normal text-ink-ghost shadow-none ring-0"
-            />
-          </button>
+            {/* Each key in its own hairline box, like the palette's caps. */}
+            <KeyHint binding={paletteBinding} />
+          </Button>
           <span aria-hidden className="mx-1.5 h-4 w-px bg-border" />
-          <ThemeMenu
-            value={theme}
-            onChange={onThemeChange}
-            className={cn(BAR_CONTROL, 'w-7')}
-          />
+          {/* Light, System, Dark: one pill, the choice under a sliding disc. */}
+          <ThemeSwitch value={theme} onChange={onThemeChange} />
           {/* Help opens the shortcuts reference outright, not a palette
  search. */}
-          <Hint label="Keyboard shortcuts" shortcut="app.shortcuts">
-            <button
-              type="button"
-              onClick={() => requestShortcutsDialog()}
-              aria-label="Help and keyboard shortcuts"
-              className={cn(BAR_CONTROL, 'w-7')}
-            >
-              <CircleQuestionMark className="size-4" aria-hidden />
-            </button>
-          </Hint>
-          <Hint label="Settings" shortcut="app.settings">
-            <button
-              type="button"
-              onClick={onToggleSettings}
-              aria-label="ADE settings"
-              aria-pressed={settingsOpen}
-              // learn-iii-settings: tour anchor (workers/learn-iii). Do not remove.
-              className={cn(
-                'learn-iii-settings',
-                BAR_CONTROL,
-                'w-7',
-                settingsOpen && 'bg-surface-hover text-foreground',
-              )}
-            >
-              <Settings className="size-4" aria-hidden />
-            </button>
-          </Hint>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="quiet"
+                  size="icon-sm"
+                  onClick={() => requestShortcutsDialog()}
+                  aria-label="Help and keyboard shortcuts"
+                  className="icon-host"
+                >
+                  <SquareHelp className="size-4" aria-hidden />
+                </Button>
+              }
+            />
+            <TooltipContent side="bottom">
+              Keyboard shortcuts<Kbd>{shortcutChord('app.shortcuts')}</Kbd>
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  // An open settings page reads as pressed (aria-pressed paints
+                  // the selected wash, as before).
+                  variant="quiet"
+                  size="icon-sm"
+                  onClick={onToggleSettings}
+                  aria-label="ADE settings"
+                  aria-pressed={settingsOpen}
+                  // learn-iii-settings: tour anchor (workers/learn-iii). Do not remove.
+                  className="learn-iii-settings icon-host"
+                >
+                  <Settings className="size-4" aria-hidden />
+                </Button>
+              }
+            />
+            <TooltipContent side="bottom">
+              Settings<Kbd>{shortcutChord('app.settings')}</Kbd>
+            </TooltipContent>
+          </Tooltip>
         </div>
       </header>
       <TabLimitNotice limit={workspace.tabLimit} />

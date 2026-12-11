@@ -36,7 +36,7 @@ import {
   SettingsSection,
   Switch,
 } from '@iii-dev/console-ui'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { probe } from '../lib/capabilities'
 import { ConnectionIcon } from '../lib/connection-icons'

@@ -1,4 +1,4 @@
-import { SlidersVertical } from 'lucide-react'
+import { SlidersVertical } from '@iii-workers/icons'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,

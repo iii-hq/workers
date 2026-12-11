@@ -1,6 +1,6 @@
 import { Button, EmptyState, Panel, PanelHeader, SegmentedControl, Skeleton } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { CalendarDays, ChevronDown, ChevronRight, Copy, ExternalLink, Pause, Play, X } from 'lucide-react'
+import { CalendarDays, ChevronDown, ChevronRight, Copy, ExternalLink, Pause, Play, X } from '@iii-workers/icons'
 import { Fragment, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { type Cloud, useCloud } from './api'
 import { clock } from './asked'

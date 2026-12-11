@@ -251,7 +251,7 @@
   align-items: baseline;
   gap: 6px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-ci-fields {
   margin: 0;
@@ -309,7 +309,7 @@
   background: var(--color-surface);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-hist-num {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-hist-groups,
 [data-iii-ui='iii-cloud'] .iii-cloud-hist-end {
@@ -351,7 +351,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-dwk {
   padding: 7px 12px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   background: var(--color-surface);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dline {

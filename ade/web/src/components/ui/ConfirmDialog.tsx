@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
   DialogContent,
@@ -6,7 +7,6 @@ import {
   DialogFooter,
   DialogTitle,
 } from '@/components/shadcn/dialog'
-import { DialogButton } from '@/components/ui/DialogButton'
 
 // viewport: phone chrome — shared modal margins, stacked actions and touch targets.
 
@@ -104,7 +104,7 @@ export function ConfirmDialog({
       <DialogContent
         role="alertdialog"
         aria-busy={busy || undefined}
-        className="flex max-h-[85vh] w-[calc(100%-24px)] max-w-[440px] flex-col gap-0 overflow-hidden p-0 font-inter sm:max-w-[440px]"
+        className="flex max-h-[85dvh] w-[calc(100%-24px)] max-w-[440px] flex-col gap-0 overflow-hidden p-0 font-inter sm:max-w-[440px]"
         // Cancel takes the first focus: Enter never confirms by accident.
         initialFocus={() => cancelRef.current}
       >
@@ -133,24 +133,26 @@ export function ConfirmDialog({
             role="alert"
             // biome-ignore lint/a11y/noNoninteractiveTabindex: the error scrolls when long and must be reachable by keyboard
             tabIndex={0}
-            className="max-h-[30vh] min-h-0 overflow-y-auto px-6 pb-5 text-sm leading-[22px] break-words text-destructive focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none"
+            className="max-h-[30dvh] min-h-0 overflow-y-auto px-6 pb-5 text-sm leading-[22px] break-words text-destructive focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none"
           >
             {error}
           </p>
         ) : null}
         {/* The actions sit on their own band, one surface step down. */}
         <DialogFooter className="m-0 shrink-0 px-6 py-4">
-          <DialogButton
+          <Button
             ref={cancelRef}
+            size="lg"
             type="button"
             variant="secondary"
             disabled={busy}
             onClick={cancel}
           >
             {error ? 'Close' : cancelLabel}
-          </DialogButton>
-          <DialogButton
+          </Button>
+          <Button
             type="button"
+            size="lg"
             variant={tone === 'danger' ? 'destructive' : 'default'}
             disabled={busy}
             onClick={confirm}
@@ -160,7 +162,7 @@ export function ConfirmDialog({
               : error
                 ? `Retry ${confirmLabel.charAt(0).toLowerCase()}${confirmLabel.slice(1)}`
                 : confirmLabel}
-          </DialogButton>
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

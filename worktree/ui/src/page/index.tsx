@@ -28,12 +28,12 @@ import {
   type PageRenderProps,
   PageShell,
   Skeleton,
-  StatusDot,
+  LiveBadge,
   StatusPanel,
   uiClasses,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { CircleAlert, GitBranch, RefreshCw } from 'lucide-react'
+import { CircleAlert, GitBranch, RefreshCw } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { WorktreeDetailPanel } from './WorktreeDetailPanel'
 import { WorktreeGraph } from './WorktreeGraph'
@@ -129,17 +129,14 @@ export function WorktreesPage({
         description={`${countLabel} managed`}
         actions={
           <>
-            <span
-              className="wt-ui-liveness"
+            <LiveBadge
+              live={live}
               title={
                 live
                   ? 'updates arrive through the worktree lifecycle observers'
                   : 'observers unavailable; refreshing when the tab regains focus'
               }
-            >
-              <StatusDot tone={live ? 'accent' : 'ink'} pulse={live} />
-              {live ? 'live' : 'polling'}
-            </span>
+            />
             <Button
               variant="ghost"
               size="sm"

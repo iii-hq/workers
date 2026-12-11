@@ -7,7 +7,7 @@
  */
 
 import { Badge, Button, Checkbox, Eyebrow, FileDiff, MarkdownPreview, SegmentedControl } from '@iii-dev/console-ui'
-import { Check, ChevronDown, ChevronRight } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { ago } from '../lib/format'
 import type { PlanRecord } from './api'

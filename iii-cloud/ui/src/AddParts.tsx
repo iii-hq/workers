@@ -3,7 +3,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, IconButton, Input, SegmentedControl, Skeleton } from '@iii-dev/console-ui'
-import { ArrowLeft, ArrowUp, Check, Cloud, Folder, FolderGit2 } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Check, Cloud, Folder, FolderGit2 } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useFolders } from './AddProject'
 import { plainMessage, tilde } from './model'

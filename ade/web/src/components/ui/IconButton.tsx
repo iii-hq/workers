@@ -1,9 +1,24 @@
 import * as React from 'react'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { Button, type ButtonProps } from './Button'
-import { Hint } from './Hint'
+
+const SIZE = {
+  xs: 'icon-xs',
+  sm: 'icon-sm',
+  md: 'icon',
+  lg: 'icon-lg',
+  touch: 'icon-touch',
+} as const
 
 export interface IconButtonProps extends Omit<ButtonProps, 'size'> {
   label: string
+  /** The square, on the control-height scale: xs 24, sm 28, md 32 (default),
+   *  lg 36, touch 44. */
+  size?: keyof typeof SIZE
   tooltip?: React.ReactNode | false
   tooltipSide?: 'top' | 'right' | 'bottom' | 'left'
 }
@@ -16,6 +31,7 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
       tooltip = label,
       tooltipSide,
       variant = 'icon',
+      size = 'md',
       children,
       ...props
     },
@@ -26,7 +42,7 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
         ref={ref}
         type="button"
         variant={variant}
-        size="icon"
+        size={SIZE[size]}
         data-icon-button=""
         aria-label={props['aria-label'] ?? label}
         {...props}
@@ -37,9 +53,12 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
 
     if (tooltip === false) return button
     return (
-      <Hint label={tooltip} side={tooltipSide}>
-        {button}
-      </Hint>
+      <Tooltip>
+        <TooltipTrigger render={button} />
+        <TooltipContent side={tooltipSide ?? 'bottom'}>
+          {tooltip}
+        </TooltipContent>
+      </Tooltip>
     )
   },
 )

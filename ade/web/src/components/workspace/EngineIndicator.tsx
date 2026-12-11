@@ -1,5 +1,6 @@
-import { Check, Copy, Server } from 'lucide-react'
+import { Check, Copy, Server } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   Popover,
   PopoverContent,
@@ -9,7 +10,6 @@ import {
   PopoverTrigger,
 } from '@/components/shadcn/popover'
 import { IconButton } from '@/components/ui/IconButton'
-import { ToolbarPill } from '@/components/ui/ToolbarPill'
 import { getDefaultBackend } from '@/lib/backend'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
@@ -31,6 +31,31 @@ export function engineHostLabel(url: string): string {
     return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname
   } catch {
     return url
+  }
+}
+
+/**
+ * The engine as a person names it: "Local engine" for one on this machine,
+ * else its host, with the port beside it, since several local stacks differ
+ * only by port.
+ */
+export function engineDisplay(url: string): {
+  name: string
+  port: string | null
+  local: boolean
+} {
+  try {
+    const parsed = new URL(url)
+    const local = /^(127\.\d+\.\d+\.\d+|localhost|\[::1\]|0\.0\.0\.0)$/.test(
+      parsed.hostname,
+    )
+    return {
+      name: local ? 'Local engine' : parsed.hostname,
+      port: parsed.port || null,
+      local,
+    }
+  } catch {
+    return { name: url, port: null, local: false }
   }
 }
 
@@ -65,16 +90,17 @@ function statusTone(state: IIIConnectionState | 'failed' | 'unknown'): string {
 interface EngineIndicatorProps {
   /** Real backend only: the demo has no engine to name. */
   enabled?: boolean
-  /** `pill` is the header control with its popover; `row` a one-line
- readout for the phone's workspace sheet. */
+  /** `pill` is the menu bar's control with its popover: a 28px quiet
+ Button, no fill at rest, a wash on hover and while the popover is open.
+ `row` is a one-line readout for the phone's workspace sheet. */
   variant?: 'pill' | 'row'
   className?: string
 }
 
 /**
- * One fact in the engine popover: its name, the value, and a copy button
- * beside it (every value here is something a person pastes elsewhere). A
- * missing value shows its placeholder and has nothing to copy.
+ * One fact in the engine popover, as a row: its name, the value in mono
+ * (every value is something a person pastes elsewhere), and a copy button.
+ * A missing value shows its placeholder and has nothing to copy.
  */
 function EngineFact({
   label,
@@ -95,13 +121,14 @@ function EngineFact({
     return () => window.clearTimeout(timer)
   }, [copied])
   return (
-    <div className="flex flex-col gap-0.5">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="flex min-w-0 items-start gap-2">
+    <div className="flex min-h-9 items-center gap-3 rounded-md px-2 hover:bg-surface-hover">
+      <dt className="w-24 shrink-0 text-xs text-muted-foreground">{label}</dt>
+      <dd className="flex min-w-0 flex-1 items-center gap-1">
         <span
+          title={value ?? undefined}
           className={cn(
-            'min-w-0 flex-1 break-all text-sm leading-5',
-            value ? 'text-foreground' : 'text-muted-foreground',
+            'min-w-0 flex-1 truncate text-xs',
+            value ? 'font-mono text-foreground' : 'text-muted-foreground',
           )}
         >
           {value ?? placeholder}
@@ -110,7 +137,8 @@ function EngineFact({
           <IconButton
             label={copied ? `Copied the ${copyName}` : `Copy the ${copyName}`}
             tooltip={copied ? 'Copied' : 'Copy'}
-            className="-my-1.5 shrink-0"
+            size="xs"
+            className="shrink-0"
             onClick={() => {
               void copyTextToClipboard(value).then((ok) => {
                 if (ok) setCopied(true)
@@ -211,27 +239,57 @@ export function EngineIndicator({
     )
   }
 
+  const display = address ? engineDisplay(address) : null
+  const where = display?.local
+    ? `the iii engine on this machine${display.port ? `, port ${display.port}` : ''}`
+    : `the iii engine at ${label}`
+  const summary =
+    state === 'connected'
+      ? `Chats, workers and functions on this page run on ${where}.`
+      : state === 'failed'
+        ? `The ADE can't reach ${where}. Check that the engine is running; it keeps retrying.`
+        : `Connecting to ${where}.`
+
   return (
     <Popover>
       <PopoverTrigger
         aria-label={`Engine: ${label}, ${status}`}
-        title={`Connected to ${label}`}
-        render={<ToolbarPill className={cn('max-w-56', className)} />}
+        render={
+          <Button
+            variant="quiet"
+            size="sm"
+            className={cn('max-w-56', className)}
+          />
+        }
       >
         {dot}
-        <span className="min-w-0 truncate">{label}</span>
+        <span className="ml-1 min-w-0 truncate font-inter text-xs font-normal tabular-nums">
+          {display ? display.name : 'Engine'}
+          {display?.port ? (
+            <span className="text-muted-foreground"> · {display.port}</span>
+          ) : null}
+          {state !== 'connected' && state !== 'unknown' ? (
+            <span className="text-muted-foreground"> · {status}</span>
+          ) : null}
+        </span>
       </PopoverTrigger>
-      <PopoverContent align="end" sideOffset={8} className="w-80">
+      <PopoverContent align="end" sideOffset={8} className="w-88">
         <PopoverHeader>
           <div className="flex items-center gap-2">
             {dot}
-            <PopoverTitle>Engine</PopoverTitle>
+            <PopoverTitle>
+              {display ? display.name : 'Engine'}
+              <span className="font-normal text-muted-foreground">
+                {' '}
+                · {status}
+              </span>
+            </PopoverTitle>
           </div>
-          <PopoverDescription>{status}</PopoverDescription>
+          <PopoverDescription>{summary}</PopoverDescription>
         </PopoverHeader>
-        <dl className="flex flex-col gap-2.5 font-inter">
+        <dl className="-mx-1 flex flex-col border-t border-border pt-1.5 font-inter">
           <EngineFact
-            label="Engine"
+            label="Engine URL"
             copyName="engine URL"
             value={info?.engineUrl ?? null}
             placeholder={info ? 'Not reported by this ADE worker' : '…'}
@@ -243,7 +301,7 @@ export function EngineIndicator({
             placeholder="…"
           />
           <EngineFact
-            label="This page connects through"
+            label="Page socket"
             copyName="page's WebSocket URL"
             value={info?.wsUrl ?? null}
             placeholder="…"

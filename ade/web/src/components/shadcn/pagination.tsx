@@ -1,11 +1,11 @@
-import { cn } from 'cn'
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
   MoreHorizontalIcon,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import type * as React from 'react'
 import { Button } from '@/components/shadcn/button'
+import { cn } from '@/lib/utils'
 
 function Pagination({ className, ...props }: React.ComponentProps<'nav'>) {
   return (

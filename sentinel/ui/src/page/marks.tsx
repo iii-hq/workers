@@ -1,5 +1,5 @@
 import { Badge, StatusDot } from '@iii-dev/console-ui'
-import { Ban, Check, FileCode, TriangleAlert } from 'lucide-react'
+import { Ban, Check, FileCode, TriangleAlert } from '@iii-workers/icons'
 import type { GroupStatus, GroupSummary } from '../api'
 import { hotFrom, sparklineBars, statusLook } from './present.js'
 

@@ -15,7 +15,7 @@ import {
   MetaRow,
   TerminalCommandLine,
 } from '@iii-dev/console-ui'
-import { BookOpen, ChevronRight, Dot, SquareFunction, Zap } from 'lucide-react'
+import { BookOpen, ChevronRight, Dot, SquareFunction, Zap } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { kv } from '../lib/widgets'
 import {

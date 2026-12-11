@@ -162,7 +162,7 @@ function FunctionIdLabel({ functionId }: { functionId: string }) {
   return (
     <>
       <span style={{ color: 'var(--color-ink-faint)' }}>state::</span>
-      <span style={{ color: 'var(--color-ink)', fontWeight: 500 }}>
+      <span style={{ color: 'var(--color-ink)' }}>
         {functionId.slice('state::'.length)}
       </span>
     </>

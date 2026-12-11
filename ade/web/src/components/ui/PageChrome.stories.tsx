@@ -1,5 +1,5 @@
+import { Files, RefreshCw } from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { Files, RefreshCw } from 'lucide-react'
 import { fn } from 'storybook/test'
 import { Button } from './Button'
 import { IconButton } from './IconButton'

@@ -24,7 +24,7 @@ import {
   Settings,
   WholeWord,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import type { ConfirmOptions, Host } from '@iii-dev/console-ui'

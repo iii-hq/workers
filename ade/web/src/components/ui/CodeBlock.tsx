@@ -1,4 +1,4 @@
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy } from '@iii-workers/icons'
 import { useState } from 'react'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { CodeHighlight } from '@/lib/syntax'

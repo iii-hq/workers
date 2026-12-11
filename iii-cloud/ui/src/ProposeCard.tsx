@@ -3,7 +3,7 @@
 // that the person confirms on, and that reads the deployment again.
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Card } from '@iii-dev/console-ui'
-import { ArrowRight, Cloud, RotateCcw, RotateCw, X } from 'lucide-react'
+import { ArrowRight, Cloud, RotateCcw, RotateCw, X } from '@iii-workers/icons'
 import { PAGE_ID, sha7, when, workerError } from './model'
 import { Dot, Notice } from './parts'
 import type { Route } from './route'

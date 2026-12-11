@@ -12,9 +12,9 @@ import {
   PageHeader,
   type PageRenderProps,
   PageShell,
-  StatusDot,
+  LiveBadge,
 } from '@iii-dev/console-ui'
-import { Database } from 'lucide-react'
+import { Database } from '@iii-workers/icons'
 import { useStateEventHub } from '../lib/events'
 import { StateBrowser } from './browser'
 
@@ -34,12 +34,10 @@ export function StateManagerPage({
         title="State"
         description="Scoped key–value store, live"
         actions={
-          <span
-            className="state-ui-live"
+          <LiveBadge
+            live
             title="live — observing state::on-changed; created/updated/deleted events stream in"
-          >
-            <StatusDot tone="accent" pulse /> live
-          </span>
+          />
         }
         onClose={onRequestClose}
       />

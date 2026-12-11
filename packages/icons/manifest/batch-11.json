@@ -1,0 +1,14 @@
+{
+ "SquareHelp": {
+  "file": "square-help",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyId": 16904,
+  "iconlyName": "question mark square"
+ },
+ "Traces": {
+  "file": "traces",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language — after Material Symbols view_timeline and the Gantt glyphs of Lucide/Solar: Iconly's curved square with a span cascade cut out (each span hands off to the next)"
+ }
+}

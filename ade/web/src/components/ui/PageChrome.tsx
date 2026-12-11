@@ -23,7 +23,7 @@
  * gets the same hairline without border bookkeeping.
  */
 
-import { Ellipsis, Settings, X } from 'lucide-react'
+import { Ellipsis, Settings, X } from '@iii-workers/icons'
 import type * as React from 'react'
 import {
   DropdownMenu,
@@ -226,7 +226,7 @@ export function PageMain({
 /** The header's ⋯ menu: the page's rows, then Settings. Roomier than a
  context menu (36px rows, a 10px icon gap, shortcuts set apart) because
  it is read, not just aimed at. */
-const MENU_ROW = 'min-h-9 gap-2.5 rounded-lg pl-2.5 text-sm'
+const MENU_ROW = 'min-h-8 gap-2.5 rounded-sm pl-2 text-sm'
 const MENU_SHORTCUT = 'pl-6 tracking-normal text-ink-faint'
 
 function PageHeaderMenu({

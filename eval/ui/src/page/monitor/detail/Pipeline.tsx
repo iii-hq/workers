@@ -1,7 +1,7 @@
 // The five steps of an analysis with what each took. Wide: five tiles.
 // Narrow: a five-segment bar and one mono line of times.
 import { uiClasses } from '@iii-dev/console-ui'
-import { Ban, Check, Circle, Clock, LoaderCircle, Minus, X } from 'lucide-react'
+import { Ban, Check, Circle, Clock, LoaderCircle, Minus, X } from '@iii-workers/icons'
 import { isActive, type PipelineStep, pipeline, type StepState } from '../../../model'
 import type { AnalysisRecord } from '../../../types'
 import { plural, seconds } from './present'

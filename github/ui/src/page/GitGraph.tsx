@@ -36,7 +36,7 @@ import {
 } from '@iii-dev/console-ui'
 import { formatRelative } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, CircleAlert, FolderGit2, RefreshCw } from 'lucide-react'
+import { ChevronLeft, CircleAlert, FolderGit2, RefreshCw } from '@iii-workers/icons'
 import {
   type KeyboardEvent,
   type MutableRefObject,

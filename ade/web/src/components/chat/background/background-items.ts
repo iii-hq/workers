@@ -459,7 +459,7 @@ export type ItemTone = 'live' | 'stopping' | 'ended' | 'alert'
 /**
  * The status tone (acp-agents W2-P22): green only while it runs (the
  * header's online green, pulsing); red for what went wrong (a nonzero exit,
- * lost); everything else neutral: "Stopping…" (muted, pulsing), a finished
+ * lost); everything else neutral: "Stopping" (muted, pulsing), a finished
  * "Exited 0", stopped, an unknown exit code.
  */
 export function itemTone(item: BackgroundItem): ItemTone {
@@ -484,7 +484,7 @@ export function itemTone(item: BackgroundItem): ItemTone {
  * shell 2" while it runs, then how it ended.
  */
 export function chipLabel(item: BackgroundItem): string {
-  if (item.state === 'stopping') return `Stopping… · ${itemName(item)}`
+  if (item.state === 'stopping') return `Stopping · ${itemName(item)}`
   if (item.state === 'running') {
     return item.kind === 'monitor'
       ? `Monitoring · ${plural(item.eventCount ?? 0, 'event')}`
@@ -516,7 +516,7 @@ export function itemMetaParts(
   // A stopping item keeps its clock after the words.
   const tail =
     item.state === 'stopping'
-      ? `Stopping… · ${formatClock(now - item.startedAtMs)}`
+      ? `Stopping · ${formatClock(now - item.startedAtMs)}`
       : isLive(item)
         ? formatClock(now - item.startedAtMs)
         : itemOutcome(item)
@@ -577,7 +577,7 @@ export function isEnded(item: Pick<BackgroundItem, 'state'>): boolean {
  * in no set order, so a late one must not undo a newer state:
  * - an ended item never runs again (a `running` output notice that lost the
  *   race with the `exited` one);
- * - "Stopping…" holds against a late `output`, `events` or `added` notice;
+ * - "Stopping" holds against a late `output`, `events` or `added` notice;
  *   only a `state` notice (a stop given back) runs it again;
  * - `bytes`, the event count and the last line never go back; output that
  *   comes after the end (a `[killed]` read late) still moves them on.

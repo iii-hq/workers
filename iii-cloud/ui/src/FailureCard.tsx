@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Chip, Skeleton } from '@iii-dev/console-ui'
-import { Braces, FileCode, RotateCw, Terminal } from 'lucide-react'
+import { Braces, FileCode, RotateCw, Terminal } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { AgentBar } from './AgentRow'
 import { AutoButton } from './AutoButton'

@@ -7,7 +7,7 @@ import {
   Pin,
   PinOff,
   Trash2,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import type { CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
@@ -20,6 +20,11 @@ import {
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
 import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
+import {
   ChatMenuContent,
   ChatMenuItem,
   ChatMenuRadioItem,
@@ -27,7 +32,7 @@ import {
   ChatMenuSubTrigger,
 } from '@/components/ui/ChatMenu'
 import { DotMatrix } from '@/components/ui/DotMatrix'
-import { Hint } from '@/components/ui/Hint'
+import { Pressable } from '@/components/ui/Pressable'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import {
@@ -293,23 +298,29 @@ export function ConversationRow({
         ) : null}
         {/* Each control stops its click so the row does not also open. */}
         {onTogglePin ? (
-          <Hint label={pinned ? 'Unpin' : 'Pin'}>
-            <button
-              type="button"
-              className={pinActionClassName}
-              data-pointer={pinned ? undefined : 'fine'}
-              data-pinned-mark={pinned ? '' : undefined}
-              aria-label={`${pinned ? 'unpin' : 'pin'} ${conversation.title}`}
-              onClick={(e) => {
-                e.stopPropagation()
-                onTogglePin()
-              }}
-              onDoubleClick={(e) => e.stopPropagation()}
-              onKeyDown={(e) => e.stopPropagation()}
-            >
-              <Pin aria-hidden />
-            </button>
-          </Hint>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Pressable
+                  className={pinActionClassName}
+                  data-pointer={pinned ? undefined : 'fine'}
+                  data-pinned-mark={pinned ? '' : undefined}
+                  aria-label={`${pinned ? 'unpin' : 'pin'} ${conversation.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onTogglePin()
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => e.stopPropagation()}
+                >
+                  <Pin aria-hidden />
+                </Pressable>
+              }
+            />
+            <TooltipContent side="bottom">
+              {pinned ? 'Unpin' : 'Pin'}
+            </TooltipContent>
+          </Tooltip>
         ) : pinned ? (
           <Pin
             aria-hidden
@@ -329,14 +340,19 @@ export function ConversationRow({
             onKeyDown={(e) => e.stopPropagation()}
           >
             <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-              <Hint label="More">
-                <DropdownMenuTrigger
-                  className={menuActionClassName}
-                  aria-label={`more actions for ${conversation.title}`}
-                >
-                  <Ellipsis aria-hidden />
-                </DropdownMenuTrigger>
-              </Hint>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <DropdownMenuTrigger
+                      className={menuActionClassName}
+                      aria-label={`more actions for ${conversation.title}`}
+                    >
+                      <Ellipsis aria-hidden />
+                    </DropdownMenuTrigger>
+                  }
+                />
+                <TooltipContent side="bottom">More</TooltipContent>
+              </Tooltip>
               <ChatMenuContent
                 align="end"
                 sideOffset={6}
@@ -406,8 +422,7 @@ export function ConversationRow({
       {/* Last in the row, after the trailing cluster, so nothing that
  appears on hover can slide into the caret's place. */}
       {hasChildren ? (
-        <button
-          type="button"
+        <Pressable
           className={uiClasses.treeItemCaret}
           aria-expanded={!treeCollapsed}
           aria-label={
@@ -419,7 +434,7 @@ export function ConversationRow({
           }}
         >
           <ChevronRight aria-hidden />
-        </button>
+        </Pressable>
       ) : caretColumn ? (
         <span aria-hidden className={uiClasses.treeItemCaret} data-slot="" />
       ) : null}

@@ -9,7 +9,7 @@ import {
   type LucideIcon,
   Send,
   WifiOff,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ReactNode, useEffect, useState } from 'react'
 import { SUBAGENT_ICON_COMPONENTS } from '@/components/chat/ActiveSubagentChips'
 import {
@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/ActivityStatus'
 import { Eyebrow } from '@/components/ui/Eyebrow'
 import { OpenDetailsAffordance } from '@/components/ui/OpenDetailsAffordance'
+import { Pressable } from '@/components/ui/Pressable'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { getIiiClient } from '@/lib/iii-client'
@@ -84,21 +85,21 @@ export function SpawnView({ input, output, running }: SpawnViewProps) {
 
   if (running) {
     return (
-      <div className="border-t border-border bg-bg">
+      <div className="border-t border-border">
         <MetaRow>
-          <StatusPill label="spawning…" variant="default" />
+          <StatusPill label="spawning" variant="default" />
           <SpawnChips req={req} />
         </MetaRow>
         <TaskPane task={req.task} />
-        <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost animate-pulse">
-          · creating the child session…
+        <div className="px-3 py-3 font-mono text-body text-ink-ghost animate-pulse">
+          · creating the child session
         </div>
       </div>
     )
   }
 
   return (
-    <div className="border-t border-border bg-bg">
+    <div className="border-t border-border">
       <MetaRow>
         <StatusPill label="spawned" variant="accent" />
         <SpawnChips req={req} />
@@ -283,7 +284,7 @@ export function SpawnActivityCard({
             <div className="font-sans text-base font-semibold text-ink sm:text-sm">
               {title}
             </div>
-            <span className="rounded-md bg-accent-muted px-2 py-0.5 font-sans text-sm font-medium text-accent sm:text-xs">
+            <span className="rounded-md bg-accent-muted px-2 py-0.5 font-sans text-sm font-medium text-accent-ink sm:text-xs">
               Sub-agent
             </span>
           </div>
@@ -305,7 +306,7 @@ export function SpawnActivityCard({
         <SubagentStatus status={status} activityAge={activityAge} />
         {onOpen ? (
           <OpenDetailsAffordance
-            className="group-hover/subagent:bg-surface-hover"
+            className="group-hover/subagent:bg-surface-active"
             data-subagent-open=""
           >
             Open chat
@@ -317,13 +318,12 @@ export function SpawnActivityCard({
   const className = cn(
     '@container w-full rounded-xl bg-card px-4 py-4 text-left ring-1 ring-card-edge sm:px-3 sm:py-3',
     onOpen &&
-      'group/subagent cursor-pointer transition-colors hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50',
+      'group/subagent cursor-pointer transition-colors hover:bg-surface-hover',
   )
 
   if (onOpen) {
     return (
-      <button
-        type="button"
+      <Pressable
         className={className}
         data-subagent-status={status}
         aria-label={`Open ${title} sub-agent in a new panel`}
@@ -331,7 +331,7 @@ export function SpawnActivityCard({
         onClick={onOpen}
       >
         {content}
-      </button>
+      </Pressable>
     )
   }
   return (
@@ -448,7 +448,7 @@ export function SpawnPreview({ input }: { input: unknown }) {
   const req = safeParseRequest(spawnRequestSchema, input)
   if (!req) return null
   return (
-    <div className="border-b border-border bg-bg">
+    <div className="border-b border-border">
       <MetaRow>
         <StatusPill label="permission to spawn" variant="warn" />
         <SpawnChips req={req} />
@@ -517,20 +517,19 @@ function SessionLink({ sessionId }: { sessionId: string }) {
   const known = ctx?.conversations.some((c) => c.id === sessionId)
   if (!ctx || !known) return <>{sessionId}</>
   return (
-    <button
-      type="button"
+    <Pressable
       onClick={() => ctx.openConversationInPanel(sessionId)}
-      className="text-accent hover:underline cursor-pointer break-all text-left"
+      className="text-accent-ink hover:underline cursor-pointer break-all text-left"
       title="open child session"
     >
       {sessionId}
-    </button>
+    </Pressable>
   )
 }
 
 function PaneHeader({ children }: { children: ReactNode }) {
   return (
-    <div className="bg-paper-2 px-3 py-1.5 border-b border-border iii-ui-eyebrow">
+    <div className=" px-3 py-1.5 border-b border-border iii-ui-eyebrow">
       {children}
     </div>
   )
@@ -538,9 +537,7 @@ function PaneHeader({ children }: { children: ReactNode }) {
 
 function GhostLine({ children }: { children: ReactNode }) {
   return (
-    <div className="px-3 py-2 font-mono text-[11.5px] text-ink-ghost">
-      {children}
-    </div>
+    <div className="px-3 py-2 font-mono text-xs text-ink-ghost">{children}</div>
   )
 }
 
@@ -550,7 +547,7 @@ function TaskPane({ task }: { task: SpawnRequest['task'] }) {
     <>
       <PaneHeader>Task</PaneHeader>
       {text ? (
-        <div className="px-3 py-2 border-b border-border bg-bg text-body leading-[1.6]">
+        <div className="px-3 py-2 border-b border-border text-body leading-[1.6]">
           <Markdown>{text}</Markdown>
         </div>
       ) : (
@@ -593,7 +590,7 @@ function ResultPane({ output }: { output: unknown }) {
     return (
       <>
         <PaneHeader>Child result</PaneHeader>
-        <div className="px-3 py-2 bg-bg text-body leading-[1.6]">
+        <div className="px-3 py-2 text-body leading-[1.6]">
           <Markdown>{output}</Markdown>
         </div>
       </>

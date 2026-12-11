@@ -2,7 +2,7 @@
    breadcrumbs. A folder segment reveals that folder in the explorer; the
    last segment is the file itself. */
 
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight } from '@iii-workers/icons'
 import { FileTypeIcon } from './file-type-icon'
 import { breadcrumbSegments } from './paths'
 

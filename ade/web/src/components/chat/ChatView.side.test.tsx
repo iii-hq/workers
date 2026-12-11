@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { SIDE_CHAT_SUMMARY_PROMPT, sideChatQuote } from '@/lib/chat-aside'
 import type { Conversation } from '@/types/chat'

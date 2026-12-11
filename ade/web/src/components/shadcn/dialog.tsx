@@ -1,6 +1,5 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
-import { cn } from 'cn'
-import { XIcon } from 'lucide-react'
+import { XIcon } from '@iii-workers/icons'
 import type * as React from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -10,6 +9,7 @@ import {
 } from '@/components/shadcn/tooltip'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { PortalScope } from '@/lib/ui-scope'
+import { cn } from '@/lib/utils'
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />
@@ -35,7 +35,7 @@ function DialogOverlay({
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        'fixed inset-0 isolate z-50 bg-black/40 duration-100 dark:bg-black/60 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0',
+        'fixed inset-0 isolate z-50 bg-scrim duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0',
         className,
       )}
       {...props}
@@ -43,7 +43,11 @@ function DialogOverlay({
   )
 }
 
-/* The sheet is a one-column grid. The column is `minmax(0, 1fr)`, not the
+/* Centred by `inset-0` + auto margins, never by a -50% translate: a
+   translate on an odd width or height lands the box on a half pixel and
+   the browser blurs every line of text in it.
+
+   The sheet is a one-column grid. The column is `minmax(0, 1fr)`, not the
    implicit `auto`: an `auto` track grows to its content's min-content width
    (grid items default to `min-width: auto`), so one nowrap value or a table
    inside a worker's card widened the whole card past the sheet's max-width
@@ -52,13 +56,24 @@ function DialogOverlay({
 
    `--dialog-max-width` lets a caller widen the desktop dialog without a
    viewport utility of its own (the console ratchets those). */
+/** `palette`: the command palette's sheet — full screen on a phone, a wide
+ *  card 12vh from the top on a pointer, no padding (its field and list run
+ *  edge to edge). */
+const DIALOG_VARIANT = {
+  default: '',
+  palette:
+    'flex h-full max-h-none max-w-none min-w-0 flex-col gap-0 overflow-hidden rounded-none p-0 tracking-[-0.006em] antialiased ring-0 sm:mt-[12vh] sm:mb-auto sm:h-[min(32rem,76vh)] sm:w-[min(42rem,92vw)] sm:max-w-none sm:rounded-xl sm:ring-1',
+} as const
+
 function DialogContent({
   className,
   children,
   showCloseButton = true,
+  variant = 'default',
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean
+  variant?: keyof typeof DIALOG_VARIANT
 }) {
   return (
     <DialogPortal>
@@ -69,7 +84,8 @@ function DialogContent({
           data-slot="dialog-content"
           className={cn(
             NEUTRAL_SURFACE,
-            'fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-dialog-surface p-4 font-inter text-sm text-popover-foreground ring-1 ring-dialog-edge duration-100 outline-none sm:max-w-[var(--dialog-max-width,24rem)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+            'fixed inset-0 z-50 m-auto grid h-fit w-full max-w-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] gap-4 rounded-xl bg-dialog-surface p-4 font-inter text-sm text-popover-foreground ring-1 ring-dialog-edge shadow-floating duration-100 outline-none sm:max-w-[var(--dialog-max-width,24rem)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+            DIALOG_VARIANT[variant],
             className,
           )}
           {...props}
@@ -125,7 +141,7 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        '-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 sm:flex-row sm:justify-end',
+        '-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t p-4 sm:flex-row sm:justify-end',
         className,
       )}
       {...props}

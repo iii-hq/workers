@@ -151,9 +151,7 @@ describe('model note row', () => {
     // with no extra spacer or kind glyph before the text.
     const glyph = container.querySelector('[data-note-glyph="mentions"]')
     expect(glyph?.classList.contains('activity-status-icon')).toBe(true)
-    expect(glyph?.querySelector('svg')?.getAttribute('stroke-width')).toBe(
-      '2.5',
-    )
+    expect(glyph?.querySelector('svg[data-iii-icon]')).not.toBeNull()
     expect(container.querySelector('[data-timeline-activity-kind]')).toBeNull()
     expect(
       glyph?.nextElementSibling?.hasAttribute('data-message-summary'),

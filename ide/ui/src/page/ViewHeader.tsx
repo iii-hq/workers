@@ -8,7 +8,7 @@
    put either way, so a folded section can still be refreshed. */
 
 import { Eyebrow } from '@iii-dev/console-ui'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 
 export function ViewHeader({

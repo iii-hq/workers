@@ -20,7 +20,7 @@ import {
 } from '@iii-dev/console-ui'
 import { copyText, errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, useCopyFlash, usePaneState, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, Copy, Download, FileJson, Plug, Plus, RefreshCw, X } from 'lucide-react'
+import { ChevronLeft, Copy, Download, FileJson, Plug, Plus, RefreshCw, X } from '@iii-workers/icons'
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AgentAccessView, coded } from './AgentAccessView'
 import { serverAccess } from './access'

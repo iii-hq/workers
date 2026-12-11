@@ -1,4 +1,4 @@
-import { ChevronDown, Gauge } from 'lucide-react'
+import { ChevronDown, Gauge } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import {
   Popover,
@@ -53,7 +53,7 @@ type Tone = 'normal' | 'warn' | 'danger'
 
 /** The arc takes the tone; the hero number's `-strong` holds AA as text. */
 const RING_TONE: Record<Tone, string> = {
-  normal: 'text-accent',
+  normal: 'text-accent-ink',
   warn: 'text-warn',
   danger: 'text-danger',
 }
@@ -140,7 +140,7 @@ export function ContextUsage({
             )}
           >
             {formatTokenCount(tokens)}
-            <span className="mx-[3px] text-ink-ghost">/</span>
+            <span className="mx-0.75 text-ink-ghost">/</span>
             {formatTokenCount(capacity)}
           </span>
         ) : (

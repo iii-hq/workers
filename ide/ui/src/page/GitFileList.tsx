@@ -6,7 +6,7 @@
    menu key) its menu. Windowed: a merge or a comparison against an old ref
    reaches thousands of files, and only the rows in view mount. */
 
-import { ChevronDown, ChevronRight, Folder, FolderOpen } from 'lucide-react'
+import { ChevronDown, ChevronRight, Folder, FolderOpen } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { TREE_INDENT, treeInset } from './ChangeEntries'
 import type { ContextMenuAnchor } from './ContextMenu'

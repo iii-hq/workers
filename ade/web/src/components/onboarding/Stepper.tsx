@@ -1,4 +1,5 @@
-import { Check } from 'lucide-react'
+import { Check } from '@iii-workers/icons'
+import { Pressable } from '@/components/ui/Pressable'
 import type { WizardStepId } from '@/lib/onboarding/open'
 import { cn } from '@/lib/utils'
 
@@ -66,7 +67,7 @@ export function Stepper({
               className={cn(
                 'relative z-10 flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-semibold tabular-nums transition-[background-color,border-color,color,box-shadow] duration-200 ease-[var(--motion-ease-standard)]',
                 done
-                  ? 'border-input bg-ink text-bg'
+                  ? 'border-primary bg-primary text-primary-foreground'
                   : isCurrent
                     ? 'border-input bg-card text-ink ring-[3px] ring-ink/10 '
                     : 'border-input bg-card text-muted-foreground  ',
@@ -161,17 +162,16 @@ export function Stepper({
             )}
           >
             {clickable ? (
-              <button
-                type="button"
+              <Pressable
                 onClick={() => onSelect(step.id)}
                 className={cn(
                   itemClass,
-                  'group -mx-2 -my-1 rounded-lg px-2 py-1 text-left font-sans transition-colors duration-150 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-white',
+                  'group -mx-2 -my-1 rounded-md px-2 py-1 text-left font-sans transition-colors duration-150 hover:bg-surface-hover focus-visible:ring-offset-2 focus-visible:ring-offset-background',
                   vertical ? 'w-[calc(100%+16px)]' : 'h-8',
                 )}
               >
                 {content}
-              </button>
+              </Pressable>
             ) : (
               <span
                 aria-current={isCurrent ? 'step' : undefined}

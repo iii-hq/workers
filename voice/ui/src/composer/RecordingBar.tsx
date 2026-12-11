@@ -1,15 +1,16 @@
 /**
- * What the composer's toolbar turns into while you dictate: the live
- * waveform across the row, the time spoken so far, a cross that throws the
- * recording away and a check that stops and puts the text in the message
- * box. It lies over the toolbar (the console makes the toolbar its
+ * What the composer's toolbar turns into while you dictate: one rounded
+ * track with a red recording dot, the live waveform and the time spoken so
+ * far, then a cross that throws the recording away and a blue check (the
+ * Send button's shape and colour) that stops and puts the text in the
+ * message box. It lies over the toolbar (the console makes the toolbar its
  * containing block) and goes once the dictation is over. While the mic is
  * held down for push-to-talk it lets the pointer through, so lifting the
  * finger still lands on the mic.
  */
 
 import { IconButton } from '@iii-dev/console-ui'
-import { Check, X } from 'lucide-react'
+import { Check, X } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { DictationController, DictationStatus } from '../lib/dictation'
 import { deepActiveElement, dictationStartedByTouch, editableTarget, takeFocusOnTouch } from '../lib/focus-target'
@@ -48,22 +49,35 @@ export function RecordingBar({
 
   return (
     <div className="voice-recording-bar" data-status={status} data-holding={holding || undefined} role="group" aria-label="Dictation">
-      <LiveWaveform
-        className="voice-recording-wave"
-        active={status === 'listening'}
-        processing={stopping}
-        getAnalyser={controller.getAnalyser}
-      />
-      <span className="voice-recording-time" aria-label={`${Math.floor(elapsed)} seconds`}>
-        {formatClock(elapsed)}
-      </span>
-      <IconButton label="Cancel dictation" tooltip="Discard" className="voice-recording-cancel" disabled={stopping} onPointerDown={takeFocusOnTouch} onClick={onCancel}>
+      <div className="voice-recording-track">
+        <span className="voice-recording-dot" aria-hidden="true" />
+        <LiveWaveform
+          className="voice-recording-wave"
+          active={status === 'listening'}
+          processing={stopping}
+          getAnalyser={controller.getAnalyser}
+          fadeWidth={32}
+        />
+        <span className="voice-recording-time" aria-label={`${Math.floor(elapsed)} seconds`}>
+          {formatClock(elapsed)}
+        </span>
+      </div>
+      <IconButton
+        label="Cancel dictation"
+        tooltip="Discard"
+        tooltipSide="top"
+        className="voice-recording-cancel"
+        disabled={stopping}
+        onPointerDown={takeFocusOnTouch}
+        onClick={onCancel}
+      >
         <X />
       </IconButton>
       <IconButton
         ref={doneRef}
         label="Finish dictation"
-        tooltip={stopping ? 'Finishing…' : 'Insert the text'}
+        tooltip={stopping ? 'Finishing' : 'Insert the text'}
+        tooltipSide="top"
         className={['voice-recording-done', stopping ? 'is-stopping' : ''].filter(Boolean).join(' ')}
         aria-busy={stopping || undefined}
         onPointerDown={takeFocusOnTouch}

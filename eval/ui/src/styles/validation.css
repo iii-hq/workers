@@ -28,7 +28,7 @@
 
 [data-iii-ui="eval"] .eval-ui-val-label {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 [data-iii-ui="eval"] .eval-ui-val-sr {
@@ -115,7 +115,7 @@
 }
 
 [data-iii-ui="eval"] .eval-ui-val-diff-side[data-side="candidate"] .eval-ui-val-mono {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-alert-strong);
 }
 
@@ -148,7 +148,7 @@
 [data-iii-ui="eval"] .eval-ui-val-title {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.35;
 }
 
@@ -376,7 +376,7 @@
 [data-iii-ui="eval"] .eval-ui-val-heading {
   margin: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 [data-iii-ui="eval"] .eval-ui-val-earlier {
@@ -418,7 +418,7 @@
 [data-iii-ui="eval"] .eval-ui-val-rowhead {
   color: var(--color-ink);
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: normal;
 }
 
@@ -431,7 +431,7 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 1px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="eval"] .eval-ui-val-cell {
@@ -451,7 +451,7 @@
 [data-iii-ui="eval"] .eval-ui-val-sub {
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   font-variant-numeric: tabular-nums;
   color: var(--color-ink-faint);
   overflow-wrap: anywhere;
@@ -651,7 +651,7 @@
 [data-iii-ui="eval"] .eval-ui-val-evidence-figure {
   font-family: var(--font-mono);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   font-variant-numeric: tabular-nums;
 }
 
@@ -739,7 +739,7 @@
 
 [data-iii-ui="eval"] .eval-ui-rv-history-what {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="eval"] .eval-ui-rv-note {
@@ -950,7 +950,7 @@
 
 [data-iii-ui="eval"] .eval-ui-rv-option-label {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 /* A validation under way: one row per side, a segment per run. */
@@ -975,7 +975,7 @@
 }
 
 [data-iii-ui="eval"] .eval-ui-rv-side-state[data-phase="running"] {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 
 [data-iii-ui="eval"] .eval-ui-rv-side-state[data-phase="finished"],

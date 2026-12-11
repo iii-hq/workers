@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import { seedClaudeAccountsForTests } from '@/lib/backend/claude-accounts'
 import type { ChatProject } from '@/lib/backend/projects'
@@ -73,7 +73,7 @@ function render(props: Partial<Parameters<typeof ProjectDialog>[0]> = {}) {
   root = createRoot(host)
   act(() => {
     root?.render(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <ProjectDialog
           open
           onOpenChange={vi.fn()}
@@ -137,12 +137,18 @@ describe('New project / Edit project (§1.3.2)', () => {
     )
     // billing-api took blue, so a new project starts on the next colour.
     expect(swatches).toEqual([
-      'Blue',
-      'Violet, selected',
-      'Teal',
-      'Green',
-      'Amber',
+      'Sky',
+      'Lavender, selected',
+      'Peach',
+      'Mint',
       'Rose',
+      'Periwinkle',
+      'Honey',
+      'Aqua',
+      'Coral',
+      'Matcha',
+      'Orchid',
+      'Titanium',
     ])
     // Two conversations have no project (missing, or "none").
     expect(text).toContain('Bring the 2 conversations already in these folders')

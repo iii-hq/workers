@@ -1,14 +1,16 @@
-import { X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DirectoryPicker } from '@/components/chat/DirectoryPicker'
+import { Button } from '@/components/shadcn/button'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { Dialog } from '@/components/shadcn/dialog'
-import { DialogButton } from '@/components/ui/DialogButton'
 import {
   FormDialogContent,
   FormDialogDescription,
   FormDialogTitle,
 } from '@/components/ui/FormDialog'
+import { IconButton } from '@/components/ui/IconButton'
+import { Pressable } from '@/components/ui/Pressable'
 import { refreshChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import {
@@ -417,7 +419,7 @@ export function ProjectDialog({
                   setName(e.currentTarget.value)
                   if (errors.name) setErrors((c) => ({ ...c, name: undefined }))
                 }}
-                className="h-9 w-full rounded-lg border border-border bg-transparent pr-3 pl-9 text-sm text-ink outline-none transition-[border-color,box-shadow] duration-[var(--motion-duration-control)] placeholder:text-ink-ghost focus-visible:border-ink-faint focus-visible:ring-3 focus-visible:ring-ring/15 aria-invalid:border-alert/60 pointer-coarse:h-11 pointer-coarse:text-base"
+                className="h-9 w-full rounded-md border border-input bg-transparent pr-3 pl-9 shadow-xs text-sm text-ink outline-none transition duration-(--motion-duration-control) placeholder:text-ink-ghost focus-visible:border-ink-faint focus-visible:ring-3 focus-visible:ring-ring/15 aria-invalid:border-alert/60 pointer-coarse:h-11 pointer-coarse:text-base"
               />
             </div>
             {errors.name ? (
@@ -438,15 +440,13 @@ export function ProjectDialog({
             <div
               role="radiogroup"
               aria-labelledby={`${ids}-color`}
-              className="flex items-center gap-1"
+              className="flex flex-wrap items-center gap-1"
             >
               {PROJECT_COLORS.map((option) => {
                 const selected = option.value === color
                 return (
-                  // biome-ignore lint/a11y/useSemanticElements: a swatch row, not a native radio list
-                  <button
+                  <Pressable
                     key={option.value}
-                    type="button"
                     role="radio"
                     aria-checked={selected}
                     aria-label={
@@ -455,14 +455,14 @@ export function ProjectDialog({
                     title={option.label}
                     onClick={() => setColor(option.value)}
                     className={cn(
-                      'flex size-9 items-center justify-center rounded-lg transition-[background-color,box-shadow] duration-[var(--motion-duration-control)] focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 pointer-coarse:size-11',
+                      'flex size-8 items-center justify-center rounded-md transition duration-(--motion-duration-control) pointer-coarse:size-11',
                       selected
-                        ? 'bg-muted ring-1 ring-ink-faint/40'
-                        : 'hover:bg-muted',
+                        ? 'bg-surface-selected ring-1 ring-ink-faint/40'
+                        : 'hover:bg-surface-hover',
                     )}
                   >
                     <ProjectDot color={option.value} size="swatch" />
-                  </button>
+                  </Pressable>
                 )
               })}
             </div>
@@ -495,19 +495,17 @@ export function ProjectDialog({
                   <span className="shrink-0 text-xs text-ink-faint tabular-nums">
                     {plural(countIn(folder))}
                   </span>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${tildePath(folder)}`}
-                    title="Remove folder"
+                  <IconButton
+                    label={`Remove ${tildePath(folder)}`}
+                    tooltip="Remove folder"
                     onClick={() =>
                       setFolders((current) =>
                         current.filter((f) => f !== folder),
                       )
                     }
-                    className="flex size-8 shrink-0 items-center justify-center rounded-md text-ink-faint hover:bg-muted hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 pointer-coarse:size-11"
                   >
                     <X aria-hidden className="size-4" />
-                  </button>
+                  </IconButton>
                 </li>
               ))}
               <li className="flex min-h-10 items-center px-1">
@@ -592,16 +590,17 @@ export function ProjectDialog({
           ) : null}
 
           <div className="sticky -bottom-5 -mx-5 -mb-5 mt-1 flex items-center justify-end gap-2 border-t border-border bg-dialog-surface px-5 py-4">
-            <DialogButton
+            <Button
+              size="lg"
               type="button"
               variant="secondary"
               onClick={() => onOpenChange(false)}
             >
               Cancel
-            </DialogButton>
-            <DialogButton type="submit" disabled={saving}>
+            </Button>
+            <Button size="lg" type="submit" disabled={saving}>
               {editing ? 'Save' : 'Create project'}
-            </DialogButton>
+            </Button>
           </div>
         </form>
       </FormDialogContent>

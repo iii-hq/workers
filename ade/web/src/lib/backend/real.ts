@@ -616,6 +616,25 @@ async function realRemoveQueued(
   return res?.removed !== false
 }
 
+/** `harness::move_queued` — reorder a still-parked message (before another
+ *  row, or to the end). `false` when it was no longer parked. */
+async function realMoveQueued(
+  sessionId: string,
+  entryId: string,
+  beforeEntryId: string | null,
+): Promise<boolean> {
+  const client = await getIiiClient()
+  const res = await client.call<{ moved?: boolean } | null>(
+    'harness::move_queued',
+    {
+      session_id: sessionId,
+      entry_id: entryId,
+      ...(beforeEntryId ? { before_entry_id: beforeEntryId } : {}),
+    },
+  )
+  return res?.moved === true
+}
+
 /**
  * `harness::edit_queued` — replace a still-parked message's content in place,
  * preserving its queue position. Rebuilds the message the same way a send
@@ -1122,6 +1141,7 @@ export const realBackend: ChatBackend = {
   listQueued: realListQueued,
   contextUsage: realContextUsage,
   removeQueued: realRemoveQueued,
+  moveQueued: realMoveQueued,
   editQueued: realEditQueued,
   onQueuedMessage: realOnQueuedMessage,
   onTurnAutocompact,

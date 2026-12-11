@@ -27,7 +27,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
-import { ArrowLeft, Trash2 } from 'lucide-react'
+import { ArrowLeft, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type Subscribe, useStateEvents } from '../lib/events'
 

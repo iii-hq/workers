@@ -21,9 +21,13 @@
  * `postRegionFirst`), so multi-op batches that shift later regions still
  * tag the right lines.
  */
-import { TriangleAlert } from 'lucide-react'
+import { TriangleAlert } from '@iii-workers/icons'
 import { Chip } from '@/components/chat/sandbox/terminal/Terminal'
-import { Hint } from '@/components/ui/Hint'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import {
   Table,
   TableBody,
@@ -410,14 +414,21 @@ function EchoGroupBlock({
     <div className="border-b border-border last:border-b-0 py-1.5 space-y-1">
       <div className="px-3 flex flex-wrap items-center gap-1.5">
         {op ? (
-          <Hint
-            label={formatUpdateOp(op)}
-            className="max-w-[min(64ch,calc(100vw-1rem))]"
-          >
-            <span className="iii-ui-eyebrow cursor-help">
-              op {group.opIndex}
-            </span>
-          </Hint>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span className="iii-ui-eyebrow cursor-help">
+                  op {group.opIndex}
+                </span>
+              }
+            />
+            <TooltipContent
+              side="bottom"
+              className="max-w-[min(64ch,calc(100vw-1rem))]"
+            >
+              {formatUpdateOp(op)}
+            </TooltipContent>
+          </Tooltip>
         ) : (
           <span className="iii-ui-eyebrow">op {group.opIndex}</span>
         )}
@@ -459,17 +470,24 @@ function FileFailureRow({ result }: { result: UpdateFileResult }) {
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-ink">{result.path}</span>
         {result.error ? (
-          <Hint
-            label={result.error.message}
-            className="max-w-[min(64ch,calc(100vw-1rem))]"
-          >
-            <span className="inline-flex items-center gap-1 text-warn cursor-help">
-              <TriangleAlert aria-hidden className="size-4" />
-              <Chip className="bg-warn-muted text-warn">
-                {result.error.code}
-              </Chip>
-            </span>
-          </Hint>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span className="inline-flex items-center gap-1 text-warn cursor-help">
+                  <TriangleAlert aria-hidden className="size-4" />
+                  <Chip className="bg-warn-muted text-warn">
+                    {result.error.code}
+                  </Chip>
+                </span>
+              }
+            />
+            <TooltipContent
+              side="bottom"
+              className="max-w-[min(64ch,calc(100vw-1rem))]"
+            >
+              {result.error.message}
+            </TooltipContent>
+          </Tooltip>
         ) : (
           <span className="text-warn">Error</span>
         )}
@@ -501,7 +519,7 @@ function FileEchoSection({
 
   return (
     <div className="border-b border-border last:border-b-0">
-      <div className="bg-paper-2 border-b border-border px-3 py-1.5 flex flex-wrap items-center gap-1.5">
+      <div className=" border-b border-border px-3 py-1.5 flex flex-wrap items-center gap-1.5">
         {/* Canonical absolute path from the result, not the request. */}
         <span className="font-mono text-xs text-ink">{result.path}</span>
         <OpenInEditorButton path={result.path} line={firstEchoLine(result)} />
@@ -529,7 +547,7 @@ function FileEchoSection({
         </div>
       )}
       {result.echoes_truncated ? (
-        <div className="bg-paper-2 border-t border-border px-3 py-1.5 font-mono text-meta text-warn">
+        <div className=" border-t border-border px-3 py-1.5 font-mono text-meta text-warn">
           ⋯ echo budget (~4 KiB) exhausted before all ops — coder::read-file to
           inspect
         </div>
@@ -600,8 +618,8 @@ export function UpdateFileView({
   const failedCount = resp?.results.filter((r) => !r.success).length ?? 0
 
   return (
-    <div className="border-t border-border bg-bg">
-      <div className="bg-paper-2 border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-border">
+      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="files">{req.files.length}</Chip>
         {showEchoes && failedCount > 0 ? (
           <Chip label="failed" className="bg-warn-muted text-warn">

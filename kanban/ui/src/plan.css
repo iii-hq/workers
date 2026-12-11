@@ -54,7 +54,7 @@
   border-color: var(--kb-hairline);
   color: var(--color-ink-faint);
   font-size: var(--kb-text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-plan-dot {
@@ -89,15 +89,6 @@
   transition: width var(--motion-duration-panel) var(--motion-ease-enter);
 }
 
-[data-iii-ui="kanban"] .kb-plan-glyph {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-}
-
 /* --- list ------------------------------------------------------------------ */
 
 [data-iii-ui="kanban"] .kb-plan-list {
@@ -121,7 +112,7 @@
 [data-iii-ui="kanban"] .kb-plan-group__title {
   color: var(--color-ink-faint);
   font-size: var(--kb-text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-plan-group__count {
@@ -204,7 +195,7 @@
   flex: none;
   max-width: 100%;
   overflow: hidden;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-overflow: ellipsis;
 }
 
@@ -302,7 +293,7 @@
   border-color: var(--kb-hairline);
   color: var(--color-ink-faint);
   font-size: var(--kb-text-sm);
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 
 [data-iii-ui="kanban"] .kb-plan-empty-actions {
@@ -380,7 +371,7 @@
   padding-inline: var(--kb-space-2);
   color: var(--color-ink-faint);
   font-size: var(--kb-text);
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 
 [data-iii-ui="kanban"] .kb-plan-crumbs__sep {
@@ -456,7 +447,7 @@
 [data-iii-ui="kanban"] .kb-plan-title {
   margin: var(--kb-space-2) 0 0;
   font-size: 20px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.015em;
   line-height: 1.3;
 }
@@ -570,7 +561,7 @@
 
 [data-iii-ui="kanban"] .kb-plan-progress__pct {
   font-size: var(--kb-text-lg);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
 }
 
@@ -620,7 +611,7 @@
 
 [data-iii-ui="kanban"] .kb-plan-tile__n {
   font-size: var(--kb-text);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
 }
 
@@ -649,7 +640,7 @@
 [data-iii-ui="kanban"] .kb-plan-section__title {
   margin: 0;
   font-size: var(--kb-text);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-plan-section__count {
@@ -709,7 +700,7 @@
   height: var(--kb-control);
   margin-left: calc(var(--kb-space-1) * -1);
   font-size: var(--kb-text);
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 
 [data-iii-ui="kanban"] .kb-plan-split {
@@ -813,7 +804,7 @@
 [data-iii-ui="kanban"] .kb-plan-callout__title {
   margin: 0;
   font-size: var(--kb-text);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-plan-callout__detail {
@@ -910,7 +901,7 @@
   border-radius: 0;
   color: var(--color-ink-faint);
   font-size: var(--kb-text-sm);
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 
 /* inline edit */
@@ -931,7 +922,7 @@
 [data-iii-ui="kanban"] .kb-plan-head > .kb-plan-edit .kb-plan-edit__input {
   height: 36px;
   font-size: 18px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 [data-iii-ui="kanban"] .kb-plan-edit__area {
@@ -977,7 +968,7 @@
 
 [data-iii-ui="kanban"] .kb-plan-dialog [data-slot="dialog-title"] {
   font-size: var(--kb-text-lg);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-plan-dialog [data-slot="dialog-description"] {
@@ -1023,7 +1014,7 @@
   border-color: var(--kb-hairline);
   border-radius: var(--radius-md);
   font-size: var(--kb-text);
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 
 [data-iii-ui="kanban"] .kb-plan-picker__value {
@@ -1077,13 +1068,6 @@
   outline-offset: 1px;
 }
 
-[data-iii-ui="kanban"] .kb-plan-swatch__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 9999px;
-  background: var(--kb-tone, var(--color-ink-ghost));
-}
-
 [data-iii-ui="kanban"] .kb-plan-facts,
 [data-iii-ui="kanban"] .kb-plan-notes {
   display: flex;
@@ -1116,7 +1100,7 @@
 }
 
 [data-iii-ui="kanban"] .kb-plan-num-inline {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1161,7 +1145,7 @@
 
 [data-iii-ui="kanban"] .kb-plan-choice__line {
   font-size: var(--kb-text);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-plan-modes {
@@ -1196,7 +1180,7 @@
 [data-iii-ui="kanban"] .kb-plan-preview__title {
   margin: 0;
   font-size: var(--kb-text);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-plan-buckets {
@@ -1222,7 +1206,7 @@
 }
 
 [data-iii-ui="kanban"] .kb-plan-bucket__n {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -1280,7 +1264,7 @@
 [data-iii-ui="kanban"] .kb-plan-batch__table th {
   color: var(--color-ink-faint);
   font-size: var(--kb-text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-plan-batch__row[data-off="true"] td {
@@ -1293,7 +1277,7 @@
 }
 
 [data-iii-ui="kanban"] .kb-plan-batch__total td {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-plan-cell--check {

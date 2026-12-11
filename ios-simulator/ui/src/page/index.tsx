@@ -24,11 +24,12 @@ import {
   PageSidebar,
   Selector,
   Skeleton,
+  LiveBadge,
   StatusDot,
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { Plus, Smartphone } from 'lucide-react'
+import { Plus, Smartphone } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_TENANT, type Device, isBooted, ON_DEVICE_CHANGED, runtimeLabel, SimApi } from '../lib/api'
 import { CreateDeviceDialog } from './CreateDevice'
@@ -144,10 +145,9 @@ export function SimulatorsPage({
         title="Simulators"
         description={tenant === DEFAULT_TENANT ? 'iOS Simulators on this Mac' : `Tenant ${tenant}`}
         actions={
-          <span className="ios-ui-live" title={live ? 'Live: updates as simulators change' : 'Polling every 15s'}>
-            <StatusDot tone={live ? 'ok' : 'ink'} pulse={live} aria-hidden />
-            {live ? 'live' : 'polling'}
-          </span>
+          <LiveBadge
+            live={live}
+          />
         }
         onClose={onRequestClose}
       />

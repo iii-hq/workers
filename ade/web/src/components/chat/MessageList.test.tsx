@@ -83,8 +83,8 @@ describe('MessageList function-call groups', () => {
     expect(html).toContain(
       'data-timeline-activity-kind="observer-registration"',
     )
-    expect(html).toContain('lucide-radio-tower')
-    expect(html).toContain('stroke-ok')
+    expect(html).toContain('data-iii-icon="radio-tower"')
+    expect(html).toContain('text-ok')
     expect(html).toContain('data-timeline-activity-kind="function"')
     expect(html).not.toContain('data-function-display-slot=""')
   })

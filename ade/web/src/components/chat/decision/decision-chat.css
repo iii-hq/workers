@@ -40,7 +40,7 @@
 .decision-side-chat-header h2 {
   flex-shrink: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 .decision-side-chat-heading > .decision-meta {
   flex: 1;

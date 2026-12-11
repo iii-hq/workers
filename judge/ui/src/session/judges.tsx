@@ -1,5 +1,5 @@
 import { Button, IconButton, Switch } from '@iii-dev/console-ui'
-import { Check, Plus, Scale, Search, Settings2, Trash2 } from 'lucide-react'
+import { Check, Plus, Scale, Search, Settings2, Trash2 } from '@iii-workers/icons'
 import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import type { JudgeProvider, JudgeSettings } from './engine'
 import { judgeMarkImage } from './marks'
@@ -218,7 +218,7 @@ function judgeRows(
       reason: unknown
         ? undefined
         : !entry
-          ? `judge-${name} is not running`
+          ? `${judgeName(name)} is not running`
           : entry.problem
             ? `Not configured: ${entry.problem}`
             : undefined,
@@ -260,6 +260,8 @@ export interface JudgesPanelProps {
   /** Take a judge's worker out of the project, after asking. */
   onRemove?(target: RemoveTarget): void
   onAdd(): void
+  /** Beside the head's title: what a decision model is (a hover card). */
+  help?: ReactNode
   /**
    * No judge can answer (none running, or only the hosted default that came
    * without its key): the list is an empty state whose one button adds one.
@@ -283,6 +285,7 @@ export function JudgesPanel({
   onConfigure,
   onRemove,
   onAdd,
+  help,
   empty = false,
 }: JudgesPanelProps) {
   const listId = useId()
@@ -347,7 +350,10 @@ export function JudgesPanel({
   return (
     <>
       <div className="judge-ui-session-head">
-        <span className="judge-ui-session-head-title">Judge</span>
+        <span className="judge-ui-session-head-lead">
+          <span className="judge-ui-session-head-title">Decision model</span>
+          {help}
+        </span>
         <span className="judge-ui-session-head-note">Applies from the next turn</span>
       </div>
       {/* Off is a switch, not a choice among judges: off, the agent decides
@@ -358,7 +364,7 @@ export function JudgesPanel({
           the row still lands on it. */}
       <label className="judge-ui-session-toggle" data-off={off || undefined}>
         <span className="judge-ui-session-toggle-copy">
-          <span className="judge-ui-session-option-label">Decision model for this chat</span>
+          <span className="judge-ui-session-option-label">Use in this chat</span>
           <span className="judge-ui-session-option-description">
             {off ? 'Off: the agent decides on its own' : 'On: answers the agent’s small questions'}
           </span>
@@ -524,10 +530,11 @@ export function JudgesPanel({
           <button
             type="button"
             className="judge-ui-session-foot-action"
+            aria-label="Decision model settings"
             onClick={() => onConfigure(settingsTarget(settings))}
           >
             <Settings2 size={16} aria-hidden />
-            Decision model settings
+            Settings
           </button>
         ) : (
           <span />

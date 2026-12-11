@@ -10,7 +10,7 @@ import {
   WorkerConfigurationDialog,
   type WorkerConfigurationPanelProps,
 } from '@iii-dev/console-ui'
-import { ArrowLeft, ChevronDown, CircleOff, Info, MousePointerClick, SearchCode, Wrench } from 'lucide-react'
+import { ArrowLeft, ChevronDown, CircleOff, Info, MousePointerClick, SearchCode, Wrench } from '@iii-workers/icons'
 import {
   type ComponentType,
   type KeyboardEvent,
@@ -559,7 +559,7 @@ export function JudgeSessionPicker({
   const choiceLabel = off
     ? 'No decision model'
     : notRunning
-      ? 'Add a decision model'
+      ? 'Decision model'
       : shown.current
         ? judgeName(shown.current)
         : settings?.provider
@@ -578,7 +578,7 @@ export function JudgeSessionPicker({
       : noneAnswers
         ? 'No decision model can answer yet. Add one'
         : !effectiveEntry
-          ? `judge-${effective} is not running`
+          ? `${judgeName(effective)} is not running`
           : effectiveEntry.problem
             ? `${judgeName(effective)} is not configured: ${effectiveEntry.problem}`
             : null
@@ -658,6 +658,16 @@ export function JudgeSessionPicker({
                 onRemove={askRemove}
                 onAdd={openAdd}
                 empty={noneAnswers}
+                help={
+                  <IconButton
+                    label="What is the decision model?"
+                    tooltip={<JudgeHelp />}
+                    tooltipSide="right"
+                    className="judge-ui-session-help-button"
+                  >
+                    <Info size={16} strokeWidth={1.5} aria-hidden />
+                  </IconButton>
+                }
               />
             </PickerPage>
             <PickerPage page="add" active={page === 'add'}>
@@ -717,14 +727,6 @@ export function JudgeSessionPicker({
           </div>
         </DropdownMenuContent>
       </DropdownMenu>
-      <IconButton
-        label="What is the decision model?"
-        tooltip={<JudgeHelp />}
-        tooltipSide="top"
-        className="judge-ui-session-help-button"
-      >
-        <Info size={16} strokeWidth={1.5} aria-hidden />
-      </IconButton>
       <WorkerConfigurationDialog configurationId={settingsDialog} onClose={() => setSettingsDialog(null)} />
       <ConfirmDialog
         open={removing !== null}

@@ -12,8 +12,9 @@ import {
   Layers,
   Plus,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { LiveRegion } from '@/components/ui/LiveRegion'
@@ -575,31 +576,16 @@ function WorkersPage({
         }
         actions={
           <>
-            <span
-              className="wk-live mr-1 inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-inter text-xs text-muted-foreground"
-              role="status"
-            >
-              <span
-                aria-hidden
-                className={cn(
-                  'size-2 rounded-full',
-                  live.error
-                    ? 'bg-warn'
-                    : live.live
-                      ? 'bg-ok pulse-dot'
-                      : 'bg-ink-ghost ',
-                )}
-              />
-              {live.error
-                ? 'daemon unreachable'
-                : live.live
-                  ? 'live'
-                  : 'polling'}
-            </span>
+            <LiveBadge
+              live={live.live}
+              error={Boolean(live.error)}
+              label={live.error ? 'Daemon unreachable' : undefined}
+              className="wk-live mr-1"
+            />
             <Button
-              variant="outline"
+              variant="secondary"
               size="default"
-              className="wk-add-worker wk-press font-inter"
+              className="wk-add-worker wk-press"
               // Named here: in a narrow pane the label folds to the +.
               aria-label="Add worker"
               onClick={() => setAdding(true)}
@@ -619,7 +605,7 @@ function WorkersPage({
               {narrow ? (
                 <Button
                   variant="ghost"
-                  className="wk-back wk-press font-inter"
+                  className="wk-back wk-press"
                   onClick={() => setDrilled(false)}
                 >
                   <ChevronLeft data-icon="inline-start" />
@@ -641,7 +627,7 @@ function WorkersPage({
                   action={
                     <Button
                       variant="outline"
-                      className="wk-press font-inter"
+                      className="wk-press"
                       onClick={live.refresh}
                     >
                       Retry
@@ -700,7 +686,7 @@ function WorkersPage({
                       activity.operationId ? (
                         <Button
                           variant="ghost"
-                          className="wk-press font-inter"
+                          className="wk-press"
                           onClick={() =>
                             void api.cancel(activity.operationId as string)
                           }

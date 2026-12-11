@@ -5,8 +5,18 @@
    announced once. */
 
 import type { Host, LiveAnnouncement } from '@iii-dev/console-ui'
-import { LiveRegion, Tabs, TabsContent, TabsList, TabsTrigger, Toolbar, Tooltip } from '@iii-dev/console-ui'
-import { Minus } from 'lucide-react'
+import {
+  LiveRegion,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  Toolbar,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@iii-dev/console-ui'
+import { Minus } from '@iii-workers/icons'
 import { memo, useEffect, useRef, useState } from 'react'
 import { GitLogTab } from './GitLogTab'
 import { GitWorktreesTab } from './GitWorktreesTab'
@@ -102,10 +112,15 @@ function GitToolWindowView({
           aria-label="Git"
           className="shui-git-bar"
           end={
-            <Tooltip label="Hide Git (Shift+Alt+G)">
-              <button type="button" className="shui-terminal-action" onClick={onHide} aria-label="Hide Git">
-                <Minus aria-hidden />
-              </button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button type="button" className="shui-terminal-action" onClick={onHide} aria-label="Hide Git">
+                    <Minus aria-hidden />
+                  </button>
+                }
+              />
+              <TooltipContent side="bottom">Hide Git (Shift+Alt+G)</TooltipContent>
             </Tooltip>
           }
         >

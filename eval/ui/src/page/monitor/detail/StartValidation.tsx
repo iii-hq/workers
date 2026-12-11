@@ -15,7 +15,7 @@ import {
   Plug,
   RefreshCw,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { EvalApi } from '../../../api'
 import type { CatalogModel, E2eCatalogScenario, SuggestionReview, ValidationLink, ValidationPlan } from '../../../types'

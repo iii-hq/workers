@@ -15,7 +15,7 @@ import {
   DropdownMenuTrigger,
   type Host,
 } from '@iii-dev/console-ui'
-import { Settings } from 'lucide-react'
+import { Settings } from '@iii-workers/icons'
 import { type ComponentType, Fragment, type ReactElement, useEffect, useRef, useState } from 'react'
 import {
   type ActiveProfile,

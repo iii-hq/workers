@@ -24,16 +24,16 @@ import {
   ShadcnDropdownMenuItem,
   ShadcnDropdownMenuTrigger,
   ShadcnInput,
-  ShadcnTooltip,
-  ShadcnTooltipContent,
-  ShadcnTooltipTrigger,
   Skeleton,
   StatusPanel,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
   useConfirm,
 } from '@iii-dev/console-ui'
 import { copyText } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { ArrowUpCircle, Clock, Ellipsis, Plus, Puzzle, RefreshCw, Trash2 } from 'lucide-react'
+import { ArrowUpCircle, Clock, Ellipsis, Plus, Puzzle, RefreshCw, Trash2 } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ago } from '../lib/format'
 import { type BrowserRow, CopyGlyph } from '../page/browser'
@@ -397,16 +397,16 @@ function CopyLine({ value, label }: { value: string; label: string }) {
   return (
     <div className="dir-dev-line">
       <code className="dir-mono">{value}</code>
-      <ShadcnTooltip>
-        <ShadcnTooltipTrigger
+      <Tooltip>
+        <TooltipTrigger
           render={
             <ShadcnButton variant="ghost" size="icon-sm" aria-label={copied ? 'Copied' : label} onClick={copy}>
               <CopyGlyph copied={copied} />
             </ShadcnButton>
           }
         />
-        <ShadcnTooltipContent>{copied ? 'Copied' : label}</ShadcnTooltipContent>
-      </ShadcnTooltip>
+        <TooltipContent>{copied ? 'Copied' : label}</TooltipContent>
+      </Tooltip>
     </div>
   )
 }

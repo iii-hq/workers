@@ -24,7 +24,7 @@ import {
   Toolbar,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { CircleAlert, KeyRound, Link2, Maximize, Table2 } from 'lucide-react'
+import { CircleAlert, KeyRound, Link2, Maximize, Table2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { schemaDiagram } from '../lib/rpc'
 import { useDatabaseRead } from './useDatabaseRead'

@@ -29,7 +29,7 @@ import {
   FileX,
   FlaskConical,
   MessageSquare,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useEffect, useId, useState } from 'react'
 import type { EvalApi } from '../../../api'

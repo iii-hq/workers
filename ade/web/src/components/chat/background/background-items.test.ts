@@ -273,7 +273,7 @@ describe('the tray', () => {
 
   it('labels the chip on the call (§3.4)', () => {
     expect(chipLabel(item({ n: 2 }))).toBe('Running in background · shell 2')
-    expect(chipLabel(item({ state: 'stopping' }))).toBe('Stopping… · shell 1')
+    expect(chipLabel(item({ state: 'stopping' }))).toBe('Stopping · shell 1')
     expect(chipLabel(item({ kind: 'monitor', eventCount: 34 }))).toBe(
       'Monitoring · 34 events',
     )
@@ -304,7 +304,7 @@ describe('the tray', () => {
     expect(itemMeta(item(), T0 + 252_000)).toBe('npm run dev · 4:12')
     // The row's button turns into a spinner; the words say it, the clock runs on.
     expect(itemMeta(item({ state: 'stopping' }), T0 + 252_000)).toBe(
-      'npm run dev · Stopping… · 4:12',
+      'npm run dev · Stopping · 4:12',
     )
     expect(itemMeta(item({ kind: 'monitor', eventCount: 1 }), T0 + 5_000)).toBe(
       '1 event · 0:05',

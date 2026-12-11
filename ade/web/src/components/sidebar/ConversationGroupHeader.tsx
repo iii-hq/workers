@@ -1,16 +1,22 @@
-import { ChevronRight, Plus } from 'lucide-react'
+import { ChevronRight, Plus } from '@iii-workers/icons'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { HarnessMark } from '@/components/chat/HarnessMark'
 import { FolderGlyph, ProjectDot } from '@/components/projects/ProjectDot'
+import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
   DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
-import { Hint } from '@/components/ui/Hint'
-import { QuietIconButton } from '@/components/ui/QuietIconButton'
+import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
+import { Pressable } from '@/components/ui/Pressable'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
 import { cn } from '@/lib/utils'
 import type { ReorderHandlers } from './ConversationSidebar'
@@ -106,13 +112,12 @@ export function ConversationGroupHeader({
     // A harness's section: its logo in the rows' glyph column, so it sits
     // right above the chats' state dots, then its name in full ink.
     return (
-      <button
-        type="button"
+      <Pressable
         aria-expanded={!collapsed}
         onClick={onToggle}
         data-harness-section={harnessId}
         className={cn(
-          'conversation-group-header conversation-harness-header iii-ui-motion-control mt-2 flex w-full min-w-0 items-center gap-2.5 rounded-sm border-0 bg-transparent pr-3 pl-3 text-left font-inter text-sm font-medium text-ink transition-colors hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-1 focus-visible:ring-ring/50',
+          'conversation-group-header iii-ui-motion-control mt-2 flex w-full min-w-0 items-center gap-2.5 rounded-sm border-0 bg-transparent pr-3 pl-3 text-left font-inter text-sm font-medium text-ink transition-colors hover:bg-surface-hover',
           narrow ? 'min-h-11' : 'min-h-8',
         )}
       >
@@ -131,17 +136,16 @@ export function ConversationGroupHeader({
         >
           {count}
         </span>
-      </button>
+      </Pressable>
     )
   }
   return (
-    <button
-      type="button"
+    <Pressable
       aria-expanded={!collapsed}
       title={title}
       onClick={onToggle}
       className={cn(
-        'conversation-group-header iii-ui-motion-control mt-1.5 flex w-full min-w-0 items-center rounded-sm border-0 bg-transparent pr-3 pl-2.5 text-left font-inter font-medium text-ink-ghost transition-colors hover:bg-surface-hover hover:text-ink-faint focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-1 focus-visible:ring-ring/50',
+        'conversation-group-header iii-ui-motion-control mt-1.5 flex w-full min-w-0 items-center rounded-sm border-0 bg-transparent pr-3 pl-2.5 text-left font-inter font-medium text-ink-ghost transition-colors hover:bg-surface-hover hover:text-ink-faint',
         narrow ? 'min-h-11 text-sm' : 'min-h-7 text-sm',
       )}
     >
@@ -159,7 +163,7 @@ export function ConversationGroupHeader({
       >
         {count}
       </span>
-    </button>
+    </Pressable>
   )
 }
 
@@ -194,7 +198,11 @@ function ChatProjectHeader({
   const folders = project.folders.length
   // The header shows it with the pointer on the project (conversation-tree.css).
   const plus = (
-    <QuietIconButton data-project-new="" size={narrow ? 'touch' : 'default'} />
+    <Button
+      variant="quiet"
+      size={narrow ? 'icon-touch' : 'icon-sm'}
+      data-project-new=""
+    />
   )
   const plusLabel = `New conversation in ${project.name}`
   return (
@@ -208,12 +216,11 @@ function ChatProjectHeader({
       )}
     >
       {reorder ? <span aria-hidden className="reorder-grip" /> : null}
-      <button
-        type="button"
+      <Pressable
         aria-expanded={!collapsed}
         title={project.folders.map(tildePath).join('\n')}
         onClick={onToggle}
-        className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-3 text-left font-inter focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-1 focus-visible:ring-ring/50"
+        className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-3 text-left font-inter"
       >
         <ProjectDot color={project.color} />
         <span
@@ -238,37 +245,48 @@ function ChatProjectHeader({
             !collapsed && 'rotate-90',
           )}
         />
-      </button>
+      </Pressable>
       {onCreateIn && folders === 1 ? (
-        <Hint label={plusLabel} disabled={narrow}>
-          <QuietIconButton
-            data-project-new=""
-            size={narrow ? 'touch' : 'default'}
-            aria-label={plusLabel}
-            onClick={() => onCreateIn(project.folders[0])}
-          >
-            <Plus className="size-4" aria-hidden />
-          </QuietIconButton>
-        </Hint>
+        <Tooltip disabled={narrow}>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="quiet"
+                data-project-new=""
+                size={narrow ? 'icon-touch' : 'icon-sm'}
+                aria-label={plusLabel}
+                onClick={() => onCreateIn(project.folders[0])}
+              >
+                <Plus className="size-4" aria-hidden />
+              </Button>
+            }
+          />
+          <TooltipContent side="bottom">{plusLabel}</TooltipContent>
+        </Tooltip>
       ) : onCreateIn && folders > 1 ? (
         <DropdownMenu>
-          <Hint label={plusLabel} disabled={narrow}>
-            <DropdownMenuTrigger aria-label={plusLabel} render={plus}>
-              <Plus className="size-4" aria-hidden />
-            </DropdownMenuTrigger>
-          </Hint>
+          <Tooltip disabled={narrow}>
+            <TooltipTrigger
+              render={
+                <DropdownMenuTrigger aria-label={plusLabel} render={plus}>
+                  <Plus className="size-4" aria-hidden />
+                </DropdownMenuTrigger>
+              }
+            />
+            <TooltipContent side="bottom">{plusLabel}</TooltipContent>
+          </Tooltip>
           <ChatMenuContent align="end" sideOffset={6} className="min-w-56">
             <DropdownMenuGroup>
               <DropdownMenuLabel>Choose a folder</DropdownMenuLabel>
               {project.folders.map((folder) => (
                 <ChatMenuItem key={folder} onClick={() => onCreateIn(folder)}>
                   <FolderGlyph color={project.color} />
-                  <span
-                    data-keep-mono=""
-                    className="truncate font-mono text-xs"
-                  >
-                    {tildePath(folder)}
-                  </span>
+                  <MiddleTruncatePath
+                    keepMono
+                    path={tildePath(folder)}
+                    title={folder}
+                    className="font-mono text-xs"
+                  />
                 </ChatMenuItem>
               ))}
             </DropdownMenuGroup>
@@ -308,12 +326,11 @@ function ProjectHeader({
       )}
     >
       {reorder ? <span aria-hidden className="reorder-grip" /> : null}
-      <button
-        type="button"
+      <Pressable
         aria-expanded={!collapsed}
         title={title}
         onClick={onToggle}
-        className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-1 focus-visible:ring-ring/50"
+        className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
       >
         <span data-project-icon="" className="inline-flex">
           <FolderGlyph />
@@ -332,18 +349,24 @@ function ProjectHeader({
         >
           {count}
         </span>
-      </button>
+      </Pressable>
       {onCreate ? (
-        <Hint label={`New chat in ${label}`} disabled={narrow}>
-          <QuietIconButton
-            data-project-new=""
-            size={narrow ? 'touch' : 'default'}
-            onClick={onCreate}
-            aria-label={`New chat in ${label}`}
-          >
-            <Plus className="size-4" aria-hidden />
-          </QuietIconButton>
-        </Hint>
+        <Tooltip disabled={narrow}>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="quiet"
+                data-project-new=""
+                size={narrow ? 'icon-touch' : 'icon-sm'}
+                onClick={onCreate}
+                aria-label={`New chat in ${label}`}
+              >
+                <Plus className="size-4" aria-hidden />
+              </Button>
+            }
+          />
+          <TooltipContent side="bottom">{`New chat in ${label}`}</TooltipContent>
+        </Tooltip>
       ) : null}
       {menu}
     </div>

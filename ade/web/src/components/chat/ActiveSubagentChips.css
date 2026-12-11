@@ -8,12 +8,14 @@
   color: var(--subagent-chip-tone);
 }
 
-.active-subagent-chip:hover {
-  background-color: color-mix(
-    in oklab,
-    var(--subagent-chip-tone) 17%,
-    var(--color-panel)
-  );
+@media (hover: hover) and (pointer: fine) {
+  .active-subagent-chip:hover {
+    background-color: color-mix(
+      in oklab,
+      var(--subagent-chip-tone) 17%,
+      var(--color-panel)
+    );
+  }
 }
 
 /* Identity tints are the theme-aware glyph tokens (index.css), never raw hex. */

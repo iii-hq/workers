@@ -1203,12 +1203,14 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
 export declare const Badge: React.ComponentType<BadgeProps>
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  /** The action looks are `primary`, `secondary` and `destructive` (all
-      `rounded-xl` Inter 14px, the console's shadcn Button). `pill` and
-      `terminal` resolve to secondary, `wiggle` to primary; `ghost` and
-      `icon` are for icon-only chrome. */
-  variant?: 'primary' | 'secondary' | 'destructive' | 'ghost' | 'pill' | 'icon' | 'terminal' | 'wiggle'
-  size?: 'sm' | 'md' | 'lg' | 'icon'
+  /** The action looks are `primary`, `secondary` and `destructive` (the
+      console's one shadcn Button, Inter 14px). `pill` and `terminal`
+      resolve to secondary, `wiggle` to primary; `quiet` (alias `ghost`,
+      `icon`) is icon-only chrome resting in the faint ink. */
+  variant?: 'primary' | 'secondary' | 'destructive' | 'quiet' | 'ghost' | 'pill' | 'icon' | 'terminal' | 'wiggle'
+  /** Heights follow `--spacing-control-*`: sm 32, md/lg 36; `icon-*` are
+      squares (xs 24, sm 28, icon 32, lg 36, touch 44). */
+  size?: 'sm' | 'md' | 'lg' | 'icon' | 'icon-xs' | 'icon-sm' | 'icon-lg' | 'icon-touch'
   /** Render as the child element (Radix Slot) instead of a `<button>`. */
   asChild?: boolean
 }
@@ -1334,6 +1336,9 @@ export declare const ImageThumbnailButton: React.ComponentType<
 export interface IconButtonProps extends Omit<ButtonProps, 'size'> {
   /** Required accessible name; also the default tooltip content. */
   label: string
+  /** The square on the control-height scale: xs 24, sm 28, md 32 (default),
+      lg 36, touch 44. */
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'touch'
   tooltip?: React.ReactNode | false
   tooltipSide?: 'top' | 'right' | 'bottom' | 'left'
 }
@@ -1920,6 +1925,41 @@ export interface StatusDotProps extends React.HTMLAttributes<HTMLSpanElement> {
 }
 export declare const StatusDot: React.ComponentType<StatusDotProps>
 
+/** The one "this page is live" mark for page headers: an outlined pill, a
+    green dot haloed in its tint and "Live" in 13px Inter; grey "Polling"
+    when not live, amber "Unreachable" on `error`. `label` renames the
+    words; say what live means here in `title`. Never hand-roll one. */
+export interface LiveBadgeProps extends Omit<React.HTMLAttributes<HTMLSpanElement>, 'children'> {
+  live: boolean
+  error?: boolean
+  label?: React.ReactNode
+}
+export declare const LiveBadge: React.ComponentType<LiveBadgeProps>
+
+/** The console's folder glyph, the one chat shows beside a project: a
+    filled folder in the project's colour, or a plain folder in the quiet
+    ink without one (a folder that is no project, or all projects). 16px
+    (`dot`) beside a name, 20px (`swatch`) as a colour choice. */
+export type ProjectFolderColor =
+  | 'blue'
+  | 'purple'
+  | 'teal'
+  | 'green'
+  | 'amber'
+  | 'rose'
+  | 'peach'
+  | 'periwinkle'
+  | 'coral'
+  | 'matcha'
+  | 'orchid'
+  | 'titanium'
+export interface ProjectFolderProps {
+  color?: ProjectFolderColor
+  size?: 'dot' | 'swatch'
+  className?: string
+}
+export declare const ProjectFolder: React.ComponentType<ProjectFolderProps>
+
 export interface StatusPanelProps extends React.HTMLAttributes<HTMLDivElement> {
   variant?: 'info' | 'success' | 'warn' | 'alert'
   icon?: React.ReactNode
@@ -1999,30 +2039,46 @@ export interface TerminalStreamProps {
     a private stream pane in a worker asset; import this instead. */
 export declare const TerminalStream: React.ComponentType<TerminalStreamProps>
 
-/** The console's shadcn (Base UI) tooltip behind its first, Radix-shaped API:
-    the console app provides the provider (shared open delay, instant
-    neighbours); compose Root/Trigger/Content, or pass `label` to wrap
-    `children` as the trigger with that content. */
+/** The stock shadcn (base-nova, Base UI) tooltip: the inverse pill with an
+    arrow. The console mounts the provider (shared delay group) at its root.
+    Compose Root/Trigger/Content; the trigger takes its element through
+    `render` (Base UI), never Radix `asChild`:
+
+      <Tooltip>
+        <TooltipTrigger render={<button aria-label="Save" />} />
+        <TooltipContent side="bottom">Save <ShadcnKbd>⌘S</ShadcnKbd></TooltipContent>
+      </Tooltip>
+
+    Content defaults to side `top`, sideOffset 4. Keep its text plain (no
+    page-ink colours); a shortcut goes in `ShadcnKbd`. */
 export interface TooltipProps {
   open?: boolean
   defaultOpen?: boolean
-  onOpenChange?(open: boolean): void
-  delayDuration?: number
-  /** Shorthand: `children` become the trigger (`asChild`) and this the content. */
-  label?: React.ReactNode
+  onOpenChange?: (open: boolean) => void
+  disabled?: boolean
   children?: React.ReactNode
 }
 export declare const Tooltip: React.ComponentType<TooltipProps>
-export interface TooltipTriggerProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  asChild?: boolean
+export interface TooltipTriggerProps extends Omit<React.HTMLAttributes<HTMLElement>, 'className'> {
+  className?: string
+  /** The element that becomes the trigger; defaults to a `<button>`. */
+  render?: ShadcnRender
+  /** Open delay in ms (the provider's shared delay otherwise). */
+  delay?: number
+  /** Close delay in ms. */
+  closeDelay?: number
+  /** Whether clicking the trigger closes the tooltip (default true). */
+  closeOnClick?: boolean
+  /** Keeps the tooltip shut; does not disable the trigger element itself. */
+  disabled?: boolean
 }
 export declare const TooltipTrigger: React.ComponentType<TooltipTriggerProps>
-export interface TooltipContentProps extends React.HTMLAttributes<HTMLDivElement> {
-  side?: 'top' | 'right' | 'bottom' | 'left'
-  align?: 'start' | 'center' | 'end'
+export interface TooltipContentProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'className'> {
+  className?: string
+  side?: 'top' | 'bottom' | 'left' | 'right' | 'inline-start' | 'inline-end'
   sideOffset?: number
-  collisionPadding?: number
-  avoidCollisions?: boolean
+  align?: 'start' | 'center' | 'end'
+  alignOffset?: number
 }
 export declare const TooltipContent: React.ComponentType<TooltipContentProps>
 
@@ -2258,8 +2314,8 @@ type ShadcnRender = React.ReactElement
 /* Button — the console's one button. `default` is the primary action,
    `secondary` the alternative, `destructive` delete/remove; `ghost` and the
    `icon*` sizes are toolbar chrome. Inter 14px, rounded-xl. */
-export type ShadcnButtonVariant = 'default' | 'secondary' | 'outline' | 'destructive' | 'ghost' | 'link'
-export type ShadcnButtonSize = 'default' | 'xs' | 'sm' | 'lg' | 'icon' | 'icon-xs' | 'icon-sm' | 'icon-lg'
+export type ShadcnButtonVariant = 'default' | 'secondary' | 'outline' | 'destructive' | 'ghost' | 'quiet' | 'hairline' | 'muted' | 'link'
+export type ShadcnButtonSize = 'default' | 'xs' | 'sm' | 'lg' | 'touch' | 'icon' | 'icon-xs' | 'icon-sm' | 'icon-lg' | 'icon-touch'
 export interface ShadcnButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'className'> {
   className?: string
   variant?: ShadcnButtonVariant
@@ -2302,29 +2358,20 @@ export declare const ShadcnDialogFooter: React.ComponentType<ShadcnDialogFooterP
 export declare const ShadcnDialogTitle: React.ComponentType<Omit<React.HTMLAttributes<HTMLHeadingElement>, 'className'> & { className?: string }>
 export declare const ShadcnDialogDescription: React.ComponentType<Omit<React.HTMLAttributes<HTMLParagraphElement>, 'className'> & { className?: string }>
 
-/* Tooltip — the inverse 12px pill with an arrow. The console mounts the
-   provider (shared delay group) at its root. */
-export interface ShadcnTooltipProps {
-  open?: boolean
-  defaultOpen?: boolean
-  onOpenChange?: (open: boolean) => void
-  disabled?: boolean
-  children?: React.ReactNode
-}
-export declare const ShadcnTooltip: React.ComponentType<ShadcnTooltipProps>
-export interface ShadcnTooltipTriggerProps extends Omit<React.HTMLAttributes<HTMLElement>, 'className'> {
-  className?: string
-  render?: ShadcnRender
-  delay?: number
-}
-export declare const ShadcnTooltipTrigger: React.ComponentType<ShadcnTooltipTriggerProps>
-export interface ShadcnTooltipContentProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'className'> {
-  className?: string
-  side?: 'top' | 'bottom' | 'left' | 'right' | 'inline-start' | 'inline-end'
-  sideOffset?: number
-  align?: 'start' | 'center' | 'end'
-}
-export declare const ShadcnTooltipContent: React.ComponentType<ShadcnTooltipContentProps>
+/* Tooltip — the same components as `Tooltip`/`TooltipTrigger`/`TooltipContent`,
+   kept under these names for already-published worker bundles. */
+/** @deprecated Use `TooltipProps`. */
+export type ShadcnTooltipProps = TooltipProps
+/** @deprecated Use `Tooltip`; this is the same component. */
+export declare const ShadcnTooltip: React.ComponentType<TooltipProps>
+/** @deprecated Use `TooltipTriggerProps`. */
+export type ShadcnTooltipTriggerProps = TooltipTriggerProps
+/** @deprecated Use `TooltipTrigger`; this is the same component. */
+export declare const ShadcnTooltipTrigger: React.ComponentType<TooltipTriggerProps>
+/** @deprecated Use `TooltipContentProps`. */
+export type ShadcnTooltipContentProps = TooltipContentProps
+/** @deprecated Use `TooltipContent`; this is the same component. */
+export declare const ShadcnTooltipContent: React.ComponentType<TooltipContentProps>
 
 /* Card — rounded-xl card with a hairline ring; `size="sm"` tightens it. */
 export interface ShadcnCardProps extends React.HTMLAttributes<HTMLDivElement> {

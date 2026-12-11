@@ -3,9 +3,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { PageSidebar, type PageSidebarProps } from './PageSidebar'
-import { TooltipProvider } from './Tooltip'
-
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -20,7 +19,7 @@ function mount(props: PageSidebarProps) {
   const render = (next: PageSidebarProps) =>
     act(() =>
       root.render(
-        <TooltipProvider delayDuration={0}>
+        <TooltipProvider delay={0}>
           <PageSidebar label="side" {...next}>
             <button type="button">inside</button>
           </PageSidebar>

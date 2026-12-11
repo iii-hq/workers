@@ -317,6 +317,20 @@ export const MobileProjectStrip: Story = {
   ),
 }
 
+/** Desktop with the folder tray above the card, at the bottom of a pane
+ * like in a chat: type `/` or `@` and the menu hangs above the tray. */
+export const DesktopTray: Story = {
+  name: 'desktop, folder tray',
+  render: () => (
+    <div className="flex min-h-[720px] flex-col justify-end">
+      <ComposerHarness
+        initialModel="codex::gpt-5.6-terra"
+        initialWorkingDir="/workspace/workers"
+      />
+    </div>
+  ),
+}
+
 export const Streaming: Story = {
   name: 'disabled (streaming)',
   render: () => (

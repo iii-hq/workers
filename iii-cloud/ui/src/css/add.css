@@ -37,7 +37,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-step[data-state='now'] {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-step + .iii-cloud-add-step::before {
   content: '';
@@ -68,11 +68,11 @@
   border-color: var(--color-ink);
   background: var(--color-ink);
   color: var(--color-panel);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 /* The numerals of "What happens next" */
 [data-iii-ui='iii-cloud'] .iii-cloud-add-dot.iii-cloud-add-num {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-step[data-state='done'] .iii-cloud-add-dot {
   color: var(--color-ink);
@@ -100,7 +100,7 @@
   line-height: 18px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-bartitle {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 /* The way back is 44 square. */
 [data-iii-ui='iii-cloud'] .iii-cloud-add-bar > button {
@@ -370,7 +370,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-foot-note a {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-decoration: underline;
 }
 
@@ -394,7 +394,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-paneltitle {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 /* The review: label, value, action (the shared DetailRow) in the board's measures */
@@ -427,7 +427,7 @@
 /* A value in ink at 500: the project, the environment, the team inside a note. */
 [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-add-val {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 /* The GitHub row says it in ink at 14. */
 [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-value > .iii-cloud-add-where {
@@ -599,7 +599,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-gh-chip .iii-cloud-linkbtn {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-gh-chip svg {
   width: 14px;
@@ -635,12 +635,12 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard dd {
   margin: 0;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard dd.iii-cloud-mono {
   font-size: 13px;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-waitscard {
   grid-template-columns: minmax(0, 1fr);

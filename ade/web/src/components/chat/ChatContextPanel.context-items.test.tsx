@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { parseContextItems } from '@/lib/backend/context-items'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import { getChatMessageFocus, resetTraceLinksForTests } from '@/lib/trace-links'
@@ -100,7 +100,7 @@ async function render(
   root = createRoot(container)
   await act(async () => {
     root?.render(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <ChatContextPanel
           conversation={conversation}
           conversations={[conversation]}

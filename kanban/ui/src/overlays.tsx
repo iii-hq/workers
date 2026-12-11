@@ -1,11 +1,18 @@
 import {
   Button,
   Chip,
+  type ConfigFormProps,
+  type Host,
   Input,
+  iii,
   ListItem,
   RawValueInput,
   Select,
   SettingsDeck,
+  SettingsField,
+  SettingsList,
+  SettingsRow,
+  SettingsSection,
   ShadcnButton,
   ShadcnDialog,
   ShadcnDialogContent,
@@ -13,27 +20,20 @@ import {
   ShadcnDialogTitle,
   ShadcnSwitch,
   ShadcnTextarea,
-  SettingsField,
-  SettingsList,
-  SettingsRow,
-  SettingsSection,
-  iii,
-  type ConfigFormProps,
-  type Host,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ChevronRight, Plus, Trash2 } from 'lucide-react'
+import { ChevronRight, Plus, Trash2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import {
-  PLAN_CHANGED_EVENT,
-  api,
-  statusLabel,
   type AgentProfile,
+  api,
   type Column,
   type ConfigInfo,
+  PLAN_CHANGED_EVENT,
+  statusLabel,
   type Ticket,
 } from './shared'
-import { NO_FACETS, laneName, resolveDefaults, type Facets, type NewTicketDefaults, type Plan } from './subtask-rules'
+import { type Facets, laneName, type NewTicketDefaults, NO_FACETS, type Plan, resolveDefaults } from './subtask-rules'
 import { AssigneePicker, ParentPicker, PriorityMenu, ProjectPicker, ReleasePicker, StatusMenu } from './ui/properties'
 
 type CreateTicketDialogProps = {
@@ -249,9 +249,21 @@ export function CreateTicketDialog({
             status={status}
           />
           <PriorityMenu onChange={setPriority} priorities={priorities} priority={priority} />
-          <AssigneePicker agents={agents} onChange={(next) => setAssignee(next ?? undefined)} value={assignee ?? null} />
-          <ProjectPicker onChange={(next) => setFacet('project', next)} projects={plan?.projects ?? null} value={facets.project} />
-          <ReleasePicker onChange={(next) => setFacet('release', next)} releases={plan?.releases ?? null} value={facets.release} />
+          <AssigneePicker
+            agents={agents}
+            onChange={(next) => setAssignee(next ?? undefined)}
+            value={assignee ?? null}
+          />
+          <ProjectPicker
+            onChange={(next) => setFacet('project', next)}
+            projects={plan?.projects ?? null}
+            value={facets.project}
+          />
+          <ReleasePicker
+            onChange={(next) => setFacet('release', next)}
+            releases={plan?.releases ?? null}
+            value={facets.release}
+          />
           <ParentPicker
             current={null}
             onChange={(next) => setFacet('parent', next)}
@@ -262,7 +274,9 @@ export function CreateTicketDialog({
         </div>
         {prefilledAny || error ? (
           <div className="kb-new-ticket__notes">
-            {prefilledAny ? <p className="kb-field__hint">Project, release or parent prefilled from the swimlane.</p> : null}
+            {prefilledAny ? (
+              <p className="kb-field__hint">Project, release or parent prefilled from the swimlane.</p>
+            ) : null}
             {error ? (
               <p className="kb-field__error" role="alert">
                 {error}
@@ -279,7 +293,12 @@ export function CreateTicketDialog({
           <ShadcnButton onClick={() => onOpenChange(false)} size="sm" type="button" variant="ghost">
             Cancel
           </ShadcnButton>
-          <ShadcnButton disabled={busy || title.trim().length === 0} onClick={() => void submit()} size="sm" type="button">
+          <ShadcnButton
+            disabled={busy || title.trim().length === 0}
+            onClick={() => void submit()}
+            size="sm"
+            type="button"
+          >
             {busy ? 'Creating…' : 'Create ticket'}
             <span aria-hidden="true" className="kb-new-ticket__kbd">
               ⌘↵
@@ -294,9 +313,7 @@ export function CreateTicketDialog({
 type ColumnDraft = { id: string; label: string }
 
 function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? { ...(value as Record<string, unknown>) }
-    : {}
+  return value && typeof value === 'object' && !Array.isArray(value) ? { ...(value as Record<string, unknown>) } : {}
 }
 
 function readColumns(record: Record<string, unknown>): ColumnDraft[] {
@@ -372,9 +389,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
   const update = (changes: Record<string, unknown>) => onChange({ ...record, ...changes } as never)
 
   const updateColumn = (index: number, changes: Partial<ColumnDraft>) => {
-    const next = columns.map((column, position) =>
-      position === index ? { ...column, ...changes } : column,
-    )
+    const next = columns.map((column, position) => (position === index ? { ...column, ...changes } : column))
     // Renaming the done, canceled or default column's id keeps it that column.
     const renamed = changes.id !== undefined ? columns[index]?.id : undefined
     update({
@@ -543,7 +558,12 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
             id="kanban-agents-path"
             label="Agents folder"
             renderControl={(controlProps) => (
-              <Input {...controlProps} onChange={(next) => update({ agents_path: next })} placeholder="agents" value={agentsPath} />
+              <Input
+                {...controlProps}
+                onChange={(next) => update({ agents_path: next })}
+                placeholder="agents"
+                value={agentsPath}
+              />
             )}
           />
         </SettingsList>

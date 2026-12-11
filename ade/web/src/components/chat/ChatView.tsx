@@ -5,7 +5,7 @@ import {
   PanelRight,
   PanelRightClose,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type ReactNode,
   useCallback,
@@ -17,13 +17,20 @@ import {
 } from 'react'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import { FolderGlyph, ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectDot } from '@/components/projects/ProjectDot'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { Button } from '@/components/ui/Button'
-import { Hint } from '@/components/ui/Hint'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { LiveRegion } from '@/components/ui/LiveRegion'
+import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { PageHeader } from '@/components/ui/PageChrome'
+import { Pressable } from '@/components/ui/Pressable'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
@@ -122,6 +129,7 @@ import {
   useQuoteHighlights,
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { handoffDraft, summarizeForHandoff } from '@/lib/chat-handoff'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -172,7 +180,7 @@ import {
   parseCompactCommand,
   slashChip,
 } from '@/lib/slash-commands'
-import { loadLastModel } from '@/lib/storage'
+import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
   CHAT_FOCUS_DROP_GRACE_MS,
@@ -214,6 +222,7 @@ import {
   type WorktreeLandedEvent,
 } from '@/lib/worktrees'
 import {
+  type AgentProfileSnapshot,
   type AssistantMessage,
   type Attachment,
   type Conversation,
@@ -246,7 +255,6 @@ import {
   approvedAlwaysText,
   filesystemDecisionText,
 } from './approval-announcements'
-import { ByAgentPill } from './ByAgentPill'
 import { isAcpHarness } from './background/background-items'
 import {
   BackgroundStoreContext,
@@ -274,13 +282,16 @@ import {
 } from './ConversationDetailsDialog'
 import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
+import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
+import type { NewChatDraft } from './NewChatDialog'
 import { QuestionNotice } from './QuestionNotice'
+import { QueuedStrip } from './QueuedStrip'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
@@ -396,6 +407,13 @@ interface ChatViewProps {
   /** Persist the chat's inference speed; absent hides the Speed switch. */
   onUpdateSpeed?: (id: string, speed: SpeedLevel) => void
   onUpdateWorkingDir: (id: string, dir: string | null) => void
+  /**
+   * Open a new chat in this pane, unsent, from the given choices: how
+   * another agent profile is picked in a chat that has started (the new
+   * chat carries a summary of this one). Absent, a started chat's profile
+   * cannot be changed.
+   */
+  onStartNewChat?: (draft: NewChatDraft) => void
   onAppendMessage: (id: string, message: Message) => void
   onPatchMessage: (id: string, messageId: string, patch: MessagePatch) => void
   onCompactConversation: (id: string, marker: Message) => void
@@ -469,6 +487,7 @@ export function ChatView({
   onUpdateThinkingLevel,
   onUpdateSpeed,
   onUpdateWorkingDir,
+  onStartNewChat,
   onAppendMessage,
   onPatchMessage,
   onCompactConversation,
@@ -489,6 +508,9 @@ export function ChatView({
     boolean | null
   >(backend.id === 'real' ? null : false)
   const [importTurnError, setImportTurnError] = useState<string | null>(null)
+  // The profile picked in a started chat, while the new-chat offer is open.
+  const [handoffProfile, setHandoffProfile] =
+    useState<AgentProfileSnapshot | null>(null)
   const [importCheck, setImportCheck] = useState(0)
   const checkingImportedTurn =
     imported && !readOnly && importedTurnEstablished === null
@@ -599,9 +621,13 @@ export function ChatView({
       ? NO_MODELS
       : ownModels.modelOptions
     : contextModelOptions
-  const catalogLoading = ownModelList
-    ? ownListStale || ownModels.catalogLoading
-    : contextCatalogLoading
+  // The harness probe counts as loading too: until it answers there is no
+  // list to read, and the picker said "No models" before "Loading…".
+  const catalogLoading =
+    (ownModelList
+      ? ownListStale || ownModels.catalogLoading
+      : contextCatalogLoading) ||
+    (conversationsCtx?.harnessStatus.loading ?? false)
   // A draft on another harness starts on that harness's model: the last one
   // picked when it is in this list, else the harness's default, else its first.
   const ownStartingModel = useMemo(
@@ -721,6 +747,19 @@ export function ChatView({
           (project) => project.id === conversation.projectId,
         ) ?? null)
       : null
+  // The folder chip's colour: the chat's project, else (a chat with none
+  // yet) the project the chosen folder belongs to.
+  const composerProjectColor =
+    chatProject?.color ??
+    (conversation.workingDir
+      ? chatProjects.projects.find((project) =>
+          project.folders.some(
+            (folder) =>
+              conversation.workingDir === folder ||
+              conversation.workingDir?.startsWith(`${folder}/`),
+          ),
+        )?.color
+      : undefined)
   // Claude Code accounts (chat-projects §4.3): the chip and the limit card,
   // for claude-code conversations on an engine with the whole feature.
   const claudeAccounts = useClaudeAccounts(realBackend)
@@ -903,6 +942,13 @@ export function ChatView({
     !readOnly &&
     backend.id === 'real' &&
     (conversationsCtx ? conversationsCtx.shellAvailable : false)
+  // Until the shell probe answers, the composer holds the folder chip's
+  // place (disabled), so the chip arriving does not push the input down.
+  const workingDirPending =
+    !readOnly &&
+    backend.id === 'real' &&
+    !workingDirEnabled &&
+    (conversationsCtx?.shellLoading ?? false)
   const workingDirRef = useRef(conversation.workingDir ?? null)
   workingDirRef.current = conversation.workingDir ?? null
   // Files in the composer's `@` / `#` menus come from the shell worker's
@@ -1376,6 +1422,108 @@ export function ChatView({
       .map((row) => ({ id: row.id, text: row.text || '(attachments only)' }))
     return [...drafts, ...server]
   }, [queuedDrafts, serverQueued, conversation.messages])
+
+  // Rows taken out by the strip's Remove, hidden while the harness answers.
+  const [removingQueued, setRemovingQueued] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  // The order the person last arranged (drag, send next), by id; rows it
+  // does not name keep their place after the ones it does.
+  const [queueOrder, setQueueOrder] = useState<readonly string[]>([])
+  const visibleQueued = useMemo(() => {
+    const rows = queuedStrip.filter(
+      (row) => !heldQueued.has(row.id) && !removingQueued.has(row.id),
+    )
+    if (queueOrder.length === 0) return rows
+    const rank = new Map(queueOrder.map((id, index) => [id, index]))
+    return rows
+      .map((row, index) => ({ row, index }))
+      .sort(
+        (a, b) =>
+          (rank.get(a.row.id) ?? queueOrder.length + a.index) -
+          (rank.get(b.row.id) ?? queueOrder.length + b.index),
+      )
+      .map(({ row }) => row)
+  }, [queuedStrip, heldQueued, removingQueued, queueOrder])
+  const visibleQueuedRef = useRef(visibleQueued)
+  visibleQueuedRef.current = visibleQueued
+  // The strip's drag and send next: shown in the new order at once, then
+  // the harness moves the row; one that already went puts the order back.
+  const moveQueuedRow = useCallback(
+    async (id: string, beforeId: string | null) => {
+      const moveQueued = backend.moveQueued
+      if (!moveQueued) return
+      const conversationId = conversation.id
+      const previous = visibleQueuedRef.current.map((row) => row.id)
+      const without = previous.filter((rowId) => rowId !== id)
+      const at = beforeId === null ? without.length : without.indexOf(beforeId)
+      if (at < 0) return
+      setQueueOrder([...without.slice(0, at), id, ...without.slice(at)])
+      let moved = false
+      try {
+        moved = await moveQueued(conversationId, id, beforeId)
+      } catch {
+        moved = false
+      }
+      if (!moved) {
+        setQueueOrder(previous)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            'that message already reached the agent, so it cannot be moved',
+            'warn',
+          ),
+        )
+      }
+    },
+    [backend.moveQueued, conversation.id, onAppendMessage],
+  )
+  // The strip's Edit asks the composer to load one message (see Composer).
+  const [editQueuedRequest, setEditQueuedRequest] = useState<
+    { id: string; nonce: number } | undefined
+  >(undefined)
+  // The strip's Remove: out of the harness's queue, then out of the strip.
+  // A message that already reached the agent stays where it is, and says so.
+  const removeQueuedRow = useCallback(
+    async (id: string) => {
+      const removeQueued = backend.removeQueued
+      if (!removeQueued) return
+      const conversationId = conversation.id
+      const settle = () =>
+        setRemovingQueued((current) => {
+          if (!current.has(id)) return current
+          const next = new Set(current)
+          next.delete(id)
+          return next
+        })
+      setRemovingQueued((current) => new Set(current).add(id))
+      let removed = false
+      try {
+        removed = await removeQueued(conversationId, id)
+      } catch {
+        settle()
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice('could not remove that queued message', 'warn'),
+        )
+        return
+      }
+      if (removed) {
+        setQueuedDrafts((drafts) => drafts.filter((d) => d.id !== id))
+        setServerQueued((rows) => rows.filter((row) => row.id !== id))
+      } else {
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            'that message already reached the agent, so it cannot be removed',
+            'warn',
+          ),
+        )
+      }
+      settle()
+    },
+    [backend.removeQueued, conversation.id, onAppendMessage],
+  )
 
   // What a Stop takes back out of the queue (`stop-queued`): the person's
   // rows in the strip, this tab's drafts with what they carry. Read through a
@@ -2529,6 +2677,7 @@ export function ChatView({
           })
 
       if (!willQueue) {
+        bindComposerHandoff(userMsg.id)
         onAppendMessage(conversationId, userMsg)
         markQuoteSent()
       }
@@ -2575,7 +2724,7 @@ export function ChatView({
         onAppendMessage(conversationId, {
           id: pendingId,
           role: 'system',
-          content: 'compacting session…',
+          content: 'compacting session',
           tone: 'info',
           createdAt: Date.now(),
         })
@@ -3466,11 +3615,11 @@ export function ChatView({
     if (last && last.role !== 'user') return null
     switch (turnPhase) {
       case 'sending':
-        return 'sending…'
+        return 'sending'
       case 'accepted':
-        return 'queued — waiting to start…'
+        return 'queued, waiting to start'
       case 'merged':
-        return 'added to the running turn…'
+        return 'added to the running turn'
       case 'started':
         return null
     }
@@ -3485,8 +3634,8 @@ export function ChatView({
     )
   })()
   const waitingFallback = turnVisualState.betweenSteps
-    ? `continuing with ${waitingModelLabel}…`
-    : `waiting for ${waitingModelLabel}…`
+    ? `continuing with ${waitingModelLabel}`
+    : `waiting for ${waitingModelLabel}`
 
   /* Trace → message landing: a pending turn-focus for THIS session resolves
  to the transcript row to center (see lib/turn-anchor), recomputed as the
@@ -3666,8 +3815,8 @@ export function ChatView({
   const compact = isDock || onBack !== undefined
   const headerPad = compact ? 'px-3 @2xl:px-4' : 'px-3 @2xl:px-6 @5xl:px-9'
   const footerPad = compact
-    ? 'px-3 pb-3 pt-2 @2xl:px-4 @2xl:pb-4'
-    : 'px-3 pb-3 pt-2 @2xl:px-6 @2xl:pb-5 @5xl:px-9 @5xl:pb-6'
+    ? 'chat-footer-safe px-3 pb-3 pt-2 @2xl:px-4 @2xl:pb-4'
+    : 'chat-footer-safe px-3 pb-3 pt-2 @2xl:px-6 @2xl:pb-5 @5xl:px-9 @5xl:pb-6'
 
   // Model-switch progress belongs to the composer column, like every other
   // footer notice; outside it, the panel spanned the whole pane.
@@ -3740,6 +3889,8 @@ export function ChatView({
       if (readOnly) return
       const id = conversation.id
       const prev = conversation.workingDir ?? null
+      // A folder picked for a new chat is the default for the next one.
+      if (conversation.draft) saveNewChatNoProject(false)
       workingDirRef.current = next
       onUpdateWorkingDir(id, next)
       // The editor follows the chat: picking a folder here repoints the
@@ -3763,6 +3914,30 @@ export function ChatView({
       conversation.draft,
       onUpdateWorkingDir,
       onAppendMessage,
+    ],
+  )
+
+  // "No project" in a new chat's folder picker: the chat starts unscoped,
+  // and so does the next new chat until a folder is picked again. A chat
+  // that has started keeps its folder controls as they are.
+  const chooseNoProject = conversationsCtx?.chooseNoProject
+  const workingDirNoProject = useMemo(
+    () =>
+      conversation.draft && !readOnly && chooseNoProject
+        ? {
+            selected: conversation.noProject === true,
+            onSelect: () => {
+              saveNewChatNoProject(true)
+              chooseNoProject(conversation.id)
+            },
+          }
+        : undefined,
+    [
+      conversation.draft,
+      conversation.noProject,
+      conversation.id,
+      readOnly,
+      chooseNoProject,
     ],
   )
 
@@ -4108,8 +4283,16 @@ export function ChatView({
     !streamingIndicator &&
     conversation.hydrated !== false &&
     !harnessBlocked &&
-    (!conversationsCtx || modelOptions.length > 0 || !harnessControls.model)
-  // The profile, and a draft's harness, are fixed once the conversation has a message (D5); a started chat's harness moves only through harness::switch.
+    // While the harness probe or the first catalog read is in flight the
+    // welcome holds, as the empty state's "ready" hero does: deciding only
+    // once the models arrive docked the composer at the foot first, then
+    // threw it 370px up to the centre under the pointer.
+    (!conversationsCtx ||
+      modelOptions.length > 0 ||
+      catalogLoading ||
+      !harnessControls.model)
+  // The profile, and a draft's harness, are fixed once the conversation has a
+  // message (D5); a started chat's harness moves only through harness::switch.
   const selectionLocked =
     streamingIndicator ||
     harnessBlocked ||
@@ -4158,6 +4341,54 @@ export function ChatView({
         }}
       />
     ) : undefined
+  // A started chat keeps its profile (its instructions are already in the
+  // session's context, and swapping in place would not take them out).
+  // Picking another one offers a new chat with it instead, seeded with a
+  // summary of this one (lib/chat-handoff).
+  const canHandoff =
+    !!onStartNewChat &&
+    !readOnly &&
+    !streamingIndicator &&
+    !harnessBlocked &&
+    !sessionHydrating &&
+    (conversation.started === true || conversation.messages.length > 0)
+  const startHandoff = async () => {
+    const profile = handoffProfile
+    if (!profile || !onStartNewChat) return
+    const summary = await summarizeForHandoff(await getIiiClient(), {
+      sessionId: conversation.id,
+      model: conversation.model ?? null,
+      messages: conversation.messages,
+    })
+    onStartNewChat({
+      text: handoffDraft(summary),
+      // It carries on this chat's work, under this chat's name.
+      title: conversation.title,
+      // The profile brings its own model and effort; without them the new
+      // chat keeps this one's.
+      model: profile.model ?? conversation.model ?? null,
+      thinkingLevel: profile.reasoningEffort ?? thinkingLevel,
+      workingDir: conversation.workingDir ?? null,
+      ...(conversation.workingDir ? {} : { noProject: true }),
+      agentProfile: profile,
+      systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
+      attachments: [],
+    })
+  }
+  const handoffDialog = (
+    <ConfirmDialog
+      open={handoffProfile !== null}
+      onOpenChange={(open) => {
+        if (!open) setHandoffProfile(null)
+      }}
+      title="Start a new chat?"
+      description="An agent can't change mid-chat. The new chat gets the agent you picked and a summary of this one."
+      confirmLabel="Start new chat"
+      busyLabel="Writing summary"
+      cancelLabel="Keep this chat"
+      onConfirm={startHandoff}
+    />
+  )
   // Profiles and kits hold only on iii (D2): a harness without them has no
   // profile picker.
   const agentPicker =
@@ -4175,7 +4406,9 @@ export function ChatView({
           }
           preselectDefaultAgent={conversation.draft === true && !harnessBlocked}
           selectionLocked={selectionLocked}
+          onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
         />
+        {handoffDialog}
         {composerControls?.agent}
       </>
     ) : undefined
@@ -4208,7 +4441,7 @@ export function ChatView({
  back arrow and the title come first: the meter keeps its ring
  alone, the group and the status dot tighten, and nothing in
  here ever slides over the title side. */}
-                <div className="flex h-7 items-center gap-3 rounded-xl bg-surface px-2.5 @max-[24rem]:gap-2 @max-[24rem]:px-1.5">
+                <div className="flex h-7 items-center gap-3 px-1 @max-[24rem]:gap-2 @max-[24rem]:px-0.5">
                   {sessionChips}
                   {hasInjectedContextChip ? null : (
                     <ContextUsage
@@ -4229,10 +4462,8 @@ export function ChatView({
                     }
                     aria-expanded={asideVisible}
                     data-context-pane-button=""
-                    className={cn(
-                      'relative',
-                      phoneViewport ? 'size-12' : 'size-8',
-                    )}
+                    size={phoneViewport ? 'touch' : 'md'}
+                    className="relative"
                     onClick={() =>
                       asideVisible
                         ? hideAside()
@@ -4263,56 +4494,59 @@ export function ChatView({
  sr-only role="status" span so transitions still announce.
                 `self-stretch px-1` turns a 6px dot into a full-height hover
  target without letting an error widen the header. */}
-                <Hint
-                  label={
-                    conversation.status === 'error'
+                <Tooltip>
+                  {/* viewport: phone chrome — hidden from the phone header, touch size */}
+                  <TooltipTrigger
+                    render={
+                      <div className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4">
+                        <StatusDot
+                          tone={
+                            conversation.status === 'error'
+                              ? 'alert'
+                              : streamingIndicator
+                                ? 'accent'
+                                : 'ok'
+                          }
+                          pulse={streamingIndicator}
+                        />
+                        <span role="status" className="sr-only">
+                          {streamingIndicator
+                            ? 'working'
+                            : conversation.status === 'error'
+                              ? 'error'
+                              : 'ready'}
+                        </span>
+                      </div>
+                    }
+                  />
+                  <TooltipContent side="bottom">
+                    {conversation.status === 'error'
                       ? `error${conversation.statusReason ? ` — ${conversation.statusReason}` : ''}`
                       : streamingIndicator
                         ? 'working'
-                        : 'ready'
-                  }
-                >
-                  {/* viewport: phone chrome — hidden from the phone header, touch size */}
-                  <div className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4">
-                    <StatusDot
-                      tone={
-                        conversation.status === 'error'
-                          ? 'alert'
-                          : streamingIndicator
-                            ? 'accent'
-                            : 'ok'
-                      }
-                      pulse={streamingIndicator}
-                    />
-                    <span role="status" className="sr-only">
-                      {streamingIndicator
-                        ? 'working'
-                        : conversation.status === 'error'
-                          ? 'error'
-                          : 'ready'}
-                    </span>
-                  </div>
-                </Hint>
+                        : 'ready'}
+                  </TooltipContent>
+                </Tooltip>
               </div>
             )
           }
         >
           <div className="flex min-w-0 flex-1 items-center gap-2 font-sans text-sm text-ink-faint">
             {onBack ? (
-              <Hint label="Back to chats">
-                <button
-                  type="button"
-                  onClick={onBack}
-                  aria-label="back to chats"
-                  className="relative -ml-1 flex size-12 shrink-0 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:size-7"
-                >
-                  <span
-                    className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-                    aria-hidden="true"
-                  />
-                  <ArrowLeft aria-hidden className="size-4 shrink-0" />
-                </button>
-              </Hint>
+              <IconButton
+                label="Back to chats"
+                aria-label="back to chats"
+                size="sm"
+                onClick={onBack}
+                className="relative -ml-1"
+              >
+                {/* Under a finger the hit area grows to 48px. */}
+                <span
+                  className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
+                  aria-hidden="true"
+                />
+                <ArrowLeft aria-hidden className="size-4 shrink-0" />
+              </IconButton>
             ) : null}
             {/* Who runs this chat (D7): the harness's mark before the title. */}
             {harnessUi ? (
@@ -4332,13 +4566,12 @@ export function ChatView({
             >
               {canEditDetails ? (
                 /* The name opens Conversation details (§1.3.4). */
-                <button
-                  type="button"
+                <Pressable
                   onClick={() => openDetails()}
-                  className="max-w-full truncate rounded-sm text-left hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+                  className="max-w-full truncate rounded-sm text-left hover:text-ink"
                 >
                   {panelTitle ?? 'Chat'}
-                </button>
+                </Pressable>
               ) : (
                 (panelTitle ?? 'Chat')
               )}
@@ -4358,14 +4591,10 @@ export function ChatView({
           </div>
         </PageHeader>
       )}
-      {!side &&
-      (conversation.description ||
-        chatProject ||
-        chipAccount ||
-        chipAutocompact !== null) ? (
-        /* Line 2 and the chips row of the header (chat-projects §1.3.4):
-           the description in Muted with "by agent · 2m" when the agent
-           wrote it, then the project and folder chips. */
+      {!side && (chatProject || chipAccount || chipAutocompact !== null) ? (
+        /* The chips row under the header (chat-projects §1.3.4): the
+           project and folder chips. The description is not shown here; it
+           lives in Conversation details. */
         <div
           data-chat-header-details=""
           className={cn(
@@ -4373,28 +4602,12 @@ export function ChatView({
             'flex min-w-0 shrink-0 flex-col gap-1.5 pb-2 font-sans dark:border-x',
           )}
         >
-          {conversation.description ? (
-            <div className="flex min-w-0 items-center gap-2">
-              <button
-                type="button"
-                data-chat-description=""
-                disabled={!canEditDetails}
-                onClick={() => openDetails()}
-                title={conversation.description}
-                className="min-w-0 truncate rounded-sm text-left text-xs text-muted-foreground enabled:hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
-              >
-                {conversation.description}
-              </button>
-              {conversation.descriptionBy === 'agent' ? (
-                <ByAgentPill atMs={conversation.descriptionAtMs} />
-              ) : null}
-            </div>
-          ) : null}
           {chatProject || chipAccount || chipAutocompact !== null ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            /* Pulled out by the chips' own inset so the project's glyph
+               lines up with the title above. */
+            <div className="-ml-1.5 flex min-w-0 flex-wrap items-center gap-1">
               {chatProject ? (
-                <button
-                  type="button"
+                <Pressable
                   data-project-chip=""
                   onClick={() =>
                     requestProjectDialog({
@@ -4402,56 +4615,59 @@ export function ChatView({
                       projectId: chatProject.id,
                     })
                   }
-                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-md bg-surface px-2 text-xs text-ink hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink hover:bg-surface-hover"
                 >
                   <ProjectDot color={chatProject.color} />
                   <span className="truncate">{chatProject.name}</span>
-                </button>
+                </Pressable>
               ) : null}
               {chatProject && conversation.workingDir ? (
                 <span
                   data-folder-chip=""
                   data-keep-mono=""
                   title={conversation.workingDir}
-                  className="inline-flex h-6 max-w-56 items-center gap-1.5 rounded-md bg-surface px-2 font-mono text-meta text-ink-faint"
+                  className="inline-flex h-6 min-w-0 max-w-72 items-center gap-1.5 font-mono text-meta text-ink-faint"
                 >
-                  <FolderGlyph color={chatProject.color} />
-                  <span className="truncate">
-                    {tildePath(conversation.workingDir)}
+                  {/* A breadcrumb, not a second chip: the project names the
+                      folder's colour, so the path needs no glyph of its own. */}
+                  <span aria-hidden className="text-ink-ghost">
+                    /
                   </span>
+                  <MiddleTruncatePath
+                    path={tildePath(conversation.workingDir)}
+                    title={conversation.workingDir}
+                  />
                 </span>
               ) : null}
               {chipAccount ? (
                 /* The account chip (§4.3.3, D138): Conversation details on
                    the account row. */
-                <button
-                  type="button"
+                <Pressable
                   data-account-chip={chipAccount.id}
                   disabled={!canEditDetails}
                   onClick={() => openDetails('account')}
                   title={ACCOUNT_ROW_LABEL}
-                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-md bg-surface px-2 text-xs text-ink enabled:hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink-faint enabled:hover:bg-surface-hover enabled:hover:text-ink disabled:opacity-100"
                 >
                   <AccountDot color={chipAccount.color} />
                   <span className="truncate">{chipAccount.name}</span>
-                </button>
+                </Pressable>
               ) : null}
               {chipAutocompact !== null ? (
                 /* The auto-compact chip (§3.3.3): only when a size below
                    the model's limit applies; Conversation details on the
                    Auto-compact row. */
-                <button
-                  type="button"
+                <Pressable
                   data-autocompact-chip={chipAutocompact}
                   disabled={!canEditDetails}
                   onClick={() => openDetails('autocompact')}
                   title={AUTOCOMPACT_LABEL}
-                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-md bg-surface px-2 text-xs text-ink enabled:hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink-faint enabled:hover:bg-surface-hover enabled:hover:text-ink disabled:opacity-100"
                 >
                   <span className="truncate">
                     {autocompactChipText(chipAutocompact)}
                   </span>
-                </button>
+                </Pressable>
               ) : null}
             </div>
           ) : null}
@@ -4580,7 +4796,7 @@ export function ChatView({
         {harnessSwitch.dialog}
         {readOnly ? (
           <footer className={footerPad}>
-            <div className="mx-auto max-w-[760px]">
+            <div className="mx-auto max-w-190">
               {modelSwitchPanel}
               {/* An ACP sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
@@ -4599,12 +4815,12 @@ export function ChatView({
             {fileOpenError ? (
               <p
                 role="alert"
-                className="mx-auto max-w-[760px] break-words text-xs text-alert"
+                className="mx-auto max-w-190 break-words text-xs text-alert"
               >
                 {fileOpenError}
               </p>
             ) : null}
-            <div className="mx-auto max-w-[760px]">
+            <div className="mx-auto max-w-190">
               {modelSwitchPanel}
               {conversationsCtx ? (
                 <ActiveSubagentChips
@@ -4619,42 +4835,6 @@ export function ChatView({
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
-              {queuedStrip.length > 0 ? (
-                <section
-                  className="mb-1 rounded-xl bg-surface"
-                  aria-label="queued messages"
-                >
-                  {/* The message being edited was taken out of the queue and
- lives only in the composer — hidden here until the edit is
- sent (it rejoins at the end) or it is removed. */}
-                  {queuedStrip
-                    .filter((row) => !heldQueued.has(row.id))
-                    .map((row) => (
-                      <div
-                        key={row.id}
-                        className="flex items-center gap-2 border-b border-border px-3 py-2.5 text-base last:border-b-0 sm:py-1.5 sm:text-xs"
-                      >
-                        <span className="min-w-0 flex-1 truncate">
-                          {row.text}
-                        </span>
-                        <span className="shrink-0 text-ink-ghost">
-                          {drainingQueue ? 'Delivering…' : 'Queued'}
-                        </span>
-                      </div>
-                    ))}
-                  {/* No edit hint while draining — the rows are being delivered,
- so inviting an edit would be a race the user loses. */}
-                  {backend.removeQueued &&
-                  queuedDrafts.length > 0 &&
-                  !drainingQueue ? (
-                    <div className="px-3 py-0.5 text-right text-meta text-ink-ghost max-sm:hidden">
-                      {browsedQueuedId
-                        ? '↑ / ↓ cycle · Enter sends the edit · Empty + Enter removes'
-                        : 'Press ↑ in the composer to edit queued messages'}
-                    </div>
-                  ) : null}
-                </section>
-              ) : null}
               <QuestionNotice
                 questions={awaitingQuestions}
                 onDismiss={
@@ -4747,7 +4927,48 @@ export function ChatView({
                   }}
                 />
               ) : null}
+              {visibleQueued.length > 0 ? (
+                /* The outermost layer of the composer's stack: tucked under the
+ folder tray (or the card, with no tray), like it. The message being
+ edited was taken out of the queue and lives only in the composer —
+ hidden here until the edit is sent (it rejoins at the end) or it is
+ removed. No edit hint while draining: the rows are being delivered,
+ so inviting an edit would be a race the user loses. */
+                <QueuedStrip
+                  rows={visibleQueued}
+                  draining={drainingQueue}
+                  canEdit={(id) =>
+                    !!backend.removeQueued &&
+                    queuedForEdit.some((m) => m.id === id)
+                  }
+                  canRemove={(id) =>
+                    !!backend.removeQueued && !pendingQueueIds.has(id)
+                  }
+                  onEdit={(id) =>
+                    setEditQueuedRequest((prev) => ({
+                      id,
+                      nonce: (prev?.nonce ?? 0) + 1,
+                    }))
+                  }
+                  onRemove={(id) => void removeQueuedRow(id)}
+                  canMove={(id) =>
+                    !!backend.moveQueued && !pendingQueueIds.has(id)
+                  }
+                  onMove={(id, beforeId) => void moveQueuedRow(id, beforeId)}
+                  hint={
+                    backend.removeQueued &&
+                    queuedDrafts.length > 0 &&
+                    !drainingQueue
+                      ? browsedQueuedId
+                        ? 'editing'
+                        : 'browse'
+                      : null
+                  }
+                />
+              ) : null}
               <Composer
+                attachmentSessionId={conversation.id}
+                projectColor={composerProjectColor}
                 key={composerGeneration}
                 model={effectiveModel ?? side?.locked?.model ?? null}
                 lockedModel={
@@ -4778,7 +4999,9 @@ export function ChatView({
                 onSpeedChange={side ? undefined : handleSpeedChange}
                 onModelChange={modelSwitch.request}
                 showWorkingDir={workingDirEnabled && !side}
+                workingDirPending={workingDirPending && !side}
                 workingDir={conversation.workingDir ?? null}
+                workingDirNoProject={workingDirNoProject}
                 showMemoryBank={
                   !side &&
                   backend.id === 'real' &&
@@ -4832,6 +5055,7 @@ export function ChatView({
                   backend.removeQueued ? queuedEdits.abandon : undefined
                 }
                 onBrowseChange={setBrowsedQueuedId}
+                editQueuedRequest={editQueuedRequest}
                 isStreaming={streamingIndicator}
                 queueWhileStreaming={!!backend.queueMessage}
                 blocked={harnessBlocked}

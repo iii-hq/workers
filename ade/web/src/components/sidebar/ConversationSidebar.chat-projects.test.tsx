@@ -2,7 +2,7 @@
 
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatProject } from '@/lib/backend/projects'
 import type { Conversation } from '@/types/chat'
 import { ConversationSidebar } from './ConversationSidebar'
@@ -95,7 +95,7 @@ describe('the list grouped by project (§1.3.1)', () => {
   it('heads a project with its coloured folder and name; the folders are in its tooltip', () => {
     const html = render()
     expect(html).toContain('data-project-color="teal"')
-    expect(html).toContain('fill:var(--color-glyph-teal)')
+    expect(html).toContain('--folder-top:var(--color-project-teal-top)')
     // The name gets the row's width: no "3 folders" beside it.
     expect(html).not.toContain('3 folders')
     expect(html).toContain('title="~/work/acme/web\n~/work/acme/api')

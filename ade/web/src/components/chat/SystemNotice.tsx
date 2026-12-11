@@ -19,7 +19,7 @@ import {
   Unplug,
   UserX,
   Wallet,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { Fragment, useContext, useId, useState } from 'react'
 import { Chip, type ChipTone } from '@/components/ui/Chip'
 import {
@@ -102,9 +102,9 @@ const INLINE_TONE: Record<
   NoticeTone,
   { fill: string; Icon: LucideIcon; icon: string }
 > = {
-  info: { fill: 'bg-surface', Icon: Info, icon: 'stroke-ink-faint' },
-  warn: { fill: 'bg-warn-muted', Icon: TriangleAlert, icon: 'stroke-warn' },
-  error: { fill: 'bg-alert-muted', Icon: CircleAlert, icon: 'stroke-alert' },
+  info: { fill: 'bg-surface', Icon: Info, icon: 'text-ink-faint' },
+  warn: { fill: 'bg-warn-muted', Icon: TriangleAlert, icon: 'text-warn' },
+  error: { fill: 'bg-alert-muted', Icon: CircleAlert, icon: 'text-alert' },
 }
 
 function InlineNotice({ message }: { message: SystemMessage }) {
@@ -118,7 +118,7 @@ function InlineNotice({ message }: { message: SystemMessage }) {
       data-message-role="system-notice"
       data-message-tone={tone}
       className={cn(
-        'flex w-fit max-w-full min-w-0 items-start gap-3 rounded-xl px-4 py-3 sm:px-3 sm:py-2.5',
+        'flex w-fit max-w-full min-w-0 items-start gap-3 rounded-lg px-4 py-3 sm:px-3 sm:py-2.5',
         fill,
       )}
     >
@@ -244,22 +244,18 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
       aria-labelledby={titleId}
     >
       <Card className="@container gap-0 py-0">
-        <div className="flex flex-col gap-4 p-4 sm:p-3.5">
-          <header className="flex min-w-0 items-start gap-3">
-            <div
+        <div className="flex flex-col gap-3 p-4 sm:p-3.5">
+          <header className="flex min-w-0 items-start gap-2.5">
+            {/* The status colour is on the glyph alone: a tinted tile, the
+                chip and the panel below all shouting at once made a limit
+                read like an outage. */}
+            <Icon
+              aria-hidden
               className={cn(
-                'flex size-9 shrink-0 items-center justify-center rounded-lg sm:size-8',
-                severity === 'warn' ? 'bg-warn-muted' : 'bg-alert-muted',
+                'mt-0.5 size-4 shrink-0',
+                severity === 'warn' ? 'text-warn' : 'text-alert',
               )}
-            >
-              <Icon
-                aria-hidden
-                className={cn(
-                  'size-4 shrink-0',
-                  severity === 'warn' ? 'stroke-warn' : 'stroke-alert',
-                )}
-              />
-            </div>
+            />
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <h3
                 id={titleId}
@@ -288,13 +284,13 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
 
           <p
             data-failure-ownership
-            className="text-pretty wrap-break-word font-inter text-base text-ink-faint sm:text-sm"
+            className="text-pretty wrap-break-word pl-6.5 font-inter text-base text-ink-faint sm:text-sm"
           >
             {presentation.ownership}
           </p>
 
           {facts.length > 0 ? (
-            <ul className="flex flex-col gap-1.5 font-inter text-sm text-ink-faint sm:text-[0.8125rem]">
+            <ul className="flex flex-col gap-1.5 pl-6.5 font-inter text-sm text-ink-faint sm:text-body">
               {facts.map(({ key, Icon: FactIcon, text }) => (
                 <li
                   key={key}
@@ -303,7 +299,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
                 >
                   <FactIcon
                     aria-hidden
-                    className="mt-0.5 size-4 shrink-0 stroke-ink-faint"
+                    className="mt-0.5 size-4 shrink-0 text-ink-faint"
                   />
                   <span className="text-pretty">{text}</span>
                 </li>
@@ -323,26 +319,19 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
   )
 }
 
-/** The fix, as numbered steps in their own quiet panel. */
+/** The fix, a line each: no heading, no numbering. */
 function FailureSteps({ actions, note }: { actions: string[]; note?: string }) {
   if (actions.length === 0 && !note) return null
   return (
     <section
       data-message-next-actions
-      className="flex flex-col gap-2 rounded-lg bg-surface p-3 font-inter text-base sm:text-sm"
+      className="flex flex-col gap-1 pl-6.5 font-inter text-base text-pretty text-ink sm:text-sm"
     >
-      <h4 className="text-xs font-medium text-ink-faint">What you can do</h4>
-      <ol className="flex flex-col gap-2 text-pretty text-ink [counter-reset:step]">
-        {actions.map((action) => (
-          <li
-            key={action}
-            data-step
-            className="relative pl-7 [counter-increment:step] before:absolute before:top-0.5 before:left-0 before:flex before:size-5 before:items-center before:justify-center before:rounded-full before:bg-panel-raised before:font-mono before:text-meta before:text-ink-faint before:ring-1 before:ring-edge before:content-[counter(step)]"
-          >
-            {action}
-          </li>
-        ))}
-      </ol>
+      {actions.map((action) => (
+        <p key={action} data-step>
+          {action}
+        </p>
+      ))}
       {note ? (
         <p
           data-provider-hint
@@ -362,7 +351,7 @@ function FailureDetails({ rows }: { rows: TechnicalRow[] }) {
   return (
     <details
       data-message-technical-details
-      className="group border-t border-edge bg-surface/40"
+      className="group border-t border-edge"
     >
       <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2.5 font-inter text-sm text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-inset focus-visible:outline-ring sm:px-3.5 [&::-webkit-details-marker]:hidden">
         <ChevronRight
@@ -375,7 +364,7 @@ function FailureDetails({ rows }: { rows: TechnicalRow[] }) {
         </span>
       </summary>
       <div className="flex flex-col gap-3 px-4 pb-4 sm:px-3.5 sm:pb-3.5">
-        <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-lg bg-panel-raised p-3 ring-1 ring-edge">
+        <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-md bg-surface p-3">
           {rows.map(([label, value]) => (
             <Fragment key={label}>
               <dt className="font-inter text-xs leading-5 text-ink-faint">
@@ -438,19 +427,19 @@ function WorkingDirMarker({
               data-status={scope.cause === 'unavailable' ? 'error' : 'done'}
             >
               <span data-activity-status-layer="error">
-                <CircleAlert strokeWidth={2.5} className="size-4 stroke-warn" />
+                <CircleAlert strokeWidth={2.5} className="size-4 text-warn" />
               </span>
               <span data-activity-status-layer="done">
                 <Check
                   strokeWidth={2.5}
-                  className="size-4 stroke-muted-foreground"
+                  className="size-4 text-muted-foreground"
                 />
               </span>
             </span>
             <TimelineActivityTrail kind="working-dir" />
             <div
               data-message-summary
-              className="flex min-w-0 flex-1 items-baseline gap-1.5 font-sans text-sm text-muted-foreground sm:text-[0.8125rem]"
+              className="flex min-w-0 flex-1 items-baseline gap-1.5 font-sans text-sm text-muted-foreground sm:text-body"
               title={message.content}
             >
               {/* The noun rides only where it fits: on a phone the folder
@@ -474,7 +463,7 @@ function WorkingDirMarker({
               <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-workdir-muted sm:size-9">
                 <FolderInput
                   aria-hidden
-                  className="size-5 shrink-0 stroke-workdir sm:size-4"
+                  className="size-5 shrink-0 text-workdir sm:size-4"
                 />
               </div>
               <div className="flex min-w-0 flex-1 flex-col gap-1 font-sans text-base sm:text-sm">
@@ -637,19 +626,19 @@ function SkillsMarker({
               data-status={update.available ? 'done' : 'error'}
             >
               <span data-activity-status-layer="error">
-                <CircleAlert strokeWidth={2.5} className="size-4 stroke-warn" />
+                <CircleAlert strokeWidth={2.5} className="size-4 text-warn" />
               </span>
               <span data-activity-status-layer="done">
                 <Check
                   strokeWidth={2.5}
-                  className="size-4 stroke-muted-foreground"
+                  className="size-4 text-muted-foreground"
                 />
               </span>
             </span>
             <TimelineActivityTrail kind="skills" />
             <div
               data-message-summary
-              className="min-w-0 flex-1 truncate font-sans text-sm text-muted-foreground sm:text-[0.8125rem]"
+              className="min-w-0 flex-1 truncate font-sans text-sm text-muted-foreground sm:text-body"
               title={copy.title}
             >
               <span>Skills </span>
@@ -672,7 +661,7 @@ function SkillsMarker({
                   aria-hidden
                   className={cn(
                     'size-5 shrink-0 sm:size-4',
-                    update.available ? 'stroke-ink-faint' : 'stroke-warn',
+                    update.available ? 'text-ink-faint' : 'text-warn',
                   )}
                 />
               </div>
@@ -700,7 +689,7 @@ function SkillsMarker({
                       </span>
                       {entry.description ? (
                         <span
-                          className="line-clamp-2 min-w-0 font-sans text-[12.5px] leading-5 text-ink-faint"
+                          className="line-clamp-2 min-w-0 font-sans text-body leading-5 text-ink-faint"
                           title={entry.description}
                         >
                           {entry.description}
@@ -727,6 +716,17 @@ function skillsCopy(update: SkillCatalogUpdate): {
       title: 'Skill guidance withdrawn',
       description:
         'Skill lookup is no longer reachable from this session, so the agent was told not to rely on any skill listed earlier. Turns before this one keep the index they ran with.',
+    }
+  }
+  if (update.change) {
+    const { added, removed } = update.change
+    const parts = [
+      added.length > 0 ? `${added.length} added` : '',
+      removed.length > 0 ? `${removed.length} removed` : '',
+    ].filter(Boolean)
+    return {
+      title: 'Skills changed',
+      description: `The skill directory changed (${parts.join(', ')}), so the agent was told which skills joined or left. A skill is read in full only when a task calls for it.`,
     }
   }
   const n = update.entries.length
@@ -798,7 +798,7 @@ function TechnicalDetails({
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 font-sans text-base font-medium text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50 sm:text-sm [&::-webkit-details-marker]:hidden">
         <ChevronRight
           aria-hidden
-          className="size-4 shrink-0 stroke-ink-ghost transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) group-open:rotate-90"
+          className="size-4 shrink-0 text-ink-ghost transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) group-open:rotate-90"
         />
         <span>Technical details</span>
       </summary>
@@ -816,7 +816,7 @@ function TechnicalDetails({
             </Fact>
           ))}
         </FactList>
-        <div className="flex items-center gap-1.5 font-sans text-sm text-ink-faint sm:text-[0.8125rem]">
+        <div className="flex items-center gap-1.5 font-sans text-sm text-ink-faint sm:text-body">
           <CopyMessageButton text={copyText} label="copy technical details" />
           <span>Copy for a bug report</span>
         </div>

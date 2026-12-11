@@ -115,7 +115,7 @@ describe('itemStatusLine', () => {
   it('says what it is, how it runs and for how long', () => {
     expect(itemStatusLine(item(), NOW)).toBe('shell 1 · Running · 4:12')
     expect(itemStatusLine(item({ state: 'stopping' }), NOW)).toBe(
-      'shell 1 · Stopping… · 4:12',
+      'shell 1 · Stopping · 4:12',
     )
     expect(itemStatusLine(item({ kind: 'monitor', eventCount: 7 }), NOW)).toBe(
       'monitor 1 · live · 7 events · 4:12',
@@ -334,7 +334,7 @@ describe("a shell's output", () => {
     expect(output()).toBe('ready\nGET / 200\n')
   })
 
-  it('Stop asks the agent; while it stops, the same button says "Stopping…", busy, and asks nothing', async () => {
+  it('Stop asks the agent; while it stops, the same button says "Stopping", busy, and asks nothing', async () => {
     const file = shellFile('ready\n')
     const props = await render({ readShell: file.readShell })
     const stop = document.body.querySelector<HTMLButtonElement>(
@@ -349,7 +349,7 @@ describe("a shell's output", () => {
     )
     expect(busy).toBe(stop)
     expect(document.activeElement).toBe(stop)
-    expect(busy?.textContent).toBe('Stopping…')
+    expect(busy?.textContent).toBe('Stopping')
     expect(busy?.getAttribute('aria-busy')).toBe('true')
     await act(() => busy?.click())
     expect(props.onStop).toHaveBeenCalledTimes(1)
@@ -388,7 +388,7 @@ describe("a shell's output", () => {
         '[data-background-action="show-in-transcript"]',
       )
     await act(() => button()?.click())
-    expect(button()?.textContent).toBe('Finding its call…')
+    expect(button()?.textContent).toBe('Finding its call')
     expect(button()?.getAttribute('aria-busy')).toBe('true')
     await act(() => button()?.click())
     expect(onShowInTranscript).toHaveBeenCalledTimes(1)

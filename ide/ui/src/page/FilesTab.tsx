@@ -40,7 +40,7 @@ import {
   Trash2,
   Undo2,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FlatTree } from './coder'
 import { anchorFromEvent, type ContextMenuItem, useContextMenu } from './ContextMenu'

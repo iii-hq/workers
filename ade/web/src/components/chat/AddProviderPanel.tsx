@@ -1,6 +1,7 @@
-import { Check, Plus, RefreshCw } from 'lucide-react'
+import { Check, Plus, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
+import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -63,7 +64,7 @@ function ProviderTile({
 
 /** The dashed action of a search result: the Models dialog's own setup look. */
 const SEARCH_ACTION_CLASS =
-  'flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border px-3 text-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 dark:border-edge'
+  'flex h-control-touch w-full items-center justify-center gap-2 rounded-md border border-dashed border-border px-3 text-sm text-ink-faint hover:bg-surface-hover hover:text-ink dark:border-edge'
 
 /**
  * After Add, how long the panel waits for the new provider to register
@@ -374,7 +375,7 @@ export function AddProviderPanel({
         return (
           <li
             key={worker.name}
-            className="flex items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-surface-hover"
+            className="flex items-center gap-3 rounded-md px-2 py-2.5 hover:bg-surface-hover"
           >
             <ProviderTile
               iconSvg={iconSvg}
@@ -412,7 +413,6 @@ export function AddProviderPanel({
                   <Button
                     type="button"
                     variant="secondary"
-                    size="sm"
                     aria-label={action.ariaLabel}
                     aria-busy={action.pending || undefined}
                     // The row being added is never disabled: a disabled
@@ -447,16 +447,17 @@ export function AddProviderPanel({
         </h3>
         <div
           role="alert"
-          className="flex min-h-11 items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2 text-sm text-ink-faint dark:border-edge"
+          className="flex min-h-11 items-center justify-between gap-3 rounded-md border border-dashed border-border px-3 py-2 text-sm text-ink-faint dark:border-edge"
         >
           <span>The workers registry is unreachable.</span>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="xs"
             onClick={() => loadRegistry()}
-            className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="shrink-0"
           >
             Retry
-          </button>
+          </Button>
         </div>
       </section>
     )
@@ -490,8 +491,7 @@ export function AddProviderPanel({
                   {installed ? 'Installed' : 'Not installed'}
                 </span>
               </h3>
-              <button
-                type="button"
+              <Pressable
                 aria-label={action.ariaLabel}
                 aria-disabled={action.inert || undefined}
                 aria-busy={action.pending || undefined}
@@ -510,7 +510,7 @@ export function AddProviderPanel({
                 {action.label === 'Configure'
                   ? `Configure ${label}`
                   : action.label}
-              </button>
+              </Pressable>
               {failed ? (
                 <p
                   role="alert"
@@ -553,8 +553,7 @@ export function AddProviderPanel({
             <div>
               <Button
                 type="button"
-                variant="pill"
-                size="sm"
+                variant="secondary"
                 onClick={() => loadRegistry()}
               >
                 Retry

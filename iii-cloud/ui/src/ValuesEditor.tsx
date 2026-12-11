@@ -19,7 +19,7 @@ import {
   Skeleton,
 } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { ChevronDown, ChevronUp, CircleAlert, ClipboardPaste, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, CircleAlert, ClipboardPaste, X } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ConnectView } from './ConnectView'
 import { preselected } from './findings'

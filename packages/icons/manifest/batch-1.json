@@ -1,0 +1,234 @@
+{
+ "Activity": {
+  "file": "activity",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Anchor": {
+  "file": "anchor",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "AppWindow": {
+  "file": "app-window",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Window",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Archive": {
+  "file": "archive",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ArchiveRestore": {
+  "file": "archive-restore",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ArrowDown": {
+  "file": "arrow-down",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowDownLeft": {
+  "file": "arrow-down-left",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowDownToLine": {
+  "file": "arrow-down-to-line",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowDownUp": {
+  "file": "arrow-down-up",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowLeft": {
+  "file": "arrow-left",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowLeftRight": {
+  "file": "arrow-left-right",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowLeftToLine": {
+  "file": "arrow-left-to-line",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowRight": {
+  "file": "arrow-right",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowRightToLine": {
+  "file": "arrow-right-to-line",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowUp": {
+  "file": "arrow-up",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowUpFromLine": {
+  "file": "arrow-up-from-line",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ArrowUpRight": {
+  "file": "arrow-up-right",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "AtSign": {
+  "file": "at-sign",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Atom": {
+  "file": "atom",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Atome"
+ },
+ "AudioLines": {
+  "file": "audio-lines",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "BadgeCheck": {
+  "file": "badge-check",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Shield Done",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Ban": {
+  "file": "ban",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Forbidden sign"
+ },
+ "Bell": {
+  "file": "bell",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Notification",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Binary": {
+  "file": "binary",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Bird": {
+  "file": "bird",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Blocks": {
+  "file": "blocks",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Category",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "BookMarked": {
+  "file": "book-marked",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "BookOpen": {
+  "file": "book-open",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Book"
+ },
+ "Bookmark": {
+  "file": "bookmark",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Bookmark",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "BookmarkPlus": {
+  "file": "bookmark-plus",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Bookmark plus"
+ },
+ "Bot": {
+  "file": "bot",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Agent",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Box": {
+  "file": "box",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Box",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Boxes": {
+  "alias": "Box"
+ },
+ "Braces": {
+  "file": "braces",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Brain": {
+  "file": "brain",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Brain"
+ },
+ "BrainCircuit": {
+  "alias": "Brain"
+ },
+ "Bug": {
+  "file": "bug",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Building": {
+  "file": "building",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Building"
+ },
+ "Cable": {
+  "file": "cable",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Calendar": {
+  "file": "calendar",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Calendar",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "CalendarDays": {
+  "alias": "Calendar"
+ },
+ "Camera": {
+  "file": "camera",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Camera"
+ },
+ "CaseSensitive": {
+  "file": "case-sensitive",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ }
+}

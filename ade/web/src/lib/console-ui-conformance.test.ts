@@ -114,6 +114,9 @@ import {
   Tooltip as ShadcnTooltip,
   TooltipContent as ShadcnTooltipContent,
   TooltipTrigger as ShadcnTooltipTrigger,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { ActionLine, MetaRow } from '@/components/ui/ActivityMetadata'
 import { AnnotationLayer, AnnotationList } from '@/components/ui/Annotations'
@@ -193,6 +196,8 @@ import {
 } from '@/components/ui/Settings'
 import { SettingsDeck } from '@/components/ui/SettingsDeck'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { LiveBadge } from '@/components/ui/LiveBadge'
+import { ProjectDot as ProjectFolder } from '@/components/projects/ProjectDot'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import {
@@ -221,11 +226,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { TerminalCommandLine } from '@/components/ui/TerminalCommandLine'
 import { TerminalStream } from '@/components/ui/TerminalStream'
 import { StatusBar, Toolbar } from '@/components/ui/Toolbar'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/Tooltip'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { components } from '@/lib/console-api'
 import { Markdown } from '@/lib/markdown'
@@ -399,6 +399,8 @@ const conformance: {
   ShadcnTabsList: typeof ConsoleUi.ShadcnTabsList
   ShadcnTabsTrigger: typeof ConsoleUi.ShadcnTabsTrigger
   Skeleton: typeof ConsoleUi.Skeleton
+  LiveBadge: typeof ConsoleUi.LiveBadge
+  ProjectFolder: typeof ConsoleUi.ProjectFolder
   StatusDot: typeof ConsoleUi.StatusDot
   StatusPanel: typeof ConsoleUi.StatusPanel
   Switch: typeof ConsoleUi.Switch
@@ -582,6 +584,8 @@ const conformance: {
   ShadcnTabsList,
   ShadcnTabsTrigger,
   Skeleton,
+  LiveBadge,
+  ProjectFolder,
   StatusDot,
   StatusPanel,
   Switch,
@@ -759,7 +763,7 @@ describe('@iii-dev/console-ui surface', () => {
     const row = recipesCss.match(/\.iii-ui-tree-item\s*\{([^}]*)\}/)?.[1]
     expect(row).toContain('var(--iii-ui-tree-depth, 0)')
     expect(row).toContain('font-size: 0.8125rem;')
-    expect(row).toContain('font-weight: 500;')
+    expect(row).toContain('font-weight: var(--font-weight-medium);')
     expect(recipesCss).toContain(
       '.iii-ui-tree-item__caret[aria-expanded="true"] > svg',
     )

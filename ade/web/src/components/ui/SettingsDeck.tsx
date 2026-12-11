@@ -1,4 +1,4 @@
-import { ChevronLeft } from 'lucide-react'
+import { ChevronLeft } from '@iii-workers/icons'
 import * as React from 'react'
 import { cn } from '@/lib/utils'
 import { Button } from './Button'

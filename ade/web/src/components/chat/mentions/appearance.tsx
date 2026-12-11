@@ -15,10 +15,10 @@ import {
   MessageCircle,
   MessageSquare,
   Ticket,
+  Traces,
   User,
   Users,
-  Waypoints,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { cn } from '@/lib/utils'
 import './mentions.css'
 
@@ -36,7 +36,7 @@ export const MENTION_ICONS: Readonly<Record<string, LucideIcon>> = {
   chat: MessageSquare,
   message: MessageCircle,
   post: MessageCircle,
-  trace: Waypoints,
+  trace: Traces,
   span: Activity,
   activity: Activity,
   event: Calendar,
@@ -107,7 +107,7 @@ export function mentionToneClass(tone?: string): string {
     case 'danger':
       return 'text-alert'
     case 'info':
-      return 'text-accent'
+      return 'text-accent-ink'
     default:
       return 'text-ink'
   }

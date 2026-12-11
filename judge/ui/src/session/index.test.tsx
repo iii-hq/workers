@@ -437,7 +437,7 @@ describe('per-session decision model provider', () => {
     expect(option('laya')?.hasAttribute('data-warning')).toBe(true)
     const menuButton = view.querySelector('.judge-ui-session-trigger')
     expect(menuButton?.hasAttribute('data-warning')).toBe(true)
-    expect(menuButton?.getAttribute('title')).toBe('judge-laya is not running')
+    expect(menuButton?.getAttribute('title')).toBe('Laya is not running')
     expect(option('laya')?.getAttribute('aria-pressed')).toBe('true')
     // Nothing answers for its settings, so there is nothing to configure.
     expect(view.querySelector('button[aria-label="Configure laya"]')).toBeNull()
@@ -933,7 +933,7 @@ describe('per-session decision model provider', () => {
     iii.state.status.typesafe = { configured: false, reason: 'no API key: save one in the judge-typesafe settings' }
     const { view, button, activePage } = await mount({}, { iii })
     const trigger = () => view.querySelector('.judge-ui-session-trigger')
-    expect(trigger()?.textContent).toBe('Add a decision model')
+    expect(trigger()?.textContent).toBe('Decision model')
     expect(trigger()?.getAttribute('title')).toBe('No decision model can answer yet. Add one')
     await act(async () => view.querySelector<HTMLElement>('[data-close-menu]')!.click())
     await act(async () => view.querySelector<HTMLElement>('[data-open-menu]')!.click())
