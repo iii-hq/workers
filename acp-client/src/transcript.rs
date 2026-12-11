@@ -16,9 +16,11 @@ const TRUNCATED: &str = "\n… [truncated]";
 const NO_RESULT: &str = "The agent did not report a result for this call.";
 const WAITING: &str = "Waiting for the person's answer.";
 const ASK: &str = "harness::ask";
-/// The most picture base64 one written message carries inline: the write
-/// and the `session::on-message-updated` event that follows it each go as
-/// one frame (16 MiB, and Android's socket closes past 16 MiB queued).
+/// The most one written message carries with its pictures' base64 inline:
+/// the write and the `session::on-message-updated` event that follows it
+/// each go as one frame (16 MiB, and Android's socket closes past 16 MiB
+/// queued). Its text and other blocks count first, as JSON; a picture
+/// gets its bytes inline only while they fit in what is left.
 const INLINE_BUDGET: usize = 12 * 1024 * 1024;
 const PLAN: &str = "agent::plan";
 pub const MAX_PLAN_ENTRIES: usize = 50;
@@ -355,16 +357,18 @@ impl Mapper {
     /// close writes its bytes inline.
     ///
     /// One that couldn't be parked streams with its bytes, so it counts
-    /// against the message's [`INLINE_BUDGET`] at once: past it, it is the
-    /// line `[image: <type>, not shown]`.
+    /// against the message's [`INLINE_BUDGET`] at once, with what the
+    /// message holds so far: past it, it is the line
+    /// `[image: <type>, not shown]`.
     fn picture(&mut self, mut block: Value) -> Vec<Write> {
         let mut out = Vec::new();
         if self.open.as_ref().is_some_and(|m| !m.calls.is_empty()) {
             out.extend(self.close(StopReason::FunctionCall));
         }
         self.stash(&mut block);
-        let streamed = self.open.as_ref().map_or(0, |m| inline_len(&m.blocks));
-        if inline_len(std::slice::from_ref(&block)) + streamed > INLINE_BUDGET {
+        let unparked = block["attachment_id"].as_str().is_none();
+        let streamed = self.open.as_ref().map_or(0, |m| written_len(&m.blocks));
+        if unparked && inline_len(std::slice::from_ref(&block)) + streamed > INLINE_BUDGET {
             let line = not_shown(block["mime"].as_str().unwrap_or("image"));
             out.extend(self.chunk(&json!({"content": {"text": line}}), "text"));
             return out;
@@ -385,15 +389,22 @@ impl Mapper {
         }
     }
 
-    /// `blocks` with their pictures' bytes inline within [`INLINE_BUDGET`]
-    /// of base64, so the written message stays under the engine's frame. A
-    /// picture with its bytes and no `attachment_id` (it couldn't be
-    /// parked) comes first, since nothing else can read it, and past the
-    /// budget is the line `[image: <type>, not shown]`; a parked one then
-    /// gets its stashed bytes back while they fit, else keeps empty `data`
-    /// and is read by its `attachment_id`.
+    /// `blocks` with their pictures' bytes inline within [`INLINE_BUDGET`],
+    /// so the written message stays under the engine's frame. The other
+    /// blocks count first. A picture with its bytes and no `attachment_id`
+    /// (it couldn't be parked) comes next, since nothing else can read it,
+    /// and past the budget is the line `[image: <type>, not shown]`; a
+    /// parked one then gets its stashed bytes back while they fit, else
+    /// keeps empty `data` and is read by its `attachment_id`.
     fn filled(&self, blocks: &[Value]) -> Vec<Value> {
-        let mut inline: usize = 0;
+        if !blocks.iter().any(|block| block["type"] == "image") {
+            return blocks.to_vec();
+        }
+        let mut inline: usize = blocks
+            .iter()
+            .filter(|block| block["type"] != "image")
+            .map(json_len)
+            .sum();
         let mut blocks: Vec<Value> = blocks
             .iter()
             .map(|block| {
@@ -497,7 +508,15 @@ impl Mapper {
                     self.stash(&mut item["content"]);
                 }
             }
-            self.calls[at].content = Some(content);
+            // A snapshot replaces the last: the bytes of a picture it drops
+            // go, since nothing writes them.
+            let current = picture_ids(Some(&content));
+            let replaced = self.calls[at].content.replace(content);
+            for id in picture_ids(replaced.as_ref()) {
+                if !current.contains(&id) {
+                    self.images.remove(&id);
+                }
+            }
         }
         let call = &mut self.calls[at];
         if let Some(raw) = present(update, "rawOutput").filter(|_| !call.done) {
@@ -551,13 +570,13 @@ impl Mapper {
             blank_images(raw, &known);
         }
         let merged = json!({"content": call.content, "rawOutput": raw});
-        let images = self.filled(&images);
         let mut content: Vec<Value> = result_text(&merged, !images.is_empty())
             .map(|t| text(&cap(t)))
             .into_iter()
             .collect();
-        self.release(&images);
         content.extend(images);
+        let content = self.filled(&content);
+        self.release(&content);
         content
     }
 
@@ -661,8 +680,14 @@ impl Mapper {
         };
         call.done = true;
         // Read already: a settled call's output is not kept for the mapper's life.
-        (call.content, call.raw_output) = (None, None);
+        let content_kept = call.content.take();
+        call.raw_output = None;
         let function_id = call.function_id.clone();
+        // Nor are its pictures' bytes: `content` was built from them, or
+        // `finish` settles the call without them.
+        for id in picture_ids(content_kept.as_ref()) {
+            self.images.remove(&id);
+        }
         let calls = &self.calls;
         let (held, done): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held)
             .into_iter()
@@ -752,6 +777,47 @@ fn inline_len(blocks: &[Value]) -> usize {
         .filter_map(|block| block["data"].as_str())
         .map(str::len)
         .sum()
+}
+
+/// What `blocks` weigh in a written message: the pictures' inline base64,
+/// and every other block as JSON.
+fn written_len(blocks: &[Value]) -> usize {
+    let others: usize = blocks
+        .iter()
+        .filter(|block| block["type"] != "image")
+        .map(json_len)
+        .sum();
+    others + inline_len(blocks)
+}
+
+/// The length of `value` as JSON, counted without writing it out.
+fn json_len(value: &Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    // Writing to a counter cannot fail.
+    let _ = serde_json::to_writer(&mut count, value);
+    count.0
+}
+
+/// The attachment ids of the pictures in a tool call's `content`.
+fn picture_ids(content: Option<&Value>) -> Vec<String> {
+    content
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item["type"] == "content" && item["content"]["type"] == "image")
+        .filter_map(|item| item["content"]["attachment_id"].as_str())
+        .map(str::to_string)
+        .collect()
 }
 
 fn running(calls: &[Call], id: &str) -> bool {
@@ -1513,6 +1579,77 @@ mod tests {
         assert_eq!(content[0]["data"].as_str().map(str::len), Some(big.len()));
         assert_eq!(content[1], image("a_2", ""));
         assert_eq!(content[2], image("a_3", "QUJD"));
+        assert!(m.images.is_empty());
+    }
+
+    #[test]
+    fn the_messages_text_counts_against_the_budget_too() {
+        let half = "x".repeat(INLINE_BUDGET / 2);
+        let big = "A".repeat(INLINE_BUDGET / 2 + 1);
+        let mut m = Mapper::new("t1");
+        m.update(&message(&half));
+        // Alone it would fit; after the text it would carry the write past
+        // the frame, so it streams as its line.
+        let unparked = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mime": "image/png", "data": big}});
+        let writes = m.update_prepared(&unparked);
+        let [Write::Stream { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content.len(), 1);
+        let line = content[0]["text"].as_str().unwrap();
+        assert!(line.ends_with("x[image: image/png, not shown]"));
+        // A parked one keeps its block, and is read by its id.
+        m.update_prepared(&picture("a_1", &big));
+        m.update_prepared(&picture("a_2", "QUJD"));
+        let writes = m.finish(End::Stop(StopReason::End));
+        let [Write::CloseAssistant { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content[1], image("a_1", ""));
+        assert_eq!(content[2], image("a_2", "QUJD"));
+        assert!(written_len(content) <= INLINE_BUDGET);
+    }
+
+    #[test]
+    fn a_tool_results_text_counts_against_the_budget_too() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        let fill = "A".repeat(INLINE_BUDGET - 1024);
+        let update = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "completed",
+            "content": [
+                {"type": "content", "content": {"type": "text", "text": "x".repeat(4096)}},
+                {"type": "content", "content": image("a_1", &fill)},
+            ],
+        });
+        let writes = m.update_prepared(&update);
+        let Write::AppendResult { content, .. } = &writes[1] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content[1], image("a_1", ""));
+    }
+
+    #[test]
+    fn a_replaced_or_unfinished_calls_pictures_let_their_bytes_go() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        let snapshot = |id: &str| {
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "c1",
+                "status": "in_progress",
+                "content": [{"type": "content", "content": image(id, "QUJD")}],
+            })
+        };
+        m.update_prepared(&snapshot("a_1"));
+        assert!(m.images.contains_key("a_1"));
+        m.update_prepared(&snapshot("a_2"));
+        assert_eq!(m.images.keys().collect::<Vec<_>>(), ["a_2"]);
+        // The turn ends with the call still running: no result holds it.
+        let writes = m.finish(End::Stop(StopReason::Aborted));
+        assert!(!results(&writes).is_empty());
         assert!(m.images.is_empty());
     }
 
