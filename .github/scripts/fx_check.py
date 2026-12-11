@@ -93,7 +93,7 @@ def stale_mode(manifest: str) -> str:
     """`fx.stale` of an iii.worker.yaml: refuse (the default), warn or ignore."""
     inline = re.search(r"^fx:\s*\{([^}]*)\}", manifest, re.M)
     if inline:
-        found = re.search(r"\bstale:\s*(\w+)", inline.group(1))
+        found = re.search(r"\bstale:\s*[\"']?(\w+)", inline.group(1))
         return found.group(1) if found else "refuse"
     block = False
     for line in manifest.splitlines():
@@ -102,7 +102,7 @@ def stale_mode(manifest: str) -> str:
         elif block and line.strip() and not line[0].isspace():
             block = False
         elif block:
-            found = re.match(r"^\s+stale:\s*(\w+)", line)
+            found = re.match(r"^\s+stale:\s*[\"']?(\w+)", line)
             if found:
                 return found.group(1)
     return "refuse"
@@ -283,19 +283,23 @@ class Stack:
         (work / "engine" / "config.yaml").write_text(
             f"workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
         )
-        self._start([iii, "-c", "config.yaml", "--no-update-check"], "engine", os.environ)
-        self._wait("the engine", "engine", lambda: self._listens(port))
-        # The daemon's env reaches fx::check: its temp folder keeps the logs of a failed
-        # check, and the env of the Rust builds (SKIP_UI_BUILD) comes from it.
-        env = {**os.environ, "SKIP_UI_BUILD": "1", "TMPDIR": str(work / "tmp")}
-        self._start([iii, "compose", "--engine", self.url], "daemon", env)
-        listed = [iii, "call", "engine::functions::list", "--engine", self.url]
-        self._wait(
-            "fx::check",
-            "daemon",
-            lambda: '"fx::check"'
-            in subprocess.run(listed, stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout,
-        )
+        try:
+            self._start([iii, "-c", "config.yaml", "--no-update-check"], "engine", os.environ)
+            self._wait("the engine", "engine", lambda: self._listens(port))
+            # The daemon's env reaches fx::check: its temp folder keeps the logs of a failed
+            # check, and the env of the Rust builds (SKIP_UI_BUILD) comes from it.
+            env = {**os.environ, "SKIP_UI_BUILD": "1", "TMPDIR": str(work / "tmp")}
+            self._start([iii, "compose", "--engine", self.url], "daemon", env)
+            listed = [iii, "call", "engine::functions::list", "--engine", self.url]
+            self._wait(
+                "fx::check",
+                "daemon",
+                lambda: '"fx::check"'
+                in subprocess.run(listed, stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout,
+            )
+        except BaseException:
+            self.stop()  # main gets no Stack to stop
+            raise
 
     def _start(self, argv: list[str], name: str, env) -> None:
         log = (self.work / f"{name}.log").open("w")

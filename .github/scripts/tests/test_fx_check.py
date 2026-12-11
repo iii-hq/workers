@@ -110,6 +110,10 @@ def test_a_diff_of_another_file_gives_nothing() -> None:
         ("name: state\nfx:\n  stale: warn\n", "warn"),
         ("fx:\n  # the publication compares\n  stale: ignore # no compare here\nname: x\n", "ignore"),
         ("fx: {stale: warn}\n", "warn"),
+        ('fx: {stale: "ignore"}\n', "ignore"),
+        ("fx: { stale: 'warn' }\n", "warn"),
+        ("fx:\n  stale: 'warn'\n", "warn"),
+        ('fx:\n  stale: "ignore" # no compare here\n', "ignore"),
         ("other:\n  stale: warn\n", "refuse"),
     ],
 )
@@ -224,6 +228,9 @@ if args[:1] == ["-c"]:  # the engine: listen on the port of its config
     while True:
         server.accept()[0].close()
 if args[:1] == ["compose"]:  # the daemon: serve until stopped
+    if os.environ.get("FAKE_DAEMON_FAILS"):
+        sys.stderr.write("the daemon stops\\n")
+        sys.exit(3)
     assert os.environ["SKIP_UI_BUILD"] == "1"
     open(os.environ["FAKE_ARGS"] + ".daemon", "w").write(os.environ["TMPDIR"])
     time.sleep(3600)
@@ -367,6 +374,34 @@ def test_a_daemon_that_does_not_come_up_fails_with_its_log(tmp_path: Path, monke
     assert code == 1
     assert "the engine is not up" in summary.read_text()
     assert "no such option" in summary.read_text()
+
+
+def test_an_engine_whose_daemon_fails_is_stopped(
+    tmp_path: Path, fake_iii: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_DAEMON_FAILS", "1")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    work = tmp_path / "work"
+    code = fx_check.main(
+        [
+            "--iii",
+            str(fake_iii),
+            "--compose",
+            "c",
+            "--root",
+            str(repo(tmp_path)),
+            "--work",
+            str(work),
+            "--full",
+            '["state"]',
+        ]
+    )
+    assert code == 1
+    assert "fx::check is not up" in summary.read_text()
+    assert "the daemon stops" in summary.read_text()
+    port = int((work / "engine" / "config.yaml").read_text().split("port: ")[1])
+    assert not fx_check.Stack._listens(port)
 
 
 def test_the_console_ui_assets_get_empty_stand_ins(tmp_path: Path) -> None:
