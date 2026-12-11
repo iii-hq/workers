@@ -186,7 +186,7 @@ fn expiring(expires_at: Option<i64>, now: i64) -> bool {
 /// An access token from `fetch` is short-lived, and the store is expected to
 /// renew it when asked. When a token is refused, or is within a minute of its
 /// `expires_at`, `fetch` is asked once more and `login` runs with the answer
-/// if it is a different token that has not expired. Otherwise a token that
+/// if it is a different OAuth token that has not expired. Otherwise a token that
 /// is still valid is used for what it has left; a refused one returns the
 /// refusal, and an expired one, which is never sent, fails with `code`.
 /// Passwords and configured credentials are tried once.
@@ -242,7 +242,10 @@ where
         }
     };
     let now = unix_now();
+    // Only another token counts: a password answered on the second ask does
+    // not turn a refused token login into a password login.
     if let Some(fresh) = fresh
+        && fresh.is_oauth()
         && fresh.access_token() != cred.access_token()
         && !fresh.expired(now)
     {
@@ -468,6 +471,25 @@ mod tests {
         .await;
         assert!(run.result.is_err());
         assert_eq!((run.asks, run.tried.len()), (2, 2));
+    }
+
+    #[tokio::test]
+    async fn a_password_on_the_second_ask_is_not_tried_after_a_refused_token() {
+        let password = json!({"type": "api_key", "username": "u", "password": "p"});
+        let run = run(None, vec![token("old"), password], vec![refused]).await;
+        assert_eq!(
+            code(run.result.unwrap_err()),
+            "REFUSED",
+            "the original refusal"
+        );
+        assert_eq!(run.asks, 2);
+        assert_eq!(tokens(&run.tried), ["old"]);
+        assert!(
+            !run.tried
+                .iter()
+                .any(|c| matches!(c, Credential::Password { .. })),
+            "no password login"
+        );
     }
 
     #[tokio::test]

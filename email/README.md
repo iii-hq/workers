@@ -184,8 +184,9 @@ session (pooled read, or an `IDLE` supervisor's reconnect) and every
 `email::send` asks `auth::get_token` again. When the server refuses a token,
 or the token is within a minute of its `expires_at`, the worker asks
 `auth::get_token` once more and logs in with the answer if it is a different
-token that has not expired. Otherwise a token that is still valid is used for
-the time it has left, a refused one fails, and an expired one is never sent;
+OAuth token that has not expired (a password answered then is not used).
+Otherwise a token that is still valid is used for the time it has left, a
+refused one fails, and an expired one is never sent;
 the login then fails with `E616` (IMAP) or `E620` (SMTP). A failed second
 `auth::get_token` call counts as no fresh token. A pooled read session whose
 token is a minute from `expires_at` is reopened before it is used (or, when
