@@ -449,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             try:
                 stack = Stack(args.iii, folder)
-            except RuntimeError as error:
+            except (RuntimeError, OSError) as error:  # OSError: the iii binary does not start
                 write_summary(f"{title}\n\nFAIL: {fenced('text', str(error), 80)}")
                 print(annotation("error", "fx::check", str(error).splitlines()[0]), flush=True)
                 return 1

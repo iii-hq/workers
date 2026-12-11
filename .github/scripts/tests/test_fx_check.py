@@ -376,6 +376,25 @@ def test_a_daemon_that_does_not_come_up_fails_with_its_log(tmp_path: Path, monke
     assert "no such option" in summary.read_text()
 
 
+@pytest.mark.parametrize("make", ["missing", "not executable"])
+def test_an_iii_that_cannot_start_fails_with_a_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], make: str
+) -> None:
+    iii = tmp_path / "bin" / "iii"
+    if make == "not executable":
+        iii.parent.mkdir()
+        iii.write_text("#!/bin/sh\n")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    code = fx_check.main(
+        ["--iii", str(iii), "--compose", "c", "--root", str(repo(tmp_path)), "--work", str(tmp_path / "work")]
+        + ["--full", '["state"]']
+    )
+    assert code == 1
+    assert str(iii) in summary.read_text()
+    assert "::error title=fx%3A%3Acheck::" in capsys.readouterr().out
+
+
 def test_an_engine_whose_daemon_fails_is_stopped(
     tmp_path: Path, fake_iii: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
