@@ -129,10 +129,34 @@ sudo <adapter folder>/iii-jail install
 
 This copies the launcher to `/usr/local/libexec/iii/iii-jail` (owned by root)
 and loads an AppArmor profile, `iii-jail`, that allows user namespaces for
-that path only. The adapter writes `iii-jail` beside itself on start and uses
-the installed copy when its bytes are the same; after an upgrade, run the step
-again. `sudo <adapter folder>/iii-jail uninstall` removes both. Ubuntu 22.04,
-Debian and most other distributions need no root step.
+that path only. The adapter writes `iii-jail` beside itself the first time it
+checks for a jail, and uses the installed copy when its bytes are the same;
+after an upgrade, run the step again. `sudo <adapter folder>/iii-jail
+uninstall` removes both. Ubuntu 22.04, Debian and most other distributions
+need no root step.
+
+### Jail limits
+
+A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
+
+- **No memory or CPU limit.** There is no cgroup: `memory_mb` caps the size
+  of `/tmp`, `/run` and `/dev/shm` only, not the memory of the processes, and
+  `cpus` is not enforced.
+- **Shared host kernel.** A kernel bug that an unprivileged user namespace
+  can reach reaches the host.
+- **Nested user namespaces.** A command in a jail can make a new user
+  namespace (there is no seccomp filter), which opens more of the kernel to it.
+- **The adapter writes to its own folder.** It writes `iii-jail` beside its
+  binary, and the root step runs that file. If the adapter cannot write
+  there, and no installed copy of this build exists, `adapter::info` offers
+  no `jail`.
+- **The first check can block.** The first `adapter::info` or `sandbox::create`
+  that checks for a jail runs `iii-jail probe`, which can take up to 10 s. A
+  probe that works is kept until the adapter stops; a probe that fails is run
+  again after 10 s.
+- **Small differences from a VM.** A process can see that it runs as uid 0
+  in a namespace, and a `ping` socket is refused (EACCES) where a VM allows
+  it.
 
 ## Worker VMs
 
@@ -467,11 +491,7 @@ bytes of the token on its disk: the boot deletes the copy but does not scrub the
 blocks. Compose keeps the token across `compose::update` and `compose::restart`,
 so stop Compose and run `iii compose --up` after the upgrade, which replaces it.
 
-A jail shares the host kernel: a kernel bug reachable from an unprivileged
-user namespace reaches the host. Its `memory_mb` caps the tmpfs folders only,
-not the memory of its processes (no cgroup), and its `cpus` is not enforced.
-A process in a jail can see that it runs as uid 0 in a namespace, and a
-`ping` socket is refused (EACCES) where a VM allows it.
+A jail is a weaker boundary than a VM: see [Jail limits](#jail-limits).
 
 ## Errors
 
