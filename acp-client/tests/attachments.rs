@@ -1,0 +1,180 @@
+#![cfg(feature = "test-fixtures")]
+//! The files of a person's message reach an ACP agent as paths on the
+//! engine's machine (§3.4, D9): the prompt, the tokens, what can't be read,
+//! the folder the agent may read, and an echo through the fake agent.
+
+mod support;
+
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+use support::{Started, boot, fast_run};
+
+fn logged(s: &Started, method: &str) -> Vec<Value> {
+    s.log()
+        .into_iter()
+        .filter(|f| f["method"] == method)
+        .map(|f| f["params"].clone())
+        .collect()
+}
+
+fn file(id: &str, name: &str) -> Value {
+    json!({"type": "file", "attachment_id": id, "name": name, "mime": "text/plain", "size": 3})
+}
+
+/// Answers `session::get-attachment` for `known` ids (name, base64), null
+/// for any other.
+fn attachments(s: &Started, known: &[(&str, &str, &str)]) {
+    let known: Vec<(String, String, String)> = known
+        .iter()
+        .map(|(id, name, data)| (id.to_string(), name.to_string(), data.to_string()))
+        .collect();
+    s.host.answer_with("session::get-attachment", move |payload| {
+        let id = payload["attachment_id"].as_str().unwrap_or_default();
+        Ok(match known.iter().find(|(k, ..)| k == id) {
+            Some((id, name, data)) => json!({
+                "attachment": {"attachment_id": id, "name": name, "mime": "text/plain", "size": 3},
+                "data": if payload["include_data"] == false { Value::Null } else { json!(data) },
+            }),
+            None => Value::Null,
+        })
+    });
+}
+
+fn message(content: Value) -> Value {
+    json!({"message": {"role": "user", "timestamp": 0, "content": content}})
+}
+
+fn prompt(s: &Started) -> Vec<Value> {
+    logged(s, "session/prompt")[0]["prompt"]
+        .as_array()
+        .cloned()
+        .unwrap()
+}
+
+fn text(block: &Value) -> &str {
+    block["text"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn a_token_is_the_files_path_and_one_that_cannot_be_fetched_stays() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    attachments(
+        &s,
+        &[("a1", "plan.md", "YWJj"), ("a9", "older.txt", "eHl6")],
+    );
+    let typed = r#"see @attachment(id="a1"), @attachment(id="a9") and @attachment(id="zz")"#;
+    let content = json!([{"type": "text", "text": typed}, file("a1", "plan.md")]);
+    s.turn("s1", "t1", message(content)).await.unwrap();
+    s.completed("s1", "t1").await;
+    let prompt = prompt(&s);
+    assert_eq!(prompt.len(), 2, "{prompt:?}");
+    let listing = text(&prompt[1]).strip_prefix("Attached files:\n").unwrap();
+    let plan = PathBuf::from(listing);
+    assert_eq!(plan.file_name().unwrap(), "plan.md");
+    let typed_out = text(&prompt[0]);
+    let older = plan.parent().unwrap().join("older.txt");
+    assert_eq!(
+        typed_out,
+        format!(
+            r#"see {}, {} and @attachment(id="zz")"#,
+            plan.display(),
+            older.display()
+        )
+    );
+    assert_eq!(std::fs::read(&older).unwrap(), b"xyz");
+    // The transcript keeps the message as sent: acp-client writes no user
+    // entry of its own.
+    assert!(
+        s.host
+            .transcript("s1")
+            .iter()
+            .all(|e| e["message"]["role"] != "user")
+    );
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_fetched_is_named_as_such() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    attachments(&s, &[("a1", "ok.txt", "YWJj")]);
+    let content = json!([
+        {"type": "text", "text": "two files"},
+        file("a1", "ok.txt"),
+        file("gone", "lost.pdf"),
+    ]);
+    s.turn("s1", "t1", message(content)).await.unwrap();
+    s.completed("s1", "t1").await;
+    let prompt = prompt(&s);
+    let lines: Vec<&str> = text(&prompt[1]).lines().collect();
+    assert_eq!(lines[0], "Attached files:");
+    assert!(lines[1].ends_with("/ok.txt"), "{lines:?}");
+    assert_eq!(lines[2], "lost.pdf (couldn't be read)");
+}
+
+#[tokio::test]
+async fn an_agent_that_takes_extra_folders_may_read_the_uploads() {
+    let script = json!({"additional_directories": true});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let root = s.uploads.path().join("iii/acp/uploads");
+    let folder = s.folder.path().to_str().unwrap();
+    assert_eq!(
+        logged(&s, "session/new"),
+        [
+            json!({"cwd": folder, "mcpServers": [], "additionalDirectories": [root.to_str().unwrap()]})
+        ]
+    );
+    assert!(root.is_dir());
+    // Without the capability, nothing changes.
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert!(
+        logged(&s, "session/new")[0]
+            .get("additionalDirectories")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn the_fake_agent_echoes_the_prompt_it_got() {
+    let png = "iVBORw0KGgo=";
+    for images in [true, false] {
+        let script = json!({"prompt_image": images, "prompts": [{"echo": true}]});
+        let s = boot(script, json!({}), fast_run()).await;
+        attachments(&s, &[("a1", "payload.json", "e30=")]);
+        let content = json!([
+            {"type": "text", "text": "why?"},
+            file("a1", "payload.json"),
+            {"type": "image", "mime": "image/png", "data": png, "attachment_id": "a2"},
+        ]);
+        s.turn("s1", "t1", message(content)).await.unwrap();
+        s.completed("s1", "t1").await;
+        let reply = s.host.transcript("s1")[0]["message"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let blocks = if images { 3 } else { 2 };
+        let image_count = if images { 1 } else { 0 };
+        assert!(
+            reply.starts_with(&format!(
+                "The prompt had {blocks} blocks: 2 text, {image_count} image.\n"
+            )),
+            "{reply}"
+        );
+        assert!(reply.contains("```text\nwhy?\n```"), "{reply}");
+        assert!(reply.contains("```text\nAttached files:\n/"), "{reply}");
+        assert!(reply.contains("/payload.json\n"), "{reply}");
+        // The picture has no name of its own: the image block's id has none
+        // known here, so it is numbered.
+        assert!(reply.contains("/image-1.png\n```"), "{reply}");
+        match images {
+            true => assert!(
+                reply.contains("Image block 1: image/png, 8 bytes"),
+                "{reply}"
+            ),
+            false => assert!(reply.contains("No image block came."), "{reply}"),
+        }
+    }
+}
