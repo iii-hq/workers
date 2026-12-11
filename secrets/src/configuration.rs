@@ -67,9 +67,11 @@ pub fn bind_reload(iii: &Arc<IIIClient>, ctx: Arc<Ctx>) -> Reload {
             async move {
                 match fetch(&engine).await {
                     Ok(config) => {
+                        // The paths and the backend change together, under
+                        // the vault lock.
                         if ctx
                             .store
-                            .reconfigure(StorePaths::from_config(&config))
+                            .apply_config(StorePaths::from_config(&config), config.backend_target())
                             .await
                         {
                             let vault = ctx.store.vault_path().await;

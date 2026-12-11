@@ -88,6 +88,10 @@ pub struct SecretMeta {
     /// Worker name of the last successful resolver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_resolved_by: Option<String>,
+    /// The worker that keeps the value, when it is not encrypted in
+    /// vault.json (`backend: worker`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

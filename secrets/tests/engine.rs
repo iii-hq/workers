@@ -576,3 +576,200 @@ async fn status_key_and_the_reason_reach_the_console() {
     console.shutdown_async().await;
     worker.shutdown_async().await;
 }
+
+#[tokio::test]
+#[ignore = "requires III_ENGINE_BIN; starts an isolated real engine"]
+async fn a_value_another_worker_keeps_resolves_through_the_same_functions() {
+    let engine = Engine::start("secrets").await;
+    let root = tempfile::tempdir().unwrap();
+    let worker = Arc::new(connect(&engine.url, "secrets").await);
+    let store = Arc::new(
+        Store::new(
+            StorePaths {
+                data_dir: root.path().join("data/secrets"),
+                key_file: None,
+                key_dir: None,
+                project_dir: None,
+                dotenv: None,
+            },
+            EnvKey::from_value(Some(MasterKey::generate().unwrap().to_base64().to_string())),
+        )
+        .with_caller(Arc::new(secrets::backend::EngineCaller(worker.clone()))),
+    );
+    store
+        .set_backend(Some(secrets::backend::Target {
+            worker: "stand-in".into(),
+            timeout_ms: 5_000,
+        }))
+        .await;
+    let ctx = Arc::new(Ctx {
+        iii: worker.clone(),
+        store,
+        callers: CallerDirectory::new(worker.clone()),
+        detector: Detector {
+            process_env: false,
+            dotenv: None,
+            shell: None,
+            shell_timeout: Duration::from_secs(1),
+        },
+        env_watch: Default::default(),
+    });
+    secrets::register(&ctx);
+
+    let console = connect(&engine.url, "ade").await;
+    let router = connect(&engine.url, "llm-router").await;
+    let intruder = connect(&engine.url, "harness").await;
+    for id in ids::ALL_FUNCTIONS {
+        wait_for(&console, id).await;
+    }
+
+    // No worker serves the backend yet.
+    let refused = invoke(
+        &console,
+        ids::SET,
+        json!({"name":"OPENAI_API_KEY","value":VALUE,"consumers":["llm-router"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_BACKEND_UNAVAILABLE");
+
+    // A stand-in backend: values in memory, keyed by the reference it hands out.
+    let backend = connect(&engine.url, "stand-in").await;
+    let items: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> = Arc::default();
+    let kept = items.clone();
+    backend.register_function(
+        "stand-in::secrets::put",
+        RegisterFunction::new_async(move |request: Value| {
+            let kept = kept.clone();
+            async move {
+                let mut kept = kept.lock().unwrap();
+                // Every put is a new item, and ids are never reused, as the
+                // contract asks.
+                assert!(request.get("reference").is_none(), "{request}");
+                let reference = format!("item-{}", uuid::Uuid::new_v4());
+                kept.insert(
+                    reference.clone(),
+                    request["value"].as_str().unwrap().to_owned(),
+                );
+                Ok::<Value, Error>(json!({"reference": reference}))
+            }
+        }),
+    );
+    let kept = items.clone();
+    backend.register_function(
+        "stand-in::secrets::get",
+        RegisterFunction::new_async(move |request: Value| {
+            let kept = kept.clone();
+            async move {
+                let reference = request["reference"].as_str().unwrap_or_default();
+                Ok::<Value, Error>(match kept.lock().unwrap().get(reference) {
+                    Some(value) => json!({"value": value}),
+                    None => json!({"error": {"code": "SECRET_NOT_FOUND", "message": "no item"}}),
+                })
+            }
+        }),
+    );
+    let kept = items.clone();
+    backend.register_function(
+        "stand-in::secrets::delete",
+        RegisterFunction::new_async(move |request: Value| {
+            let kept = kept.clone();
+            async move {
+                let reference = request["reference"].as_str().unwrap_or_default();
+                let deleted = kept.lock().unwrap().remove(reference).is_some();
+                Ok::<Value, Error>(json!({"deleted": deleted}))
+            }
+        }),
+    );
+    for op in ["put", "get", "delete"] {
+        wait_for(&console, &format!("stand-in::secrets::{op}")).await;
+    }
+
+    // The same stock functions, the value kept by the stand-in.
+    let meta = invoke(
+        &console,
+        ids::SET,
+        json!({"name":"OPENAI_API_KEY","value":VALUE,"consumers":["llm-router"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(meta["ref"], "secret://OPENAI_API_KEY");
+    assert_eq!(meta["backend"], "stand-in");
+    assert_eq!(items.lock().unwrap().len(), 1);
+    let listed = invoke(&console, ids::LIST, json!({})).await.unwrap();
+    assert!(!listed.to_string().contains(VALUE), "{listed}");
+    assert_eq!(listed["secrets"][0]["backend"], "stand-in");
+
+    let resolved = invoke(
+        &router,
+        ids::RESOLVE,
+        json!({"ref":"secret://OPENAI_API_KEY"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resolved, json!({"name":"OPENAI_API_KEY","value":VALUE}));
+    let refused = invoke(
+        &intruder,
+        ids::RESOLVE,
+        json!({"ref":"secret://OPENAI_API_KEY"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+
+    // Rotation writes a new item and drops the old one; the router reads the
+    // new value.
+    let first: Vec<String> = items.lock().unwrap().keys().cloned().collect();
+    invoke(
+        &console,
+        ids::SET,
+        json!({"name":"OPENAI_API_KEY","value":ROTATED}),
+    )
+    .await
+    .unwrap();
+    // Only where the vault's directory can be synced is an old item dropped.
+    if cfg!(unix) {
+        until("the rotated-out item to be dropped", || {
+            let items = items.lock().unwrap();
+            items.len() == 1 && !items.contains_key(&first[0])
+        })
+        .await;
+    }
+    let resolved = invoke(
+        &router,
+        ids::RESOLVE,
+        json!({"ref":"secret://OPENAI_API_KEY"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resolved["value"], ROTATED);
+
+    // Delete drops the record and the stand-in's item.
+    let deleted = invoke(&console, ids::DELETE, json!({"name":"OPENAI_API_KEY"}))
+        .await
+        .unwrap();
+    assert_eq!(deleted, json!({"deleted": true}));
+    if cfg!(unix) {
+        until("the deleted secret's item to be dropped", || {
+            items.lock().unwrap().is_empty()
+        })
+        .await;
+    }
+
+    for client in [console, router, intruder, backend] {
+        client.shutdown_async().await;
+    }
+    worker.shutdown_async().await;
+}
+
+/// Wait up to five seconds for `done`, failing with `what` after that.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}

@@ -10,6 +10,7 @@
 //! sees metadata.
 pub mod access;
 pub mod api;
+pub mod backend;
 pub mod config;
 pub mod configuration;
 pub mod crypto;
