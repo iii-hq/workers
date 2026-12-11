@@ -37,7 +37,7 @@ pub fn public_url_from(value: &str) -> Result<String, String> {
         || url.password().is_some()
     {
         return Err(
-            "III_MCP_CLIENT_PUBLIC_URL is an origin only, with no path, query or user".into(),
+            "III_MCP_CLIENT_PUBLIC_URL is an origin only, with no path, query, fragment, user or password".into(),
         );
     }
     Ok(url.origin().ascii_serialization())
@@ -404,11 +404,17 @@ mod tests {
             public_url_from("http://127.0.0.1:3111").unwrap(),
             "http://127.0.0.1:3111"
         );
+        assert_eq!(
+            public_url_from("http://localhost:3111").unwrap(),
+            "http://localhost:3111"
+        );
         for refused in [
             "http://engine.example.com",
             "https://engine.example.com/base",
             "https://engine.example.com/?x=1",
             "https://user@engine.example.com",
+            "https://:pw@engine.example.com",
+            "https://engine.example.com/#x",
             "not a url",
         ] {
             assert!(public_url_from(refused).is_err(), "{refused}");

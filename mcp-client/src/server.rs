@@ -2612,12 +2612,17 @@ impl Manager {
         self.opts.stdio_enabled
     }
 
-    /// How long the callback route waits for a connection.
     /// The redirect URI of every sign-in: on the public URL when one is set.
     pub fn redirect_uri(&self, port: Option<u16>) -> String {
         auth::redirect_uri_with(self.opts.public_url.as_deref(), port)
     }
 
+    /// Whether `III_MCP_CLIENT_PUBLIC_URL` is set, so browsers come back to it.
+    pub fn has_public_url(&self) -> bool {
+        self.opts.public_url.is_some()
+    }
+
+    /// How long the callback route waits for a connection.
     pub fn callback_wait(&self) -> Duration {
         self.opts.timings.callback_wait
     }

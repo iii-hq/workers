@@ -496,3 +496,87 @@ async fn status_reports_the_bound_port_and_a_local_url() {
     assert_eq!(status["url"], json!(format!("http://127.0.0.1:{port}")));
     assert!(status["last_reload_error"].is_null());
 }
+
+/// A public GET route with a query string, as mcp-client's OAuth callback is
+/// observed when opted in (`mcp-client/src/functions.rs`, `callback_route_args`):
+/// the restricted listener serves it with its query, refuses other methods and
+/// sibling paths, and the main listener still serves it.
+#[tokio::test]
+async fn a_public_get_route_is_served_with_its_query_and_nothing_beside_it() {
+    let (engine, boot) = start(true).await;
+    let path = "/mcp-client/oauth/callback";
+    let id = "test::callback".to_string();
+    engine.iii.register_function(
+        id.clone(),
+        RegisterFunction::new_async(move |req: HttpRequest| async move {
+            Ok::<Value, Error>(json!({"body": {"query": req.query_params, "method": req.method}}))
+        })
+        .description("Echoes the query of a callback")
+        .response_format(json!({"type": "object"})),
+    );
+    let rejection = engine
+        .add_observer(
+            ON_REQUEST_FN,
+            json!({
+                "id": "obs-callback",
+                "target": id,
+                "args": {"method": "GET", "path": path, "public_webhook": true},
+                "filters": {}
+            }),
+        )
+        .await;
+    assert!(rejection.is_none(), "{rejection:?}");
+    common::wait_for_route(&boot.routes, "GET", path).await;
+    let restricted = boot.current_webhook_addr().await.unwrap();
+    let http = client();
+
+    let answer = http
+        .get(format!(
+            "http://{restricted}{path}?code=c-1&state=s-1&iss=https%3A%2F%2Fas.example"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 200);
+    let echoed: Value = answer.json().await.unwrap();
+    assert_eq!(
+        echoed["query"],
+        json!({"code": "c-1", "state": "s-1", "iss": "https://as.example"})
+    );
+
+    let post = http
+        .post(format!("http://{restricted}{path}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post.status(), 405);
+    assert_eq!(post.headers()["allow"], "GET");
+    let head = http
+        .head(format!("http://{restricted}{path}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.status(), 405);
+    for sibling in [
+        "/mcp-client/oauth",
+        "/mcp-client/oauth/callback/x",
+        "/mcp-client/ui",
+    ] {
+        let status = http
+            .get(format!("http://{restricted}{sibling}"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, 404, "{sibling}");
+    }
+    let normal = http
+        .get(format!("http://{}{path}?state=s-2", boot.local_addr))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(normal.status(), 200);
+
+    boot.shutdown().await;
+    engine.shutdown().await;
+}

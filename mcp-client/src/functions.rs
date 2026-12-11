@@ -284,12 +284,6 @@ pub fn callback_route_args(public: bool) -> Value {
     args
 }
 
-/// `III_MCP_CLIENT_PUBLIC_CALLBACK`: only `on` (trimmed, any case) opts the
-/// callback route in to the restricted listener.
-pub fn public_callback_allowed(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
-}
-
 /// Serves `OAUTH_CALLBACK` on the http worker's `GET` callback path, and on
 /// its restricted listener too when `public`. The observer stays pending until
 /// the http worker takes it; one warning if it has not within 30 s.
@@ -864,10 +858,6 @@ mod tests {
             callback_route_args(true),
             json!({"method": "GET", "path": "/mcp-client/oauth/callback", "public_webhook": true})
         );
-        assert!(public_callback_allowed(Some(" ON ")));
-        for off in [None, Some(""), Some("true"), Some("1"), Some("off")] {
-            assert!(!public_callback_allowed(off), "{off:?}");
-        }
     }
 
     #[test]

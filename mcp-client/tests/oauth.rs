@@ -823,7 +823,7 @@ async fn with_a_public_url_every_sign_in_returns_there_and_completes_from_the_ro
     assert!(m.wait_for("srv", State::NeedsLogin, WAIT).await);
     const PUBLIC: &str = "https://engine.example.com/mcp-client/oauth/callback";
 
-    // What an operator registers, what the provider is asked for, and what the route rebuilds agree.
+    // What an operator registers and what the provider is asked for, at sign-in and token exchange, agree.
     assert_eq!(m.list().await.callback_url, PUBLIC);
     let start = m.login_start("srv").await.unwrap();
     assert_eq!(start.redirect_uri, PUBLIC);

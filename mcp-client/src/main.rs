@@ -99,11 +99,18 @@ async fn boot(iii: &Arc<IIIClient>, manager: &Arc<Manager>) -> ObserverHandle {
     functions::register_all(iii, manager);
     ui::register(iii);
     iii_console_ui::register_configuration_identity(iii, "mcp-client", configuration::config_id());
-    let public = functions::public_callback_allowed(
+    let mut public = mcp_client::public_callback_allowed(
         std::env::var("III_MCP_CLIENT_PUBLIC_CALLBACK")
             .ok()
             .as_deref(),
     );
+    // Public without a public URL would expose a route no sign-in returns to.
+    if public && !manager.has_public_url() {
+        tracing::warn!(
+            "III_MCP_CLIENT_PUBLIC_CALLBACK=on is ignored without III_MCP_CLIENT_PUBLIC_URL: sign-ins return to 127.0.0.1"
+        );
+        public = false;
+    }
     let route = functions::observe_callback_route(iii, public);
     match configuration::fetch_config(iii).await {
         Ok(raw) => manager.apply_config(raw).await,
