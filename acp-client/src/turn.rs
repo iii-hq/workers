@@ -117,10 +117,11 @@ enum Ended {
 
 impl From<RpcError> for Failure {
     fn from(error: RpcError) -> Self {
-        if error.is_auth_required() {
-            Failure::SignIn
-        } else if let Some(sentence) = error.in_use() {
+        // The reason decides before the code: an agent may reuse the sign-in code.
+        if let Some(sentence) = error.in_use() {
             Failure::InUse(sentence)
+        } else if error.is_auth_required() {
+            Failure::SignIn
         } else {
             Failure::Other(error.to_string())
         }
