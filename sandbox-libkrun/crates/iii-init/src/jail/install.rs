@@ -105,7 +105,12 @@ fn loaded_in(list: &str) -> bool {
 /// try again.
 pub fn uninstall() -> Result<(), String> {
     require_root()?;
-    let loaded = apparmor_on() && std::fs::read_to_string(LOADED).is_ok_and(|l| loaded_in(&l));
+    // A list that cannot be read is an error, not "not loaded": the file
+    // must stay while the profile may still be loaded.
+    let loaded = apparmor_on()
+        && std::fs::read_to_string(LOADED)
+            .map(|list| loaded_in(&list))
+            .map_err(|e| format!("read {LOADED}: {e}; {PROFILE} stays"))?;
     if loaded {
         if Path::new(PROFILE).exists() {
             let status = Command::new("apparmor_parser")
