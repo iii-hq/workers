@@ -53,6 +53,8 @@ static ALONE: Mutex<()> = Mutex::const_new(());
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const CLOSED: u64 = 2;
 const MERGED: u64 = 3;
+/// A gist that the fake server answers for, as `tests/fixtures/every-server.py` names it.
+const GIST: &str = "aa5a315d61ae9438b18d";
 
 /// What agents may call without asking a person.
 const ALLOWED: &str = include_str!("../iii-permissions.yaml");
@@ -583,6 +585,13 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             "github::issue::reopen" => full["number"] = json!(CLOSED),
             "github::pr::revert" => full["number"] = json!(MERGED),
             _ => {}
+        }
+        // A gist is named by its hex id; an edit names what to do to a file.
+        if id.starts_with("github::gist::") && full["id"].is_string() {
+            full["id"] = json!(GIST);
+        }
+        if id == "github::gist::edit" && full.get("files").is_some() {
+            full["files"] = json!({ "x.txt": { "content": "x" } });
         }
         full
     };

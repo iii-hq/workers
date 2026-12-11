@@ -240,7 +240,29 @@ pub fn summarize(function_id: &str, result: &Value) -> String {
 ///   keys projected
 /// - `{ exit_code|stdout }` → `"outcome"`, `{ exit_code, stdout, stderr, … }`
 /// - anything else → `"object"`, the value projected to fit the byte budget
+///
+/// `github::gist::view`'s files lose their `content` first, so file contents
+/// never reach an observer. Ids and links stay: observers see gist ids and
+/// links, a secret gist's included, as they see this worker's other private
+/// data.
 pub fn preview(function_id: &str, result: &Value) -> (String, Value) {
+    if function_id == crate::functions::gist::VIEW_ID {
+        let mut result = result.clone();
+        if let Some(files) = result
+            .pointer_mut("/value/files")
+            .and_then(Value::as_array_mut)
+        {
+            for file in files.iter_mut().filter_map(Value::as_object_mut) {
+                file.remove("content");
+            }
+        }
+        return preview_envelope(function_id, &result);
+    }
+    preview_envelope(function_id, result)
+}
+
+/// [`preview`] by response envelope.
+fn preview_envelope(function_id: &str, result: &Value) -> (String, Value) {
     match result {
         Value::Object(m) if m.contains_key("output") => {
             let out = m.get("output").and_then(Value::as_str).unwrap_or("");
@@ -512,6 +534,12 @@ fn noun_for(function_id: &str) -> &'static str {
         "workflow"
     } else if function_id.ends_with("::code") {
         "code result"
+    } else if function_id.ends_with("::gist::revisions") {
+        "revision"
+    } else if function_id.starts_with("github::gist::comment") {
+        "comment"
+    } else if function_id.starts_with("github::gist::") {
+        "gist"
     } else {
         "result"
     }
@@ -794,6 +822,51 @@ mod tests {
             summarize("github::search::issues", &json!({ "value": [] })),
             "0 issues"
         );
+    }
+
+    #[test]
+    fn summarize_counts_gists_revisions_and_comments() {
+        assert_eq!(
+            summarize("github::gist::list", &json!({ "value": [{}, {}] })),
+            "2 gists"
+        );
+        assert_eq!(
+            summarize("github::gist::view", &json!({ "value": { "id": "abc" } })),
+            "1 gist"
+        );
+        assert_eq!(
+            summarize("github::gist::revisions", &json!({ "value": [{}] })),
+            "1 revision"
+        );
+        assert_eq!(
+            summarize("github::gist::comments", &json!({ "value": [{}, {}] })),
+            "2 comments"
+        );
+        assert_eq!(
+            summarize(
+                "github::gist::comment::edit",
+                &json!({ "value": { "id": 7 } })
+            ),
+            "1 comment"
+        );
+    }
+
+    #[test]
+    fn a_gist_view_preview_keeps_no_file_content() {
+        let viewed = json!({ "value": {
+            "id": "abc", "public": false,
+            "files": [
+                { "name": "secret.env", "size": 11, "encoding": "utf-8",
+                  "truncated": false, "content": "TOKEN=hunter2" }
+            ]
+        } });
+        let (kind, pv) = preview("github::gist::view", &viewed);
+        assert_eq!(kind, "object");
+        assert!(!pv.to_string().contains("hunter2"), "{pv}");
+        assert_eq!(pv["id"], "abc");
+        // Every other function's preview is untouched.
+        let (_, pv) = preview("github::api", &viewed);
+        assert!(pv.to_string().contains("hunter2"));
     }
 
     #[test]

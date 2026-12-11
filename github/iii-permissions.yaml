@@ -1,10 +1,11 @@
 # Agent permissions for the github worker.
 # Spec: docs/sops/new-worker.md § 7. First-match-wins.
 #
-# Read-only queries (list/view/diff/checks/attention/search) are safe reads and
-# allowed without approval. Mutations (create/edit/merge/comment/reply/review/
-# close/rerun/cancel/workflow run/release create/branch create/commit create)
-# and both escape hatches (github::exec runs arbitrary gh commands; github::api
+# Read-only queries (list/view/diff/checks/attention/search, and gist list/
+# view/revisions/comments) are safe reads and allowed without approval.
+# Mutations (create/edit/merge/comment/reply/review/close/rerun/cancel/workflow
+# run/release create/branch create/commit create, and every gist write) and
+# both escape hatches (github::exec runs arbitrary gh commands; github::api
 # reaches any REST endpoint including writes) deliberately stay at the
 # needs_approval default.
 # github::on-config-change and github::on-secret-change are internal hooks
@@ -52,6 +53,10 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  - github::gist::list
+  - github::gist::view
+  - github::gist::revisions
+  - github::gist::comments
   # The reads behind the native UI (src/reads). Its writes (issue::reopen,
   # pr::dismiss-review, pr::disable-auto-merge, pr::revert, pr::viewed) keep
   # needs_approval.

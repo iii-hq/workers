@@ -1,0 +1,74 @@
+{
+  "description": "Create a gist from files given as a map of filename to content. The API takes each content as JSON text, so a binary file cannot be sent through it, and GitHub rejects an empty file. Secret unless public is true. Returns the gist's id and html_url.",
+  "function_id": "github::gist::create",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "description": {
+        "description": "The gist's description.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "files": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "The gist's files: filename to text content. At least one.",
+        "type": "object"
+      },
+      "public": {
+        "description": "Public: listed on the owner's profile and searchable. Default false: a secret gist, which anyone with its URL can still read. The API cannot change this later; a secret gist can be made public on the web, never the reverse.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "files"
+    ],
+    "title": "CreateRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "GistCreated": {
+        "description": "A created gist.",
+        "properties": {
+          "html_url": {
+            "description": "The gist's page.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Gist id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "html_url",
+          "id"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::gist::create` response.",
+    "properties": {
+      "value": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/GistCreated"
+          }
+        ],
+        "description": "The new gist."
+      }
+    },
+    "required": [
+      "value"
+    ],
+    "title": "CreateResponse",
+    "type": "object"
+  }
+}

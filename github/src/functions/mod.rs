@@ -5,6 +5,7 @@
 pub mod actions;
 pub mod attention;
 pub mod commits;
+pub mod gist;
 pub mod info;
 pub mod issue;
 pub mod passthrough;
@@ -721,6 +722,8 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         search::code_args,
     );
 
+    gist::register(iii, cell, emitter);
+
     passthrough::register(iii, cell, emitter);
     info::register(iii);
 
@@ -903,6 +906,28 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<search::IssuesRequest, ValueResponse>(search::ISSUES_ID, search::ISSUES_DESC),
         spec::<search::PrsRequest, ValueResponse>(search::PRS_ID, search::PRS_DESC),
         spec::<search::CodeRequest, ValueResponse>(search::CODE_ID, search::CODE_DESC),
+        spec::<gist::ListRequest, gist::ListResponse>(gist::LIST_ID, gist::LIST_DESC),
+        spec::<gist::ViewRequest, gist::ViewResponse>(gist::VIEW_ID, gist::VIEW_DESC),
+        spec::<gist::CreateRequest, gist::CreateResponse>(gist::CREATE_ID, gist::CREATE_DESC),
+        spec::<gist::EditRequest, gist::EditResponse>(gist::EDIT_ID, gist::EDIT_DESC),
+        spec::<gist::DeleteRequest, TextResponse>(gist::DELETE_ID, gist::DELETE_DESC),
+        spec::<gist::RevisionsRequest, gist::RevisionsResponse>(
+            gist::REVISIONS_ID,
+            gist::REVISIONS_DESC,
+        ),
+        spec::<gist::CommentsRequest, gist::CommentsResponse>(
+            gist::COMMENTS_ID,
+            gist::COMMENTS_DESC,
+        ),
+        spec::<gist::CommentRequest, gist::CommentResponse>(gist::COMMENT_ID, gist::COMMENT_DESC),
+        spec::<gist::CommentEditRequest, gist::CommentResponse>(
+            gist::COMMENT_EDIT_ID,
+            gist::COMMENT_EDIT_DESC,
+        ),
+        spec::<gist::CommentDeleteRequest, TextResponse>(
+            gist::COMMENT_DELETE_ID,
+            gist::COMMENT_DELETE_DESC,
+        ),
         spec::<passthrough::ExecRequest, GhOutcome>(passthrough::EXEC_ID, passthrough::EXEC_DESC),
         spec::<passthrough::ApiRequest, ValueResponse>(passthrough::API_ID, passthrough::API_DESC),
         spec::<info::InfoRequest, info::InfoResponse>(info::INFO_ID, info::INFO_DESC),
