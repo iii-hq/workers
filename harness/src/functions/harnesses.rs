@@ -111,6 +111,9 @@ pub const RELEASE_SUFFIX: &str = "::harness::release";
 /// What a routable harness registers to continue an agent session started outside iii. The import calls it; this harness only keeps agents from it.
 pub const ADOPT_SUFFIX: &str = "::harness::adopt";
 
+/// What an ACP harness registers to list its agent's sessions for the import dialog. The ADE web client calls it; this harness only keeps agents from it: the list names every session, with titles and folders.
+pub const SESSIONS_SUFFIX: &str = "::harness::sessions";
+
 const ROUTER_PROVIDER_LIST: &str = "router::provider::list";
 const ROUTER_MODELS_LIST: &str = "router::models::list";
 const ROUTER_ON_MODELS_CHANGED: &str = "router::models::on-changed";

@@ -612,20 +612,20 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "acp-client::",
             // The hand-off text is for the worker that opens an agent session.
             crate::handoff::HANDOFF_PREFIX,
-            // An import with `continue_in` makes the ADE call `<ns>::harness::adopt` one hop later.
+            // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
 }
 
-/// `<ns>::harness::turn|cancel|answer|release|adopt`: what this harness, or
-/// the import for `adopt`, calls in the worker that runs a foreign
-/// conversation. This harness's own `harness::turn` has no namespace before
-/// it, so it never matches.
+/// `<ns>::harness::turn|cancel|answer|release|adopt|sessions`: what this
+/// harness, the import for `adopt`, or the ADE's import dialog for `sessions`
+/// calls in the worker that runs a foreign conversation. This harness's own
+/// `harness::turn` has no namespace before it, so it never matches.
 fn is_foreign_harness_control(function_id: &str) -> bool {
     use crate::functions::harnesses::{
-        ADOPT_SUFFIX, ANSWER_SUFFIX, CANCEL_SUFFIX, RELEASE_SUFFIX, TURN_SUFFIX,
+        ADOPT_SUFFIX, ANSWER_SUFFIX, CANCEL_SUFFIX, RELEASE_SUFFIX, SESSIONS_SUFFIX, TURN_SUFFIX,
     };
     [
         TURN_SUFFIX,
@@ -633,6 +633,7 @@ fn is_foreign_harness_control(function_id: &str) -> bool {
         ANSWER_SUFFIX,
         RELEASE_SUFFIX,
         ADOPT_SUFFIX,
+        SESSIONS_SUFFIX,
     ]
     .iter()
     .any(|suffix| function_id.ends_with(suffix))
@@ -3221,16 +3222,18 @@ pub(crate) mod tests {
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         "acp-client::agents::probe",
-        // A foreign harness's release and adopt, moving a chat, and its
-        // hand-off text (refused as a prefix) are the person's and the agent
-        // worker's.
+        // A foreign harness's release, adopt and session list, moving a chat,
+        // and its hand-off text (refused as a prefix) are the person's and the
+        // agent worker's.
         "claude::harness::release",
         "claude::harness::adopt",
+        "acp-x::harness::sessions",
         "harness::switch",
         "harness::handoff::render",
         "harness::handoff::later",
-        // It reaches a foreign harness's adopt one hop later.
+        // They reach a foreign harness's adopt one hop later.
         "ade::conversations::import",
+        "ade::conversations::attach",
     ];
 
     pub(crate) fn disconnected_deps() -> Deps {
@@ -3445,12 +3448,14 @@ pub(crate) mod tests {
             "acp-client::agents::probe",
             "claude::harness::release",
             "claude::harness::adopt",
+            "acp-x::harness::sessions",
             "session::set-harness",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }
         assert!(is_foreign_harness_control("claude::harness::release"));
         assert!(is_foreign_harness_control("claude::harness::adopt"));
+        assert!(is_foreign_harness_control("acp-x::harness::sessions"));
         // This harness's own turn step is not another harness's control.
         assert!(!is_foreign_harness_control("harness::turn"));
         assert!(!agent_call_forbidden("harness::turn"));
