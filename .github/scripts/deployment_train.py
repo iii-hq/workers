@@ -14,7 +14,7 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import deployment_targets
 import validate_oci_dockerfile
@@ -514,10 +514,12 @@ def _interface_entry(path: Path | None) -> tuple[Path, str] | None:
 
 
 def _with_interface(entries: list[tuple[Path, str]], interface: tuple[Path, str] | None) -> list[tuple[Path, str]]:
-    """The pipeline's file replaces an `interface.json` that the entries already carry."""
+    """The pipeline's file replaces an `interface.json` that the entries already carry,
+    by any spelling of its name (`./interface.json`, `interface.json/.`)."""
     if interface is None:
         return entries
-    return [entry for entry in entries if entry[1] != INTERFACE_MEMBER] + [interface]
+    member = PurePosixPath(INTERFACE_MEMBER)
+    return [entry for entry in entries if PurePosixPath(entry[1]) != member] + [interface]
 
 
 def build(args: argparse.Namespace) -> int:

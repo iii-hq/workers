@@ -803,6 +803,41 @@ def test_bundle_build_ships_the_pipeline_interface_in_place_of_the_committed_one
     assert members["interface.json"][0] == interface.read_bytes()
 
 
+@pytest.mark.parametrize("alias", ["./interface.json", "interface.json/.", ".//interface.json"])
+def test_bundle_build_drops_any_spelling_of_the_committed_interface(tmp_path: Path, monkeypatch, alias) -> None:
+    source_sha = "a" * 40
+    worker = tmp_path / "worker"
+    (worker / "dist").mkdir(parents=True)
+    (worker / "dist" / "index.mjs").write_text("export default true;\n", encoding="utf-8")
+    (worker / "interface.json").write_text('{"functions": []}\n', encoding="utf-8")
+    (tmp_path / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+    selected = descriptor("worker", source_sha, "1.0.0")
+    selected["source"] = {"path": "worker", "package_manifest": "package.json"}
+    selected["artifact"]["include"] = ["dist/index.mjs", alias]
+    descriptor_path = tmp_path / "deployment-descriptor.json"
+    descriptor_path.write_text(json.dumps(seal_descriptor(selected)), encoding="utf-8")
+    interface = _fx_interface(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
+    monkeypatch.setattr(deployment_train, "run", lambda *args, **kwargs: None)
+
+    build(argparse.Namespace(descriptor=descriptor_path, unit="bundle", out=tmp_path / "out", interface=interface))
+
+    archive = tmp_path / "out" / "worker.tar.gz"
+    assert _archive_members(archive) == {
+        "dist/index.mjs": (b"export default true;\n", 0o644), "interface.json": (interface.read_bytes(), 0o644),
+    }
+    # The capture extracts it as the worker sees it: the pipeline's bytes.
+    with tarfile.open(archive, mode="r:gz") as handle:
+        handle.extractall(tmp_path / "extracted", filter="data")
+    assert (tmp_path / "extracted" / "interface.json").read_bytes() == interface.read_bytes()
+
+
+def test_build_without_interface_keeps_the_entries_as_they_are() -> None:
+    entries = [(Path("dist/index.mjs"), "dist/index.mjs"), (Path("interface.json"), "./interface.json")]
+    assert deployment_train._with_interface(entries, None) is entries
+
+
 def test_build_without_interface_packs_no_interface(tmp_path: Path, monkeypatch) -> None:
     source_sha = "a" * 40
     target = "x86_64-unknown-linux-gnu"
