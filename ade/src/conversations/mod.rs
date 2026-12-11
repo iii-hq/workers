@@ -155,25 +155,29 @@ fn continue_folder<'a>(
     )
 }
 
+/// The `session::create` request of an import or an attach. `continued` is `(harness, folder)`:
+/// the chat runs on that agent, in that folder.
 fn create_payload(
-    source: &ConversationSummary,
-    continue_in: Option<&str>,
+    title: &str,
+    external_source: &str,
+    external_session_id: &str,
+    source_cwd: Option<&str>,
+    continued: Option<(&str, &str)>,
     imported_at: i64,
 ) -> Value {
     let mut payload = json!({
-        "title": source.title,
+        "title": title,
         "metadata": {
             "surface": "console",
-            "external_source": source.source,
-            "external_session_id": source.id,
-            "source_cwd": source.cwd,
+            "external_source": external_source,
+            "external_session_id": external_session_id,
+            "source_cwd": source_cwd,
             "imported_at": imported_at,
         },
     });
-    if let Some(harness) = continue_in {
-        // The chat runs in the folder the agent resumes its session from (`launch_cwd`), not the history's `cwd`.
+    if let Some((harness, folder)) = continued {
         payload["harness"] = json!(harness);
-        payload["metadata"]["fs_scope"] = json!({"root": source.launch_cwd});
+        payload["metadata"]["fs_scope"] = json!({"root": folder});
     }
     payload
 }
@@ -191,14 +195,41 @@ fn adopt_refusal(answer: &Value) -> Option<String> {
     )
 }
 
-/// Removes a session an import could not finish; the error says why it failed.
+/// Removes a session an import or an attach could not finish; the error says why it failed.
 async fn discard(iii: &IIIClient, session_id: &str, error: anyhow::Error) -> anyhow::Error {
     match rpc(iii, "session::delete", json!({"session_id": session_id})).await {
         Ok(_) => error,
         Err(cleanup) => cleanup.context(format!(
-            "Import failed ({error}); could not remove incomplete session {session_id}"
+            "{error}; the incomplete chat {session_id} could not be removed"
         )),
     }
+}
+
+/// Binds the new chat to the agent's own session. On a refusal or a failed call the chat is
+/// removed and the error is the sentence the person sees.
+async fn adopt_or_discard(
+    iii: &IIIClient,
+    harness: &str,
+    session_id: &str,
+    agent_session_id: &str,
+    cwd: &str,
+) -> Result<()> {
+    let refusal = match rpc(
+        iii,
+        &format!("{harness}::harness::adopt"),
+        json!({"session_id": session_id, "agent_session_id": agent_session_id, "cwd": cwd}),
+    )
+    .await
+    {
+        Ok(answer) => adopt_refusal(&answer).map(anyhow::Error::msg),
+        Err(error) => Some(anyhow!(
+            "Could not ask {harness} to continue the session: {error}"
+        )),
+    };
+    if let Some(error) = refusal {
+        return Err(discard(iii, session_id, error).await);
+    }
+    Ok(())
 }
 
 async fn import_transcript(
@@ -281,7 +312,15 @@ async fn import_transcript(
     let created = rpc(
         iii,
         "session::create",
-        create_payload(source, continue_in, imported_at),
+        // The chat runs in the folder the agent resumes its session from (`launch_cwd`), not the history's `cwd`.
+        create_payload(
+            &source.title,
+            source.source.as_str(),
+            &source.id,
+            source.cwd.as_deref(),
+            continue_in.zip(folder),
+            imported_at,
+        ),
     )
     .await?;
     let session_id = created["session_id"]
@@ -309,21 +348,7 @@ async fn import_transcript(
         return Err(discard(iii, &session_id, error).await);
     }
     if let Some((harness, folder)) = continue_in.zip(folder) {
-        let refusal = match rpc(
-            iii,
-            &format!("{harness}::harness::adopt"),
-            json!({"session_id": session_id, "agent_session_id": source.id, "cwd": folder}),
-        )
-        .await
-        {
-            Ok(answer) => adopt_refusal(&answer).map(anyhow::Error::msg),
-            Err(error) => Some(anyhow!(
-                "Could not ask {harness} to continue the session: {error}"
-            )),
-        };
-        if let Some(error) = refusal {
-            return Err(discard(iii, &session_id, error).await);
-        }
+        adopt_or_discard(iii, harness, &session_id, &source.id, folder).await?;
     }
     Ok(ImportResult {
         session_id,
@@ -371,7 +396,14 @@ mod tests {
     fn a_plain_import_creates_the_session_as_before() {
         let source = summary(Source::ClaudeCode, Some("/work/app/sub"), Some("/work/app"));
         assert_eq!(
-            create_payload(&source, None, 7),
+            create_payload(
+                &source.title,
+                source.source.as_str(),
+                &source.id,
+                source.cwd.as_deref(),
+                None,
+                7
+            ),
             json!({
                 "title": "Imported context",
                 "metadata": {
@@ -388,7 +420,15 @@ mod tests {
     #[test]
     fn a_continued_import_sets_the_harness_and_the_launch_folder() {
         let source = summary(Source::ClaudeCode, Some("/work/app/sub"), Some("/work/app"));
-        let payload = create_payload(&source, Some("acp-claude"), 7);
+        let folder = continue_folder(&source, Some("acp-claude")).unwrap();
+        let payload = create_payload(
+            &source.title,
+            source.source.as_str(),
+            &source.id,
+            source.cwd.as_deref(),
+            Some("acp-claude").zip(folder),
+            7,
+        );
         assert_eq!(payload["harness"], "acp-claude");
         assert_eq!(
             payload["metadata"]["fs_scope"],
@@ -400,11 +440,16 @@ mod tests {
     #[test]
     fn a_codex_history_continues_in_its_folder() {
         let source = summary(Source::Codex, Some("/work/app"), Some("/work/app/sub"));
-        assert_eq!(
-            continue_folder(&source, Some("acp-codex")).unwrap(),
-            Some("/work/app/sub")
+        let folder = continue_folder(&source, Some("acp-codex")).unwrap();
+        assert_eq!(folder, Some("/work/app/sub"));
+        let payload = create_payload(
+            &source.title,
+            source.source.as_str(),
+            &source.id,
+            source.cwd.as_deref(),
+            Some("acp-codex").zip(folder),
+            7,
         );
-        let payload = create_payload(&source, Some("acp-codex"), 7);
         assert_eq!(payload["harness"], "acp-codex");
         assert_eq!(
             payload["metadata"]["fs_scope"],
@@ -642,6 +687,10 @@ mod tests {
         assert_eq!(
             sessions.lock().unwrap()[&continued.session_id]["harness"],
             "acp-claude"
+        );
+        assert_eq!(
+            sessions.lock().unwrap()[&continued.session_id]["metadata"]["fs_scope"],
+            json!({"root": "/work/app"})
         );
         assert_eq!(
             adopt_requests.lock().unwrap().as_slice(),
