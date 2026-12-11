@@ -1,6 +1,6 @@
 import { Button, Skeleton, uiClasses } from '@iii-dev/console-ui'
 import { Check, Plus, RefreshCw } from '@iii-workers/icons'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CODEX_JUDGE } from './engine'
 import { CODEX_RUNS, type ConfigureTarget, JudgeMark, judgeName, judgeRuns, judgeSummary } from './judges'
 
@@ -111,6 +111,34 @@ export function AddJudgePanel({
     .sort((a, b) => Number(viaCodex(b)) - Number(viaCodex(a)))
   const everythingInstalled = (registry.judges?.length ?? 0) > 0 && rows.length === 0
 
+  // Focus stays on the row whose action ran. Its button gives way to a
+  // status while the judge is added, and the menu would otherwise send focus
+  // to the last button on the page; once the row offers its next step
+  // (Configure, Add key, Retry), focus moves onto it.
+  const rowRefs = useRef(new Map<string, HTMLLIElement>())
+  const following = useRef<string | null>(null)
+  const act = (name: string, run: () => void) => {
+    const row = rowRefs.current.get(name)
+    if (row) {
+      following.current = name
+      row.focus()
+    }
+    run()
+  }
+  useEffect(() => {
+    const row = following.current ? rowRefs.current.get(following.current) : undefined
+    if (!row) return
+    // Focus went elsewhere: it is not ours to move.
+    if (document.activeElement !== row) {
+      following.current = null
+      return
+    }
+    const next = row.querySelector<HTMLButtonElement>('button:not(:disabled)')
+    if (!next) return
+    following.current = null
+    next.focus()
+  })
+
   function viaCodex(judge: RegistryJudge): boolean {
     return codex && judge.provider === CODEX_JUDGE && onUseCodex !== undefined
   }
@@ -156,6 +184,13 @@ export function AddJudgePanel({
               return (
                 <li
                   key={judge.name}
+                  ref={(element) => {
+                    if (element) rowRefs.current.set(judge.name, element)
+                    else rowRefs.current.delete(judge.name)
+                  }}
+                  // Focus waits here while the row has no button: see `act`.
+                  tabIndex={-1}
+                  data-judge-row={judge.name}
                   className="judge-ui-session-add-row"
                   data-failed={add?.kind === 'failed' || undefined}
                 >
@@ -185,7 +220,7 @@ export function AddJudgePanel({
                       variant="pill"
                       size="sm"
                       aria-label={`${add?.kind === 'failed' ? 'Retry' : 'Use'} ${judgeName(judge.provider)} with your ChatGPT plan`}
-                      onClick={() => onUseCodex?.(judge.name)}
+                      onClick={() => act(judge.name, () => onUseCodex?.(judge.name))}
                     >
                       {add?.kind === 'failed' ? <RefreshCw size={16} aria-hidden /> : <Plus size={16} aria-hidden />}
                       {add?.kind === 'failed' ? 'Retry' : 'Use'}
@@ -204,7 +239,7 @@ export function AddJudgePanel({
                       variant="pill"
                       size="sm"
                       aria-label={`${add?.kind === 'failed' ? 'Retry adding' : 'Add'} ${judgeName(judge.provider)}`}
-                      onClick={() => onAdd(judge.name)}
+                      onClick={() => act(judge.name, () => onAdd(judge.name))}
                     >
                       {add?.kind === 'failed' ? <RefreshCw size={16} aria-hidden /> : <Plus size={16} aria-hidden />}
                       {add?.kind === 'failed' ? 'Retry' : 'Add'}

@@ -3,6 +3,7 @@ import {
   CONSOLE_METADATA_KEYS,
   consoleMetadataPatch,
   conversationProjectFields,
+  newSessionProjectId,
 } from './use-conversations'
 
 describe('metadata writes through session::patch-meta (D9)', () => {
@@ -68,5 +69,28 @@ describe('chat-projects keys on a conversation (§0.4)', () => {
     expect(
       conversationProjectFields(undefined, { project_id: 'none' }).projectId,
     ).toBe('none')
+  })
+})
+
+describe('the project a new session is created with (D8)', () => {
+  const projects = [{ id: 'prj_web', folders: ['/w/web'] }]
+
+  it('keeps a chat with no folder ("No project") out of every project', () => {
+    // The harness scopes it to the launch folder, which may sit in a project.
+    expect(newSessionProjectId({ workingDir: null }, projects)).toBe('none')
+    expect(newSessionProjectId({}, projects)).toBe('none')
+  })
+
+  it("takes the given project, else the folder's", () => {
+    expect(
+      newSessionProjectId({ projectId: 'prj_x', workingDir: null }, projects),
+    ).toBe('prj_x')
+    expect(newSessionProjectId({ workingDir: '/w/web/src' }, projects)).toBe(
+      'prj_web',
+    )
+    // A folder outside every project: no mark, so a later project can bring it.
+    expect(
+      newSessionProjectId({ workingDir: '/elsewhere' }, projects),
+    ).toBeUndefined()
   })
 })

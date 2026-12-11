@@ -13,6 +13,10 @@
  */
 
 import { errorCode } from '@iii-dev/console-ui/format'
+import {
+  type PlacedFileBlock,
+  placeFileBlocks,
+} from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
@@ -32,7 +36,6 @@ import { onTurnAutocompact } from './autocompact'
 import { compactionWindow, latestCompactionAnchor } from './compaction-window'
 import {
   getTurnStatus,
-  type HarnessFileBlock,
   type HarnessFunctionPolicy,
   type HarnessImageBlock,
   type HarnessSendRequest,
@@ -200,7 +203,7 @@ export function buildMessageInput(
   prompt: string,
   attachedBlocks: string[],
   attachedImages: HarnessImageBlock[] = [],
-  attachedFiles: HarnessFileBlock[] = [],
+  attachedFiles: PlacedFileBlock[] = [],
 ) {
   if (
     attachedBlocks.length === 0 &&
@@ -209,18 +212,21 @@ export function buildMessageInput(
   ) {
     return prompt
   }
+  // A reference whose chip sat inside the words goes between the text blocks
+  // at that point, so the transcript keeps where it was (placement.ts); the
+  // harness turns each into its `<attachment>` note in place.
+  const { lead, rest } = placeFileBlocks(prompt, attachedFiles)
   return {
     role: 'user' as const,
     content: [
       // Images last: the text says what was asked, and a provider that trims
       // content to fit its own window should drop pixels before the question.
-      // File references sit between: they cost the model nothing (the harness
-      // strips them) and belong with the text that describes the same files.
-      ...[prompt, ...attachedBlocks].map((text) => ({
-        type: 'text' as const,
-        text,
-      })),
-      ...attachedFiles,
+      // The other file references sit between: they cost the model nothing
+      // (the harness strips them) and belong with the text that describes
+      // the same files.
+      ...lead,
+      ...attachedBlocks.map((text) => ({ type: 'text' as const, text })),
+      ...rest,
       ...attachedImages,
     ],
     timestamp: Date.now(),
@@ -647,7 +653,7 @@ async function realEditQueued(
   opts?: {
     attachedBlocks?: string[]
     attachedImages?: HarnessImageBlock[]
-    attachedFiles?: HarnessFileBlock[]
+    attachedFiles?: PlacedFileBlock[]
   },
 ): Promise<void> {
   const client = await getIiiClient()

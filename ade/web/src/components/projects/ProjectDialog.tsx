@@ -240,10 +240,10 @@ export function ProjectDialog({
   const added = folders.filter(
     (folder) => !project?.folders.some((f) => normalizeFolder(f) === folder),
   )
+  // Only chats in no project yet: one set to No project stays out.
   const bringable = roots.filter(
     (c) =>
-      (!c.projectId || c.projectId === 'none') &&
-      projectOf(c.workingDir, [{ folders: added }]) !== null,
+      !c.projectId && projectOf(c.workingDir, [{ folders: added }]) !== null,
   ).length
 
   const others = projects.filter((p) => p.id !== project?.id)

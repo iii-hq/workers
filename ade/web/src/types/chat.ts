@@ -134,6 +134,14 @@ export interface Attachment {
    * `file` above never could after a reload.
    */
   attachmentId?: string
+  /**
+   * Where the chip sits in its message's text, as a UTF-16 index: the
+   * composer records it on send, and a transcript read takes it back from
+   * where the `file` block sits among the text blocks. Copy puts it on the
+   * clipboard so a paste lays the chip back in the same place. Absent when
+   * the place is not known.
+   */
+  offset?: number
 }
 
 interface BaseMessage {

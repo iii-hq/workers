@@ -76,6 +76,7 @@ import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
@@ -370,7 +371,16 @@ export function ChatContextPanel({
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [])
-  // biome-ignore lint/correctness/useExhaustiveDependencies: status and focusTick are re-read tokens, not inputs
+  // And when the folder's files or repository change (the ide worker's
+  // watch): a file created or edited from a shell, an editor or the agent
+  // shows while the panel is open, not only after it is collapsed and
+  // opened again. The project's other folders are watched the same way.
+  const workingDirs = useMemo(
+    () => (workingDir ? [workingDir] : []),
+    [workingDir],
+  )
+  const folderTick = useFolderChanges(workingDirs, active && shellAvailable)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: status, focusTick and folderTick are re-read tokens, not inputs
   useEffect(() => {
     if (!active || !workingDir || !shellAvailable) return
     let alive = true
@@ -385,7 +395,14 @@ export function ChatContextPanel({
     return () => {
       alive = false
     }
-  }, [active, workingDir, shellAvailable, conversation.status, focusTick])
+  }, [
+    active,
+    workingDir,
+    shellAvailable,
+    conversation.status,
+    focusTick,
+    folderTick,
+  ])
   const summary = git?.dir === workingDir ? git.summary : null
   const gitLoading = Boolean(
     workingDir && shellAvailable && git?.dir !== workingDir,
@@ -414,7 +431,8 @@ export function ChatContextPanel({
   const [otherGit, setOtherGit] = useState<Record<string, GitSummary | null>>(
     {},
   )
-  // biome-ignore lint/correctness/useExhaustiveDependencies: status and focusTick are re-read tokens, not inputs
+  const otherTick = useFolderChanges(otherDirs, active && shellAvailable)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: status, focusTick and otherTick are re-read tokens, not inputs
   useEffect(() => {
     if (!active || !shellAvailable || otherDirs.length === 0) return
     let alive = true
@@ -436,7 +454,14 @@ export function ChatContextPanel({
     return () => {
       alive = false
     }
-  }, [active, shellAvailable, otherDirsKey, conversation.status, focusTick])
+  }, [
+    active,
+    shellAvailable,
+    otherDirsKey,
+    conversation.status,
+    focusTick,
+    otherTick,
+  ])
   // One entry per repository with changes: two folders of one repository
   // (a project folder inside the working folder's checkout) list once.
   const changedRepos = useMemo(() => {

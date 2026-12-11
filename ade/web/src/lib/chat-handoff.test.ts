@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Message } from '@/types/chat'
 import {
   HANDOFF_SYSTEM_PROMPT,
-  handoffDraft,
+  handoffMessage,
   handoffTranscript,
   summarizeForHandoff,
 } from './chat-handoff'
@@ -107,16 +107,34 @@ describe('summarizeForHandoff', () => {
   })
 })
 
-describe('handoffDraft', () => {
-  it('turns headings into label lines and folds blank runs', () => {
-    expect(handoffDraft('## Goal\n\n\n\n- a\n### Next steps:\n- b')).toBe(
-      'Continuing from an earlier chat. Here is a summary of it:\n\nGoal:\n\n- a\nNext steps:\n- b\n\n',
+describe('handoffMessage', () => {
+  const from = { title: 'Fix the login bug', sessionId: 'sess-1' }
+
+  it('names the earlier chat and how to read it, then asks to carry on', () => {
+    expect(handoffMessage('  S  ', from)).toBe(
+      [
+        'Continuing from an earlier chat "Fix the login bug". Here is a summary of it:',
+        'S',
+        'If you need more than this summary, read that chat with session::messages {"session_id":"sess-1"}. Carry on from where it left off.',
+      ].join('\n\n'),
     )
   })
 
-  it('leads with the summary and leaves room for the next ask', () => {
-    expect(handoffDraft('  S  ')).toBe(
-      'Continuing from an earlier chat. Here is a summary of it:\n\nS\n\n',
+  it('turns headings into label lines and folds blank runs', () => {
+    expect(
+      handoffMessage('## Goal\n\n\n\n- a\n### Next steps:\n- b', from),
+    ).toContain(
+      'summary of it:\n\nGoal:\n\n- a\nNext steps:\n- b\n\nIf you need',
     )
+  })
+
+  it('leaves the name out when the chat has no title', () => {
+    expect(handoffMessage('S', { title: '  ', sessionId: 'sess-1' })).toMatch(
+      /^Continuing from an earlier chat\. Here is a summary of it:/,
+    )
+  })
+
+  it('ends on the ask, not on blank room for the person to type', () => {
+    expect(handoffMessage('S', from)).not.toMatch(/\s$/)
   })
 })

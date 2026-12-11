@@ -53,7 +53,12 @@ import {
 import { uploadAttachments } from '@/lib/attachments/store'
 import { setConversationAccount } from '@/lib/backend/claude-accounts'
 import { upsertSavedFolder } from '@/lib/backend/folders'
-import { assignProject, projectOf } from '@/lib/backend/projects'
+import {
+  assignProject,
+  type ChatProject,
+  NO_PROJECT,
+  projectOf,
+} from '@/lib/backend/projects'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { summarizeChatTitle } from '@/lib/chat-title'
@@ -774,6 +779,22 @@ export function consoleMetadataPatch(
     else unset.push(key)
   }
   return { set, unset }
+}
+
+/**
+ * The `project_id` a new session is created with (chat-projects D8): the
+ * one it was given (a project's "+"), else the project holding its folder.
+ * A chat with no folder ("No project") gets `none`: the harness scopes it
+ * to the stack's launch folder, and without the mark a project holding that
+ * folder would take it on its first send or on "Bring".
+ */
+export function newSessionProjectId(
+  conv: Pick<Conversation, 'projectId' | 'workingDir'>,
+  projects: readonly Pick<ChatProject, 'id' | 'folders'>[],
+): string | undefined {
+  if (conv.projectId) return conv.projectId
+  if (!conv.workingDir) return NO_PROJECT
+  return projectOf(conv.workingDir, projects)?.id
 }
 
 /** The chat-projects keys (spec §0.4) read onto a conversation. */
@@ -3862,13 +3883,9 @@ export function useConversations(
           ? deriveTitle(titleHint)
           : conv.title
       try {
-        // A chat started in one of a project's folders (or from the
-        // project's "+") is stamped with it at creation (chat-projects D8).
-        const projectId =
-          conv.projectId ??
-          (getChatCapabilities().projects
-            ? projectOf(conv.workingDir, getChatProjectsState().projects)?.id
-            : undefined)
+        const projectId = getChatCapabilities().projects
+          ? newSessionProjectId(conv, getChatProjectsState().projects)
+          : conv.projectId
         const resp = await ensureSessionApi({
           session_id: id,
           title,

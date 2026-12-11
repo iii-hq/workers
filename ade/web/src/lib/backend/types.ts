@@ -1,6 +1,7 @@
+import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
 import type { ModelId, ObserverWaiting } from '@/types/chat'
-import type { HarnessFileBlock, HarnessImageBlock } from './harness-send'
+import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
 /**
@@ -185,9 +186,11 @@ export interface ChatStreamOptions {
    * before the send (`session::put-attachment`). They ride BETWEEN the text
    * and the images and ADD to them: the harness strips `file` blocks before
    * the model sees the message, so the expansions above are still what it
-   * reads. Mock backends ignore this.
+   * reads. A reference whose chip sat inside the words carries that place
+   * (`offset`) and goes between the text blocks there instead. Mock
+   * backends ignore this.
    */
-  attachedFiles?: HarnessFileBlock[]
+  attachedFiles?: PlacedFileBlock[]
   /** mean delay between assistant tokens, in ms */
   meanDelayMs?: number
   /**
@@ -418,7 +421,7 @@ export interface ChatBackend {
     opts?: {
       attachedBlocks?: string[]
       attachedImages?: HarnessImageBlock[]
-      attachedFiles?: HarnessFileBlock[]
+      attachedFiles?: PlacedFileBlock[]
     },
   ): Promise<void>
   /**

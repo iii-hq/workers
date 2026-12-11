@@ -62,6 +62,7 @@ import {
   hydrateDraftAttachments,
   needsHydration,
 } from '@/lib/attachments/draft-hydrate'
+import { shiftOffsets } from '@/lib/attachments/placement'
 import {
   type FileBlock,
   hasStorableAttachments,
@@ -129,7 +130,7 @@ import {
   useQuoteHighlights,
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
-import { handoffDraft, summarizeForHandoff } from '@/lib/chat-handoff'
+import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -201,6 +202,7 @@ import {
   useExtSessionTurnSummaries,
 } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
+import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
   activateWorkingDir,
   fetchDefaultWorkingDir,
@@ -322,6 +324,7 @@ import {
   type QueuedEditPayload,
   useQueuedEdits,
 } from './use-queued-edits'
+import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
 
 /**
@@ -408,10 +411,10 @@ interface ChatViewProps {
   onUpdateSpeed?: (id: string, speed: SpeedLevel) => void
   onUpdateWorkingDir: (id: string, dir: string | null) => void
   /**
-   * Open a new chat in this pane, unsent, from the given choices: how
-   * another agent profile is picked in a chat that has started (the new
-   * chat carries a summary of this one). Absent, a started chat's profile
-   * cannot be changed.
+   * Open a new chat in this pane from the given choices and send its text
+   * as the first message once it can: how another agent profile is picked
+   * in a chat that has started (the text is a summary of this one). Absent,
+   * a started chat's profile cannot be changed.
    */
   onStartNewChat?: (draft: NewChatDraft) => void
   onAppendMessage: (id: string, message: Message) => void
@@ -2026,9 +2029,10 @@ export function ChatView({
     return commands.register(rows)
   }, [commands, extComposerActions])
 
+  /* The mic is always there: until the voice worker's own registers (a new
+   * stack has no voice worker), the ADE's stand-in offers to set voice up. */
   const composerActions = useMemo(() => {
-    if (extComposerActions.length === 0) return null
-    return [...extComposerActions].sort(compareChips).map((action) => {
+    const nodes = [...extComposerActions].sort(compareChips).map((action) => {
       const Action = action.render
       return (
         <Action
@@ -2038,6 +2042,10 @@ export function ChatView({
         />
       )
     })
+    if (!extComposerActions.some((action) => action.id === VOICE_ACTION_ID)) {
+      nodes.unshift(<VoiceSetupMic key="voice-setup" />)
+    }
+    return nodes
   }, [extComposerActions, conversation.id, streamingIndicator])
 
   /* Shared live region: SR announcements for auto-accept, stop-reason
@@ -3387,7 +3395,12 @@ export function ChatView({
         sent: () => onQuoteSent?.(sideQuote),
       }
       try {
-        await submit({ ...payload, text: prefix + payload.text })
+        // The chips' places were measured in the question alone.
+        await submit({
+          ...payload,
+          text: prefix + payload.text,
+          attachments: shiftOffsets(payload.attachments, prefix.length),
+        })
       } finally {
         // Blocked, turned away or failed before it went out: the quote stays.
         sendingQuoteRef.current = null
@@ -4343,8 +4356,8 @@ export function ChatView({
     ) : undefined
   // A started chat keeps its profile (its instructions are already in the
   // session's context, and swapping in place would not take them out).
-  // Picking another one offers a new chat with it instead, seeded with a
-  // summary of this one (lib/chat-handoff).
+  // Picking another one offers a new chat with it instead, which is sent a
+  // summary of this one as its first message (lib/chat-handoff).
   const canHandoff =
     !!onStartNewChat &&
     !readOnly &&
@@ -4361,7 +4374,12 @@ export function ChatView({
       messages: conversation.messages,
     })
     onStartNewChat({
-      text: handoffDraft(summary),
+      // Sent as the new chat's first message once it can send; it names
+      // this chat so the new agent can read it when the summary falls short.
+      text: handoffMessage(summary, {
+        title: conversation.title,
+        sessionId: conversation.id,
+      }),
       // It carries on this chat's work, under this chat's name.
       title: conversation.title,
       // The profile brings its own model and effort; without them the new
@@ -4382,7 +4400,7 @@ export function ChatView({
         if (!open) setHandoffProfile(null)
       }}
       title="Start a new chat?"
-      description="An agent can't change mid-chat. The new chat gets the agent you picked and a summary of this one."
+      description="An agent can't change mid-chat. The new chat starts with the agent you picked and sends it a summary of this one right away."
       confirmLabel="Start new chat"
       busyLabel="Writing summary"
       cancelLabel="Keep this chat"

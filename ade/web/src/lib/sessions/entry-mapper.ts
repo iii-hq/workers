@@ -665,7 +665,8 @@ export function imageBlockAttachment(
  * A `file` block is a reference to the original bytes session-manager kept.
  * The console sends it ALONGSIDE the expansion of the same file, so a message
  * would otherwise grow two chips per attachment; `mergeFileChips` folds each
- * pair into the one chip that can hand the original back out.
+ * pair into the one chip that can hand the original back out. Where a
+ * reference sits among the text blocks is where its chip sat in the words.
  */
 function splitUserContent(blocks: ContentBlock[]): {
   text: string
@@ -693,6 +694,11 @@ function splitUserContent(blocks: ContentBlock[]): {
           size: block.size,
           type: block.mime,
           attachmentId: block.attachment_id,
+          // The send lays a reference among the text blocks where its chip
+          // sat (`placement.ts`), so the words read so far are its place.
+          // One after all the words (every reference, on a message sent
+          // before that) reads as the end.
+          offset: text.length,
         },
       })
       continue

@@ -13,12 +13,14 @@ import {
   $getNodeByKey,
   $getRoot,
   $getSelection,
+  $isElementNode,
   $isNodeSelection,
   $isRangeSelection,
   COMMAND_PRIORITY_CRITICAL,
   COPY_COMMAND,
   CUT_COMMAND,
   type LexicalEditor,
+  type LexicalNode,
   mergeRegister,
   PASTE_COMMAND,
 } from 'lexical'
@@ -40,14 +42,19 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Pressable } from '@/components/ui/Pressable'
+import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
 } from '@/lib/attachments/draft-attachments'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
+import { promptPieces } from '@/lib/attachments/placement'
 import {
   attachmentsFromPromptClipboard,
+  hasPromptOffsets,
+  type PromptClipboardPayload,
+  promptClipboardEntries,
   promptClipboardPayload,
   readPromptClipboard,
   writePromptClipboard,
@@ -105,6 +112,7 @@ import { stageComposerHandoff } from './composer-handoff'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
 import { LexicalShell, loadEditorText } from './LexicalShell'
 import {
+  $chipOffsetsInSelection,
   $insertAttachmentNodes,
   $isAttachmentNode,
   AttachmentNode,
@@ -112,7 +120,14 @@ import {
   attachmentIdOf,
 } from './lexical/AttachmentNode'
 import { ComposerAttachmentsContext } from './lexical/attachment-context'
-import { $fillComposerMarkdown } from './lexical/composer-markdown'
+import {
+  $exportComposerMarkdownWithChips,
+  $fillComposerMarkdown,
+} from './lexical/composer-markdown'
+import {
+  $attachmentIdsInDraft,
+  $insertPromptWithChips,
+} from './lexical/paste-prompt'
 import { effortOptionsFor, ModelPicker } from './ModelPicker'
 import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
 import {
@@ -566,6 +581,42 @@ interface ComposerProps {
   editQueuedRequest?: { id: string; nonce: number }
 }
 
+/** `attachment` without a place in words: any it had was another text's. */
+function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
+  void offset
+  return attachment
+}
+
+/**
+ * The chips with their place in `text`, the trimmed draft a send carries
+ * (`lib/attachments/placement`), measured where each chip sits in the
+ * editor. One it cannot place (inside a code block, or the draft changed
+ * under the measure) goes without, and its reference after the words.
+ */
+function chipsPlacedIn(
+  editor: LexicalEditor | null,
+  attachments: readonly Attachment[],
+  text: string,
+): Attachment[] {
+  const bare = attachments.map(withoutOffset)
+  if (!editor || bare.length === 0 || text === '') return bare
+  const measured = editor
+    .getEditorState()
+    .read(() => $exportComposerMarkdownWithChips())
+  if (measured.text.trim() !== text) return bare
+  const lead = measured.text.length - measured.text.trimStart().length
+  const at = new Map(
+    measured.chips.map(({ id, offset }) => [
+      id,
+      Math.min(Math.max(offset - lead, 0), text.length),
+    ]),
+  )
+  return bare.map((a) => {
+    const offset = at.get(a.id)
+    return offset === undefined ? a : { ...a, offset }
+  })
+}
+
 export function Composer({
   model,
   modelOptions,
@@ -869,11 +920,13 @@ export function Composer({
     }
     const text = textRef.current.trim()
     const empty = !text && attachments.length === 0
+    // Each chip carries where it sits in the words, so the message keeps it.
+    const placed = chipsPlacedIn(lexicalEditorRef.current, attachments, text)
     // Editing a queued message: send the edit (or remove the message when
     // emptied) through the host, not as a fresh send. A blank live composer
     // is a no-op.
     if (browseId !== null) {
-      onEditQueued?.(browseId, empty ? null : { text, attachments })
+      onEditQueued?.(browseId, empty ? null : { text, attachments: placed })
       setBrowse(null)
     } else {
       if (empty) return
@@ -894,7 +947,7 @@ export function Composer({
             }
           : null,
       )
-      onSubmit({ text, attachments })
+      onSubmit({ text, attachments: placed })
     }
     textRef.current = ''
     setHasText(false)
@@ -953,6 +1006,9 @@ export function Composer({
   // is a stray and goes. Clearing on send destroys nodes for chips already
   // reported as sent, which the list no longer holds, so nothing fires.
   const graveyardRef = useRef(new Map<string, Attachment>())
+  // Chips a positioned paste put into the words before their bytes came:
+  // not strays, but not in the list yet either (see the paste below).
+  const pendingPasteRef = useRef(new Set<string>())
   const updateAttachmentsRef = useRef(updateAttachments)
   updateAttachmentsRef.current = updateAttachments
   useEffect(() => {
@@ -998,7 +1054,7 @@ export function Composer({
           if (chip) {
             graveyardRef.current.delete(id)
             restored.push(chip)
-          } else {
+          } else if (!pendingPasteRef.current.has(id)) {
             strays.push(key)
           }
         }
@@ -1031,11 +1087,13 @@ export function Composer({
 
   // A prompt copied or cut from the draft takes its chips along: the words
   // go as Lexical writes them, and the chips in the selection go beside
-  // them as a prompt entry (`lib/attachments/prompt-clipboard`). Pasting
-  // one — from here, another chat, or a sent message's Copy — attaches the
-  // same files again as fresh chips; the words paste as before
-  // (ComposerPastePlugin). CRITICAL and never claiming the copy, so
-  // Lexical's own handling still runs after.
+  // them as a prompt entry (`lib/attachments/prompt-clipboard`), each with
+  // its place in those words. Pasting one — from here, another chat, or a
+  // sent message's Copy — writes the words at the caret with a fresh chip
+  // for each file where it sat in them; the chips show once their bytes
+  // are back. An entry without places attaches the files as before and
+  // leaves the words to ComposerPastePlugin. CRITICAL and never claiming
+  // the copy, so Lexical's own handling still runs after.
   const attachmentSessionIdRef = useRef(attachmentSessionId)
   attachmentSessionIdRef.current = attachmentSessionId
   const inputDisabledRef = useRef(inputDisabled)
@@ -1057,7 +1115,17 @@ export function Composer({
       const ids = new Set(
         nodes.filter($isAttachmentNode).map((node) => node.getId()),
       )
-      const chips = attachmentsRef.current.filter((a) => ids.has(a.id))
+      const offsets = $isRangeSelection(selection)
+        ? $chipOffsetsInSelection(selection)
+        : null
+      const chips = attachmentsRef.current
+        .filter((a) => ids.has(a.id))
+        .map((a) => {
+          const offset = offsets?.get(a.id)
+          return offset === undefined
+            ? withoutOffset(a)
+            : { ...withoutOffset(a), offset }
+        })
       const payload = promptClipboardPayload(
         chips,
         attachmentSessionIdRef.current,
@@ -1069,6 +1137,11 @@ export function Composer({
       if (!(event instanceof ClipboardEvent)) return false
       const payload = readPromptClipboard(event.clipboardData)
       if (!payload || inputDisabledRef.current) return false
+      const words = event.clipboardData?.getData('text/plain') ?? ''
+      if (words && hasPromptOffsets(payload) && pastePlaced(payload, words)) {
+        event.preventDefault()
+        return true
+      }
       // Into an empty draft the chips lead, as they sat above the words of
       // the message they came from; into a draft in progress, at the caret.
       const placement: AttachmentPlacement =
@@ -1086,12 +1159,69 @@ export function Composer({
       }
       return false
     }
+    // The words go in now with a chip at each file's place, drawn once the
+    // file is back (`settlePasted`); a caret in a code block, or none,
+    // leaves the paste to the path above.
+    const pastePlaced = (payload: PromptClipboardPayload, words: string) => {
+      const ids = payload.attachments.map(() => uid())
+      for (const id of ids) pendingPasteRef.current.add(id)
+      const placed = $insertPromptWithChips(
+        promptPieces(
+          words,
+          payload.attachments.map((a) => a.offset),
+        ),
+        (index) => ({
+          id: ids[index],
+          name: payload.attachments[index].name,
+          type: payload.attachments[index].type,
+        }),
+      )
+      if (!placed) {
+        for (const id of ids) pendingPasteRef.current.delete(id)
+        return false
+      }
+      void promptClipboardEntries(payload).then((found) =>
+        settlePasted(ids, found),
+      )
+      return true
+    }
+    // Each pasted chip whose file came back joins the list under its id, if
+    // it is still in the words; one whose file is gone leaves them.
+    const settlePasted = (
+      ids: readonly string[],
+      found: ReadonlyArray<Attachment | null>,
+    ) => {
+      let present = new Set<string>()
+      editor.update(() => {
+        present = $attachmentIdsInDraft()
+        const lost = new Set(ids.filter((_, i) => !found[i]))
+        if (lost.size === 0) return
+        const remove = (node: LexicalNode) => {
+          if ($isAttachmentNode(node)) {
+            if (lost.has(node.getId())) node.remove()
+          } else if ($isElementNode(node)) {
+            node.getChildren().forEach(remove)
+          }
+        }
+        remove($getRoot())
+      })
+      for (const id of ids) pendingPasteRef.current.delete(id)
+      const back = ids.flatMap((id, i) => {
+        const chip = found[i]
+        return chip && present.has(id) ? [{ ...chip, id }] : []
+      })
+      if (back.length === 0) return
+      updateAttachmentsRef.current([...attachmentsRef.current, ...back], {
+        reason: 'attach',
+      })
+      if (collapsedRef.current) setFolded(false)
+    }
     return mergeRegister(
       editor.registerCommand(COPY_COMMAND, onCopy, COMMAND_PRIORITY_CRITICAL),
       editor.registerCommand(CUT_COMMAND, onCopy, COMMAND_PRIORITY_CRITICAL),
       editor.registerCommand(PASTE_COMMAND, onPaste, COMMAND_PRIORITY_CRITICAL),
     )
-  }, [])
+  }, [setFolded])
 
   const attachFiles = useCallback(
     async (files: File[]) => {

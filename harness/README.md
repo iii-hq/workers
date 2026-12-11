@@ -1190,7 +1190,7 @@ the writes are denied to them.
 A conversation belongs to a project through `metadata.project_id`; `"none"`
 keeps it out on purpose. `bring_existing` stamps the root conversations whose
 `metadata.fs_scope.root` falls in the project's folders (only the folders an
-`update` adds) and whose `project_id` is missing or `"none"`; `delete` removes
+`update` adds) and that have no `project_id` (a `"none"` one stays out); `delete` removes
 `project_id` from its conversations; `assign` moves each conversation with its
 sub-agents (`parent_session_id`) and side chats (`side_chat_of`).
 `harness::send` stamps `project_id` on a conversation that has none when its

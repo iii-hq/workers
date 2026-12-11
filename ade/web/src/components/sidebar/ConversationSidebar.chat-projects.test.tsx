@@ -112,14 +112,28 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(render()).toContain('No conversations yet')
   })
 
-  it('keeps every chat row to one line: no description, folder or status', () => {
+  it('keeps every chat row to one line: no description or status', () => {
     const html = render()
     expect(html).toContain('Webhook retries')
     expect(html).not.toContain(
       'Backoff with jitter for failed deliveries, then a PR',
     )
     expect(html).not.toContain('data-kind=')
-    expect(html).not.toContain('~/scratch')
+  })
+
+  it('names the folder above a project and above a chat with a folder but no project', () => {
+    const html = render({ defaultFolder: '/home/u/stack' })
+    // A project's first folder, "+2" for the others.
+    expect(html).toContain('~/work/acme/web')
+    expect(html).toContain('+2')
+    // Under No project, only the chat with a folder of its own has a line.
+    expect(html.match(/data-folder=""/g)).toHaveLength(1)
+    expect(html).toContain('~/scratch')
+    // The launch folder is no folder of its own.
+    const atLaunch = render({
+      defaultFolder: '/home/u/scratch',
+    })
+    expect(atLaunch).not.toContain('data-folder=""')
   })
 
   it('puts New project next to New chat', () => {

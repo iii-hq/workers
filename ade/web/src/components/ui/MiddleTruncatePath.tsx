@@ -23,11 +23,13 @@ function measurer(el: HTMLElement): (text: string) => number {
  * re-measures when that width changes. The full path is its tooltip.
  */
 /** How the path reads: as its row's own text, a quiet mono suffix beside a
- *  label (`meta`), or a mono menu row (`menu`). */
+ *  label (`meta`), a mono menu row (`menu`), or a small mono line above a
+ *  name, where a sidebar row says where it lives (`caption`). */
 const VARIANT = {
   inherit: '',
   meta: 'font-mono text-meta font-normal text-ink-ghost',
   menu: 'font-mono text-xs',
+  caption: 'font-mono text-meta font-normal text-ink-faint',
 } as const
 
 export function MiddleTruncatePath({

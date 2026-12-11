@@ -5,7 +5,8 @@
  * A chat's agent profile is fixed once it has messages: its instructions are
  * already in the session's context, and swapping the profile in place would
  * not take them out. Picking another profile in a started chat instead opens
- * a new chat with that profile, seeded with this summary of the old one.
+ * a new chat with that profile and sends it this summary of the old one as
+ * its first message, so the new agent starts on the work straight away.
  *
  * The summary is written by the chat's own model through `router::complete`,
  * as the chat title is (`lib/chat-title`), from a compact transcript: the
@@ -87,19 +88,35 @@ export function handoffTranscript(messages: readonly Message[]): string {
     : text
 }
 
+/** The function the new agent can call to read the earlier chat in full. */
+export const HANDOFF_READ_FUNCTION = 'session::messages'
+
 /**
- * The new chat's opening draft: the summary, then room for the next ask.
- * The composer shows no headings, so a heading the model wrote anyway
- * becomes a label line; runs of blank lines fold to one.
+ * The new chat's first message, sent as soon as the chat can: it names the
+ * earlier chat (title and session id, so the agent can read it with
+ * `session::messages` when the summary is not enough), then the summary,
+ * then asks the agent to carry on. The composer shows no headings, so a
+ * heading the model wrote anyway becomes a label line; runs of blank lines
+ * fold to one.
  */
-export function handoffDraft(summary: string): string {
+export function handoffMessage(
+  summary: string,
+  from: { title?: string | null; sessionId: string },
+): string {
   const body = summary
     .trim()
     .replace(/^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm, (_, heading: string) =>
       /[:?]$/.test(heading) ? heading : `${heading}:`,
     )
     .replace(/\n{3,}/g, '\n\n')
-  return `Continuing from an earlier chat. Here is a summary of it:\n\n${body}\n\n`
+  const title = from.title?.trim()
+  const named = title ? ` ${JSON.stringify(title)}` : ''
+  const lookup = `${HANDOFF_READ_FUNCTION} ${JSON.stringify({ session_id: from.sessionId })}`
+  return [
+    `Continuing from an earlier chat${named}. Here is a summary of it:`,
+    body,
+    `If you need more than this summary, read that chat with ${lookup}. Carry on from where it left off.`,
+  ].join('\n\n')
 }
 
 /**

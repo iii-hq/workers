@@ -1,0 +1,198 @@
+// @vitest-environment jsdom
+
+import { $createCodeNode } from '@lexical/code-core'
+import {
+  $createParagraphNode,
+  $createTextNode,
+  $getRoot,
+  $getSelection,
+  $isRangeSelection,
+  createEditor,
+  type LexicalEditor,
+} from 'lexical'
+import { describe, expect, it } from 'vitest'
+import { promptPieces } from '@/lib/attachments/placement'
+import {
+  $chipOffsetsInSelection,
+  $createAttachmentNode,
+  AttachmentNode,
+} from './AttachmentNode'
+import {
+  $exportComposerMarkdownWithChips,
+  COMPOSER_MARKDOWN_NODES,
+} from './composer-markdown'
+import { $attachmentIdsInDraft, $insertPromptWithChips } from './paste-prompt'
+
+function headless(): LexicalEditor {
+  return createEditor({
+    namespace: 'test',
+    nodes: [...COMPOSER_MARKDOWN_NODES, AttachmentNode],
+    onError(error) {
+      throw error
+    },
+  })
+}
+
+const chip = (id: string) =>
+  $createAttachmentNode({ id, name: `${id}.png`, type: 'image/png', size: 1 })
+
+/** "compare [a] with [b]!" — chips inside and at the end of the words. */
+function draft(editor: LexicalEditor) {
+  editor.update(
+    () => {
+      const p = $createParagraphNode()
+      p.append(
+        $createTextNode('compare '),
+        chip('a'),
+        $createTextNode(' with '),
+        chip('b'),
+        $createTextNode('!'),
+      )
+      $getRoot().clear().append(p)
+    },
+    { discrete: true },
+  )
+}
+
+function measure(editor: LexicalEditor) {
+  return editor.getEditorState().read(() => $exportComposerMarkdownWithChips())
+}
+
+/** Paste `text` with chips at `offsets` (named c0, c1, …) at the caret. */
+function paste(
+  editor: LexicalEditor,
+  text: string,
+  offsets: Array<number | undefined>,
+): boolean {
+  let placed = false
+  editor.update(
+    () => {
+      placed = $insertPromptWithChips(promptPieces(text, offsets), (i) => ({
+        id: `c${i}`,
+        name: `c${i}.png`,
+        type: 'image/png',
+      }))
+    },
+    { discrete: true },
+  )
+  return placed
+}
+
+describe('chip places in the composer', () => {
+  it('measures each chip in the markdown a send carries', () => {
+    const editor = headless()
+    draft(editor)
+    expect(measure(editor)).toEqual({
+      text: 'compare  with !',
+      chips: [
+        { id: 'a', offset: 8 },
+        { id: 'b', offset: 14 },
+      ],
+    })
+  })
+
+  it('measures each chip in the plain text a copy writes', () => {
+    const editor = headless()
+    draft(editor)
+    let result: unknown
+    editor.update(() => {
+      const root = $getRoot()
+      const first = root.getFirstDescendant()
+      const last = root.getLastDescendant()
+      if (!first || !last) throw new Error('empty draft')
+      // From inside "compare " to the end.
+      const selection = root.select(0, 1)
+      selection.anchor.set(first.getKey(), 3, 'text')
+      selection.focus.set(last.getKey(), 1, 'text')
+      result = {
+        text: selection.getTextContent(),
+        offsets: Object.fromEntries($chipOffsetsInSelection(selection) ?? []),
+      }
+    })
+    expect(result).toEqual({ text: 'pare  with !', offsets: { a: 5, b: 11 } })
+  })
+
+  it('pastes the words with each chip back in its place', () => {
+    const editor = headless()
+    editor.update(() => $getRoot().selectEnd(), { discrete: true })
+    expect(paste(editor, 'compare  with !', [8, 14])).toBe(true)
+    expect(measure(editor)).toEqual({
+      text: 'compare  with !',
+      chips: [
+        { id: 'c0', offset: 8 },
+        { id: 'c1', offset: 14 },
+      ],
+    })
+  })
+
+  it('pastes at the caret, among words already there', () => {
+    const editor = headless()
+    editor.update(
+      () => {
+        const words = $createTextNode('ab')
+        $getRoot().clear().append($createParagraphNode().append(words))
+        words.select(1, 1)
+      },
+      { discrete: true },
+    )
+    paste(editor, 'XY', [1])
+    expect(measure(editor)).toEqual({
+      text: 'aXYb',
+      chips: [{ id: 'c0', offset: 2 }],
+    })
+  })
+
+  it('keeps the places through markdown pasted into an empty line', () => {
+    const editor = headless()
+    editor.update(
+      () => {
+        const p = $createParagraphNode()
+        $getRoot().clear().append(p)
+        p.select()
+      },
+      { discrete: true },
+    )
+    const text = 'see\n- one \n- two'
+    paste(editor, text, [10, text.length])
+    expect(measure(editor)).toEqual({
+      text,
+      chips: [
+        { id: 'c0', offset: 10 },
+        { id: 'c1', offset: text.length },
+      ],
+    })
+    expect(
+      editor.getEditorState().read(() => $getRoot().getChildrenSize()),
+    ).toBe(2)
+  })
+
+  it('puts a chip with no place where the paste begins', () => {
+    const editor = headless()
+    editor.update(() => $getRoot().selectEnd(), { discrete: true })
+    paste(editor, 'hello', [undefined, 5])
+    expect(measure(editor).chips).toEqual([
+      { id: 'c0', offset: 0 },
+      { id: 'c1', offset: 5 },
+    ])
+  })
+
+  it('leaves a caret in a code block to the plain paste', () => {
+    const editor = headless()
+    editor.update(
+      () => {
+        const code = $createCodeNode()
+        code.append($createTextNode('x'))
+        $getRoot().clear().append(code)
+        code.selectEnd()
+      },
+      { discrete: true },
+    )
+    expect(paste(editor, 'hi', [1])).toBe(false)
+    expect(
+      editor.getEditorState().read(() => [...$attachmentIdsInDraft()]),
+    ).toEqual([])
+    editor.getEditorState().read(() => {
+      expect($isRangeSelection($getSelection())).toBe(true)
+    })
+  })
+})

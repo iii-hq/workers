@@ -1627,6 +1627,87 @@ async fn a_row_taken_back_for_an_edit_is_not_drained() {
     assert!(left.is_empty());
 }
 
+/// Three user messages parked in the queue, `e_1`, `e_2`, `e_3` at 1, 2, 3.
+async fn queue_three_messages(deps: &Deps) {
+    let cfg = deps.cfg().await;
+    for queued_at in 1..=3 {
+        let row = crate::state::QueuedMessage {
+            id: format!("q_{queued_at}"),
+            session_id: "s".into(),
+            message: AgentMessage::user_text("hi"),
+            entry_id: format!("e_{queued_at}"),
+            origin: None,
+            channel: None,
+            turn_opts: None,
+            queued_at,
+        };
+        crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
+            .await
+            .unwrap();
+    }
+}
+
+fn move_e3_first() -> crate::functions::send::MoveQueuedRequest {
+    serde_json::from_value(json!({
+        "session_id": "s",
+        "entry_id": "e_3",
+        "before_entry_id": "e_1",
+    }))
+    .unwrap()
+}
+
+/// `harness::move_queued` reorders the queue: the moved row goes first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn moving_a_queued_message_reorders_the_queue() {
+    let ((moved, order), _, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |_, _| false,
+        |deps| async move {
+            queue_three_messages(&deps).await;
+            let moved = crate::functions::send::move_queued(&deps, move_e3_first())
+                .await
+                .unwrap()
+                .moved;
+            (moved, queued_entries(&deps).await)
+        },
+    )
+    .await;
+    assert!(moved);
+    assert_eq!(order, ["e_3", "e_1", "e_2"]);
+}
+
+/// A rewrite that fails partway through a move puts back the rows already
+/// rewritten: the queue keeps its old order and the call reports the error,
+/// never a half-reordered queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_that_fails_partway_leaves_the_queue_as_it_was() {
+    // The moved row is written last; refuse that write.
+    let refuse = |function: &str, data: &Value| {
+        function == "state::set"
+            && data["scope"] == "harness_queue"
+            && data["value"]["entry_id"] == "e_3"
+            && data["value"]["queued_at"] == 1
+    };
+    let ((result, order), _, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        refuse,
+        |deps| async move {
+            queue_three_messages(&deps).await;
+            let result = crate::functions::send::move_queued(&deps, move_e3_first()).await;
+            (result.is_err(), queued_entries(&deps).await)
+        },
+    )
+    .await;
+    assert!(result, "the failed write is reported");
+    assert_eq!(order, ["e_1", "e_2", "e_3"], "the old order is restored");
+}
+
 /// Queue a wake fire, then a user message behind it.
 async fn queue_wake_then_message(deps: &Deps) {
     let cfg = deps.cfg().await;

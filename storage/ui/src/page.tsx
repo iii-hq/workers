@@ -753,7 +753,7 @@ function StorageExplorer({
                     <p title={objectKey}>{objectKey}</p>
                   </div>
                 </header>
-                <Toolbar aria-label="Object actions">
+                <Toolbar aria-label="Object actions" className="storage-ui-inspector-actions">
                   <Button variant="ghost" size="sm" disabled={transfer !== null} onClick={() => void download()}>
                     <Download /> download
                   </Button>

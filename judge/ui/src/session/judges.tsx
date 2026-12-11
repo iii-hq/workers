@@ -382,10 +382,10 @@ export function JudgesPanel({
           </span>
           <span className="judge-ui-session-emptystate-title">No decision model yet</span>
           <span className="judge-ui-session-emptystate-description">
-            A decision model is a small, fast model that answers the agent’s little decisions: which function to call, how to fix
-            a broken call, what to click on a page.
+            A decision model is a small, fast model that answers the agent’s little decisions: which function to call,
+            how to fix a broken call, what to click on a page.
           </span>
-          <Button variant="primary" size="sm" onClick={onAdd}>
+          <Button variant="primary" size="sm" data-judge-add onClick={onAdd}>
             <Plus size={16} aria-hidden />
             Add a decision model
           </Button>
@@ -540,7 +540,7 @@ export function JudgesPanel({
           <span />
         )}
         {showEmpty ? null : (
-          <button type="button" className="judge-ui-session-foot-action" onClick={onAdd}>
+          <button type="button" className="judge-ui-session-foot-action" data-judge-add onClick={onAdd}>
             <Plus size={16} aria-hidden />
             Add a decision model
           </button>

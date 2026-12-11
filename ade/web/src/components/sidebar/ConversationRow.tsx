@@ -32,9 +32,10 @@ import {
   ChatMenuSubTrigger,
 } from '@/components/ui/ChatMenu'
 import { DotMatrix } from '@/components/ui/DotMatrix'
+import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
-import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
+import { type ChatProject, NO_PROJECT, tildePath } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import {
   isAttentionActivity,
@@ -114,6 +115,11 @@ interface ConversationRowProps {
   archived?: boolean
   /** Archive or unarchive from the row's menu. */
   onToggleArchive?: () => void
+  /**
+   * The chat's folder, for a chat with a folder but no project (under No
+   * project): a small mono line above the title, the one place it shows.
+   */
+  folder?: string
 }
 
 /**
@@ -165,6 +171,7 @@ export function ConversationRow({
   finishedUnseen = false,
   archived = false,
   onToggleArchive,
+  folder,
 }: ConversationRowProps) {
   // "Conversation details" opens a centred dialog (the row is too narrow to
   // edit a whole title in place); the dialog hands focus back to the row.
@@ -219,6 +226,7 @@ export function ConversationRow({
       data-pinned={pinned || undefined}
       data-inactive={inactive || undefined}
       data-archived={archived || undefined}
+      data-folder={folder ? '' : undefined}
       data-depth={depth}
       data-activity={activity}
       data-attention={attention || undefined}
@@ -268,9 +276,25 @@ export function ConversationRow({
       {/* A long title fades at its right edge and slides into view while the
  row is hovered (MarqueeLabel), so the whole name is readable
  without widening the sidebar. */}
-      <MarqueeLabel className={uiClasses.treeItemLabel}>
-        {conversation.title}
-      </MarqueeLabel>
+      {folder ? (
+        /* A chat with a folder but no project says where it lives: the
+ folder, shortened in the middle, in a small mono line above the title. */
+        <span className="conversation-row__text">
+          <MiddleTruncatePath
+            keepMono
+            path={tildePath(folder)}
+            title={folder}
+            variant="caption"
+          />
+          <MarqueeLabel className={uiClasses.treeItemLabel}>
+            {conversation.title}
+          </MarqueeLabel>
+        </span>
+      ) : (
+        <MarqueeLabel className={uiClasses.treeItemLabel}>
+          {conversation.title}
+        </MarqueeLabel>
+      )}
       {/* The trailing edge keeps every control where it was: the pin has its
  own place (on show while pinned, on hover otherwise), and the time
  and the ⋯ share one cell at the far right, the ⋯ taking the time's

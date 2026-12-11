@@ -63,6 +63,8 @@ const KEY_PAN_PX = 48
 const DRAG_SLOP_PX = 3
 const ANNOUNCE_DELAY_MS = 250
 const FALLBACK_INTRINSIC: Size = { width: 300, height: 150 }
+/** Rough height of the loading / error card the bar sits above before an image is ready. */
+const STATUS_CARD_PX = 112
 
 function prefersReducedMotion(): boolean {
   return (
@@ -496,6 +498,14 @@ function Stage({
     zoomable &&
     (image.width * scale > stageSize.width ||
       image.height * scale > stageSize.height)
+  // The picture's box at fit (the loading/error card's, before it is
+  // known): the bar matches its width and drops to just above it.
+  const frameWidth = image ? image.width * fit : 0
+  const frameHeight = image ? image.height * fit : STATUS_CARD_PX
+  const frameVars = {
+    '--viewer-frame-w': `${Math.round(frameWidth)}px`,
+    '--viewer-bar-drop': `${Math.max(0, Math.round((stageSize.height - frameHeight) / 2))}px`,
+  } as React.CSSProperties
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: focusable root (tabIndex -1) that owns the viewer keys.
@@ -506,84 +516,99 @@ function Stage({
       className="@container relative flex min-h-0 flex-1 flex-col outline-none"
       onKeyDown={onKeyDown}
     >
-      <div className="relative z-10 flex shrink-0 flex-col items-end gap-2 p-3 @2xl:flex-row @2xl:items-start @2xl:justify-between @2xl:gap-3 @2xl:p-4">
-        <div className="pointer-events-auto order-2 max-w-full min-w-0 rounded-md bg-panel-raised/95 px-3 py-2 shadow-floating @2xl:order-1 @2xl:max-w-[40%]">
-          <div className="truncate font-sans text-body font-medium text-ink">
-            {title ?? 'Image'}
-          </div>
-          {description || image ? (
-            <div className="truncate font-mono text-meta text-ink-faint tabular-nums">
-              {[image ? `${image.width} × ${image.height}` : null, description]
-                .filter(Boolean)
-                .join(' · ')}
+      {/* The caption and controls are one bar attached to the picture: as
+          wide as the picture at fit (never narrower than the bar needs) and
+          dropped to sit just above it, so on a large screen the name and
+          Close stay next to the file instead of in the window's corners. */}
+      <div
+        className="relative z-10 flex shrink-0 translate-y-(--viewer-bar-drop) justify-center px-3 pt-3 pb-2 @2xl:px-4 @2xl:pt-4"
+        style={frameVars}
+      >
+        <div
+          data-image-viewer-bar
+          className="pointer-events-auto flex w-full max-w-[max(var(--viewer-frame-w),28rem)] flex-wrap items-center rounded-md bg-panel-raised/95 shadow-floating"
+        >
+          <div className="min-w-0 grow basis-48 px-3 py-2">
+            <div className="truncate font-sans text-body font-medium text-ink">
+              {title ?? 'Image'}
             </div>
-          ) : null}
-        </div>
-        {/* viewport: phone chrome — the 44px touch targets below */}
-        <div className="pointer-events-auto order-1 flex shrink-0 items-center gap-0.5 rounded-md bg-panel-raised/95 p-1 shadow-floating @2xl:order-2">
-          <IconButton
-            label="Zoom out"
-            tooltip="Zoom out (-)"
-            disabled={!zoomable}
-            onClick={() => zoomStep(-1)}
-            className="size-11 sm:size-[30px]"
-          >
-            <ZoomOut aria-hidden />
-          </IconButton>
-          <output
-            aria-live="off"
-            aria-label="Zoom"
-            className="min-w-[3.5rem] text-center font-mono text-xs text-ink tabular-nums"
-          >
-            {zoomable ? zoomPercent(scale) : '–'}
-          </output>
-          <span role="status" aria-live="polite" className="sr-only">
-            {zoomable ? `Zoom ${announced}` : ''}
-          </span>
-          <IconButton
-            label="Zoom in"
-            tooltip="Zoom in (+)"
-            disabled={!zoomable}
-            onClick={() => zoomStep(1)}
-            className="size-11 sm:size-[30px]"
-          >
-            <ZoomIn aria-hidden />
-          </IconButton>
-          <IconButton
-            label="Fit to screen"
-            tooltip="Fit to screen (0)"
-            disabled={!zoomable}
-            aria-pressed={zoomable && atFit}
-            onClick={() => zoomTo(fit, { x: 0, y: 0 }, true)}
-            className={cn(
-              'size-11 sm:size-[30px]',
-              zoomable && atFit && 'bg-surface-selected text-ink',
-            )}
-          >
-            <Maximize aria-hidden />
-          </IconButton>
-          <IconButton
-            label="Actual size"
-            tooltip="Actual size (1)"
-            disabled={!zoomable}
-            aria-pressed={zoomable && atActual}
-            onClick={() => zoomTo(1, { x: 0, y: 0 }, true)}
-            className={cn(
-              'size-11 sm:size-[30px] font-mono text-meta font-semibold tracking-tight',
-              zoomable && atActual && 'bg-surface-selected text-ink',
-            )}
-          >
-            <span aria-hidden>1:1</span>
-          </IconButton>
-          {actions}
-          <IconButton
-            label="Close"
-            tooltip="Close (Esc)"
-            onClick={onClose}
-            className="size-11 sm:size-[30px]"
-          >
-            <X aria-hidden />
-          </IconButton>
+            {description || image ? (
+              <div className="truncate font-mono text-meta text-ink-faint tabular-nums">
+                {[
+                  image ? `${image.width} × ${image.height}` : null,
+                  description,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+            ) : null}
+          </div>
+          {/* viewport: phone chrome — the 44px touch targets below */}
+          <div className="ml-auto flex shrink-0 items-center gap-0.5 p-1">
+            <IconButton
+              label="Zoom out"
+              tooltip="Zoom out (-)"
+              disabled={!zoomable}
+              onClick={() => zoomStep(-1)}
+              className="size-11 sm:size-[30px]"
+            >
+              <ZoomOut aria-hidden />
+            </IconButton>
+            <output
+              aria-live="off"
+              aria-label="Zoom"
+              className="min-w-[3.5rem] text-center font-mono text-xs text-ink tabular-nums"
+            >
+              {zoomable ? zoomPercent(scale) : '–'}
+            </output>
+            <span role="status" aria-live="polite" className="sr-only">
+              {zoomable ? `Zoom ${announced}` : ''}
+            </span>
+            <IconButton
+              label="Zoom in"
+              tooltip="Zoom in (+)"
+              disabled={!zoomable}
+              onClick={() => zoomStep(1)}
+              className="size-11 sm:size-[30px]"
+            >
+              <ZoomIn aria-hidden />
+            </IconButton>
+            <IconButton
+              label="Fit to screen"
+              tooltip="Fit to screen (0)"
+              disabled={!zoomable}
+              aria-pressed={zoomable && atFit}
+              onClick={() => zoomTo(fit, { x: 0, y: 0 }, true)}
+              className={cn(
+                'size-11 sm:size-[30px]',
+                zoomable && atFit && 'bg-surface-selected text-ink',
+              )}
+            >
+              <Maximize aria-hidden />
+            </IconButton>
+            <IconButton
+              label="Actual size"
+              tooltip="Actual size (1)"
+              disabled={!zoomable}
+              aria-pressed={zoomable && atActual}
+              onClick={() => zoomTo(1, { x: 0, y: 0 }, true)}
+              className={cn(
+                'size-11 sm:size-[30px] font-mono text-meta font-semibold tracking-tight',
+                zoomable && atActual && 'bg-surface-selected text-ink',
+              )}
+            >
+              <span aria-hidden>1:1</span>
+            </IconButton>
+            {actions}
+            <IconButton
+              label="Close"
+              tooltip="Close (Esc)"
+              onClick={onClose}
+              className="size-11 sm:size-[30px]"
+            >
+              <X aria-hidden />
+            </IconButton>
+          </div>
         </div>
       </div>
 

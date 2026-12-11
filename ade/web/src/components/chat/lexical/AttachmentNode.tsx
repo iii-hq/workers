@@ -5,12 +5,17 @@ import { useLexicalNodeSelection } from '@lexical/react/useLexicalNodeSelection'
 import {
   $createParagraphNode,
   $createTextNode,
+  $getCharacterOffsets,
   $getNodeByKey,
   $getRoot,
   $getSelection,
+  $isDecoratorNode,
+  $isElementNode,
+  $isLineBreakNode,
   $isNodeSelection,
   $isParagraphNode,
   $isRangeSelection,
+  $isTextNode,
   CLICK_COMMAND,
   COMMAND_PRIORITY_LOW,
   DecoratorNode,
@@ -26,6 +31,7 @@ import {
   mergeRegister,
   type NodeKey,
   type ParagraphNode,
+  type RangeSelection,
   type SerializedLexicalNode,
   type Spread,
 } from 'lexical'
@@ -198,6 +204,63 @@ export function $insertAttachmentNodes(
   }
   if (atStart) paragraph.splice(0, 0, nodes)
   else paragraph.append(...nodes)
+}
+
+/**
+ * Where each chip in `selection` sits in the plain text a copy of it puts on
+ * the clipboard, by chip id. That text is `RangeSelection.getTextContent`,
+ * and this walks the nodes the same way to measure it; `null` when the walk
+ * does not come out at the same text (Lexical changed how it builds it), so
+ * a copy then says nothing rather than something wrong.
+ */
+export function $chipOffsetsInSelection(
+  selection: RangeSelection,
+): Map<string, number> | null {
+  const offsets = new Map<string, number>()
+  const nodes = selection.getNodes()
+  if (nodes.length === 0) return offsets
+  const first = nodes[0]
+  const last = nodes[nodes.length - 1]
+  const { anchor, focus } = selection
+  const isBefore = anchor.isBefore(focus)
+  const [anchorOffset, focusOffset] = $getCharacterOffsets(selection)
+  let text = ''
+  let prevWasElement = true
+  for (const node of nodes) {
+    if ($isElementNode(node) && !node.isInline()) {
+      if (!prevWasElement) text += '\n'
+      prevWasElement = !node.isEmpty()
+      continue
+    }
+    prevWasElement = false
+    if ($isTextNode(node)) {
+      let part = node.getTextContent()
+      if (node === first && node === last) {
+        if (
+          anchor.type !== 'element' ||
+          focus.type !== 'element' ||
+          focus.offset === anchor.offset
+        ) {
+          part =
+            anchorOffset < focusOffset
+              ? part.slice(anchorOffset, focusOffset)
+              : part.slice(focusOffset, anchorOffset)
+        }
+      } else if (node === first) {
+        part = part.slice(isBefore ? anchorOffset : focusOffset)
+      } else if (node === last) {
+        part = part.slice(0, isBefore ? focusOffset : anchorOffset)
+      }
+      text += part
+    } else if (
+      ($isDecoratorNode(node) || $isLineBreakNode(node)) &&
+      (node !== last || !selection.isCollapsed())
+    ) {
+      if ($isAttachmentNode(node)) offsets.set(node.getId(), text.length)
+      text += node.getTextContent()
+    }
+  }
+  return text === selection.getTextContent() ? offsets : null
 }
 
 /** The id of the attachment node under `key` in `state`, if it is one. */

@@ -42,6 +42,7 @@ import {
   groupConversationRoots,
   isProjectGroupKey,
   NO_PROJECT_GROUP_KEY,
+  noProjectRowFolder,
   PINNED_GROUP_KEY,
   PROJECT_ROOTS_SHOWN,
 } from '@/lib/conversation-groups'
@@ -108,6 +109,12 @@ interface ConversationSidebarProps {
    * without them, where Project groups by folder as before.
    */
   chatProjects?: readonly ChatProject[]
+  /**
+   * The stack's launch folder, where a chat started without a folder runs.
+   * Under No project, a chat elsewhere shows its folder above its title; one
+   * here does not (it has no folder of its own).
+   */
+  defaultFolder?: string | null
   /** Save "Conversation details" for a row. */
   onSaveDetails?: (id: string, draft: ConversationDetailsDraft) => Promise<void>
   /** "Move to project" in a row's menu. */
@@ -255,6 +262,7 @@ export function ConversationSidebar({
   onRename,
   onRemove,
   chatProjects,
+  defaultFolder,
   onSaveDetails,
   onMoveToProject,
   agentSwitch = false,
@@ -782,16 +790,23 @@ export function ConversationSidebar({
   const estimateItem = useCallback(
     (index: number) => {
       const item = items[index]
-      if (item?.kind === 'header') return item.project ? 41 : 35
+      // A project header has its folder line above the name.
+      if (item?.kind === 'header') return item.project ? 53 : 35
       if (item?.kind === 'more' || item?.kind === 'empty')
         return narrow ? 45 : 29
       if (item?.kind === 'row' && isInactiveToggle(item.row))
         return narrow ? 45 : 25
-      // Every chat row is one line: the state glyph and the title.
+      // Every chat row is one line: the state glyph and the title, with a
+      // folder line above it for a chat with a folder but no project.
       // A stacked row sits 1px up (conversation-tree.css), and its slot counts it.
-      return (narrow ? 45 : 33) - (item?.stacked ? 1 : 0)
+      const folderLine =
+        item?.kind === 'row' &&
+        noProjectRowFolder(item.group, item.row, defaultFolder)
+          ? 16
+          : 0
+      return (narrow ? 45 : 33) + folderLine - (item?.stacked ? 1 : 0)
     },
-    [items, narrow],
+    [items, narrow, defaultFolder],
   )
   // A changed list's range still comes from the old offset, so a section moving
   // up would unmount the rows in view. They stay for that commit, for the browser
@@ -900,6 +915,9 @@ export function ConversationSidebar({
         pinned={pinned.has(c.id)}
         onTogglePin={group.archived ? undefined : () => togglePin(c.id)}
         archived={depth === 0 && archivedChats.has(c.id)}
+        // Under No project, a chat with a folder says which: nothing else
+        // in the list shows it.
+        folder={noProjectRowFolder(group, row, defaultFolder) ?? undefined}
         onToggleArchive={
           depth === 0
             ? () => {

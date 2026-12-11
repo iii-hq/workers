@@ -75,6 +75,27 @@
   margin-right: 10px;
 }
 
+/* A chat with a folder but no project (ConversationRow `folder`): the folder
+   in a small line above the title. The glyph and the trailing edge stay on
+   the title's line, so the row's own line reads as every other row. */
+.conversation-tree .iii-ui-tree-item[data-folder] {
+  align-items: flex-end;
+  padding-block: 0.25rem;
+}
+
+.conversation-tree
+  .iii-ui-tree-item[data-folder]
+  :is(.conversation-row__status, .conversation-row__trailing) {
+  height: 1.25rem;
+}
+
+.conversation-tree .conversation-row__text {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
+}
+
 /* A row that wants a look — working, waiting, failed, or finished unread —
    lifts its title to full ink above the rows at rest. */
 .conversation-tree .iii-ui-tree-item[data-attention] .iii-ui-tree-item__label {

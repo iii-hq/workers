@@ -21,11 +21,17 @@
  *
  * An attachment none of these can produce is left out; the paste still
  * brings the words and every attachment that could be found.
+ *
+ * Each attachment also carries its `offset`: where its chip sat in the
+ * copied text (`placement.ts`). A paste cuts the words there and lays the
+ * chip back in the same place. An entry without offsets (an older copy)
+ * pastes as it always did, every chip where the paste begins.
  */
 
 import { getAttachment } from '@/lib/sessions/api'
 import type { Attachment } from '@/types/chat'
 import { attachmentsFromFiles } from './from-files'
+import { isOffset } from './placement'
 import { base64ToBlob, type GetAttachmentResponse } from './store'
 
 /** The clipboard type the prompt entry rides under, beside `text/plain`. */
@@ -40,6 +46,8 @@ export interface PromptClipboardAttachment {
   sessionId?: string
   attachmentId?: string
   dataUrl?: string
+  /** Where the chip sat in the copied `text/plain`, as a UTF-16 index. */
+  offset?: number
 }
 
 export interface PromptClipboardPayload {
@@ -70,8 +78,9 @@ function rememberCopy(token: string, attachments: Attachment[]): void {
 
 /**
  * The clipboard entry for `attachments`, remembered in this tab under a
- * fresh token. `sessionId` is the session their `attachmentId`s belong to.
- * `null` when there is nothing to attach: plain text needs no entry.
+ * fresh token. `sessionId` is the session their `attachmentId`s belong to;
+ * each attachment's `offset` is its place in the copied text. `null` when
+ * there is nothing to attach: plain text needs no entry.
  */
 export function promptClipboardPayload(
   attachments: readonly Attachment[],
@@ -91,8 +100,14 @@ export function promptClipboardPayload(
         ? { sessionId, attachmentId: a.attachmentId }
         : {}),
       ...(a.dataUrl ? { dataUrl: a.dataUrl } : {}),
+      ...(isOffset(a.offset) ? { offset: a.offset } : {}),
     })),
   }
+}
+
+/** Whether a pasted entry says where its chips go in the words. */
+export function hasPromptOffsets(payload: PromptClipboardPayload): boolean {
+  return payload.attachments.some((a) => isOffset(a.offset))
 }
 
 /** Put the prompt entry on a copy or cut event's clipboard. */
@@ -118,10 +133,12 @@ export function readPromptClipboard(
     ) {
       return null
     }
-    const attachments = parsed.attachments.filter(
-      (a): a is PromptClipboardAttachment =>
-        !!a && typeof a.name === 'string' && typeof a.type === 'string',
-    )
+    const attachments = parsed.attachments
+      .filter(
+        (a): a is PromptClipboardAttachment =>
+          !!a && typeof a.name === 'string' && typeof a.type === 'string',
+      )
+      .map(({ offset, ...a }) => (isOffset(offset) ? { ...a, offset } : a))
     return attachments.length > 0
       ? { v: 1, token: parsed.token, attachments }
       : null
@@ -230,26 +247,39 @@ async function fileFor(
 }
 
 /**
- * Fresh composer chips for the attachments a pasted prompt names: new ids,
- * and no `attachmentId`, since a stored id belongs to the session it was
- * copied from and the send stores the bytes again under the chat they are
- * pasted into. Never throws; what cannot be found is left out.
+ * Fresh composer chips for the attachments a pasted prompt names, one per
+ * entry and in its slot (`null` for one that cannot be found): new ids, no
+ * `attachmentId`, since a stored id belongs to the session it was copied
+ * from and the send stores the bytes again under the chat they are pasted
+ * into, and no `offset`, which is the copy's and not the draft's. Never
+ * throws.
+ */
+export async function promptClipboardEntries(
+  payload: PromptClipboardPayload,
+  fetchStored: FetchStoredAttachment = getAttachment,
+): Promise<Array<Attachment | null>> {
+  const same = remembered.get(payload.token)
+  const remembers = same?.length === payload.attachments.length
+  const files: Array<File | null> = []
+  for (const [index, entry] of payload.attachments.entries()) {
+    const kept = remembers ? same?.[index]?.file : undefined
+    files.push(kept ?? (await fileFor(entry, fetchStored)))
+  }
+  return Promise.all(
+    files.map(async (file) =>
+      file ? ((await attachmentsFromFiles([file]))[0] ?? null) : null,
+    ),
+  )
+}
+
+/**
+ * Fresh composer chips for the attachments a pasted prompt names (see
+ * `promptClipboardEntries`), with what cannot be found left out.
  */
 export async function attachmentsFromPromptClipboard(
   payload: PromptClipboardPayload,
   fetchStored: FetchStoredAttachment = getAttachment,
 ): Promise<Attachment[]> {
-  const same = remembered.get(payload.token)
-  if (same && same.length === payload.attachments.length) {
-    const fromMemory = same.filter((a) => a.file)
-    if (fromMemory.length === same.length) {
-      return attachmentsFromFiles(fromMemory.map((a) => a.file as File))
-    }
-  }
-  const files: File[] = []
-  for (const [index, entry] of payload.attachments.entries()) {
-    const file = same?.[index]?.file ?? (await fileFor(entry, fetchStored))
-    if (file) files.push(file)
-  }
-  return attachmentsFromFiles(files)
+  const entries = await promptClipboardEntries(payload, fetchStored)
+  return entries.filter((a): a is Attachment => a !== null)
 }

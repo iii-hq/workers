@@ -28,7 +28,7 @@ import {
   type ChatListArrangement,
   EMPTY_ARRANGEMENT,
 } from './chat-list-arrangement'
-import type { ConvNode } from './conversation-tree'
+import type { ConvNode, TreeRow } from './conversation-tree'
 
 export type ConversationGrouping = 'none' | 'recent' | 'project' | 'harness'
 
@@ -313,6 +313,25 @@ export function groupByChatProject(
     })
   }
   return groups
+}
+
+/**
+ * The folder a chat row shows above its title: a root under "No project"
+ * that has a folder of its own, so a chat with a folder but no project still
+ * says where it lives. The stack's launch folder (`defaultFolder`), where a
+ * chat started without a folder runs, does not count; nor does a chat in a
+ * project (its header names the folder) or a sub-agent.
+ */
+export function noProjectRowFolder(
+  group: Pick<ConversationGroup, 'noProject'>,
+  row: TreeRow,
+  defaultFolder?: string | null,
+): string | null {
+  if (!group.noProject || !('conversation' in row) || row.depth !== 0)
+    return null
+  const folder = normalizeProjectPath(row.conversation.workingDir)
+  if (!folder || folder === normalizeProjectPath(defaultFolder)) return null
+  return folder
 }
 
 /**

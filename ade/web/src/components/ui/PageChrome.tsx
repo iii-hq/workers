@@ -113,9 +113,14 @@ export function PageHeader({
   const configurationId = usePaneConfigurationId()
 
   return (
+    // The ✕ outranks everything else in the bar: it is last and never
+    // shrinks, so it stays inside the pane at any width. As the pane narrows
+    // the description truncates first, then the middle clips, then the
+    // actions clip from their far side (the ones beside ✕ stay), and the
+    // title truncates last.
     <header
       className={cn(
-        'flex h-14 shrink-0 items-center gap-2.5 whitespace-nowrap px-3 sm:h-11',
+        'flex h-14 min-w-0 shrink-0 items-center gap-2.5 whitespace-nowrap px-3 sm:h-11',
         'bg-panel-raised border-b border-edge',
         className,
       )}
@@ -129,18 +134,26 @@ export function PageHeader({
         </span>
       ) : null}
       {title ? (
-        <h1 className="shrink-0 font-sans text-sm font-medium text-ink">
+        <h1 className="min-w-0 shrink-[0.0001] truncate font-sans text-sm font-medium text-ink">
           {title}
         </h1>
       ) : null}
       {description ? (
-        <span className="min-w-0 truncate font-sans text-xs text-ink-faint">
+        <span className="min-w-0 shrink-[100] truncate font-sans text-xs text-ink-faint">
           {description}
         </span>
       ) : null}
-      <div className="flex-1 min-w-0 flex items-center gap-2.5">{children}</div>
+      {/* Clips what does not fit; the 4px inset keeps focus rings whole. */}
+      <div className="-mx-1 flex min-w-0 flex-1 items-center gap-2.5 overflow-x-clip px-1">
+        {children}
+      </div>
       {actions ? (
-        <div className="shrink-0 flex items-center gap-1.5">{actions}</div>
+        // Clipped from the far side (justify-end overflows to the left), the
+        // cut edge fading out over the slot's left padding, which only
+        // takes the place of the gap before it.
+        <div className="-ml-2.5 flex min-w-0 shrink items-center justify-end gap-1.5 overflow-x-clip pl-2.5 [mask-image:linear-gradient(to_right,transparent,black_0.625rem)]">
+          {actions}
+        </div>
       ) : null}
       {/* The hosting pane's split control (a workspace pane on desktop
  only), the same in every pane's header. */}

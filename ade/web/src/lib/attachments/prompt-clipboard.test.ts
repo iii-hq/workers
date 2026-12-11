@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Attachment } from '@/types/chat'
 import {
   attachmentsFromPromptClipboard,
+  hasPromptOffsets,
   PROMPT_CLIPBOARD_MIME,
+  promptClipboardEntries,
   promptClipboardPayload,
   readPromptClipboard,
   writePromptClipboard,
@@ -49,6 +51,54 @@ describe('prompt clipboard', () => {
         dataUrl: 'data:text/plain,hello',
       },
     ])
+  })
+
+  it("carries each chip's place in the words, and drops a bad one", () => {
+    const data = transfer()
+    const payload = promptClipboardPayload([
+      chip({ offset: 8 }),
+      chip({ id: 'chip-2', name: 'b.txt' }),
+    ])
+    if (!payload) throw new Error('expected a payload')
+    writePromptClipboard(data, payload)
+    const read = readPromptClipboard(data)
+    expect(read?.attachments.map((a) => a.offset)).toEqual([8, undefined])
+    expect(read && hasPromptOffsets(read)).toBe(true)
+
+    data.setData(
+      PROMPT_CLIPBOARD_MIME,
+      JSON.stringify({
+        v: 1,
+        token: 't',
+        attachments: [{ name: 'a', type: 'text/plain', size: 1, offset: -2 }],
+      }),
+    )
+    const older = readPromptClipboard(data)
+    expect(older?.attachments[0]).not.toHaveProperty('offset')
+    expect(older && hasPromptOffsets(older)).toBe(false)
+  })
+
+  it('answers every entry in its slot, null for one it cannot find', async () => {
+    const found = await promptClipboardEntries(
+      {
+        v: 1,
+        token: 'another-tab',
+        attachments: [
+          { name: 'gone.pdf', type: 'application/pdf', size: 9, offset: 0 },
+          {
+            name: 'a.txt',
+            type: 'text/plain',
+            size: 2,
+            dataUrl: `data:text/plain;base64,${btoa('hi')}`,
+            offset: 4,
+          },
+        ],
+      },
+      vi.fn(),
+    )
+    expect(found[0]).toBeNull()
+    expect(found[1]?.name).toBe('a.txt')
+    expect(found[1]).not.toHaveProperty('offset')
   })
 
   it('ignores a malformed entry', () => {

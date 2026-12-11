@@ -16,6 +16,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
+import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   useConversationsWithWaiting,
@@ -160,6 +161,10 @@ export function ChatPanel({
   // Chat projects (chat-projects §1.3): only on an engine that has them.
   const realBackend = backend.id === 'real'
   const chatProjects = useChatProjects(realBackend)
+  // The launch folder: under No project, a chat there shows no folder line.
+  const defaultFolder = useDefaultWorkingDir(
+    chatProjects.available && chatProjects.loaded,
+  )
   const chatCaps = useChatCapabilities(realBackend)
   const chatSettings = useChatSettings(realBackend)
   const agentSwitch = chatCaps.setDescription && chatSettings.agentWrites
@@ -755,6 +760,7 @@ export function ChatPanel({
                   ? chatProjects.projects
                   : undefined
               }
+              defaultFolder={defaultFolder}
               onSaveDetails={saveDetails}
               onMoveToProject={moveToProject}
               agentSwitch={agentSwitch}
@@ -784,7 +790,7 @@ export function ChatPanel({
             onUpdateThinkingLevel={setThinkingLevel}
             onUpdateSpeed={setSpeed}
             onUpdateWorkingDir={setWorkingDir}
-            onStartNewChat={(draft) => handleNewChat(draft, { send: false })}
+            onStartNewChat={handleNewChat}
             onAppendMessage={appendMessage}
             onPatchMessage={updateMessage}
             onCompactConversation={compactConversation}

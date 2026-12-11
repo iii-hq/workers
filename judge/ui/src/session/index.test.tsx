@@ -543,7 +543,7 @@ describe('per-session decision model provider', () => {
     const iii = engine()
     // Accepted, then still running when the judge registers.
     iii.state.addReply = { status: 'accepted', operation_id: 'op-2', requested: 1 }
-    const { view, button, options, activePage } = await mount({}, { iii })
+    const { view, button, option, options, activePage } = await mount({}, { iii })
     await act(async () => button('Add a decision model').click())
     await act(async () => {})
     expect(activePage()).toBe('add')
@@ -551,7 +551,16 @@ describe('per-session decision model provider', () => {
     const rows = () =>
       [...view.querySelectorAll('.judge-ui-session-add-title [data-label]')].map((row) => row.textContent)
     expect(rows()).toEqual(['Decider'])
+    // The page's first focus (its back button, again on the next frame) lands first.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(document.activeElement).toBe(button('Back to decision models'))
     await act(async () => button('Add Decider').click())
+    // Its button gives way to a status: focus waits on the row, not the
+    // last button on the page.
+    const row = view.querySelector<HTMLElement>('[data-judge-row="judge-decider"]')
+    expect(document.activeElement).toBe(row)
     const operationId = observedOperation(iii)
     expect(operationId).toMatch(/^compose:[0-9a-f-]{36}$/)
     // Observed terminal-only, before the add, under the id the add then names.
@@ -575,11 +584,21 @@ describe('per-session decision model provider', () => {
     iii.state.registered.push('decider')
     await act(async () => iii.emit('engine::on-functions-changed', { event: 'functions_changed', functions: [] }))
     await settle()
-    await act(async () => button('Configure').click())
+    // Registered: focus moves on to the row's next step.
+    const configureButton = button('Configure')
+    expect(document.activeElement).toBe(configureButton)
+    await act(async () => configureButton.click())
     expect(activePage()).toBe('configure')
     expect(view.querySelector('[data-panel]')?.getAttribute('data-panel')).toBe('judge-decider')
+    // Back goes to the page that opened the settings, onto the same button.
+    await act(async () => button('Back to Add a decision model').click())
+    expect(activePage()).toBe('add')
+    expect(document.activeElement).toBe(configureButton)
+    // Back on the list, focus lands on the decision model just added.
     await act(async () => button('Back to decision models').click())
+    expect(activePage()).toBe('judges')
     expect(options()).toEqual(['typesafe', 'decider', 'semif'])
+    expect(document.activeElement).toBe(option('decider'))
   }, 10_000)
 
   it('never dispatches a removal after its deadline passed', async () => {

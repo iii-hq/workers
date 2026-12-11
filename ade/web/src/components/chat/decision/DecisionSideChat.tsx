@@ -254,15 +254,23 @@ export function DecisionSideChatPanel({
           </span>
         </div>
         <div className="decision-side-chat-actions">
+          {/* Keep gives way (its label truncates) before the ✕ ever does. */}
           <Button
             variant="quiet"
             disabled={!canKeep || kept || keeping}
             aria-pressed={kept}
             onClick={onKeep}
+            className="min-w-0 shrink"
           >
-            {kept ? 'Kept' : keeping ? 'Keeping…' : 'Keep this side chat'}
+            <span className="truncate">
+              {kept ? 'Kept' : keeping ? 'Keeping…' : 'Keep this side chat'}
+            </span>
           </Button>
-          <IconButton label="Close the side chat" onClick={onClose}>
+          <IconButton
+            label="Close the side chat"
+            onClick={onClose}
+            className="shrink-0"
+          >
             <X className="size-4" />
           </IconButton>
         </div>

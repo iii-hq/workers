@@ -656,6 +656,11 @@ export function getExtComposerActions(): readonly RegisteredComposerAction[] {
   return dedupeComposerActions(composerActionsStore.get())
 }
 
+/** Told whenever a composer action registers or leaves. */
+export function subscribeExtComposerActions(listener: () => void): () => void {
+  return composerActionsStore.subscribe(listener)
+}
+
 function dedupeComposerControls(
   controls: readonly RegisteredComposerControl[],
 ): readonly RegisteredComposerControl[] {

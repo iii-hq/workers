@@ -1467,40 +1467,59 @@ fn reorder_queued(
 /// position changed under their own state keys, as `edit_queued` does, so
 /// nothing is removed and re-added. A row that drains meanwhile is skipped,
 /// never written back.
+///
+/// The rewrites are one swap per row, not one transaction. The moved row is
+/// written last, and when a write fails the rows already rewritten are put
+/// back, so a failure leaves the queue in its old order and the call
+/// reports the error rather than a half-done move.
 pub async fn move_queued(
     deps: &Deps,
     req: MoveQueuedRequest,
 ) -> Result<MoveQueuedResponse, HarnessError> {
     let cfg = deps.cfg().await;
-    let rows =
-        crate::state::list_queued(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
+    let timeout = cfg.session_timeout_ms;
+    let rows = crate::state::list_queued(&deps.iii, &req.session_id, timeout).await?;
     let before: std::collections::HashMap<String, crate::state::QueuedMessage> =
         rows.iter().map(|r| (r.id.clone(), r.clone())).collect();
     let Some(next) = reorder_queued(rows, &req.entry_id, req.before_entry_id.as_deref()) else {
         return Ok(MoveQueuedResponse { moved: false });
     };
+    // The rows whose stamp changed, the moved row last.
+    let mut changes: Vec<(&crate::state::QueuedMessage, &crate::state::QueuedMessage)> = next
+        .iter()
+        .filter_map(|row| {
+            let old = before.get(&row.id)?;
+            (old.queued_at != row.queued_at).then_some((old, row))
+        })
+        .collect();
+    changes.sort_by_key(|(_, row)| row.entry_id == req.entry_id);
+    let target_in_place = !changes.iter().any(|(_, row)| row.entry_id == req.entry_id);
     // Each changed row is swapped from exactly what was read: one a drain
     // delivered meanwhile fails the swap and is never written back.
-    let mut moved = false;
-    for row in &next {
-        let Some(old) = before.get(&row.id) else {
-            continue;
-        };
-        let is_target = row.entry_id == req.entry_id;
-        if old.queued_at == row.queued_at {
-            if is_target {
-                moved = true;
+    let mut applied: Vec<(&crate::state::QueuedMessage, &crate::state::QueuedMessage)> = Vec::new();
+    let mut moved = target_in_place;
+    for (old, row) in changes {
+        match crate::state::swap_queued(&deps.iii, old, Some(row), timeout).await {
+            Ok(swapped) => {
+                if swapped {
+                    applied.push((old, row));
+                }
+                if row.entry_id == req.entry_id {
+                    moved = swapped;
+                    if swapped {
+                        deps.events
+                            .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
+                            .await;
+                    }
+                }
             }
-            continue;
-        }
-        let swapped =
-            crate::state::swap_queued(&deps.iii, old, Some(row), cfg.session_timeout_ms).await?;
-        if is_target {
-            moved = swapped;
-            if swapped {
-                deps.events
-                    .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
-                    .await;
+            Err(error) => {
+                // Put back what this call already rewrote, newest first. A row
+                // that drained since is gone and stays gone.
+                for (old, row) in applied.into_iter().rev() {
+                    let _ = crate::state::swap_queued(&deps.iii, row, Some(old), timeout).await;
+                }
+                return Err(error);
             }
         }
     }

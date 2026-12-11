@@ -1045,9 +1045,11 @@ pub async fn delete_queued(
 ///
 /// The queue lives in public state, where the harness has no
 /// compare-and-set (that is its private scopes' accessor), so this re-reads
-/// the stored row and acts only if it still reads as `current`. That leaves
-/// a window of one round trip, far narrower than the list-then-act it
-/// replaces.
+/// the stored row and acts only if it still reads as `current`. It is NOT
+/// atomic: a drain and an unqueue or edit that both read the row inside
+/// that one round trip can both win. That window is far narrower than the
+/// list-then-act it replaces; if the queue moves to a scope with
+/// compare-and-set, make this a real CAS on the stored row.
 pub async fn swap_queued(
     iii: &IIIClient,
     current: &QueuedMessage,

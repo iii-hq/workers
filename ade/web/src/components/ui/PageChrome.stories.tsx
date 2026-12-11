@@ -83,3 +83,39 @@ export const Narrow: Story = {
     ),
   ],
 }
+
+/** A 280px pane (the narrowest a workspace pane gets) with more header than
+    fits: the ✕ stays at the end and inside the pane; the description, the
+    middle and then the actions give way first. */
+export const Crowded: Story = {
+  args: {
+    ...Header.args,
+    title: 'Storage manager',
+    description: 'Buckets, folders, and objects',
+    children: (
+      <Button variant="pill" size="sm">
+        main
+      </Button>
+    ),
+    actions: (
+      <>
+        <Button variant="pill" size="sm">
+          Upload file
+        </Button>
+        <Button variant="pill" size="sm">
+          New folder
+        </Button>
+        <IconButton label="refresh">
+          <RefreshCw aria-hidden className="size-4" />
+        </IconButton>
+      </>
+    ),
+  },
+  decorators: [
+    (Story) => (
+      <div className="w-[280px]">
+        <Story />
+      </div>
+    ),
+  ],
+}

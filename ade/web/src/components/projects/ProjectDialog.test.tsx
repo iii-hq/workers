@@ -150,8 +150,9 @@ describe('New project / Edit project (§1.3.2)', () => {
       'Orchid',
       'Titanium',
     ])
-    // Two conversations have no project (missing, or "none").
-    expect(text).toContain('Bring the 2 conversations already in these folders')
+    // One conversation has no project yet; the one set to No project ("none")
+    // stays out.
+    expect(text).toContain('Bring the 1 conversation already in these folders')
   })
 
   it('says what is missing before calling the engine', async () => {

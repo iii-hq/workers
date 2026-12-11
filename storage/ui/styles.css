@@ -100,7 +100,12 @@
   margin: 10px;
 }
 
+/* The object's name, actions, preview and facts share one centred column:
+   on a wide pane the name and controls stay beside the file instead of
+   spreading to the pane's edges. The bands (head, toolbar) stay full-bleed;
+   only their content is inset to the column. */
 [data-iii-ui="storage"] .storage-ui-inspector {
+  --storage-ui-column: max(20px, calc((100% - 880px) / 2));
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -108,11 +113,19 @@
   overflow: auto;
 }
 
+[data-iii-ui="storage"] .storage-ui-inspector-actions {
+  padding-inline: calc(var(--storage-ui-column) - 12px);
+}
+
+[data-iii-ui="storage"] .storage-ui-inspector > .storage-ui-status {
+  margin-inline: calc(var(--storage-ui-column) - 10px);
+}
+
 [data-iii-ui="storage"] .storage-ui-inspector-head {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 20px 20px 14px;
+  padding: 20px var(--storage-ui-column) 14px;
   border-bottom: 1px solid var(--color-edge);
   background: var(--color-panel-raised);
 }
@@ -151,7 +164,7 @@
 
 [data-iii-ui="storage"] .storage-ui-facts {
   margin: 0;
-  padding: 8px 20px;
+  padding: 8px var(--storage-ui-column);
 }
 
 [data-iii-ui="storage"] .storage-ui-facts div {
@@ -745,8 +758,8 @@
 
 [data-iii-ui="storage"] .storage-ui-preview {
   display: flex;
-  justify-content: center;
-  padding: 14px 20px 4px;
+  justify-content: flex-start;
+  padding: 14px var(--storage-ui-column) 4px;
 }
 
 [data-iii-ui="storage"] .storage-ui-preview > .storage-ui-preview-open {
@@ -779,4 +792,8 @@
 
 [data-iii-ui="storage"] .storage-ui-preview-status {
   width: 100%;
+}
+
+[data-iii-ui="storage"] .storage-ui-inspector > .storage-ui-skeleton {
+  padding-inline: var(--storage-ui-column);
 }
