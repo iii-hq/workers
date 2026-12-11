@@ -1770,9 +1770,17 @@ class ProfileContractTests(unittest.TestCase):
             "leaves a process behind hangs until its limit), call its functions, and open its page in a real browser and "
             'use it as its user would (`engine::functions::list {"prefix":"browser::"}` finds the browser); then stop it '
             'with `shell::kill {"job_id":…}`.',
-            "A goal that names its own tool for running commands (a container or sandbox function) runs its commands, "
-            "checks and git through that tool, never through `shell::exec`.",
             "A passing test does not show that a page works; what you could not run goes under Not checked."])
+
+    def test_a_goal_with_its_own_command_tool_runs_every_command_through_it(self):
+        # Measured on registry_implementation: the scout's first `shell::exec` ran on the host, 8 of 10 sessions then
+        # never used the goal's container tool, and one rebuilt the whole environment on the host and ran out of steps.
+        alone = self.section(self.core, "Alone")
+        rule = ("When the goal names its own tool for running commands (a container or sandbox function), every "
+                "command of this session goes through that tool, the scout's and the checks' included, never through "
+                "`shell::exec`: the paths, services and helpers the goal describes exist where that tool runs.")
+        self.assertIn(rule, alone)
+        self.assertLess(alone.index(rule), alone.index("1. **Scout**"))
 
     def test_no_wake_is_left_armed_at_the_report(self):
         # A timer left armed after the final report keeps an unattended session waiting until it times out.
