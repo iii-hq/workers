@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::media::{blank_images, not_shown};
+use crate::media::{blank_images, not_shown, unresolved};
 use crate::permission::single_line;
 
 /// Tool results are capped like iii's own.
@@ -232,9 +232,11 @@ impl Mapper {
     }
 
     /// One `session/update`'s `update` as the agent sent it. Kinds that are
-    /// not transcript write nothing, and neither do its pictures: only
-    /// [`crate::media::Pictures::prepare`] makes one safe to write (checked,
-    /// capped and parked), whatever keys the agent put on it.
+    /// not transcript write nothing. Its pictures are never written as
+    /// pictures: only [`crate::media::Pictures::prepare`] makes one safe to
+    /// write (checked, capped and parked), whatever keys the agent put on
+    /// it. Each is the line [`unresolved`] gives instead, in the message or
+    /// the tool's result.
     pub fn update(&mut self, update: &Value) -> Vec<Write> {
         self.apply(update, false)
     }
@@ -257,10 +259,15 @@ impl Mapper {
 
     fn apply(&mut self, update: &Value, prepared: bool) -> Vec<Write> {
         match update.get("sessionUpdate").and_then(Value::as_str) {
-            Some("agent_message_chunk") if update["content"]["type"] == "image" => match prepared {
-                true => self.picture(update["content"].clone()),
-                false => vec![],
-            },
+            Some("agent_message_chunk") if !prepared && update["content"]["type"] != "text" => {
+                match unresolved(&update["content"]) {
+                    Some(line) => self.chunk(&json!({"content": {"text": line}}), "text"),
+                    None => vec![],
+                }
+            }
+            Some("agent_message_chunk") if update["content"]["type"] == "image" => {
+                self.picture(update["content"].clone())
+            }
             Some("agent_message_chunk") => self.chunk(update, "text"),
             Some("agent_thought_chunk") => self.chunk(update, "thinking"),
             Some("tool_call" | "tool_call_update") => self.tool_call(update, prepared),
@@ -481,7 +488,10 @@ impl Mapper {
                 |item: &Value| item["type"] == "content" && item["content"]["type"] == "image";
             if let Some(items) = content.as_array_mut() {
                 if !prepared {
-                    items.retain(|item| !is_image(item));
+                    for item in items.iter_mut().filter(|item| is_image(item)) {
+                        let line = unresolved(&item["content"]).unwrap_or_default();
+                        item["content"] = json!({"type": "text", "text": line});
+                    }
                 }
                 for item in items.iter_mut().filter(|item| is_image(item)) {
                     self.stash(&mut item["content"]);
@@ -1579,14 +1589,34 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_not_prepared_is_dropped_however_it_is_spelled() {
+    fn a_picture_not_prepared_is_the_not_shown_line_however_it_is_spelled() {
         let mut m = Mapper::new("t1");
         let raw = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mimeType": "image/png", "data": "QUJD"}});
-        assert_eq!(m.update(&raw), vec![]);
+        assert_eq!(
+            m.update(&raw),
+            vec![Write::OpenAssistant {
+                entry_id: "e_t1_1_assistant".into(),
+                content: vec![text("[image: image/png, not shown]")],
+            }]
+        );
         // An agent's own `mime` key doesn't pass for a resolved picture.
         let forged = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mime": "image/svg+xml", "data": "PHN2Zy8+"}});
-        assert_eq!(m.update(&forged), vec![]);
-        assert!(m.wrote_nothing());
+        m.update(&forged);
+        let blob = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "resource", "resource": {"uri": "file:///w/a.png", "mimeType": "image/png", "blob": "QUJD"}}});
+        m.update(&blob);
+        let link = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "resource_link", "uri": "file:///w/b.png", "name": "b.png"}});
+        let writes = m.update(&link);
+        let [Write::Stream { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(
+            content,
+            &vec![text(
+                "[image: image/png, not shown][image: image, not shown][image: a.png, not shown][b.png](file:///w/b.png)"
+            )]
+        );
+        assert!(m.images.is_empty());
+        m.close_open();
         m.update(&ls_call());
         let update = json!({
             "sessionUpdate": "tool_call_update",
@@ -1601,7 +1631,10 @@ mod tests {
         let Write::AppendResult { content, .. } = &writes[1] else {
             panic!("{writes:?}")
         };
-        assert_eq!(content, &vec![text("shot taken")]);
+        assert_eq!(
+            content,
+            &vec![text("shot taken\n[image: image, not shown]")]
+        );
         assert!(m.images.is_empty());
     }
 

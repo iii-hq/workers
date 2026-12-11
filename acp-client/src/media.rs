@@ -203,6 +203,44 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// What an `image` block is called in the not-shown line: its file's name,
+/// else its MIME type.
+fn image_what(content: &Value) -> String {
+    let mime = content["mimeType"].as_str().unwrap_or_default();
+    let uri = content["uri"].as_str().unwrap_or_default();
+    match file_name(uri) {
+        Some(name) if !uri.is_empty() => name,
+        _ if !mime.is_empty() => mime.to_string(),
+        _ => "image".to_string(),
+    }
+}
+
+/// The text a chunk's picture becomes when [`Pictures::prepare`] did not
+/// resolve it (one the agent sends between turns, or a sub-agent's): an
+/// `image`, or a `resource` with an image blob, is the not-shown line,
+/// whatever keys it carries; a `resource_link` is a markdown link to its
+/// URI, never opened. `None` for any other content.
+pub fn unresolved(content: &Value) -> Option<String> {
+    match content.get("type").and_then(Value::as_str)? {
+        "image" => Some(not_shown(&image_what(content))),
+        "resource" => {
+            let resource = &content["resource"];
+            resource["blob"].as_str()?;
+            let mime = resource["mimeType"].as_str().unwrap_or_default();
+            let uri = resource["uri"].as_str().unwrap_or_default();
+            let named = mime.is_empty() && Kind::from_extension(uri).is_some();
+            let what = || file_name(uri).unwrap_or_else(|| mime.to_string());
+            (mime.starts_with("image/") || named).then(|| not_shown(&what()))
+        }
+        "resource_link" => {
+            let uri = content["uri"].as_str().unwrap_or_default();
+            let name = content["name"].as_str().unwrap_or_default();
+            Some(markdown_link(name, uri))
+        }
+        _ => None,
+    }
+}
+
 /// The last segment of a path or URI, for a name.
 fn file_name(uri: &str) -> Option<String> {
     let path = uri.split(['?', '#']).next().unwrap_or_default();
@@ -327,11 +365,7 @@ impl Pictures {
         let data = content["data"].as_str().unwrap_or_default();
         let mime = content["mimeType"].as_str().unwrap_or_default();
         let uri = content["uri"].as_str().unwrap_or_default();
-        let what = match file_name(uri) {
-            Some(name) if !uri.is_empty() => name,
-            _ if !mime.is_empty() => mime.to_string(),
-            _ => "image".to_string(),
-        };
+        let what = image_what(content);
         if data.is_empty() {
             let local = match local_path(uri) {
                 Some(path) => self.file(&path).await,

@@ -317,3 +317,22 @@ async fn an_inline_picture_over_the_cap_is_a_line_of_text() {
     pictures.prepare(&mut sniffed).await;
     assert_eq!(sniffed["content"]["mime"], "image/png");
 }
+
+#[tokio::test]
+async fn a_picture_sent_between_turns_is_the_not_shown_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("late.png");
+    std::fs::write(&png, PNG).unwrap();
+    // Sent after the prompt's answer, as an agent whose work goes on.
+    let step = json!({"updates": [msg("Done")], "later": [{"image": {"path": png}}], "later_delay_ms": 50});
+    let s = turn(json!({"prompts": [step]})).await;
+    let line = json!([{"type": "text", "text": "[image: image/png, not shown]"}]);
+    support::eventually("the late picture is written as its line", || async {
+        s.host
+            .transcript("s1")
+            .iter()
+            .any(|e| e["message"]["content"] == line)
+    })
+    .await;
+    assert!(parked(&s.host).is_empty());
+}
