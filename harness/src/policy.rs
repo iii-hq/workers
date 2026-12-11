@@ -234,22 +234,40 @@ impl CompiledPolicy {
 
     /// Whether `function_id` may be dispatched in `namespace` (fail-closed).
     pub fn allows_in(&self, namespace: &str, function_id: &str) -> bool {
-        if self.allow_empty {
-            return false;
-        }
-        let hit = |set: &GlobSet, qualifiers: &[Option<String>], id: &str| {
-            set.matches(id)
-                .into_iter()
-                .any(|i| qualifiers[i].as_deref().is_none_or(|ns| ns == namespace))
-        };
+        !self.allow_empty
+            && hit(&self.allow, &self.allow_ns, namespace, function_id)
+            && !self.denied_in(namespace, function_id)
+    }
+
+    /// Whether a harness-owned tool is offered and answered: the turn may call
+    /// something (a non-empty allow) and no deny glob names the tool. The
+    /// allow list is not consulted.
+    pub fn permits_own(&self, function_id: &str) -> bool {
+        !self.allow_empty
+            && !self.denied_in(
+                &crate::clients::engine::resolve_namespace(function_id, None),
+                function_id,
+            )
+    }
+
+    /// Whether a deny glob names `function_id` in `namespace`, under any of
+    /// its alias spellings too.
+    fn denied_in(&self, namespace: &str, function_id: &str) -> bool {
         // Only deny crosses over: an allow on `sandbox::*` grants no adapter id.
-        hit(&self.allow, &self.allow_ns, function_id)
-            && !hit(&self.deny, &self.deny_ns, function_id)
-            && !sandbox_op_aliases(function_id)
+        hit(&self.deny, &self.deny_ns, namespace, function_id)
+            || sandbox_op_aliases(function_id)
                 .into_iter()
                 .chain(old_mesh_spellings(namespace, function_id))
-                .any(|alias| hit(&self.deny, &self.deny_ns, &alias))
+                .any(|alias| hit(&self.deny, &self.deny_ns, namespace, &alias))
     }
+}
+
+/// Whether a glob in `set` matches `id`, its namespace qualifier (if any)
+/// naming `namespace`.
+fn hit(set: &GlobSet, qualifiers: &[Option<String>], namespace: &str, id: &str) -> bool {
+    set.matches(id)
+        .into_iter()
+        .any(|i| qualifiers[i].as_deref().is_none_or(|ns| ns == namespace))
 }
 
 /// Subset a child's requested policy against the parent's (harness.md §
@@ -671,6 +689,26 @@ mod tests {
 
         // The real thing: spawned, and walled off from spawning.
         assert!(is_leaf(&narrow, true));
+    }
+
+    #[test]
+    fn a_harness_owned_tool_needs_no_allow_entry() {
+        let t = "harness::todo";
+        assert!(CompiledPolicy::from(Some(&policy(&["shell::*"], &[]))).permits_own(t));
+        assert!(CompiledPolicy::from(Some(&policy(&["*"], &[]))).permits_own(t));
+        assert!(!CompiledPolicy::from(Some(&policy(&["*"], &["harness::todo"]))).permits_own(t));
+        assert!(
+            !CompiledPolicy::from(Some(&policy(&["shell::*"], &["harness::*"]))).permits_own(t)
+        );
+        assert!(
+            !CompiledPolicy::from(Some(&policy(&[], &[]))).permits_own(t),
+            "may call nothing"
+        );
+        assert!(!CompiledPolicy::from(None).permits_own(t));
+        assert!(
+            !CompiledPolicy::from(Some(&policy(&["shell::*"], &[]))).allows(t),
+            "allows is unchanged"
+        );
     }
 
     #[test]

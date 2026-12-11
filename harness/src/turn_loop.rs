@@ -2235,18 +2235,18 @@ async fn finish_step(
             strategy,
             crate::contract::OutputStrategy::SubmitResultJson { .. }
         );
-    let only_descriptions = dispatch_calls
+    let only_bookkeeping = dispatch_calls
         .iter()
-        .all(|call| call.function_id == crate::description::SET_DESCRIPTION_ID);
-    // A description-only step with no text leaves the kept reply as it is.
-    if !dispatch_calls.is_empty() && (has_reply_text || !only_descriptions) {
+        .all(|call| crate::description::is_bookkeeping(&call.function_id));
+    // A bookkeeping-only step with no text leaves the kept reply as it is.
+    if !dispatch_calls.is_empty() && (has_reply_text || !only_bookkeeping) {
         // A reply beside descriptions that goes on stays the turn's answer
         // if the next step ends with no text.
         let describes_beside_reply = !ends_on_reply
             && matches!(strategy, crate::contract::OutputStrategy::Text)
             && submit_call.is_none()
             && has_reply_text
-            && only_descriptions;
+            && only_bookkeeping;
         record.kept_reply =
             describes_beside_reply.then(|| ContentBlock::join_text(&outcome.message.content));
     }
@@ -2357,7 +2357,12 @@ async fn finish_step(
 
             // Fail-closed glob policy first — structural and final. Hooks run
             // only after it passes (a denial never reaches a hook).
-            if !policy.allows_in(&namespace, &call.function_id) {
+            let permitted = if call.function_id == crate::todo::TODO_ID && namespace == implicit {
+                policy.permits_own(&call.function_id)
+            } else {
+                policy.allows_in(&namespace, &call.function_id)
+            };
+            if !permitted {
                 let functions = deps.functions().await;
                 let did_you_mean =
                     call::closest_permitted(&namespace, &call.function_id, &policy, &functions);
@@ -2508,6 +2513,52 @@ async fn finish_step(
                     call_args,
                 ))
                 .await;
+                let mut annotations = serde_json::Map::new();
+                crate::reconcile::settle_result(
+                    deps,
+                    &cfg,
+                    &mut data,
+                    &mut annotations,
+                    reconciled.as_ref().map(|r| r.changes.as_slice()),
+                    &namespace,
+                    &call.function_id,
+                    call_args,
+                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
+                )
+                .await;
+                append_function_result(
+                    &session,
+                    &record,
+                    call,
+                    &data,
+                    &entry_id,
+                    &origin_with(&record.turn_id, &annotations),
+                )
+                .await?;
+                call::apply_contract_updates_after_append(
+                    &mut record.function_contract_ledger,
+                    &call.id,
+                    Vec::new(),
+                );
+                mark_done(&mut record, &call.id, &entry_id);
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                continue;
+            }
+
+            // harness::todo is answered here too, for the turn's own session only.
+            if call.function_id == crate::todo::TODO_ID && namespace == implicit {
+                let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                // Stored before the result is appended: no result claims an unsaved list.
+                let mut data = Box::pin(todo_result(
+                    &deps.iii,
+                    &record.session_id,
+                    call_args,
+                    cfg.session_timeout_ms,
+                ))
+                .await;
+                if let Some(key) = &failure_key {
+                    call::note_call_result(&mut record.failed_calls, key, &data);
+                }
                 let mut annotations = serde_json::Map::new();
                 crate::reconcile::settle_result(
                     deps,
@@ -3150,6 +3201,30 @@ async fn set_description_result(
                 Err(error) => crate::description::write_failed(&error),
             }
         }
+    }
+}
+
+/// Answer one in-turn `harness::todo` for the turn's own session: decide,
+/// then store the list (an empty one clears the key). Every failure is the
+/// model's to read, never the step's.
+async fn todo_result(
+    iii: &IIIClient,
+    session_id: &str,
+    args: &Value,
+    timeout_ms: u64,
+) -> call::ResultData {
+    let list = match crate::todo::decide(args, AgentMessage::now_ms()) {
+        Ok(list) => list,
+        Err(reason) => return crate::todo::refused(&reason),
+    };
+    let stored = if list.items.is_empty() {
+        crate::todo::delete(iii, session_id, timeout_ms).await
+    } else {
+        crate::todo::put(iii, session_id, &list, timeout_ms).await
+    };
+    match stored {
+        Ok(()) => crate::todo::result(&list),
+        Err(error) => crate::todo::write_failed(&error),
     }
 }
 

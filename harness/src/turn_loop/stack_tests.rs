@@ -3029,7 +3029,8 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
         "session_id": "s", "turn_id": "t1", "status": "running",
         "step": 1, "turn_count": 2, "depth": 0,
         "options": {"model": "fake", "max_turns": 16,
-            "functions": {"allow": ["*"], "deny": ["zz-denied/test::hold"], "expose": "agent_call"}},
+            "functions": hooks.get("turn_functions").cloned().unwrap_or_else(|| json!(
+                {"allow": ["*"], "deny": ["zz-denied/test::hold"], "expose": "agent_call"}))},
         "calls": checkpoints,
         "created_at": 1, "updated_at": 1
     })));
@@ -3285,6 +3286,50 @@ fn describe_reply(with_text: bool, work_remains: Option<bool>) -> Value {
         "model": "fake", "provider": "fake", "timestamp": 2,
         "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
         "content": content})
+}
+
+/// A reply that calls `harness::todo` directly with one item per status,
+/// with or without reply text beside it.
+fn todo_reply(with_text: bool, statuses: &[&str]) -> Value {
+    let mut content = Vec::new();
+    if with_text {
+        content.push(json!({"type": "text", "text": "Fixed the login form."}));
+    }
+    let items: Vec<Value> = statuses
+        .iter()
+        .enumerate()
+        .map(|(i, status)| json!({"label": format!("step {}", i + 1), "status": status}))
+        .collect();
+    content.push(json!({"type": "function_call", "id": "call_todo",
+        "function_id": "harness::todo", "arguments": {"items": items}}));
+    json!({"role": "assistant", "stop_reason": "function_call",
+        "model": "fake", "provider": "fake", "timestamp": 2,
+        "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
+        "content": content})
+}
+
+/// The todo list writes: compare-and-set calls on the todo scope.
+fn todo_writes(calls: &[(String, Value)]) -> Vec<&Value> {
+    calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "harness::state::compare-and-set" && data["scope"] == "harness_todo"
+        })
+        .map(|(_, data)| data)
+        .collect()
+}
+
+/// The appended function results of `harness::todo` calls, in order.
+fn todo_results(calls: &[(String, Value)]) -> Vec<&Value> {
+    calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "session::append"
+                && data["message"]["role"] == "function_result"
+                && data["message"]["function_id"] == "harness::todo"
+        })
+        .map(|(_, data)| &data["message"])
+        .collect()
 }
 
 /// The reply is appended marked `streaming`, so a reader never takes its
@@ -3714,6 +3759,258 @@ async fn a_redelivered_final_reply_step_writes_the_description_once() {
     assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
     assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
     assert!(patch_metas(&calls).is_empty(), "{calls:?}");
+}
+
+/// Reply text beside a list with no open item is the final reply: the list
+/// is written once and the turn ends on the text with no further model step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_beside_the_final_reply_ends_the_turn_on_it() {
+    let (result, calls, turn) = generate(todo_reply(true, &["completed", "completed"])).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
+    let chats = calls.iter().filter(|(f, _)| f == "router::chat").count();
+    assert_eq!(chats, 1, "one generation");
+    let writes = todo_writes(&calls);
+    assert_eq!(writes.len(), 1, "{calls:?}");
+    assert_eq!(writes[0]["key"], "s");
+    assert_eq!(writes[0]["value"]["items"].as_array().unwrap().len(), 2);
+    assert!(
+        writes[0]["value"]["updated_at_ms"].is_number(),
+        "{}",
+        writes[0]
+    );
+    let results = todo_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(results[0]["is_error"], false, "{}", results[0]);
+}
+
+/// A closing list and a closing description beside the reply both run, and
+/// the turn still ends on the text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_and_a_closing_description_beside_the_reply_end_the_turn() {
+    let mut reply = describe_reply(true, Some(false));
+    let todo = todo_reply(false, &["completed"])["content"][0].clone();
+    reply["content"].as_array_mut().unwrap().push(todo);
+    let (result, calls, turn) = generate(reply).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    let chats = calls.iter().filter(|(f, _)| f == "router::chat").count();
+    assert_eq!(chats, 1, "one generation");
+    assert_eq!(patch_metas(&calls).len(), 1, "{calls:?}");
+    assert_eq!(todo_writes(&calls).len(), 1, "{calls:?}");
+}
+
+/// An open item means work remains: the text may announce it, so the step
+/// goes on and the text is kept as the turn's answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_with_open_items_beside_text_asks_the_model_again() {
+    let (result, calls, turn) = generate(todo_reply(true, &["completed", "in_progress"])).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(queues_a_step(&calls), "{calls:?}");
+    assert!(turn["result"].is_null(), "{turn}");
+    assert_eq!(turn["kept_reply"], "Fixed the login form.", "{turn}");
+}
+
+/// A lone list update, with no text, leaves the kept reply as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lone_todo_while_a_reply_is_kept_keeps_it() {
+    let (result, _, turn) = generate_keeping(todo_reply(false, &["in_progress"])).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(
+        turn["kept_reply"], "Paris is the capital of France.",
+        "{turn}"
+    );
+}
+
+/// Another call beside the list needs the model to read its result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_beside_other_work_asks_the_model_again() {
+    let mut reply = todo_reply(true, &["completed"]);
+    reply["content"].as_array_mut().unwrap().push(
+        json!({"type": "function_call", "id": "call_hold",
+            "function_id": "agent_trigger",
+            "arguments": {"function": "test::hold", "payload": {}}}),
+    );
+    let (result, calls, turn) = generate(reply).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(queues_a_step(&calls));
+}
+
+/// The list is the harness's own tool: a turn that may call anything gets it
+/// without naming it in its allow list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_outside_the_allow_list_is_answered() {
+    let (result, calls, turn) = generate_observed(
+        todo_reply(true, &["completed"]),
+        json!({"turn_functions": {"allow": ["session::get"], "deny": [], "expose": "agent_call"}}),
+    )
+    .await;
+    result.unwrap();
+    assert_eq!(todo_writes(&calls).len(), 1, "{calls:?} {turn}");
+    let results = todo_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(results[0]["is_error"], false, "{}", results[0]);
+}
+
+/// A deny glob naming the tool, or a turn that may call nothing, refuses it
+/// through the ordinary policy refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicitly_denied_todo_is_refused() {
+    for functions in [
+        json!({"allow": ["*"], "deny": ["harness::todo"], "expose": "agent_call"}),
+        json!({"allow": [], "deny": [], "expose": "agent_call"}),
+    ] {
+        let (result, calls, turn) = generate_observed(
+            todo_reply(true, &["completed"]),
+            json!({ "turn_functions": functions }),
+        )
+        .await;
+        result.unwrap();
+        assert!(todo_writes(&calls).is_empty(), "{functions} {calls:?}");
+        let results = todo_results(&calls);
+        assert_eq!(results.len(), 1, "{functions} {calls:?} {turn}");
+        assert_eq!(results[0]["is_error"], true, "{}", results[0]);
+        assert_eq!(
+            results[0]["details"]["error"], "policy_denied",
+            "{}",
+            results[0]
+        );
+    }
+}
+
+/// An empty list clears the stored one: the key is written `null`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_list_clears_the_key() {
+    let (result, calls, turn) = generate(todo_reply(true, &[])).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    let writes = todo_writes(&calls);
+    assert_eq!(writes.len(), 1, "{calls:?}");
+    assert!(writes[0]["value"].is_null(), "{}", writes[0]);
+    let results = todo_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(results[0]["content"][0]["text"], "List cleared.");
+}
+
+/// A list the decision refuses is never written; the model reads why and the
+/// step goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_list_is_an_error_result() {
+    let (result, calls, turn) = generate(todo_reply(true, &["done"])).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(todo_writes(&calls).is_empty(), "{calls:?}");
+    let results = todo_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(results[0]["is_error"], true, "{}", results[0]);
+    let text = results[0]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("completed"), "{text}");
+}
+
+/// A failed state write is the model's to read, not a failed step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_todo_write_is_an_error_result_not_a_failed_step() {
+    let (result, calls, turn) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(todo_reply(true, &["completed"])),
+        json!({}),
+        |f, d| f == "harness::state::compare-and-set" && d["scope"] == "harness_todo",
+        step_one,
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?} {turn}");
+    let results = todo_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(results[0]["is_error"], true, "{}", results[0]);
+    assert_eq!(results[0]["details"]["reason"], "write_failed");
+}
+
+/// Each call replaces the list: the last one is what stays, and one that
+/// leaves an item open keeps the step going.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_todo_calls_in_one_step_keep_the_last_list() {
+    let mut reply = todo_reply(true, &[]);
+    reply["content"].as_array_mut().unwrap().truncate(1);
+    for (id, label, status) in [("call_a", "a", "in_progress"), ("call_b", "b", "completed")] {
+        reply["content"].as_array_mut().unwrap().push(json!({
+            "type": "function_call", "id": id, "function_id": "harness::todo",
+            "arguments": {"items": [{"label": label, "status": status}]}}));
+    }
+    let (result, calls, turn) = generate(reply).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(todo_results(&calls).len(), 2, "{calls:?}");
+    let writes = todo_writes(&calls);
+    let last = writes.last().expect("the lists are written");
+    assert_eq!(
+        last["value"]["items"],
+        json!([{"label": "b", "status": "completed"}]),
+        "{last}"
+    );
+}
+
+/// Through `agent_call` the list is answered the same way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wrapped_todo_call_is_answered_like_a_direct_one() {
+    let mut reply = todo_reply(true, &[]);
+    reply["content"][1] = json!({"type": "function_call", "id": "call_todo",
+        "function_id": "agent_call",
+        "arguments": {"function": "harness::todo",
+            "payload": {"items": [{"label": "a", "status": "completed"}]}}});
+    let (result, calls, turn) = generate(reply).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(todo_writes(&calls).len(), 1, "{calls:?}");
+}
+
+/// Provider-native JSON parses this step's text; under the submit_result
+/// fallback the step goes on like any call step, with no nudge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_final_reply_with_a_todo_follows_the_json_contract() {
+    let mut reply = todo_reply(true, &["completed"]);
+    reply["content"][0]["text"] = json!("{\"answer\": 42}");
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(reply.clone()),
+        json!({"router::models::supports": {"supported": true}}),
+        step_one_under_json,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], json!({"answer": 42}), "{turn}");
+
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(reply),
+        json!({}),
+        step_one_under_json,
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(turn["result"].is_null(), "{turn}");
+    assert_eq!(turn["validation_retries"], 0, "{turn}");
+    assert!(
+        !calls
+            .iter()
+            .any(|(f, data)| f == "session::append" && data["origin"]["validation"] == true),
+        "a plain call step, no submit_result nudge: {calls:?}"
+    );
+}
+
+/// A redelivered step whose list already ran ends on the reply without
+/// writing the list again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivered_final_reply_step_writes_the_todo_once() {
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({"call_todo": {"state": "done", "function_id": "harness::todo",
+            "entry_id": "e_t1_call_todo"}}),
+        json!([]),
+        Some(todo_reply(true, &["completed"])),
+        json!({}),
+        step_one,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
+    assert!(todo_writes(&calls).is_empty(), "{calls:?}");
 }
 
 /// A reply the output limit cut (`stop_reason: length`) holding `content`.
