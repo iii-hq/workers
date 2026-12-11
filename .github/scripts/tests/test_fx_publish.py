@@ -68,23 +68,29 @@ def test_self_declared_refuses_a_file_that_is_not_an_interface(text: str) -> Non
 
 def descriptor(tmp_path: Path, kind: str, path: str = "workers/smoke") -> Path:
     file = tmp_path / "deployment-descriptor.json"
-    file.write_text(json.dumps({"source": {"path": path}, "artifact": {"kind": kind}}), encoding="utf-8")
+    file.write_text(
+        json.dumps({"source_sha": "a" * 40, "source": {"path": path}, "artifact": {"kind": kind}}), encoding="utf-8"
+    )
     return file
 
 
+def outputs(mode: str) -> str:
+    return f"fx_mode={mode}\nfx_interface={'true' if mode in ('check', 'reuse') else 'false'}\nfx_path=workers/smoke\n"
+
+
 @pytest.mark.parametrize(
-    ("kind", "has_file", "expected"),
+    ("kind", "has_file", "mode"),
     [
-        ("rust-binary", True, "true"),
-        ("go-binary", True, "true"),
-        ("javascript-bundle", True, "true"),
-        ("python-bundle", True, "true"),
-        ("rust-binary", False, "false"),
-        ("oci-image", True, "false"),
+        ("rust-binary", True, "check"),
+        ("go-binary", True, "check"),
+        ("javascript-bundle", True, "check"),
+        ("python-bundle", True, "check"),
+        ("rust-binary", False, ""),
+        ("oci-image", True, ""),
     ],
 )
 def test_detect_names_a_worker_with_interface_json_and_an_archive(
-    tmp_path: Path, kind: str, has_file: bool, expected: str
+    tmp_path: Path, kind: str, has_file: bool, mode: str
 ) -> None:
     source = tmp_path / "source" / "workers" / "smoke"
     source.mkdir(parents=True)
@@ -95,9 +101,11 @@ def test_detect_names_a_worker_with_interface_json_and_an_archive(
     assert fx_publish.main([
         "detect", "--descriptor", str(descriptor(tmp_path, kind)),
         "--source-root", str(tmp_path / "source"), "--github-output", str(output),
+        "--out", str(tmp_path / "out"),
     ]) == 0
 
-    assert output.read_text(encoding="utf-8") == f"fx_interface={expected}\nfx_path=workers/smoke\n"
+    assert output.read_text(encoding="utf-8") == outputs(mode)
+    assert not (tmp_path / "out").exists()
 
 
 def test_detect_refuses_a_path_outside_the_source(tmp_path: Path) -> None:
@@ -106,6 +114,171 @@ def test_detect_refuses_a_path_outside_the_source(tmp_path: Path) -> None:
             "detect", "--descriptor", str(descriptor(tmp_path, "rust-binary", "../smoke")),
             "--source-root", str(tmp_path),
         ])
+
+
+@pytest.mark.parametrize(
+    ("data", "why"),
+    [
+        (b"{ half", "is not JSON"),
+        (b'{"worker": "smoke"}', "no functions array"),
+        (b'{"functions": []}\xff', "not UTF-8"),
+    ],
+)
+def test_detect_ships_no_interface_when_the_file_of_git_is_not_usable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], data: bytes, why: str
+) -> None:
+    """Never a stop: the build goes on without the file, and the run and the manifest say why."""
+    source = tmp_path / "source" / "workers" / "smoke"
+    source.mkdir(parents=True)
+    (source / "interface.json").write_bytes(data)
+    output = tmp_path / "github-output"
+
+    assert fx_publish.main([
+        "detect", "--descriptor", str(descriptor(tmp_path, "rust-binary")),
+        "--source-root", str(tmp_path / "source"), "--github-output", str(output),
+        "--out", str(tmp_path / "out"),
+    ]) == 0
+
+    assert output.read_text(encoding="utf-8") == outputs("skip")
+    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["fx-check.json"]
+    state = status(tmp_path)
+    assert state["check"] == "skipped" and state["source_sha"] == "a" * 40
+    assert state["interface_sha256"] is None and state["same_as_git"] is None
+    assert len(state["warnings"]) == 1 and why in state["warnings"][0]
+    assert "the package ships no interface.json" in state["warnings"][0]
+    assert "::warning title=iii fx (workers/smoke)::workers/smoke/interface.json is not usable" in capsys.readouterr().out
+
+
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, shutil, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_GH_ARGS"], "a") as f:
+    f.write(json.dumps(args) + "\\n")
+release = os.environ.get("FAKE_GH_RELEASE", "")
+if os.environ.get("FAKE_GH_FAIL"):
+    sys.stderr.write("HTTP 502: Bad Gateway\\n")
+    sys.exit(1)
+if not release:
+    sys.stderr.write("release not found\\n")
+    sys.exit(1)
+if args[:2] == ["release", "view"]:
+    print("\\n".join(sorted(os.listdir(release))))
+elif args[:2] == ["release", "download"]:
+    into = args[args.index("--dir") + 1]
+    for i, arg in enumerate(args):
+        if arg == "--pattern":
+            shutil.copy(os.path.join(release, args[i + 1]), into)
+"""
+
+
+@pytest.fixture
+def fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "gh"
+    fake.write_text(FAKE_GH, encoding="utf-8")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_GH_ARGS", str(tmp_path / "gh-args.jsonl"))
+    release = tmp_path / "release"
+    release.mkdir()
+    return release
+
+
+def published(release: Path, name: str, members: dict[str, bytes]) -> None:
+    files = []
+    for member, data in members.items():
+        path = release.parent / "published-members" / name / member
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        files.append((path, member))
+    (normalized_zip if name.endswith(".zip") else normalized_tar)(files, release / name)
+
+
+def rerun(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release: Path | None, committed: bytes) -> str:
+    source = tmp_path / "source" / "workers" / "smoke"
+    source.mkdir(parents=True, exist_ok=True)
+    (source / "interface.json").write_bytes(committed)
+    monkeypatch.setenv("FAKE_GH_RELEASE", str(release) if release else "")
+    output = tmp_path / "github-output"
+    output.write_text("", encoding="utf-8")
+    assert fx_publish.main([
+        "detect", "--descriptor", str(descriptor(tmp_path, "rust-binary")),
+        "--source-root", str(tmp_path / "source"), "--github-output", str(output),
+        "--out", str(tmp_path / "out"), "--release-tag", "build-smoke-" + "a" * 40, "--repository", "o/r",
+    ]) == 0
+    return output.read_text(encoding="utf-8")
+
+
+def test_a_rerun_ships_the_interface_of_the_published_archives_without_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_gh: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The first run shipped the self-declared fallback; git (and a new check) say otherwise."""
+    first = fx_publish.self_declared(CHECKED).encode()
+    published(fake_gh, "smoke-x86_64-unknown-linux-gnu.tar.gz", {"smoke": b"bin", "interface.json": first})
+    published(fake_gh, "smoke-x86_64-pc-windows-msvc.zip", {"smoke.exe": b"bin", "interface.json": first})
+    (fake_gh / "smoke-screenshot-board.png").write_bytes(b"png")
+
+    assert rerun(tmp_path, monkeypatch, fake_gh, CHECKED.encode()) == outputs("reuse")
+
+    assert (tmp_path / "out" / "interface.json").read_bytes() == first
+    state = status(tmp_path)
+    assert state["check"] == "reused"
+    assert state["interface_sha256"] == fx_publish.sha256_bytes(first)
+    assert state["same_as_git"] is False
+    assert state["warnings"] == [
+        f"a rerun of build-smoke-{'a' * 40}: the package ships the interface.json of its published archives;"
+        " fx::check did not run"
+    ]
+    assert "::warning title=iii fx (workers/smoke)::a rerun of" in capsys.readouterr().out
+    # Only the archives come down; nothing of the release stays in the artifact folder.
+    download = [json.loads(line) for line in (tmp_path / "gh-args.jsonl").read_text().splitlines()][-1]
+    assert download[:2] == ["release", "download"]
+    assert [download[i + 1] for i, arg in enumerate(download) if arg == "--pattern"] == [
+        "smoke-x86_64-pc-windows-msvc.zip", "smoke-x86_64-unknown-linux-gnu.tar.gz",
+    ]
+    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["fx-check.json", "interface.json"]
+
+
+def test_a_rerun_of_archives_without_interface_ships_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_gh: Path
+) -> None:
+    published(fake_gh, "smoke-x86_64-unknown-linux-gnu.tar.gz", {"smoke": b"bin"})
+
+    assert rerun(tmp_path, monkeypatch, fake_gh, COMMITTED.encode()) == outputs("skip")
+
+    state = status(tmp_path)
+    assert state["check"] == "skipped" and state["interface_sha256"] is None
+    assert "its published archives hold no interface.json" in state["warnings"][0]
+    assert not (tmp_path / "out" / "interface.json").exists()
+
+
+@pytest.mark.parametrize("assets", ["none", "screenshots"])
+def test_a_first_run_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_gh: Path, assets: str) -> None:
+    if assets == "screenshots":
+        (fake_gh / "smoke-screenshot-board.png").write_bytes(b"png")
+    release = fake_gh if assets == "screenshots" else None
+
+    assert rerun(tmp_path, monkeypatch, release, COMMITTED.encode()) == outputs("check")
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_rerun_refuses_published_archives_that_disagree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_gh: Path
+) -> None:
+    published(fake_gh, "smoke-a.tar.gz", {"smoke": b"bin", "interface.json": COMMITTED.encode()})
+    published(fake_gh, "smoke-b.tar.gz", {"smoke": b"bin"})
+    with pytest.raises(SystemExit, match="disagree on interface.json"):
+        rerun(tmp_path, monkeypatch, fake_gh, COMMITTED.encode())
+
+
+def test_detect_stops_when_the_release_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_gh: Path
+) -> None:
+    """Not a missing release: a guess here could change published bytes."""
+    monkeypatch.setenv("FAKE_GH_FAIL", "1")
+    with pytest.raises(SystemExit, match="HTTP 502"):
+        rerun(tmp_path, monkeypatch, fake_gh, COMMITTED.encode())
 
 
 # ── check and fallback ───────────────────────────────────────────────────────
@@ -386,15 +559,26 @@ def test_build_runs_the_fx_check_only_for_a_worker_with_interface_json() -> None
     detect = step(resolve["steps"], "Find interface.json of the worker")
     assert detect["id"] == "fx"
     assert "run-tooling/.github/scripts/fx_publish.py detect" in detect["run"]
+    # A rerun reads the release of this build: its archives decide.
+    assert '--release-tag "$RELEASE_TAG"' in detect["run"] and '--out "$RUNNER_TEMP/fx-out"' in detect["run"]
+    assert detect["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert build["env"]["RELEASE_TAG"] == "build-${{ inputs.worker }}-${{ inputs.source_sha }}"
+    assert resolve["outputs"]["fx_mode"] == "${{ steps.fx.outputs.fx_mode }}"
     assert resolve["outputs"]["fx_interface"] == "${{ steps.fx.outputs.fx_interface }}"
     assert resolve["outputs"]["fx_path"] == "${{ steps.fx.outputs.fx_path }}"
     # The tooling comes after the frontend build: nothing of it is in the tree before.
     names = [s.get("name") or s.get("uses") for s in resolve["steps"]]
     assert names.index("Build embedded frontends once") < names.index("Find interface.json of the worker")
+    # resolve gives the artifact of a rerun or of an unusable file; fx-check, of a check.
+    upload = step(resolve["steps"], "Upload interface.json of a rerun, or why there is none")
+    assert upload["if"] == "steps.fx.outputs.fx_mode == 'reuse' || steps.fx.outputs.fx_mode == 'skip'"
+    assert upload["with"]["name"] == "build-fx-${{ inputs.worker }}"
+    assert upload["with"]["path"] == "${{ runner.temp }}/fx-out/"
+    assert upload["with"]["if-no-files-found"] == "error"
 
     fx = build["jobs"]["fx-check"]
     assert fx["needs"] == "resolve"
-    assert fx["if"] == "needs.resolve.outputs.fx_interface == 'true'"
+    assert fx["if"] == "needs.resolve.outputs.fx_mode == 'check'"
     assert fx["uses"] == "./.github/workflows/_fx-check.yml"
     assert fx["with"] == {
         "ref": "${{ inputs.source_sha }}",
@@ -426,12 +610,16 @@ def test_each_archive_and_the_capture_get_the_interface_of_the_fx_check() -> Non
     assert jobs["build"]["with"]["interface_artifact"] == (
         "${{ needs.resolve.outputs.fx_interface == 'true' && format('build-fx-{0}', inputs.worker) || '' }}"
     )
-    for name in ("assemble", "manifest"):
+    # The archives and the capture get a file (check or reuse); the manifest, each status.
+    for name, condition in (
+        ("assemble", "needs.resolve.outputs.fx_interface == 'true'"),
+        ("manifest", "needs.resolve.outputs.fx_mode != ''"),
+    ):
         download = next(
             s for s in jobs[name]["steps"]
             if str(s.get("uses", "")).startswith("actions/download-artifact@") and "build-fx" in str(s)
         )
-        assert download["if"] == "needs.resolve.outputs.fx_interface == 'true'"
+        assert download["if"] == condition, name
         assert download["with"] == {"name": "build-fx-${{ inputs.worker }}", "path": "build-fx"}
 
     assemble = jobs["assemble"]["steps"]
@@ -447,6 +635,7 @@ def test_each_archive_and_the_capture_get_the_interface_of_the_fx_check() -> Non
     assert names.index("Check interface.json in each archive") < names.index("Stage immutable bytes for interface capture")
 
     write = step(jobs["manifest"]["steps"], "Write the build manifest")
+    assert write["env"]["FX_DIR"] == "${{ needs.resolve.outputs.fx_mode != '' && 'build-fx' || '' }}"
     assert '${FX_DIR:+--fx-dir "$FX_DIR"}' in write["run"]
 
 

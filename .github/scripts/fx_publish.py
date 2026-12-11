@@ -2,7 +2,13 @@
 """iii fx at publication: the interface.json that the package of a worker ships.
 
     detect    (build.yml resolve)  the worker has interface.json and its package is an
-                                   archive ─► fx_interface=true, fx_path=<source.path>
+                                   archive ─► fx_mode, fx_interface, fx_path:
+                                     check   the fx-check job writes the file
+                                     reuse   a rerun: the file of the archives that
+                                             the release of this build already holds
+                                     skip    no file in the package: the archives of
+                                             the release hold none, or the file of
+                                             git is not usable (a warning, never a stop)
     check     (_fx-check.yml)      fx::check on the source commit: it writes interface.json
                                    ─► <out>/interface.json. The check cannot run ─► the
                                    file of git with each grade self-declared, exit 1
@@ -10,8 +16,8 @@
     archives  (build.yml assemble) each archive holds <out>/interface.json beside the
                                    binary with the same bytes, or none does (a warning)
 
-<out> also holds fx-check.json: how the file came (`check`: ran | failed), its sha256,
-whether it is the file of git, and the warnings. build_manifest.py copies it into the
+<out> also holds fx-check.json: how the file came (`check`: ran | failed | reused |
+skipped), its sha256, whether it is the file of git, and the warnings. build_manifest.py copies it into the
 build manifest. Each warning is also a `::warning` of the run.
 """
 
@@ -25,6 +31,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -166,17 +173,105 @@ def _worker_path(value: object, label: str) -> str:
     return path.as_posix()
 
 
+def _unusable(data: bytes) -> str | None:
+    """Why the fallback cannot ship this committed file, or None."""
+    try:
+        self_declared(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return "it is not UTF-8"
+    except SystemExit as error:
+        return str(error)
+    return None
+
+
+def _gh(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["gh", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+
+def _published(tag: str, repository: str, into: Path) -> list[Path] | None:
+    """The archives that the release of this build already holds, None when it holds none."""
+    view = _gh("release", "view", tag, "--repo", repository, "--json", "assets", "--jq", ".assets[].name")
+    if view.returncode != 0:
+        if "release not found" in view.stderr:
+            return None
+        raise SystemExit(f"gh release view {tag}: {view.stderr.strip() or view.returncode}")
+    names = sorted({name for name in view.stdout.splitlines() if name.endswith((".tar.gz", ".zip"))})
+    if not names:
+        return None
+    into.mkdir(parents=True, exist_ok=True)
+    patterns = [arg for name in names for arg in ("--pattern", name)]
+    download = _gh("release", "download", tag, "--repo", repository, "--dir", str(into), "--clobber", *patterns)
+    if download.returncode != 0:
+        raise SystemExit(f"gh release download {tag}: {download.stderr.strip() or download.returncode}")
+    return [into / name for name in names]
+
+
+def _published_interface(tag: str, archives: list[Path]) -> bytes | None:
+    """The one interface.json of the published archives (None: they hold none)."""
+    found = {archive.name: member(archive) for archive in archives}
+    if len(set(found.values())) != 1:
+        held = ", ".join(
+            f"{name}: {'none' if data is None else sha256_bytes(data)[:12]}" for name, data in found.items()
+        )
+        raise SystemExit(f"the archives of {tag} disagree on interface.json ({held}): a rerun cannot match them")
+    return next(iter(found.values()))
+
+
+def _write_outputs(args: argparse.Namespace, mode: str, path: str) -> None:
+    lines = [f"fx_mode={mode}", f"fx_interface={'true' if mode in ('check', 'reuse') else 'false'}", f"fx_path={path}"]
+    print("\n".join(lines))
+    if args.github_output:
+        with args.github_output.open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+
+
 def detect(args: argparse.Namespace) -> int:
     descriptor = json.loads(args.descriptor.read_text(encoding="utf-8"))
     path = _worker_path((descriptor.get("source") or {}).get("path"), "descriptor source.path")
     kind = (descriptor.get("artifact") or {}).get("kind")
     file = args.source_root.joinpath(*path.split("/"), INTERFACE)
-    found = kind in ARCHIVE_KINDS and file.is_file() and not file.is_symlink()
-    lines = [f"fx_interface={'true' if found else 'false'}", f"fx_path={path}"]
-    print("\n".join(lines))
-    if args.github_output:
-        with args.github_output.open("a", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
+    if kind not in ARCHIVE_KINDS or not file.is_file() or file.is_symlink():
+        _write_outputs(args, "", path)
+        return 0
+    committed = file.read_bytes()
+    status = {"contract": CONTRACT, "path": path, "source_sha": str(descriptor.get("source_sha") or "")}
+    # Published bytes never change: a rerun ships the file of the archives already published.
+    published, data = False, None
+    if args.release_tag:
+        with tempfile.TemporaryDirectory() as folder:
+            archives = _published(args.release_tag, args.repository, Path(folder))
+            if archives is not None:
+                published, data = True, _published_interface(args.release_tag, archives)
+    if published:
+        if data is None:
+            mode, warnings = "skip", [
+                f"a rerun of {args.release_tag}: its published archives hold no interface.json, so neither"
+                " does the package; fx::check did not run"
+            ]
+        else:
+            mode, warnings = "reuse", [
+                f"a rerun of {args.release_tag}: the package ships the interface.json of its published"
+                " archives; fx::check did not run"
+            ]
+    else:
+        problem = _unusable(committed)
+        mode = "skip" if problem else "check"
+        warnings = [f"{path}/interface.json is not usable ({problem}): the package ships no interface.json"]
+    _write_outputs(args, mode, path)
+    if mode == "check":
+        return 0
+    args.out.mkdir(parents=True, exist_ok=True)
+    if data is not None:
+        (args.out / INTERFACE).write_bytes(data)
+    status.update({
+        "check": "reused" if data is not None else "skipped",
+        "interface_sha256": sha256_bytes(data) if data is not None else None,
+        "same_as_git": data == committed if data is not None else None,
+        "warnings": warnings,
+    })
+    (args.out / STATUS).write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
+    for text in warnings:
+        warn(f"iii fx ({path})", text)
     return 0
 
 
@@ -432,6 +527,9 @@ def make_parser() -> argparse.ArgumentParser:
     detect_parser.add_argument("--descriptor", type=Path, required=True)
     detect_parser.add_argument("--source-root", type=Path, default=Path("."))
     detect_parser.add_argument("--github-output", type=Path)
+    detect_parser.add_argument("--out", type=Path, default=Path("fx-out"), help="the folder of reuse and skip")
+    detect_parser.add_argument("--release-tag", help="the release of this build (build-<worker>-<sha>)")
+    detect_parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""))
     check_parser = sub.add_parser("check")
     check_parser.set_defaults(handler=check)
     check_parser.add_argument("--root", type=Path, default=Path("."), help="the checkout of the source commit")

@@ -74,7 +74,11 @@ ran, the file's sha256, whether it is the file of git, and the warnings. When
 the check cannot run, the package ships the file of git with each grade
 lowered to `self-declared` (`unknown` stays), and the run warns. Nothing in
 this step fails the build. A source whose `deployment_train.py` has no
-`--interface` builds archives without the file, with a warning. Every other
+`--interface` builds archives without the file, with a warning. `resolve`
+skips the check, with a warning, in two cases: a rerun, when the release
+`build-<worker>-<sha>` already holds archives (the package ships their
+`interface.json`, or none, so the bytes stay the same), and a committed
+`interface.json` that is not usable (the package ships none). Every other
 worker skips `fx-check`; the jobs after it run unless a job before them
 failed.
 

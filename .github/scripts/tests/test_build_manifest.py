@@ -593,3 +593,39 @@ def test_manifest_refuses_an_fx_status_that_is_not_this_build(tmp_path: Path, ov
     root = fx_release(tmp_path, packed=True)
     with pytest.raises(SystemExit, match=match):
         build_manifest.write(write_args(root, receipt(root, "web"), "web", fx_dir=fx_dir(tmp_path, **overrides)))
+
+
+def test_manifest_records_a_rerun_that_reused_the_published_interface(tmp_path: Path) -> None:
+    root = fx_release(tmp_path, packed=True)
+    warning = "a rerun of build-web-x: the package ships the interface.json of its published archives"
+    folder = fx_dir(tmp_path, check="reused", same_as_git=True, warnings=[warning])
+
+    manifest = written(write_args(root, receipt(root, "web"), "web", fx_dir=folder))
+
+    assert manifest["fx"] == {
+        "check": "reused",
+        "interface_sha256": hashlib.sha256(FX_INTERFACE).hexdigest(),
+        "same_as_git": True,
+        "packed": True,
+        "warnings": [warning],
+    }
+
+
+def test_manifest_says_why_the_package_has_no_interface(tmp_path: Path) -> None:
+    root = fx_release(tmp_path, packed=False)
+    why = "web/interface.json is not usable (it is not JSON): the package ships no interface.json"
+    folder = fx_dir(tmp_path, check="skipped", interface_sha256=None, same_as_git=None, warnings=[why])
+    (folder / "interface.json").unlink()
+
+    manifest = written(write_args(root, receipt(root, "web"), "web", fx_dir=folder))
+
+    assert manifest["fx"] == {
+        "check": "skipped", "interface_sha256": None, "same_as_git": None, "packed": False, "warnings": [why],
+    }
+
+
+def test_manifest_refuses_a_skipped_status_with_a_file(tmp_path: Path) -> None:
+    root = fx_release(tmp_path, packed=False)
+    folder = fx_dir(tmp_path, check="skipped", interface_sha256=None, same_as_git=None)
+    with pytest.raises(SystemExit, match="a skipped fx publication has no interface.json"):
+        build_manifest.write(write_args(root, receipt(root, "web"), "web", fx_dir=folder))

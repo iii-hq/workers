@@ -70,6 +70,7 @@ jobs:
       frontend_artifact: ${{ steps.descriptor.outputs.frontend_artifact }}
       artifact_kind: ${{ steps.descriptor.outputs.artifact_kind }}
       package_manifest_version: ${{ steps.descriptor.outputs.package_manifest_version }}
+      fx_mode: ${{ steps.fx.outputs.fx_mode }}
       fx_interface: ${{ steps.fx.outputs.fx_interface }}
       fx_path: ${{ steps.fx.outputs.fx_path }}
     steps:
@@ -158,7 +159,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # iii fx: a worker with interface.json and an archive package gets the
-      # fx-check job; every other worker skips it. The tooling follows the
+      # fx-check job (fx_mode check); every other worker skips it. A rerun
+      # (the release already holds archives) reuses their interface.json, and
+      # a file of git that is not usable ships none: both without the check,
+      # with a warning (fx_mode reuse, skip). The tooling follows the
       # workflow implementation selected by this run, checked out after the
       # frontend build so that nothing of it reaches the source tree before.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -170,11 +174,25 @@ jobs:
 
       - name: Find interface.json of the worker
         id: fx
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: >-
           python3 run-tooling/.github/scripts/fx_publish.py detect
           --descriptor deployment-input/deployment-descriptor.json
           --source-root .
+          --release-tag "$RELEASE_TAG"
+          --repository "$GITHUB_REPOSITORY"
+          --out "$RUNNER_TEMP/fx-out"
           --github-output "$GITHUB_OUTPUT"
+
+      - name: Upload interface.json of a rerun, or why there is none
+        if: steps.fx.outputs.fx_mode == 'reuse' || steps.fx.outputs.fx_mode == 'skip'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: build-fx-${{ inputs.worker }}
+          path: ${{ runner.temp }}/fx-out/
+          if-no-files-found: error
+          retention-days: 7
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -196,7 +214,7 @@ jobs:
   # when the check cannot run, the file of git with each grade self-declared.
   fx-check:
     needs: resolve
-    if: needs.resolve.outputs.fx_interface == 'true'
+    if: needs.resolve.outputs.fx_mode == 'check'
     permissions:
       contents: read
     uses: ./.github/workflows/_fx-check.yml
@@ -701,8 +719,9 @@ jobs:
           name: build-upload-receipt-${{ inputs.worker }}
           path: upload-receipt
 
+      # iii fx: from the fx-check job, or from resolve (a rerun, or no usable file).
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        if: needs.resolve.outputs.fx_interface == 'true'
+        if: needs.resolve.outputs.fx_mode != ''
         with:
           name: build-fx-${{ inputs.worker }}
           path: build-fx
@@ -711,7 +730,7 @@ jobs:
         env:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
-          FX_DIR: ${{ needs.resolve.outputs.fx_interface == 'true' && 'build-fx' || '' }}
+          FX_DIR: ${{ needs.resolve.outputs.fx_mode != '' && 'build-fx' || '' }}
         run: |
           set -euo pipefail
           python3 .github/scripts/deployment_train.py verify-prepared \

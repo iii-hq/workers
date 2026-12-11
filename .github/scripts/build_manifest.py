@@ -16,9 +16,11 @@ field is absent exactly when the descriptor has no `screenshots` (the version
 inherits the previous version's), and `[]` clears them.
 
 iii fx: for a worker with `interface.json`, `fx` says how the packaged file came
-(build.yml's fx-check job, fx_publish.py): `check` ran or failed (then the file of
-git with each grade self-declared), its sha256, whether it is the file of git,
-whether each archive carries it, and the warnings. Absent for other workers.
+(build.yml's resolve and fx-check jobs, fx_publish.py): `check` ran, failed (then
+the file of git with each grade self-declared), reused (a rerun: the file of the
+archives already published) or skipped (no file: the warnings say why), its
+sha256, whether it is the file of git, whether each archive carries it, and the
+warnings. Absent for other workers.
 """
 
 from __future__ import annotations
@@ -265,8 +267,19 @@ def _fx(fx_dir: Path, source_sha: str, prepared: dict[str, Any], prepared_dir: P
         raise SystemExit("fx publication status contract mismatch")
     if status.get("source_sha") != source_sha:
         raise SystemExit("the fx publication status belongs to another commit")
-    if status.get("check") not in {"ran", "failed"}:
-        raise SystemExit("fx publication status check must be ran or failed")
+    if status.get("check") not in {"ran", "failed", "reused", "skipped"}:
+        raise SystemExit("fx publication status check must be ran, failed, reused or skipped")
+    if status["check"] == "skipped":
+        # The package ships no interface.json of the pipeline; the warning says why.
+        if (fx_dir / fx_publish.INTERFACE).exists() or status.get("interface_sha256") is not None:
+            raise SystemExit("a skipped fx publication has no interface.json")
+        return {
+            "check": "skipped",
+            "interface_sha256": None,
+            "same_as_git": None,
+            "packed": False,
+            "warnings": [str(text) for text in status.get("warnings") or []],
+        }
     data = (fx_dir / fx_publish.INTERFACE).read_bytes()
     if fx_publish.sha256_bytes(data) != status.get("interface_sha256"):
         raise SystemExit("the fx interface.json differs from the sha256 of its status")
