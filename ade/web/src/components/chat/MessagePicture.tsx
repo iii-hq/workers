@@ -5,7 +5,8 @@
  * `attachment_id` once it scrolls into view, through the same cache as a
  * person's picture chip. A click opens it in the transcript's image viewer:
  * MessageList opens any content-sized `<img>` that is not inside a control
- * (`imageZoomTarget`), so the picture is never wrapped in a button.
+ * (`imageZoomTarget`), so the picture is never wrapped in a button. It is
+ * focusable itself, so Enter or Space on it opens the viewer the same way.
  */
 
 import { Loader2, TriangleAlert } from 'lucide-react'
@@ -71,8 +72,10 @@ export function MessagePicture({
         <img
           src={src}
           alt={picture.name}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: MessageList opens the focused picture in the viewer with Enter or Space; a wrapping button would hide it from imageZoomTarget
+          tabIndex={0}
           className={cn(
-            'block h-auto w-auto object-contain outline -outline-offset-1 outline-edge',
+            'block h-auto w-auto cursor-zoom-in object-contain outline -outline-offset-1 outline-edge focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
             IMAGE_CLASS[size],
           )}
         />

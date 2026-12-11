@@ -86,6 +86,9 @@ describe('MessagePicture', () => {
     expect(html).toContain('max-h-80')
     // The transcript's viewer opens any content-sized image not in a control.
     expect(html).not.toContain('<button')
+    // Focusable, with a ring, so Enter or Space opens it too.
+    expect(html).toContain('tabindex="0"')
+    expect(html).toContain('focus-visible:ring-3')
   })
 
   it('holds a box with a spinner while the bytes of an elided picture load', () => {
