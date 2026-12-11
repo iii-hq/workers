@@ -28,7 +28,7 @@ pub const MAX_LABEL_CHARS: usize = 120;
 pub const MAX_GROUP_CHARS: usize = 40;
 pub const MAX_DETAIL_CHARS: usize = 300;
 
-pub const TOOL_DESC: &str = "Keep your execution list for this conversation: your own steps for work of three or more steps, not notes the user asks to pin or track. Send the whole list on every call; it replaces the previous one. Mark an item in_progress before you start it and completed right after you finish it. Replace or clear a list left from earlier work. Skip it for short tasks.";
+pub const TOOL_DESC: &str = "Keep your execution list for this conversation: your own steps for work of three or more steps, not notes the user asks to pin or track. Send the whole list on every call; it replaces the previous one. Mark an item in_progress before you start it and completed right after you finish it. Keep one item in_progress at a time unless steps run in parallel. Replace or clear a list left from earlier work. Skip it for short tasks.";
 
 /// Why a direct call fails: only the turn loop knows whose list it is.
 pub const DIRECT_CALL_MESSAGE: &str = "harness::todo only works inside an agent turn: the harness answers it for the turn's own session";
