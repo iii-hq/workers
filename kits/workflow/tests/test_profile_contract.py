@@ -37,7 +37,7 @@ RUN_FUNCTIONS = ("harness::ask", "harness::ask::withdraw", "harness::ask::list",
 # (the three older files in bytes, the modules of 0.2.0 and 0.2.1 in characters).
 DATA_FILES = {"workflow-list.md": 40000, "workflow-models.md": 40000, "workflow-longcheck.md": 40000,
               "workflow-authoring.md": 16300, "workflow-wake.md": 6000, "workflow-card.md": 10000,
-              "workflow-ask.md": 3500, "workflow-git.md": 4500, "workflow-ticket.md": 3500, "workflow-pr.md": 6500}
+              "workflow-ask.md": 3500, "workflow-git.md": 4500, "workflow-ticket.md": 3500, "workflow-pr.md": 6700}
 # The modules the core's Modules section indexes; workflow-list is read by the program alone.
 MODULES = {"workflow-authoring", "workflow-wake", "workflow-models", "workflow-card", "workflow-ask", "workflow-git",
            "workflow-longcheck", "workflow-ticket", "workflow-pr"}
@@ -2073,8 +2073,11 @@ class ProfileContractTests(unittest.TestCase):
             "Stop the same way, the report starting with **Partial:**, when a path you changed held the person's "
             "uncommitted work before your first write (the scout's `git status`), or when `git rev-list --count HEAD --not <Remote>/<base>` prints more than 0: the "
             "push would publish work that is not yours.",
-            "`git switch -c <branch>`, a name you pick for the change, with no ticket key, never `wf-…` or `workflow/…`: "
-            "`finish=pr` asks for this switch, and the checkout stays on `<branch>`.",
+            # The branch starts on the fetched base (a checkout behind it would open a conflicting pull request);
+            # git refuses the switch when the base moved in a file the change touches, and nothing is pushed.
+            "`git switch -c <branch> <Remote>/<base>`, a name you pick for the change, with no ticket key, never `wf-…` or "
+            "`workflow/…`: `finish=pr` asks for this switch, and the checkout stays on `<branch>`. When git refuses it, "
+            "stop as in 1.",
             "then `git push -u <Remote> <branch>`: never `<base>`, never with `--force`",
             'shell::exec {"command":"gh","args":["pr","create","--base","<base>","--head","<branch>","--title","<title>",'
             '"--body","<body>"],"cwd":"<root>"}`, never through `sh -c`.',
@@ -2103,6 +2106,10 @@ class ProfileContractTests(unittest.TestCase):
             # A round commits only on the pull request's branch, which the person may have left while it waited.
             "First `git branch --show-current` must print `<branch>`, else change nothing: report `the checkout moved "
             "off <branch>` under For a person.",
+            # Measured live: a file a person created while the checks ran was edited, committed and pushed by the round.
+            "The same when `git rev-parse HEAD` differs from the sha `git ls-remote <Remote> <branch>` prints. A path "
+            "`git status --porcelain` lists before the round's first write is not yours: a fix that needs it is "
+            "reported, not made.",
             "fix the cause yourself as Alone's Check says, run the narrow check, commit the fix as in Push, "
             "`git push <Remote> <branch>`, and Wait again.",
             # A change that was to be pushed and opened no pull request is partial, so a ticket goes to a person.
