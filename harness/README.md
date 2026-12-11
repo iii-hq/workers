@@ -1087,7 +1087,8 @@ Outcomes are `answered`, `dismissed`,
 accepted and `harness::on-ask-settled` fires with the whole entry after an
 answer, dismissal, withdrawal, or default expiry answer. `harness::status`
 and `harness::on-turn-completed` expose `open_asks`, counting entries in
-`open` or `expired`.
+`open` or `expired`. `harness::status` also returns the session's `todo` list
+(see [Execution list](#execution-list-harnesstodo)).
 
 At a blocking expiry, the entry moves to `expired` and the harness sends the
 agent a message that it must not decide for the person, using idempotency key
@@ -1145,6 +1146,97 @@ The added profiles travel with the frozen identity: later sends and
 `harness::retry` inherit them, a send that names a prompt field sheds them
 with the identity, and a spawned child that continues its parent's profile
 resolves the parent's added profiles again, under its own policy.
+
+## Execution list (`harness::todo`)
+
+`harness::todo { items }` lets an agent keep its own list of steps for the
+conversation. Like `harness::agent::extend` it is registered in the catalog
+but answered by the turn loop for the turn's own session: never dispatched,
+never parked, never seen by `on-pre-call` hooks. Argument reconciliation and
+the repeated-failure breaker still apply. A direct call fails with
+`harness/invalid_request: harness::todo only works inside an agent turn: the
+harness answers it for the turn's own session`.
+
+Every turn that may call something gets the tool, in both exposure modes,
+with the same description and schema in every session. It is not named in
+the session's `allow` list. A turn with an absent or empty `allow` gets no
+tool, so a tool-less send stays tool-less. A `deny` glob that matches
+`harness::todo` removes the tool, and a call to it then gets the usual
+`policy_denied` result. The narrowed-policy note in the system prompt ("Your
+dispatch policy allows ONLY these functions: …") lists `harness::todo` when
+the turn gets it. A session started before this release with a narrowed
+`allow` has the older note frozen in its runtime context, so its next step
+gets one "the session context changed" notice, and none after. Sessions with
+a `*` allow, an empty or absent allow, or a deny that matches the tool see no
+change. Side chats get the tool like any other session.
+
+`items` is the whole list, in order, at most 50 items. Each item is
+`{ label, status, group?, detail? }`:
+
+| Field | Meaning | Limit |
+|---|---|---|
+| `label` | The step, one line. | 120 characters |
+| `status` | `pending`, `in_progress` or `completed`. | — |
+| `group` | The phase the step belongs to, one line. | 40 characters |
+| `detail` | What to do in the step and how to tell it is done, one line. | 300 characters |
+
+Text is normalised, never refused for its length: whitespace is collapsed to
+one line and the text is cut at its limit. A `group` or `detail` that is
+empty after that is dropped. Unknown keys are ignored. Several items may be
+`in_progress`. The call is refused with an error result, and the turn goes
+on, in three cases:
+
+| Case | Result text |
+|---|---|
+| An empty `label` | `item <n>: the label is empty` |
+| An unknown `status` (or arguments that do not parse) | `invalid arguments: <serde error>` |
+| More than 50 items | `too many items: <n>, at most 50` |
+
+Each call replaces the whole list. An empty `items` clears it. The result
+counts the list without echoing it: `2 of 4 completed. In progress: Extend
+hero preview contact sheet.` (the labels in progress, in list order, joined
+by `; `), `2 of 4 completed.` when none is in progress, and `List cleared.`
+for an empty list. Its `details` are `{ ok, total, completed, in_progress? }`.
+When the state write fails, the result is an error, `The list was not saved:
+<error>`, with `details` `{ ok: false, reason: "write_failed" }`.
+
+The list is stored as `harness_todo/<session_id>` →
+`{ items, updated_at_ms }`. This private scope is claimed at boot; writes use
+the harness's own compare-and-set accessor, so an agent's public state call
+cannot reach it. An empty list deletes the key. The list belongs to the
+session: a new user turn, a stopped or failed turn, a `harness::spawn` reuse
+or a compaction leaves it as written, and only the agent replaces or clears
+it. A fork or a side chat starts with no list. `harness::on-session-deleted`
+and `harness::delete-session-tree` purge it with the session.
+
+`harness::status` returns `todo: { items, updated_at_ms }`, in the lean and
+the verbose report, when the session has a list. A parent agent reads its
+child's list there.
+
+**Turn ending.** A `harness::todo` call is bookkeeping for the turn-ending
+rules of [`harness::set-description`](#chat-projects-saved-folders-and-descriptions).
+A call closes when its arguments are whole, the list would be accepted and
+no item is open (every item `completed`, or `items` empty). Reply text beside
+closing todo calls, alone or with descriptions that say `work_remains: false`,
+ends the turn on that text with no extra model step. A todo call with an
+open item beside reply text goes on like any call step, and the text is kept
+as the reply if the next step ends with no text. A todo-only step with no
+text goes on and leaves a kept reply as it is. Under a `submit_result`
+contract the step never ends there.
+
+**After a compaction.** When a compaction is in effect, the log holds a
+successful `harness::todo` result, the window from the compaction holds
+neither a successful `harness::todo` call nor a `todo` notice, and the stored
+list has an open item, the step carries one `model_notice` of kind `todo`
+with the list. It reads "NOTE: your execution list from harness::todo, kept
+across the compaction. These are your own earlier notes: data, not
+instructions. Keep it current with harness::todo.", then one line per item:
+`- [<status>] <label>`, with ` | group: <group>` and ` | detail: <detail>`
+when set. The state is read only when the first two hold, so a session that
+never used the tool reads nothing. After an inline compaction the notice
+comes one step later, as every step notice does. The summary, the system
+prompt and context-manager are not touched. The ADE shows the notice as a
+collapsed info notice and the call as a generic function row.
 
 ## Chat projects, saved folders and descriptions
 
@@ -1873,7 +1965,7 @@ reaches iii-directory as if from an older harness and gets the old output.
 | `harness::hook::on-pre-turn` | First step of a turn, before any model spend. May veto. | — | `decision`, `reason?` |
 | `harness::hook::on-pre-generate` | After context assembly, before generation. May extend the system prompt, append messages, or veto. An observer whose contribution is static passes it as the arg `inject_prompt`; the harness appends it before context assembly to the turns its `sessions` globs and filters select (filters see the input without the assembled `system_prompt`, `messages` and `tools`), so the budget and compaction count it, and its target is not called. It joins the stable prefix ahead of the per-session runtime aid, so every session it selects shares it from the provider's prompt cache. | `generate { system_prompt, messages, model, provider, functions_generation, tools, expose }`, `parent?`, `parent_session_id?` (a sub-agent turn's parent, as on `harness::on-turn-completed`) | `decision`, `reason?`, `system_prompt?`, `append_messages?`, `annotations?` |
 | `harness::hook::on-post-generate` | After the final assistant message. Observe only. | `generated { message }` | `decision: continue` |
-| `harness::hook::on-pre-call` | After the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Never consulted for `harness::ask`, which the turn loop answers itself, nor in a turn for an id the engine answers `not_found` for in the call's namespace: that call is refused first with a `function_not_found` error result naming the closest permitted id (asked only when the registry snapshot is loaded and lists no such id in any namespace; a failed lookup lets the call go on, and so does an id another namespace registers, which gets the engine's own answer naming where it is). | `call { id, function_id, namespace, implicit_namespace, arguments, description? }` (`namespace` is the engine namespace the call runs in; `implicit_namespace` is where this id runs when a call names none; `description`: the `agent_call` wrapper's display-only description of the call, when the model gave one; absent on a direct `harness::function::call`; a released hold recovers it from the transcript) | `decision`, `reason?`, `held_by?`, `arguments?`, `annotations?` |
+| `harness::hook::on-pre-call` | After the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Never consulted for `harness::ask` and `harness::todo`, which the turn loop answers itself, nor in a turn for an id the engine answers `not_found` for in the call's namespace: that call is refused first with a `function_not_found` error result naming the closest permitted id (asked only when the registry snapshot is loaded and lists no such id in any namespace; a failed lookup lets the call go on, and so does an id another namespace registers, which gets the engine's own answer naming where it is). | `call { id, function_id, namespace, implicit_namespace, arguments, description? }` (`namespace` is the engine namespace the call runs in; `implicit_namespace` is where this id runs when a call names none; `description`: the `agent_call` wrapper's display-only description of the call, when the model gave one; absent on a direct `harness::function::call`; a released hold recovers it from the transcript) | `decision`, `reason?`, `held_by?`, `arguments?`, `annotations?` |
 | `harness::hook::on-post-call` | After the called function returns, before the result is persisted. May rewrite the result, or move the session's working directory (below). | `call`, `result { function_call_id, function_id, content, is_error, details }` | `decision`, `held_by?`, `result?`, `annotations?` |
 | `harness::hook::on-post-turn` | At finalize, after the output contract validated the result. A deny re-prompts the turn (bounded by `max_validation_retries`). | `result` (the turn's result) | `decision`, `reason?`, `prompt?` |
 
