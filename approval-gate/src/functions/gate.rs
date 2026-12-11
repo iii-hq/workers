@@ -11,7 +11,8 @@
 //!
 //! A call a person approved passes: while `approval::resolve` resumes it,
 //! its `function` record is marked approved, and a later binding of this
-//! gate on the same function id and namespace answers `continue` (after the
+//! gate on the same function id and namespace in the same turn answers
+//! `continue` (after the
 //! human-only, id and deny-rule checks, which still deny).
 
 use super::Deps;
@@ -117,7 +118,7 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall) -> HookOutput {
     // Idempotency: a redelivered step re-holds the same call, unless a
     // person already approved it and its resume reaches this gate again.
     match pending::get(iii, &input.session_id, &call.id).await {
-        Ok(Some(existing)) if approves(&existing, call) => {
+        Ok(Some(existing)) if approves(&existing, call, &input.turn_id) => {
             return HookOutput::Continue;
         }
         Ok(Some(_existing)) => {
@@ -178,9 +179,10 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall) -> HookOutput {
 }
 
 /// Whether `record` is a `function` record a person approved for this very
-/// call: the same function id and namespace.
-fn approves(record: &PendingApprovalRecord, call: &HookCall) -> bool {
+/// call: the same function id and namespace, in the same turn.
+fn approves(record: &PendingApprovalRecord, call: &HookCall, turn_id: &str) -> bool {
     record.approved
+        && record.turn_id == turn_id
         && record.kind == PendingKind::Function
         && record.function_id == call.function_id
         && record.namespace == call.namespace
@@ -562,6 +564,28 @@ mod tests {
                     "{other:?}"
                 );
             }
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gate_holds_an_approved_record_of_another_turn() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let earlier = PendingApprovalRecord {
+                turn_id: "t_0".into(),
+                ..approved_call()
+            };
+            let seeded = seed_held(&stack.iii, &earlier).await;
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Hold
+            );
+            assert_eq!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                seeded
+            );
+            settle().await;
+            assert!(log_snapshot(&stack.created).is_empty());
         })
         .await;
     }

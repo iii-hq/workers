@@ -52,7 +52,10 @@ Event: the `PendingApprovalRecord` plus `status: "pending"` — ids
 caller's own, so a surface can show where the call runs), denormalized
 `session_title` / `session_description` / `session_metadata` (omitted when
 session-manager was unreachable at hold time), sub-agent `depth`, `kind`
-and, for a `filesystem_access` hold, `access_request`.
+and, for a `filesystem_access` hold, `access_request`. The optional
+`approved` field is `true` only while `approval::resolve` resumes an allowed
+`function` call, so a later gate binding of the same call in the same turn
+continues; it is absent (false) on a new hold.
 Self-sufficient for notification copy — no follow-up reads needed, and safe
 to forward to push/Slack payloads (arguments are redacted and clipped).
 

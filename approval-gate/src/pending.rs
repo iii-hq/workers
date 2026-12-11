@@ -3,9 +3,9 @@
 //! Every record has an explicit deletion path (resolve, turn/session
 //! purge), which is what keeps `state::list` O(live holds).
 
-use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
-use serde_json::Value;
+use iii_sdk::{CallRequest, IIIClient};
+use serde_json::{Value, json};
 
 use crate::state;
 use crate::types::PendingApprovalRecord;
@@ -37,13 +37,55 @@ pub async fn get(
     session_id: &str,
     function_call_id: &str,
 ) -> Result<Option<PendingApprovalRecord>, Error> {
+    Ok(read(iii, session_id, function_call_id)
+        .await?
+        .map(|(record, _)| record))
+}
+
+/// The record together with the value exactly as stored, which a later
+/// [`swap`] expects so that fields this version does not know survive.
+pub async fn read(
+    iii: &IIIClient,
+    session_id: &str,
+    function_call_id: &str,
+) -> Result<Option<(PendingApprovalRecord, Value)>, Error> {
     let reply = state::get(
         iii,
         PENDING_SCOPE,
         &pending_key(session_id, function_call_id),
     )
     .await?;
-    Ok(parse_record(&reply))
+    Ok(parse_record(&reply).map(|record| (record, reply)))
+}
+
+/// Write `value` under the key only while it still holds `expected`
+/// (`state::compare-and-set`). Returns whether the write happened: `false`
+/// means another path settled or replaced the record meanwhile, and the
+/// key keeps what that path wrote.
+pub async fn swap(
+    iii: &IIIClient,
+    session_id: &str,
+    function_call_id: &str,
+    expected: &Value,
+    value: Value,
+) -> Result<bool, Error> {
+    let reply = iii
+        .call(CallRequest {
+            function_id: "state::compare-and-set".into(),
+            payload: json!({
+                "scope": PENDING_SCOPE,
+                "key": pending_key(session_id, function_call_id),
+                "expected": expected,
+                "value": value,
+            }),
+            action: None,
+            timeout_ms: None,
+        })
+        .await?;
+    Ok(reply
+        .get("swapped")
+        .and_then(Value::as_bool)
+        .unwrap_or(false))
 }
 
 /// Write the record. Returns the previous value when one existed (a
