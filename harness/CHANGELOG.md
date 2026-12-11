@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A reply cut at the model's output limit before it made a call or wrote any text (only
+  reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
+  with an `output-limit` `model_notice` that asks the model to continue with less
+  deliberation, at most 2 times in a row (`length_cuts` on the turn record); the third
+  such reply ends the turn as before. The cut reply stays in the transcript but is not
+  sent to the model again. Under a JSON output contract it keeps its validation retry. A
+  reply cut after it wrote text still ends the turn on that text. After a reply kept beside
+  `harness::set-description`, a next step cut this way also goes on instead of ending on
+  the kept reply, which is still the result if the turn then ends with no text.
+
 ## 1.15.0
 
 ### Added
