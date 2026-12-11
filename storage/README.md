@@ -524,9 +524,11 @@ lists one object, `stage: endpoint`).
 Bodies travel as base64 inside the call, as they do through
 `storage::putObject` and `storage::getObject`, and one call carries at most
 10 MiB decoded. `putObject` bodies are capped there already; `getObject` asks
-for at most `max_bytes`, and `storage` re-checks what comes back: a body whose
-encoded length (with its padding) implies more is refused before it is decoded,
-then the decoded bytes are checked exactly. Read a larger
+for at most `max_bytes`, and `storage` checks what comes back before
+decoding it: a span (from the reply's `size`) over `max_bytes` is
+`OBJECT_TOO_LARGE`, and a body whose encoded length (with its padding) implies
+any other length than the span is `INVALID_REPLY`; the decoded bytes are then
+checked exactly. Read a larger
 object through `storage::getObject` in ranges. A copy through `storage` from or
 to a worker bucket is limited to 10 MiB (`OBJECT_TOO_LARGE`, before anything
 is read past it), not 64 MiB.
