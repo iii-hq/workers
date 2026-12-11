@@ -1088,7 +1088,8 @@ mod tests {
             ),
             "{err:?}"
         );
-        // Not base64 at all, yet refused for its size: it was never decoded.
+        // Not base64 at all, yet refused for the size it claims: it was never
+        // decoded.
         let err = backend(Canned::new(Ok(over("!!!!!!!="))))
             .get(get())
             .await
@@ -1103,6 +1104,16 @@ mod tests {
             ),
             "{err:?}"
         );
+        // A size within the cap with a longer body that is not base64: the
+        // encoded length alone gives it away, before any decoding.
+        let mut within = object(b"", 4, None);
+        within["body_base64"] = json!("!!!!!!!=");
+        let message = invalid(within, get()).await;
+        assert!(
+            message.contains("holds 5 bytes where the request covers 4"),
+            "{message}"
+        );
+        assert!(!message.contains("not base64"), "{message}");
     }
 
     #[tokio::test]
