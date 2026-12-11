@@ -26,6 +26,8 @@ pub struct PageData {
     pub encoding: Option<String>,
     /// Outer HTML of the fetched document.
     pub html: String,
+    /// Undecoded body, kept by the safe HTTP tier only when it starts with a signature `documents::binary_signature` knows (PDF, ZIP, OLE, RTF, gzip).
+    pub raw: Option<Vec<u8>>,
     pub captured_xhr: Vec<Value>,
 }
 
@@ -271,6 +273,7 @@ mod tests {
             cookies: [("sid".to_string(), json!("abc"))].into_iter().collect(),
             encoding: Some("utf-8".into()),
             html: "<html><head></head><body><h1>Hi</h1><a href=\"/x\">go</a></body></html>".into(),
+            raw: None,
             captured_xhr: vec![],
         }
     }

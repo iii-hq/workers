@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::scrapling::page::PageData;
+use crate::scrapling::{documents, page::PageData};
 use crate::ssrf::{SsrfPolicy, check_target, parse_target};
 
 #[cfg(feature = "scrapling-compat")]
@@ -870,6 +870,7 @@ async fn attempt(
             cookies,
             encoding,
             html,
+            raw: documents::binary_signature(&body).then_some(body),
             captured_xhr: vec![],
         });
     }
@@ -1361,6 +1362,36 @@ mod tests {
             .unwrap();
         assert_eq!(page.encoding, None);
         assert!(page.html.contains("caf\u{e9}"), "{}", page.html);
+    }
+
+    #[tokio::test]
+    async fn safe_tier_keeps_raw_only_for_signed_bodies() {
+        let opts = HttpOptions::from_payload(&json!({"stealthy_headers": false})).unwrap();
+        let policy = SsrfPolicy {
+            allow_loopback: true,
+        };
+        let pdf = b"%PDF-1.5\n\x80\x81 q3 body\n".to_vec();
+        let page = fetch_page(&serve_once("application/pdf", pdf.clone()), &opts, &policy)
+            .await
+            .unwrap();
+        assert_eq!(page.raw.as_deref(), Some(&pdf[..]));
+        assert!(
+            page.html.contains("%PDF-1.5"),
+            "html is still decoded as before"
+        );
+        let gz = vec![0x1F, 0x8B, 0x08, 0x00];
+        let page = fetch_page(&serve_once("application/gzip", gz.clone()), &opts, &policy)
+            .await
+            .unwrap();
+        assert_eq!(page.raw, Some(gz));
+        let page = fetch_page(
+            &serve_once("text/html", b"<p>hi</p>".to_vec()),
+            &opts,
+            &policy,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.raw, None);
     }
 
     #[test]
