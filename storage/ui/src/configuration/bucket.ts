@@ -619,7 +619,9 @@ export function workerNameOk(name: string): boolean {
  */
 export function testBucketPayload(name: string, bucket: JsonObject, timeoutMs = 10_000): Record<string, unknown> {
   const entry: JsonObject = JSON.parse(JSON.stringify(bucket))
-  if (str(entry.bucket).trim() === '') entry.bucket = name
+  // A worker bucket's name is sent as written (only an empty one defaults).
+  const unset = providerOf(entry) === 'worker' ? str(entry.bucket) === '' : str(entry.bucket).trim() === ''
+  if (unset) entry.bucket = name
   const credentials: JsonObject = {}
   for (const field of CREDENTIAL_FIELDS) {
     const key = CREDENTIAL_KEY[field]
@@ -736,6 +738,9 @@ export function sameEntry(stored: JsonValue | undefined, draft: JsonValue | unde
 
 /** The provider's bucket this entry addresses: `bucket`, or the entry's name. */
 export function underlyingBucket(name: string, bucket: JsonObject): string {
+  // A worker bucket's name is its serving worker's to read, as written: the
+  // worker only falls back to the entry name when it is empty.
+  if (providerOf(bucket) === 'worker') return str(bucket.bucket) || name
   return str(bucket.bucket).trim() || name
 }
 
