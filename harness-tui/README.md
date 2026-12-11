@@ -12,15 +12,20 @@ engine: the same contract the web console uses. The console and the TUI can
 follow the same conversation at the same time, and a conversation started in
 one shows up live in the other.
 
-## Run
+## Install
 
-From the `harness-tui` crate directory, build and install the release binary:
+Run this command from any directory to install or update `harness-tui` from the `main` branch on GitHub.
 
 ```bash
-cargo install --path . --locked --force
+cargo install --git https://github.com/iii-hq/workers.git --branch main --locked --force harness-tui
 ```
 
-To run from source, use `cargo run --release --locked -- --engine-url ws://127.0.0.1:49134`.
+To install a local checkout, run `cargo install --path . --locked --force` from the `harness-tui` crate directory.
+
+## Run
+
+With an engine running, start `harness-tui` from your project directory.
+To run from source, use `cargo run --release --locked -- --engine-url ws://127.0.0.1:49134` from the crate directory.
 
 For a first install, create a project from the Harness template and start
 its default Compose stack:
