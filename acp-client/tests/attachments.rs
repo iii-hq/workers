@@ -112,6 +112,49 @@ async fn a_file_that_cannot_be_fetched_is_named_as_such() {
 }
 
 #[tokio::test]
+async fn a_picture_and_its_file_twin_are_written_and_listed_once() {
+    let png = "iVBORw0KGgo=";
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    attachments(
+        &s,
+        &[
+            ("a1", "checkout-error.png", png),
+            ("a2", "payload.json", "e30="),
+        ],
+    );
+    // As the apps send it: a file block per strip item, then an image block
+    // per picture with the same id.
+    let content = json!([
+        {"type": "text", "text": "why?"},
+        {"type": "file", "attachment_id": "a1", "name": "checkout-error.png", "mime": "image/png", "size": 8},
+        file("a2", "payload.json"),
+        {"type": "image", "mime": "image/png", "data": png, "attachment_id": "a1"},
+    ]);
+    s.turn("s1", "t1", message(content)).await.unwrap();
+    s.completed("s1", "t1").await;
+    let prompt = prompt(&s);
+    assert_eq!(prompt.len(), 3, "{prompt:?}");
+    let lines: Vec<&str> = text(&prompt[1]).lines().collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[1].ends_with("/checkout-error.png"), "{lines:?}");
+    assert!(lines[2].ends_with("/payload.json"), "{lines:?}");
+    assert_eq!(std::fs::read(lines[1]).unwrap(), b"\x89PNG\r\n\x1a\n");
+    assert_eq!(
+        prompt[2],
+        json!({"type": "image", "mimeType": "image/png", "data": png})
+    );
+    // The twin's bytes were used: only metadata was fetched for it.
+    let fetched_data: Vec<Value> = s
+        .host
+        .calls()
+        .into_iter()
+        .filter(|(id, p)| id == "session::get-attachment" && p["attachment_id"] == "a1")
+        .map(|(_, p)| p["include_data"].clone())
+        .collect();
+    assert_eq!(fetched_data, [json!(false)]);
+}
+
+#[tokio::test]
 async fn an_agent_that_takes_extra_folders_may_read_the_uploads() {
     let script = json!({"additional_directories": true});
     let s = boot(script, json!({}), fast_run()).await;

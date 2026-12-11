@@ -465,14 +465,34 @@ impl Prompt<'_> {
         if files.is_empty() && tokens.is_empty() {
             return plain(&blocks, self.images);
         }
+        // The apps send a picture as a `file` block and an `image` twin
+        // with the same `attachment_id`: written and listed once, from the
+        // twin's bytes when it carries them.
+        let twins: HashMap<&str, &str> = files
+            .iter()
+            .filter(|b| b["type"] == "image")
+            .filter_map(|b| Some((b["attachment_id"].as_str()?, b["data"].as_str()?)))
+            .filter(|(id, data)| !id.is_empty() && !data.is_empty())
+            .collect();
         let mut sent = Vec::new();
         let mut paths: HashMap<String, PathBuf> = HashMap::new();
+        let mut listed: Vec<String> = Vec::new();
         let mut pictures = Vec::new();
         let mut unnamed = 0;
         for block in &files {
-            let (file, data) = self.block(block, &mut unnamed).await;
-            if let (Some(path), Some(id)) = (&file.path, block["attachment_id"].as_str()) {
-                paths.insert(id.to_string(), path.clone());
+            let id = block["attachment_id"].as_str().filter(|id| !id.is_empty());
+            let twin = id.and_then(|id| twins.get(id).copied());
+            let mut data = None;
+            if !id.is_some_and(|id| listed.iter().any(|l| l == id)) {
+                let (file, fetched) = self.block(block, twin, &mut unnamed).await;
+                if let (Some(path), Some(id)) = (&file.path, id) {
+                    paths.insert(id.to_string(), path.clone());
+                }
+                if let Some(id) = id {
+                    listed.push(id.to_string());
+                }
+                data = fetched;
+                sent.push(file);
             }
             if block["type"] == "image" && self.images {
                 let mime = block["mime"].as_str().unwrap_or_default();
@@ -481,7 +501,6 @@ impl Prompt<'_> {
                     pictures.push(json!({"type": "image", "mimeType": mime, "data": data}));
                 }
             }
-            sent.push(file);
         }
         for token in &tokens {
             if paths.contains_key(&token.id) {
@@ -522,11 +541,16 @@ impl Prompt<'_> {
         prompt
     }
 
-    /// Fetches and writes one `file` or `image` block; also hands back the
-    /// picture's base64 when it was fetched.
-    async fn block(&mut self, block: &Value, unnamed: &mut u32) -> (Sent, Option<String>) {
+    /// Fetches and writes one `file` or `image` block (`twin`: the bytes of
+    /// its `image` twin); also hands back the base64 when it was fetched.
+    async fn block(
+        &mut self,
+        block: &Value,
+        twin: Option<&str>,
+        unnamed: &mut u32,
+    ) -> (Sent, Option<String>) {
         let id = block["attachment_id"].as_str().filter(|id| !id.is_empty());
-        let inline = block["data"].as_str().filter(|d| !d.is_empty());
+        let inline = block["data"].as_str().filter(|d| !d.is_empty()).or(twin);
         let fetched = match id {
             Some(id) => self.fetch(id, inline.is_none()).await,
             None => None,
