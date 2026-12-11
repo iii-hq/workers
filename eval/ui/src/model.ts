@@ -527,12 +527,18 @@ function slips(fix: Pick<Fix, 'proof'>) {
   return (fix.proof?.guardrails ?? []).filter((g) => g.control !== null && g.candidate !== null && g.candidate < g.control)
 }
 
-/** "mean score fell from 0.98 to 0.91, within the tolerance of one case": what "held" hides. */
-export function slipSentence(fix: Pick<Fix, 'proof' | 'verdict'>): string | null {
-  const s = slips(fix)
-  if (fix.verdict !== 'improved' || !s.length) return null
-  const each = s.map((g) => `${g.name} fell from ${g.control!.toFixed(2)} to ${g.candidate!.toFixed(2)}`)
-  return `But ${each.join(' and ')}, within the tolerance of one case: look at what failed before trusting it.`
+/** "Guardrails: pass rate 1.00 → 1.00, mean score 0.98 → 0.91 (lower, …)": the numbers next to the verdict, and what "held" hides. */
+export function guardrailLine(fix: Pick<Fix, 'proof'>): string | null {
+  const g = fix.proof?.guardrails ?? []
+  if (!g.length) return null
+  const lower = slips(fix)
+  const each = g.map((x) =>
+    x.control === null || x.candidate === null
+      ? `${x.name} unknown`
+      : `${x.name} ${x.control.toFixed(2)} → ${x.candidate.toFixed(2)}${x.ok && lower.includes(x) ? ' (lower, within the one-case tolerance)' : ''}`,
+  )
+  const warn = g.some((x) => x.ok && lower.includes(x))
+  return `Guardrails: ${each.join(', ')}.${warn ? ' Look at what failed before trusting it.' : ''}`
 }
 
 /** The median cost of finished fixes, so the fix button can say what one costs before it is pressed. */

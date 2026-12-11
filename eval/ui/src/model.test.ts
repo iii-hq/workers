@@ -45,7 +45,7 @@ import {
   nextStep,
   slipped,
   isSize,
-  slipSentence,
+  guardrailLine,
   splitReason,
   typicalCost,
 } from './model'
@@ -159,8 +159,8 @@ describe('typicalCost and slipped', () => {
   it('names a guardrail that fell within its tolerance', () => {
     const proof = { guardrails: [{ name: 'pass rate', control: 1, candidate: 1, ok: true }, { name: 'mean score', control: 0.98, candidate: 0.91, ok: true }] } as unknown as Fix['proof']
     expect(slipped({ proof })).toEqual(['mean score'])
-    expect(slipSentence({ proof, verdict: 'improved' })).toBe('But mean score fell from 0.98 to 0.91, within the tolerance of one case: look at what failed before trusting it.')
-    expect(slipSentence({ proof, verdict: 'no_change' })).toBeNull()
+    expect(guardrailLine({ proof })).toBe('Guardrails: pass rate 1.00 → 1.00, mean score 0.98 → 0.91 (lower, within the one-case tolerance). Look at what failed before trusting it.')
+    expect(guardrailLine({ proof: null })).toBeNull()
   })
   it('treats one value per side as a size', () => {
     const side = (mean: number, sd: number | null) => ({ mean, n: 8, sd, values: [] })

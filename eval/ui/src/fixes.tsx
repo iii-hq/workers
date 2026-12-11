@@ -59,7 +59,7 @@ import {
   isSize,
   nextStep,
   slipped,
-  slipSentence,
+  guardrailLine,
   splitReason,
   RETRY_LABEL,
   type RetryFrom,
@@ -582,7 +582,7 @@ function Briefing({ text }: { text: string | null | undefined }) {
 /** The verdict in one sentence, what it hides, what to do, and the rest of the reason folded. */
 function VerdictPanel({ fix }: { fix: Fix }) {
   const [head, rest] = splitReason(verdictSentence(fix) ?? '')
-  const slip = slipSentence(fix)
+  const guards = guardrailLine(fix)
   const next = nextStep(fix)
   return (
     <StatusPanel
@@ -590,7 +590,7 @@ function VerdictPanel({ fix }: { fix: Fix }) {
       headline={head}
       detail={
         <>
-          {slip && !head.includes(' fell from ') ? <span className="eval-ui-verdict-line">{slip}</span> : null}
+          {guards ? <span className="eval-ui-verdict-line">{guards}</span> : null}
           {next ? <span className="eval-ui-verdict-line">{next}</span> : null}
           {rest ? (
             <details className="eval-ui-details">
