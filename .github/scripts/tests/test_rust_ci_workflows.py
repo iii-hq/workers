@@ -262,6 +262,10 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
                     assert "iii/v0.27.0" in engines, (
                         path.name, job_name, step.get("name"), engines
                     )
+                elif path.name == "build.yml":
+                    # iii fx, feat/effects only: the capture's engine takes the
+                    # effects of each registration. Back before main.
+                    assert tag == "iii-alpha/v0.27.1-alpha.3", (path.name, job_name, tag)
                 else:
                     assert tag == "iii/v0.27.0", (
                         path.name, job_name, step.get("name"), tag

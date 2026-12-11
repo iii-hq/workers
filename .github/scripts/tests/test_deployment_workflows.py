@@ -1,6 +1,10 @@
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -99,8 +103,10 @@ def test_descriptor_index_is_automatic_and_bound_to_the_exact_main_commit():
     text = body("deploy-descriptor-index.yml")
     workflow = yaml.safe_load(text)
     # Dispatch exists for the job-token manifest sync; without inputs it can
-    # only compile the dispatched ref's head.
-    assert workflow[True] == {"push": {"branches": ["main"]}, "workflow_dispatch": None}
+    # only compile the dispatched ref's head. iii fx, feat/effects only: the
+    # index of a feat/effects commit serves a test version (back to [main]
+    # before the branch goes to main).
+    assert workflow[True] == {"push": {"branches": ["main", "feat/effects"]}, "workflow_dispatch": None}
     assert "inputs." not in text
     assert "APPROVED_COMPILER_DIGEST" not in text
     assert "Verify approved compiler bytes" not in text
@@ -114,7 +120,7 @@ def test_manifest_sync_pushes_the_subject_release_control_skips_and_indexes_it()
     text = body("sync-manifest-versions.yml")
     workflow = yaml.safe_load(text)
     assert workflow[True] == {"release": {"types": ["published"]}, "workflow_dispatch": None}
-    assert workflow["concurrency"]["cancel-in-progress"] is False
+    assert workflow["jobs"]["sync"]["concurrency"]["cancel-in-progress"] is False
     # Release Control's drift (api/src/services/drift.service.ts) matches this
     # subject exactly; without it every sync reads as undeployed source.
     assert "--message 'chore(release): sync package manifests to published versions'" in text
@@ -246,8 +252,9 @@ def test_build_workflow_only_builds_and_uploads_immutable_bytes():
         "group": "build-${{ inputs.worker }}-${{ inputs.source_sha }}",
         "cancel-in-progress": False,
     }
-    assert list(workflow["jobs"]) == ["resolve", "build", "assemble", "upload", "manifest"]
+    assert list(workflow["jobs"]) == ["resolve", "fx-check", "build", "assemble", "upload", "manifest"]
     assert workflow["jobs"]["build"]["uses"] == "./.github/workflows/_deploy-build.yml"
+    assert set(workflow["jobs"]["build"]["needs"]) == {"resolve", "fx-check"}
     assert workflow["jobs"]["build"]["with"]["prepared_sha"] == "${{ inputs.source_sha }}"
     assert workflow["jobs"]["build"]["strategy"]["matrix"] == "${{ fromJSON(needs.resolve.outputs.matrix) }}"
     assert set(workflow["jobs"]["assemble"]["needs"]) == {"resolve", "build"}
@@ -314,6 +321,7 @@ def test_build_workflow_permissions_are_minimal_per_job():
     assert jobs["build"]["permissions"] == {"actions": "read", "contents": "read", "id-token": "write"}
     assert jobs["assemble"]["permissions"] == {"actions": "read", "contents": "read"}
     assert jobs["upload"]["permissions"] == {"actions": "read", "contents": "write", "packages": "write"}
+    assert jobs["fx-check"]["permissions"] == {"contents": "read"}
     assert jobs["manifest"]["permissions"] == {
         "actions": "read", "attestations": "write", "contents": "read", "id-token": "write",
     }
@@ -328,7 +336,8 @@ def test_build_workflow_permissions_are_minimal_per_job():
 def test_build_manifest_is_attested_and_only_written_after_every_upload_succeeds():
     workflow = yaml.safe_load(body(BUILD))
     manifest = workflow["jobs"]["manifest"]
-    assert "if" not in manifest
+    # Not after a failure or a cancel; a skipped fx-check (no interface.json) is no failure.
+    assert manifest["if"] == "${{ !cancelled() && !failure() }}"
     assert "always()" not in str(manifest)
     steps = manifest["steps"]
     attest = next(step for step in steps if str(step.get("uses", "")).startswith("actions/attest-build-provenance@"))
@@ -341,3 +350,56 @@ def test_build_manifest_is_attested_and_only_written_after_every_upload_succeeds
     assert steps.index(attest) < steps.index(upload)
     for name in ("resolve", "assemble", "upload"):
         assert "always()" not in str(workflow["jobs"][name]), name
+
+
+def test_a_release_the_gate_skips_never_enters_the_group_of_the_sync() -> None:
+    workflow = yaml.safe_load(body("sync-manifest-versions.yml"))
+    # The group is on the sync job only: a skipped run cannot replace a pending valid sync.
+    assert "concurrency" not in workflow
+    assert workflow["jobs"]["gate"]["outputs"] == {"skip": "${{ steps.gate.outputs.skip }}"}
+    assert "concurrency" not in workflow["jobs"]["gate"]
+    sync = workflow["jobs"]["sync"]
+    assert sync["needs"] == "gate"
+    assert sync["if"] == "needs.gate.outputs.skip != 'true'"
+    assert sync["concurrency"]["group"] == (
+        "${{ needs.gate.outputs.skip == 'true' && format('sync-manifest-versions-skipped-{0}', github.run_id)"
+        " || 'sync-manifest-versions' }}"
+    )
+    assert all("if" not in step for step in sync["steps"])
+
+
+@pytest.mark.parametrize(
+    ("tag", "skips"),
+    [
+        ("state/v0.5.4-fx.1", True),  # a test version of feat/effects
+        ("state/v0.5.4-preview", True),
+        ("state/v0.5.4", False),
+        ("state/v0.5.4-rc.2", False),
+        ("sandbox-libkrun/v0.6.0-alpha", False),
+        ("build-state-" + "a" * 40, False),  # build.yml's content-addressed release
+        ("", False),  # a dispatch
+    ],
+)
+def test_manifest_sync_writes_nothing_into_main_for_a_release_outside_its_grammar(
+    tmp_path: Path, tag: str, skips: bool
+) -> None:
+    workflow = yaml.safe_load(body("sync-manifest-versions.yml"))
+    checkout, gate = workflow["jobs"]["gate"]["steps"]
+    assert checkout["with"]["ref"] == "main"
+    assert gate["id"] == "gate"
+    assert gate["env"] == {"TAG": "${{ github.event.release.tag_name }}"}
+    # main's own scripts decide, as the checkout of main holds them.
+    scripts = tmp_path / ".github" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("manifest_version.py", "_lib.py"):
+        shutil.copy(ROOT / ".github" / "scripts" / name, scripts / name)
+    output = tmp_path / "github-output"
+    output.touch()
+
+    done = subprocess.run(
+        ["bash", "-c", gate["run"]], cwd=tmp_path, capture_output=True, text=True,
+        env={"PATH": os.environ["PATH"], "TAG": tag, "GITHUB_OUTPUT": str(output)},
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert output.read_text() == ("skip=true\n" if skips else "")

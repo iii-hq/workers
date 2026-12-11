@@ -27,6 +27,12 @@ on:
       runner:
         required: true
         type: string
+      # iii fx: the artifact of build.yml's fx-check job; its interface.json
+      # goes beside the binary. Empty for a worker without interface.json.
+      interface_artifact:
+        required: false
+        type: string
+        default: ''
 
 permissions: {}
 
@@ -81,6 +87,12 @@ jobs:
         with:
           name: ${{ inputs.descriptor_artifact }}
           path: deployment-input
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: inputs.interface_artifact != ''
+        with:
+          name: ${{ inputs.interface_artifact }}
+          path: ${{ runner.temp }}/fx-interface
 
       - name: Resolve descriptor-owned build metadata
         id: metadata
@@ -359,9 +371,15 @@ jobs:
           echo 'WHISPER_DONT_GENERATE_BINDINGS=1' >> "$GITHUB_ENV"
           c++ --version
 
+      # iii fx: --interface packs the fx-check job's interface.json beside the
+      # binary. This workflow can build an older source, whose
+      # deployment_train.py has no --interface: `build --help` says.
       - name: Build immutable artifact
         env:
           BUILD_UNIT: ${{ inputs.unit }}
+          INTERFACE_ARTIFACT: ${{ inputs.interface_artifact }}
+          FX_INTERFACE: ${{ runner.temp }}/fx-interface/interface.json
+          PREPARED_SHA: ${{ inputs.prepared_sha }}
           SKIP_UI_BUILD: '1'
           # ade's web/ SPA: reuse the restored dist/ as well, without pnpm.
           SKIP_WEB_BUILD: '1'
@@ -371,10 +389,20 @@ jobs:
           SCCACHE_S3_KEY_PREFIX: sccache/${{ steps.metadata.outputs.toolchain_version }}/${{ inputs.target }}
         run: |
           set -euo pipefail
+          interface=''
+          if [[ -n "$INTERFACE_ARTIFACT" ]]; then
+            usage=$(python3 .github/scripts/deployment_train.py build --help)
+            if [[ "$usage" == *--interface* ]]; then
+              interface=$FX_INTERFACE
+            else
+              echo "::warning title=iii fx::the deployment_train.py of $PREPARED_SHA has no --interface: this archive ships without interface.json"
+            fi
+          fi
           python3 .github/scripts/deployment_train.py build \
             --descriptor deployment-input/deployment-descriptor.json \
             --unit "$BUILD_UNIT" \
-            --out release-output
+            --out release-output \
+            ${interface:+--interface "$interface"}
 
       - name: Verify native build (Voice, Linux)
         if: inputs.kind == 'rust-binary' && inputs.worker == 'voice' && inputs.target == 'x86_64-unknown-linux-gnu'
