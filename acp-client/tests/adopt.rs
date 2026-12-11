@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use support::replays::{
     agent_chunk, antigravity_replay, opencode_replay, untimed, untimed_rows, user_chunk,
 };
-use support::{Started, boot, boot_with, eventually, fast_run, path_folder};
+use support::{HANG, Started, boot, boot_with, eventually, fast_run, path_folder};
 
 const ADOPT: &str = "acp-fake::harness::adopt";
 const ADOPTED: AdoptResponse = AdoptResponse::Adopted { history: None };
@@ -174,18 +174,18 @@ async fn a_chat_that_ran_and_was_released_is_refused() {
 }
 
 #[tokio::test]
-async fn a_turn_accepted_during_the_scan_makes_adopt_refuse() {
+async fn a_turn_during_the_scan_is_refused_and_the_adopt_goes_on() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     let folder = folder(&s);
     s.host
         .delay_state("state::list", SESSION_SCOPE, Duration::from_millis(300), 1);
     let turn = async {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        s.turn("s1", "t1", json!({})).await.unwrap();
+        s.turn("s1", "t1", json!({})).await
     };
-    let (answer, ()) = tokio::join!(adopt(&s, "s1", "fake-7", &folder), turn);
-    assert_eq!(refused(&answer), Some(AdoptRefusal::Started));
-    s.completed("s1", "t1").await;
+    let (answer, turn) = tokio::join!(adopt(&s, "s1", "fake-7", &folder), turn);
+    assert_eq!(turn, Err(PREPARING.to_string()));
+    assert_eq!(answer, ADOPTED);
 }
 
 #[tokio::test]
@@ -711,6 +711,11 @@ fn user_texts(rows: &[Value]) -> Vec<String> {
         .collect()
 }
 
+fn now_ms() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.unwrap().as_millis() as i64
+}
+
 fn note_text() -> String {
     iii_cli_note(fast_run().turn_idle.unwrap())
 }
@@ -780,6 +785,26 @@ async fn adopt_with_history_writes_the_replay_then_its_notice_then_the_row() {
 }
 
 #[tokio::test]
+async fn copied_rows_carry_the_time_of_the_adopt() {
+    let s = boot(
+        loading(opencode_replay(&note_text())),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    empty_chats(&s);
+    let before = now_ms();
+    adopt_history(&s, "s1", "ses_7").await.unwrap();
+    let after = now_ms();
+    let rows = appended(&s);
+    assert!(!rows.is_empty());
+    for row in rows {
+        let at = row["timestamp"].as_i64().expect("a timestamp");
+        assert!((before..=after).contains(&at), "{before} {at} {after}");
+    }
+}
+
+#[tokio::test]
 async fn both_agents_replays_show_the_persons_messages_without_the_note() {
     for replay in [
         opencode_replay(&note_text()),
@@ -843,6 +868,7 @@ async fn an_agent_that_cannot_load_is_adopted_without_history() {
     )
     .await;
     empty_chats(&s);
+    let starts = s.agent.envs().len();
     let since = s.host.calls().len();
     let answer = s
         .host
@@ -856,6 +882,33 @@ async fn an_agent_that_cannot_load_is_adopted_without_history() {
         Ok(json!({"status": "adopted", "history": "none", "messages": 0}))
     );
     assert_eq!(writes(&s, since), ["state::set"]);
+    // The probe already said so: no process is started to find out again.
+    assert_eq!(s.agent.envs().len(), starts);
+}
+
+#[tokio::test]
+async fn an_agent_that_no_longer_loads_is_found_out_by_the_loader() {
+    // The probe saw `loadSession`; the agent started for the load does not have it.
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let init = json!({"result": {"agentCapabilities": {"sessionCapabilities": {"resume": {}}}}});
+    s.agent.rewrite(json!({"answers": {"initialize": init}}));
+    empty_chats(&s);
+    let starts = s.agent.envs().len();
+    let since = s.host.calls().len();
+    let answer = s
+        .host
+        .invoke(
+            ADOPT,
+            json!({"session_id": "s1", "agent_session_id": "ses_7", "cwd": folder(&s), "history": true}),
+        )
+        .await;
+    assert_eq!(
+        answer,
+        Ok(json!({"status": "adopted", "history": "none", "messages": 0}))
+    );
+    assert_eq!(writes(&s, since), ["state::set"]);
+    assert_eq!(s.agent.envs().len(), starts + 1);
+    assert_eq!(s.methods(), ["initialize"]);
 }
 
 #[tokio::test]
@@ -970,4 +1023,146 @@ async fn a_failed_write_fails_the_adopt_saves_no_row_and_is_not_retried() {
     assert!(e.contains("append failed"), "{e}");
     assert_eq!(writes(&s, since), ["session::append-many"]);
     assert_eq!(s.host.state_value(SESSION_SCOPE, "s1"), None);
+}
+
+#[tokio::test]
+async fn a_write_past_its_budget_fails_the_adopt_saves_no_row_and_is_not_retried() {
+    let mut options = support::options(fast_run(), None);
+    options.probe.history_write = Duration::from_secs(2);
+    let script = loading(vec![user_chunk("hi", None)]);
+    let s = support::boot_with_options(script, json!({}), json!({}), options).await;
+    empty_chats(&s);
+    s.host
+        .answer_with("session::append-many", |_| Err(HANG.into()));
+    let since = s.host.calls().len();
+    let e = adopt_history(&s, "s1", "ses_7").await.unwrap_err();
+    assert_eq!(
+        e,
+        "Could not write the earlier messages of this session within 2 s."
+    );
+    assert_eq!(writes(&s, since), ["session::append-many"]);
+    assert_eq!(s.host.state_value(SESSION_SCOPE, "s1"), None);
+    // The emptiness check is inside the budget too.
+    let timeouts = s.host.timeouts().split_off(since);
+    let get = timeouts
+        .iter()
+        .find(|(id, _)| id == "session::get")
+        .unwrap();
+    assert!(get.1 <= 2_000, "{}", get.1);
+}
+
+const PREPARING: &str = "This chat is still being prepared. Send the message again in a moment.";
+
+/// The fake agent behind a script that starts it only once `gate` exists.
+#[cfg(unix)]
+fn gated(dir: &std::path::Path, gate: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = dir.join("gated");
+    let body = format!(
+        "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nexec '{}' \"$@\"\n",
+        gate.display(),
+        support::fake_agent::BIN
+    );
+    std::fs::write(&file, body).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    file
+}
+
+/// Booted on `gated`, the gate open for the probe and shut after it.
+#[cfg(unix)]
+async fn boot_gated(dir: &tempfile::TempDir) -> (Started, std::path::PathBuf) {
+    let gate = dir.path().join("gate");
+    std::fs::write(&gate, "").unwrap();
+    let before = vec![user_chunk("hi", None), agent_chunk("hello", None)];
+    let command = gated(dir.path(), &gate);
+    let s = boot(
+        loading(before),
+        json!({"command": command, "prompts": []}),
+        fast_run(),
+    )
+    .await;
+    std::fs::remove_file(&gate).unwrap();
+    empty_chats(&s);
+    (s, gate)
+}
+
+/// Waits until an adopt started after `since` has marked its chat: its first
+/// check of the session rows comes after the mark.
+async fn marked(s: &Started, since: usize) {
+    eventually("the adopt marked the chat", || async {
+        let calls = s.host.calls().split_off(since);
+        calls.iter().any(|(id, _)| id == "state::list")
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_turn_while_the_history_loads_is_refused_until_the_adopt_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, gate) = boot_gated(&dir).await;
+    let since = s.host.calls().len();
+    let adopting = adopt_history(&s, "s1", "ses_7");
+    let meanwhile = async {
+        marked(&s, since).await;
+        let refused = s.turn("s1", "t0", json!({})).await;
+        std::fs::write(&gate, "").unwrap();
+        refused
+    };
+    let (answer, refused) = tokio::join!(adopting, meanwhile);
+    assert_eq!(refused, Err(PREPARING.to_string()));
+    // No conversation was made for the refused turn, or adopt would answer `started`.
+    assert_eq!(answer, Ok(loaded(2, "hi")));
+    let mark = s.log().len();
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    assert_eq!(
+        methods_since(&s, mark),
+        ["initialize", "session/resume", "session/prompt"]
+    );
+    assert_eq!(logged(&s, "session/resume")[0]["sessionId"], "ses_7");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_adopt_of_a_chat_being_prepared_answers_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, gate) = boot_gated(&dir).await;
+    let since = s.host.calls().len();
+    let first = adopt_history(&s, "s1", "ses_7");
+    let second = async {
+        marked(&s, since).await;
+        let answer = adopt(&s, "s1", "fake-8", &folder(&s)).await;
+        std::fs::write(&gate, "").unwrap();
+        answer
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!(refused(&second), Some(AdoptRefusal::Started));
+    assert_eq!(first, Ok(loaded(2, "hi")));
+}
+
+#[tokio::test]
+async fn an_adopt_that_fails_or_is_refused_lets_the_next_turn_in() {
+    // Refused: another chat continues the session.
+    let s = boot(loading(vec![user_chunk("hi", None)]), json!({}), fast_run()).await;
+    assert_eq!(adopt(&s, "s1", "fake-7", &folder(&s)).await, ADOPTED);
+    s.host.answer(
+        "session::get",
+        json!({"meta": {"session_id": "s1", "message_count": 0}}),
+    );
+    let answer = adopt_history(&s, "s2", "fake-7").await.unwrap();
+    assert_eq!(refused(&answer), Some(AdoptRefusal::InUse));
+    assert_eq!(
+        s.turn("s2", "t1", json!({})).await,
+        Ok(json!({"accepted": true}))
+    );
+    s.completed("s2", "t1").await;
+    // Failed: a write the host refuses.
+    s.host
+        .answer_with("session::append-many", |_| Err("append failed".into()));
+    assert!(adopt_history(&s, "s3", "fake-9").await.is_err());
+    assert_eq!(
+        s.turn("s3", "t1", json!({})).await,
+        Ok(json!({"accepted": true}))
+    );
+    s.completed("s3", "t1").await;
 }

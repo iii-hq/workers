@@ -34,7 +34,7 @@ const BATCH_ROWS: usize = 200;
 const BATCH_BYTES: usize = 1024 * 1024;
 const FIRST_MESSAGE_CHARS: usize = 300;
 pub const LOAD_BUDGET: Duration = Duration::from_secs(60);
-const WRITE_BUDGET: Duration = Duration::from_secs(60);
+pub(crate) const WRITE_BUDGET: Duration = Duration::from_secs(60);
 pub const APPEND_MANY_TIMEOUT_MS: u64 = 30_000;
 const CUT_NOTICE_ID: &str = "e_continued_cut";
 const CONTINUED_NOTICE_ID: &str = "e_continued";
@@ -417,6 +417,7 @@ pub(crate) async fn write_history(
     session_id: &str,
     name: &str,
     history: &History,
+    budget: Duration,
 ) -> Result<HistoryAnswer, String> {
     let empty = HistoryAnswer {
         history: HistoryStatus::Empty,
@@ -426,14 +427,15 @@ pub(crate) async fn write_history(
     if history.rows.is_empty() {
         return Ok(empty);
     }
+    let deadline = Instant::now() + budget;
     // A failed lookup counts too: nothing goes into a chat whose messages are not known.
+    let payload = json!({"session_id": session_id});
     let chat = host
-        .call("session::get", json!({"session_id": session_id}), 10_000)
+        .call("session::get", payload, within(deadline, 10_000))
         .await;
     if !chat.is_ok_and(|chat| chat["meta"]["message_count"] == 0) {
         return Ok(empty);
     }
-    let deadline = Instant::now() + WRITE_BUDGET;
     let notice = |entry_id: &str, reason: &str, message: String| {
         json!({"session_id": session_id, "entry_id": entry_id,
                "custom": {"custom_type": "notice", "data": {"reason": reason, "message": message}}})
@@ -443,18 +445,34 @@ pub(crate) async fn write_history(
             "{name} holds more of this session than fits here: its earliest messages are not shown."
         );
         let payload = notice(CUT_NOTICE_ID, "history_cut", message);
-        write(host, deadline, "session::append", payload, WRITE_TIMEOUT_MS).await?;
+        write(
+            host,
+            deadline,
+            budget,
+            "session::append",
+            payload,
+            WRITE_TIMEOUT_MS,
+        )
+        .await?;
     }
     for messages in batches(&history.rows) {
         let payload = json!({"session_id": session_id, "messages": messages});
         let own = APPEND_MANY_TIMEOUT_MS;
-        write(host, deadline, "session::append-many", payload, own).await?;
+        write(host, deadline, budget, "session::append-many", payload, own).await?;
     }
     let message = format!(
         "Earlier messages of this session, as {name} replays them. {name} does not say when each was sent."
     );
     let payload = notice(CONTINUED_NOTICE_ID, "continued", message);
-    write(host, deadline, "session::append", payload, WRITE_TIMEOUT_MS).await?;
+    write(
+        host,
+        deadline,
+        budget,
+        "session::append",
+        payload,
+        WRITE_TIMEOUT_MS,
+    )
+    .await?;
     Ok(HistoryAnswer {
         history: HistoryStatus::Loaded,
         messages: history.messages,
@@ -462,26 +480,41 @@ pub(crate) async fn write_history(
     })
 }
 
+/// `own_ms`, or what is left of the budget ending at `deadline`, the smaller.
+fn within(deadline: Instant, own_ms: u64) -> u64 {
+    let left = deadline.saturating_duration_since(Instant::now());
+    own_ms.min(u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// One write of `write_history`, waiting `own_ms` or the budget left, the smaller.
 async fn write(
     host: &dyn Host,
     deadline: Instant,
+    budget: Duration,
     function_id: &str,
     payload: Value,
     own_ms: u64,
 ) -> Result<(), String> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        return Err(format!(
+    let late = || {
+        format!(
             "Could not write the earlier messages of this session within {} s.",
-            WRITE_BUDGET.as_secs()
-        ));
+            budget.as_secs()
+        )
+    };
+    if Instant::now() >= deadline {
+        return Err(late());
     }
-    let timeout_ms = own_ms.min(u64::try_from(left.as_millis()).unwrap_or(u64::MAX));
-    host.call(function_id, payload, timeout_ms)
-        .await
-        .map(drop)
-        .map_err(|e| format!("Could not write the earlier messages of this session: {e}"))
+    let result = host
+        .call(function_id, payload, within(deadline, own_ms))
+        .await;
+    match result {
+        Ok(_) => Ok(()),
+        // Cut short by the budget: the host's own timeout text would not say so.
+        Err(_) if Instant::now() >= deadline => Err(late()),
+        Err(e) => Err(format!(
+            "Could not write the earlier messages of this session: {e}"
+        )),
+    }
 }
 
 #[derive(Debug, PartialEq)]

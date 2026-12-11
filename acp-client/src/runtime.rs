@@ -8,7 +8,7 @@
 //! one's process first. Also the stop of a removed agent, the shutdown, and
 //! the boot sweep that settles the turns a stopped worker left.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -250,6 +250,8 @@ fn started(name: &str) -> AdoptResponse {
     }
 }
 
+const PREPARING: &str = "This chat is still being prepared. Send the message again in a moment.";
+
 pub(crate) fn cannot_resume(name: &str) -> String {
     format!("{name} cannot continue a session it started elsewhere.")
 }
@@ -274,6 +276,8 @@ pub struct Runs {
     /// Held by `Manager::adopt` from its check that the chat never ran to its
     /// write: two imports of one agent session at once would both pass.
     adopting: tokio::sync::Mutex<()>,
+    /// The chats an adopt is preparing; their turns are refused until it ends.
+    preparing: Mutex<HashSet<String>>,
     /// The tasks `<ns>::task` sent, by session id, until their turn ends.
     pub(crate) tasks: Mutex<HashMap<String, Task>>,
     /// What the conversations' background items share.
@@ -289,10 +293,14 @@ impl Runs {
         session_id: &str,
         key: &str,
         host: &Arc<dyn Host>,
-    ) -> (Arc<Conversation>, Option<Arc<Conversation>>) {
+    ) -> Result<(Arc<Conversation>, Option<Arc<Conversation>>), String> {
         let mut convs = lock(&self.conversations);
+        // Under the conversations lock, where adopt marks the chat.
+        if lock(&self.preparing).contains(session_id) {
+            return Err(PREPARING.to_string());
+        }
         if let Some(conv) = convs.get(session_id).filter(|c| c.key == key) {
-            return (conv.clone(), None);
+            return Ok((conv.clone(), None));
         }
         let conv = Arc::new(Conversation {
             key: key.to_string(),
@@ -302,7 +310,7 @@ impl Runs {
             background: Background::new(host.clone(), session_id, self.background_shared.clone()),
         });
         let replaced = convs.insert(session_id.to_string(), conv.clone());
-        (conv, replaced)
+        Ok((conv, replaced))
     }
 
     /// The background items of the conversation `session_id`, while the
@@ -463,7 +471,7 @@ impl Manager {
             ));
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
-        let (conv, replaced) = self.runs.conversation(&session_id, key, self.host());
+        let (conv, replaced) = self.runs.conversation(&session_id, key, self.host())?;
         let (events, events_rx) = mpsc::unbounded_channel();
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
@@ -621,19 +629,33 @@ impl Manager {
             );
         }
         // With nothing cached yet the turn falls back by itself when the agent refuses.
-        if let Some(cache) = self.cache(key).await
-            && !cache.caps.resume
-            && !cache.caps.load_session
+        let caps = self.cache(key).await.map(|cache| cache.caps);
+        if caps
+            .as_ref()
+            .is_some_and(|caps| !caps.resume && !caps.load_session)
         {
             return refuse(AdoptRefusal::CannotResume, cannot_resume(name));
         }
         let host = self.host().as_ref();
         let session_id = &req.session_id;
+        // Until adopt ends no turn starts in the chat, so none runs on a new agent session meanwhile.
+        let _preparing = {
+            let convs = lock(&self.runs.conversations);
+            if convs.contains_key(session_id)
+                || !lock(&self.runs.preparing).insert(session_id.clone())
+            {
+                return Ok(started(name));
+            }
+            Preparing(&self.runs, session_id.clone())
+        };
         let loaded = if req.history {
             if let Some(refused) = self.taken_elsewhere(key, name, session_id, id).await? {
                 return Ok(refused);
             }
-            Some(self.load_history(&entry, id, cwd).await)
+            Some(match caps {
+                Some(caps) if !caps.load_session => Loaded::CannotLoad,
+                _ => self.load_history(&entry, id, cwd).await,
+            })
         } else {
             None
         };
@@ -648,7 +670,10 @@ impl Manager {
         };
         let history = match loaded {
             None => None,
-            Some(Loaded::Replayed(h)) => Some(write_history(host, session_id, name, &h).await?),
+            Some(Loaded::Replayed(h)) => {
+                let budget = self.options.probe.history_write;
+                Some(write_history(host, session_id, name, &h, budget).await?)
+            }
             Some(Loaded::CannotLoad) => Some(nothing(HistoryStatus::Empty)),
             Some(Loaded::Failed(error)) => {
                 tracing::warn!(agent = %key, %session_id, %error, "the agent could not load the session's earlier messages");
@@ -878,6 +903,15 @@ impl Manager {
             stop_reason: StopReason::Error,
         };
         writer.apply(vec![close]).await;
+    }
+}
+
+/// Takes the chat out of `Runs::preparing` when its adopt ends, however it ends.
+struct Preparing<'a>(&'a Runs, String);
+
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.preparing).remove(&self.1);
     }
 }
 

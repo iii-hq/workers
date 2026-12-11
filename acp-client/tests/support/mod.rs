@@ -467,6 +467,8 @@ pub fn options(run: RunTimings, engine_url: Option<&str>) -> acp_client::manager
         auth_status: Duration::from_secs(1),
         list: Duration::from_secs(2),
         history: Duration::from_secs(2),
+        // As in production, so a write's own timeout shows; a test of the budget shortens it.
+        history_write: Duration::from_secs(60),
     };
     ManagerOptions {
         probe,

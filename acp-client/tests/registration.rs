@@ -38,6 +38,7 @@ fn timings() -> ProbeTimings {
         auth_status: Duration::from_secs(1),
         list: Duration::from_secs(1),
         history: Duration::from_secs(1),
+        history_write: Duration::from_secs(1),
     }
 }
 
