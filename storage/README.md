@@ -475,7 +475,7 @@ rules that deny agents (or hold for approval) `putObject`, `deleteObject` and
   matches is an empty page.
   `next_cursor` is present while more remain; `storage` sends it back as
   `cursor` unchanged and never reads it, so it can be any string (a page
-  token, an offset). When `bucket` names nothing the worker can serve, answer
+  token, an offset), but never the `cursor` the page was asked from. When `bucket` names nothing the worker can serve, answer
   `OBJECT_NOT_FOUND`: `storage::testBucket` then reports `bucket_missing`.
 - `copyObject` copies inside the worker. `storage` calls it only when both
   buckets name the same worker. Setting any of `content_type`, `cache_control`
