@@ -190,7 +190,12 @@ const IO_CHUNK_SIZE: usize = 8 * 1024;
 /// (rare — a wedged session produces a per-session `Error` frame and
 /// does not bring the dispatcher down).
 pub fn run(port_path: &Path) -> anyhow::Result<()> {
-    let writer_file = OpenOptions::new().read(true).write(true).open(port_path)?;
+    run_on(OpenOptions::new().read(true).write(true).open(port_path)?)
+}
+
+/// [`run`] on an open channel: the virtio-console port of a VM, or the
+/// socket of a jail (`crate::jail`).
+pub fn run_on(writer_file: File) -> anyhow::Result<()> {
     let reader_file = writer_file.try_clone()?;
     let writer = spawn_writer_thread(writer_file);
     let sessions: SessionRegistry = Arc::new(Mutex::new(HashMap::new()));

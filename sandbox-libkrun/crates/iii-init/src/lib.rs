@@ -36,6 +36,8 @@ pub mod supervisor;
 #[cfg(target_os = "linux")]
 pub mod fs_handler;
 #[cfg(target_os = "linux")]
+pub mod jail;
+#[cfg(target_os = "linux")]
 pub mod worker_env;
 
 #[cfg(target_os = "linux")]

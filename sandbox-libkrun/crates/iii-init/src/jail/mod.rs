@@ -1,0 +1,487 @@
+//! `iii-jail`: the jail boundary of sandbox-libkrun. Where a VM boots
+//! iii-init, a jail runs the same shell dispatcher as PID 1 of new Linux
+//! namespaces on the host's kernel, with no capabilities.
+//!
+//! ```text
+//! __jail-boot ── exec ─> iii-jail run (A): unshare, one mapped id, TAP eth0
+//!                         │  ctl socket: "tap" + fd, then "ready"
+//!                         └─ fork ─> B, PID 1: overlay root, pivot_root,
+//!                                    drop capabilities, shell dispatcher
+//!                                    on the shell socket, reap children
+//! ```
+//!
+//! The jail has its own user, mount, network, PID, IPC and UTS namespaces.
+//! One id is mapped: the host user is uid 0 inside, a label only. There is no
+//! cgroup limit (`memory_mb` caps only the tmpfs mounts).
+
+pub mod install;
+pub mod net;
+pub mod root;
+pub mod sys;
+
+use std::os::fd::{FromRawFd, RawFd};
+use std::path::{Path, PathBuf};
+
+use net::NetConfig;
+use sys::{Fail, Res, check, cloexec, send_fd, send_msg, wait_for};
+
+/// What `iii-jail run` takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunArgs {
+    /// SEQPACKET socket to `__jail-boot`: the TAP fd, then `ready`.
+    pub ctl_fd: RawFd,
+    /// Stream socket the shell dispatcher serves, as a VM's `iii.exec` port.
+    pub shell_fd: RawFd,
+    /// The image: the overlay's read-only lower.
+    pub rootfs: PathBuf,
+    /// The sandbox's folder for the upper, work and root folders.
+    pub state: PathBuf,
+    /// The guest side of the host's stack; `None`: no network.
+    pub net: Option<NetConfig>,
+    /// The size of each tmpfs, in MiB.
+    pub tmpfs_mb: u32,
+}
+
+impl RunArgs {
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let mut out = RunArgs {
+            ctl_fd: -1,
+            shell_fd: -1,
+            rootfs: PathBuf::new(),
+            state: PathBuf::new(),
+            net: None,
+            tmpfs_mb: 512,
+        };
+        let mut it = args.iter();
+        while let Some(flag) = it.next() {
+            let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
+            let number = |v: &str| v.parse().map_err(|_| format!("{flag} {v:?}: not a number"));
+            match flag.as_str() {
+                "--ctl-fd" => out.ctl_fd = number(value)?,
+                "--shell-fd" => out.shell_fd = number(value)?,
+                "--rootfs" => out.rootfs = PathBuf::from(value),
+                "--state" => out.state = PathBuf::from(value),
+                "--net" => out.net = Some(NetConfig::parse(value)?),
+                "--tmpfs-mb" => {
+                    out.tmpfs_mb = value
+                        .parse()
+                        .map_err(|_| format!("{flag} {value:?}: not a number"))?
+                }
+                other => return Err(format!("unknown flag {other}")),
+            }
+        }
+        if out.ctl_fd < 0 || out.shell_fd < 0 {
+            return Err("--ctl-fd and --shell-fd are required".into());
+        }
+        if !out.rootfs.is_absolute() || !out.state.is_absolute() {
+            return Err("--rootfs and --state must be absolute paths".into());
+        }
+        Ok(out)
+    }
+}
+
+const USAGE: &str = "usage: iii-jail run --ctl-fd N --shell-fd N --rootfs DIR --state DIR \
+                     [--net IP,GW,MAC,MTU] [--tmpfs-mb N]\n       \
+                     iii-jail probe --dir DIR\n       \
+                     sudo iii-jail install | uninstall";
+
+/// The `iii-jail` command; `args` as from `std::env::args`.
+pub fn main(args: Vec<String>) -> i32 {
+    let rest = args.get(2..).unwrap_or_default();
+    match args.get(1).map(String::as_str) {
+        Some("run") => match RunArgs::parse(rest) {
+            Ok(run_args) => run(&run_args),
+            Err(e) => usage_error(&e),
+        },
+        Some("probe") => match rest {
+            [flag, dir] if flag == "--dir" => probe(Path::new(dir)),
+            _ => usage_error("probe takes --dir DIR"),
+        },
+        Some("install") => report(install::install()),
+        Some("uninstall") => report(install::uninstall()),
+        Some("--version") => {
+            println!("iii-jail {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        _ => usage_error("no command"),
+    }
+}
+
+fn usage_error(msg: &str) -> i32 {
+    eprintln!("iii-jail: {msg}\n{USAGE}");
+    2
+}
+
+fn report(result: Result<(), String>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("iii-jail: {e}");
+            1
+        }
+    }
+}
+
+fn die(fail: Fail) -> ! {
+    eprintln!("iii-jail: {fail}");
+    std::process::exit(111)
+}
+
+fn set_pdeathsig() {
+    // SAFETY: plain prctl.
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+}
+
+/// New user, mount, network, PID, IPC and UTS namespaces, with the host
+/// user as uid 0 (and its group as gid 0) inside, and nothing else mapped.
+fn enter_namespaces() -> Res<()> {
+    // SAFETY: no failure mode.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let flags = libc::CLONE_NEWUSER
+        | libc::CLONE_NEWNS
+        | libc::CLONE_NEWNET
+        | libc::CLONE_NEWPID
+        | libc::CLONE_NEWIPC
+        | libc::CLONE_NEWUTS;
+    // SAFETY: plain unshare.
+    check(
+        unsafe { libc::unshare(flags) },
+        "unshare(user, mount, net, pid, ipc, uts)",
+    )?;
+    sys::write_file("/proc/self/setgroups", "deny")?;
+    sys::write_file("/proc/self/uid_map", &format!("0 {uid} 1"))?;
+    sys::write_file("/proc/self/gid_map", &format!("0 {gid} 1"))?;
+    Ok(())
+}
+
+/// Process A. It never returns.
+fn run(args: &RunArgs) -> i32 {
+    set_pdeathsig();
+    if let Err(e) = cloexec(args.ctl_fd).and_then(|()| cloexec(args.shell_fd)) {
+        die(e)
+    }
+    if let Err(e) = enter_namespaces() {
+        die(e)
+    }
+    if let Some(net) = &args.net {
+        let tap = net::open_tap().unwrap_or_else(|e| die(e));
+        use std::os::fd::AsRawFd;
+        if let Err(e) = send_fd(args.ctl_fd, b"tap", tap.as_raw_fd()) {
+            die(sys::fail("send the TAP to the host", e))
+        }
+        drop(tap);
+        if let Err(e) = net::configure(net) {
+            die(e)
+        }
+    }
+    // SAFETY: single-threaded here.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        die(sys::fail("fork (PID 1)", std::io::Error::last_os_error()))
+    }
+    if pid == 0 {
+        init(args);
+    }
+    // Only PID 1 holds the sockets: the host sees them close when it ends.
+    // SAFETY: closing fds this process owns.
+    unsafe {
+        libc::close(args.shell_fd);
+        libc::close(args.ctl_fd);
+    }
+    wait_for(pid)
+}
+
+/// Process B: PID 1 of the jail. It never returns.
+fn init(args: &RunArgs) -> ! {
+    set_pdeathsig();
+    let name = "jail";
+    // SAFETY: valid buffer.
+    if let Err(e) = check(
+        unsafe { libc::sethostname(name.as_ptr().cast(), name.len()) },
+        "sethostname",
+    ) {
+        die(e)
+    }
+    // The VM's init runs with the kernel's 022.
+    // SAFETY: no failure mode.
+    unsafe { libc::umask(0o022) };
+    if let Err(e) = root::build(&args.rootfs, &args.state, args.tmpfs_mb)
+        .and_then(|()| root::name_files(args.net.as_ref().map(|n| n.gateway)))
+    {
+        die(e)
+    }
+    raise_nofile();
+    // A child that never exits, so the reap loop below always has one to
+    // wait for (the VM's has the `sleep infinity` worker). Forked before any
+    // thread.
+    // SAFETY: single-threaded here; the child only calls pause().
+    match unsafe { libc::fork() } {
+        0 => loop {
+            // SAFETY: async-signal-safe.
+            unsafe { libc::pause() };
+        },
+        pid if pid < 0 => die(sys::fail(
+            "fork (the holder)",
+            std::io::Error::last_os_error(),
+        )),
+        _ => {}
+    }
+    if let Err(e) = drop_capabilities() {
+        die(e)
+    }
+    let _ = send_msg(args.ctl_fd, b"ready");
+    // SAFETY: closing an fd this process owns.
+    unsafe { libc::close(args.ctl_fd) };
+
+    // SAFETY: the shell fd is owned by this process from here on.
+    let shell = unsafe { std::fs::File::from_raw_fd(args.shell_fd) };
+    std::thread::Builder::new()
+        .name("iii-jail-shell".into())
+        .spawn(move || {
+            if let Err(e) = crate::shell_dispatcher::run_on(shell) {
+                eprintln!("iii-jail: shell dispatcher: {e}");
+            }
+            // The host closed the channel: the sandbox is over.
+            // SAFETY: ends the process; PID 1's exit ends the jail.
+            unsafe { libc::_exit(0) }
+        })
+        .unwrap_or_else(|e| die(sys::fail("spawn the dispatcher", e)));
+    reap()
+}
+
+/// PID 1's loop, as iii-init's: hand each exit to its exec session.
+fn reap() -> ! {
+    use nix::sys::wait::WaitStatus;
+    loop {
+        match crate::child_exits::wait_any() {
+            Ok(WaitStatus::Exited(pid, code)) => {
+                crate::child_exits::dispatch_exit(pid.as_raw(), code);
+            }
+            Ok(WaitStatus::Signaled(pid, sig, _)) => {
+                crate::child_exits::dispatch_exit(pid.as_raw(), 128 + sig as i32);
+            }
+            Ok(_) | Err(nix::Error::EINTR) => {}
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+}
+
+/// The soft `RLIMIT_NOFILE` up to 65536, as iii-init raises it, within the
+/// hard limit the host gave (only the host's root can raise that).
+fn raise_nofile() {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: valid out pointer.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } == 0 {
+        lim.rlim_cur = lim.rlim_cur.max(65_536).min(lim.rlim_max);
+        // SAFETY: valid pointer.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) };
+    }
+}
+
+const SECBIT_NOROOT: libc::c_ulong = 1 << 0;
+const SECBIT_NOROOT_LOCKED: libc::c_ulong = 1 << 1;
+const LINUX_CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+
+#[repr(C)]
+struct CapHeader {
+    version: u32,
+    pid: libc::c_int,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct CapData {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
+/// No capability for PID 1 and all it starts, and no way to get one back:
+/// uid 0 inside gains none at execve, and setuid files are inert.
+fn drop_capabilities() -> Res<()> {
+    // SAFETY: plain prctl calls.
+    unsafe {
+        check(
+            libc::prctl(
+                libc::PR_SET_SECUREBITS,
+                SECBIT_NOROOT | SECBIT_NOROOT_LOCKED,
+                0,
+                0,
+                0,
+            ),
+            "prctl(PR_SET_SECUREBITS)",
+        )?;
+        for cap in 0..64 {
+            libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0);
+        }
+        libc::prctl(
+            libc::PR_CAP_AMBIENT,
+            libc::PR_CAP_AMBIENT_CLEAR_ALL,
+            0,
+            0,
+            0,
+        );
+    }
+    let header = CapHeader {
+        version: LINUX_CAPABILITY_VERSION_3,
+        pid: 0,
+    };
+    let data = [CapData::default(); 2];
+    // SAFETY: header and two data entries, as version 3 wants.
+    let ret = unsafe { libc::syscall(libc::SYS_capset, &header, data.as_ptr()) };
+    check(ret as libc::c_int, "capset (drop all)")?;
+    // SAFETY: plain prctl.
+    check(
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) },
+        "prctl(PR_SET_NO_NEW_PRIVS)",
+    )?;
+    Ok(())
+}
+
+/// Whether a jail works here: the namespaces, the id maps, a TAP, an overlay
+/// with `userxattr` in `dir`, and a `/proc` of a new PID namespace. Exit 0
+/// when all work; else the failed step is on stderr.
+fn probe(dir: &Path) -> i32 {
+    let base = dir.to_path_buf();
+    let code = match std::fs::create_dir_all(dir) {
+        Ok(()) => {
+            // SAFETY: single-threaded.
+            match unsafe { libc::fork() } {
+                0 => {
+                    set_pdeathsig();
+                    if let Err(e) = probe_steps(dir) {
+                        die(e)
+                    }
+                    std::process::exit(0)
+                }
+                pid if pid > 0 => wait_for(pid),
+                _ => {
+                    eprintln!("iii-jail: fork: {}", std::io::Error::last_os_error());
+                    1
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("iii-jail: mkdir {}: {e}", dir.display());
+            1
+        }
+    };
+    let _ = sys::remove_tree(&base);
+    code
+}
+
+fn probe_steps(dir: &Path) -> Res<()> {
+    enter_namespaces()?;
+    drop(net::open_tap()?);
+    sys::mount("none", "/", None, libc::MS_REC | libc::MS_PRIVATE, None)?;
+    let d = dir
+        .to_str()
+        .ok_or_else(|| sys::fail("--dir", std::io::Error::other("not UTF-8")))?;
+    for sub in ["lower", "upper", "work", "merged", "proc"] {
+        sys::mkdir_p(&format!("{d}/{sub}"))?;
+    }
+    sys::write_file(&format!("{d}/lower/file"), "lower")?;
+    let data = format!("lowerdir={d}/lower,upperdir={d}/upper,workdir={d}/work,userxattr");
+    sys::mount(
+        "overlay",
+        &format!("{d}/merged"),
+        Some("overlay"),
+        0,
+        Some(&data),
+    )?;
+    sys::write_file(&format!("{d}/merged/file"), "upper")?;
+    sys::mount(
+        "tmpfs",
+        &format!("{d}/merged"),
+        Some("tmpfs"),
+        libc::MS_NOSUID,
+        Some("size=1m"),
+    )?;
+    // SAFETY: single-threaded.
+    match unsafe { libc::fork() } {
+        0 => {
+            let ret = sys::mount("proc", &format!("{d}/proc"), Some("proc"), 0, None);
+            std::process::exit(if ret.is_ok() { 0 } else { 3 })
+        }
+        pid if pid > 0 => match wait_for(pid) {
+            0 => Ok(()),
+            _ => Err(sys::fail(
+                "mount proc in a new PID namespace",
+                std::io::Error::from_raw_os_error(libc::EPERM),
+            )),
+        },
+        _ => Err(sys::fail("fork", std::io::Error::last_os_error())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn run_args_parse_every_flag() {
+        let parsed = RunArgs::parse(&args(&[
+            "--ctl-fd",
+            "3",
+            "--shell-fd",
+            "4",
+            "--rootfs",
+            "/cache/img",
+            "--state",
+            "/tmp/sb/jail",
+            "--net",
+            "100.96.0.2,100.96.0.1,02:6d:73:00:00:02,1500",
+            "--tmpfs-mb",
+            "256",
+        ]))
+        .unwrap();
+        assert_eq!((parsed.ctl_fd, parsed.shell_fd), (3, 4));
+        assert_eq!(parsed.rootfs, PathBuf::from("/cache/img"));
+        assert_eq!(parsed.tmpfs_mb, 256);
+        assert!(parsed.net.is_some());
+    }
+
+    #[test]
+    fn run_args_refuse_what_cannot_run() {
+        for bad in [
+            &["--ctl-fd", "3"][..],
+            &[
+                "--ctl-fd",
+                "3",
+                "--shell-fd",
+                "4",
+                "--rootfs",
+                "rel",
+                "--state",
+                "/s",
+            ],
+            &[
+                "--ctl-fd",
+                "x",
+                "--shell-fd",
+                "4",
+                "--rootfs",
+                "/r",
+                "--state",
+                "/s",
+            ],
+            &["--bogus", "1"],
+            &["--ctl-fd"],
+        ] {
+            assert!(RunArgs::parse(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn main_without_a_command_is_a_usage_error() {
+        assert_eq!(main(args(&["iii-jail"])), 2);
+        assert_eq!(main(args(&["iii-jail", "probe"])), 2);
+    }
+}
