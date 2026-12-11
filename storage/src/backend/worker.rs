@@ -188,6 +188,10 @@ struct Failure {
     cap: Option<u64>,
     /// The offset of a ranged read.
     offset: Option<u64>,
+    /// The length of a ranged read: no span it covers is longer.
+    length: Option<u64>,
+    /// The length of the body a write sent: the size of what was refused.
+    body: Option<u64>,
 }
 
 /// The `error` of a provider's reply: `{ code, message?, size?, cap? }`.
@@ -232,7 +236,13 @@ fn provider_failure(function_id: &str, error: &Value, context: Failure) -> Backe
         ("PROVIDER_AUTH_FAILED", _) => BackendError::AuthFailed(error.message),
         // Too large is only true of a size past the cap: a caller that
         // trims to the cap must then succeed.
-        ("OBJECT_TOO_LARGE", Some(size)) if cap.is_some_and(|cap| size > cap) => {
+        // It must also be the size of what was asked: the body a write sent,
+        // no more than a ranged read's length.
+        ("OBJECT_TOO_LARGE", Some(size))
+            if cap.is_some_and(|cap| size > cap)
+                && context.body.is_none_or(|body| body == size)
+                && context.length.is_none_or(|length| size <= length) =>
+        {
             BackendError::ObjectTooLarge {
                 actual_size: size,
                 cap: cap.unwrap_or_default(),
@@ -346,6 +356,7 @@ impl Backend for WorkerBackend {
                 // One call carries at most the inline cap.
                 Failure {
                     cap: Some(INLINE_BODY_CAP),
+                    body: Some(size),
                     ..Failure::default()
                 },
             )
@@ -375,6 +386,8 @@ impl Backend for WorkerBackend {
         let context = Failure {
             cap: Some(cap),
             offset: req.range.map(|range| range.offset),
+            length: req.range.and_then(|range| range.length),
+            ..Failure::default()
         };
         let reply: GetReply = self
             .invoke(
@@ -1219,6 +1232,59 @@ mod tests {
                     cap: 4
                 }
             ),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn too_large_for_something_other_than_was_asked_is_a_provider_error() {
+        let too_large = |size: u64| {
+            Canned::new(Ok(
+                json!({ "error": { "code": "OBJECT_TOO_LARGE", "size": size } }),
+            ))
+        };
+        let is_provider_error = |err: BackendError| matches!(&err, BackendError::Provider { inner_code: Some(code), .. } if code == "OBJECT_TOO_LARGE");
+        // A 6-byte put refused as 20 MiB.
+        let err = backend(too_large(20 * 1024 * 1024))
+            .put(PutReq {
+                key: "k".into(),
+                body: b"abcdef".to_vec(),
+                content_type: "text/plain".into(),
+                cache_control: None,
+                metadata: HashMap::new(),
+            })
+            .await
+            .unwrap_err();
+        assert!(is_provider_error(err));
+        // A 2 MiB ranged read refused with the 30 MiB of the whole object.
+        let err = backend(too_large(30 * 1024 * 1024))
+            .get(GetReq {
+                key: "k".into(),
+                range: Some(ByteRange {
+                    offset: 0,
+                    length: Some(2 * 1024 * 1024),
+                }),
+                max_inline_bytes: Some(1024 * 1024),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(is_provider_error(err));
+        // The span asked for, over the cap: really too large.
+        let err = backend(too_large(2 * 1024 * 1024))
+            .get(GetReq {
+                key: "k".into(),
+                range: Some(ByteRange {
+                    offset: 0,
+                    length: Some(2 * 1024 * 1024),
+                }),
+                max_inline_bytes: Some(1024 * 1024),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, BackendError::ObjectTooLarge { .. }),
             "{err:?}"
         );
     }

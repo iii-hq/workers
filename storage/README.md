@@ -487,25 +487,29 @@ rules that deny agents (or hold for approval) `putObject`, `deleteObject` and
 - `headObject` returns no checksums: `checksum_mode` gets none back.
 
 **Failures are replies.** An expected failure is the reply
-`{ "error": { "code", "message", "size"?, "cap"? } }`, with the code `storage`
-itself answers: `OBJECT_NOT_FOUND`; `PROVIDER_AUTH_FAILED` (the service
-refused the worker's credentials); `OBJECT_TOO_LARGE` with `size` (and `cap`,
-the service's own limit, when it is lower than `max_bytes` or than 10 MiB for
-a `putObject`; always, from `copyObject`, which storage holds to no limit);
-`INVALID_RANGE` with `size`. Any other code,
-`OBJECT_TOO_LARGE` / `INVALID_RANGE` without `size`, an `INVALID_RANGE` for a
-request whose offset is not past that `size`, or an `OBJECT_TOO_LARGE` whose
-`size` does not exceed the cap (send `cap` when the service's limit is
-lower), reaches the caller as
-`PROVIDER_ERROR` with that code as `inner_code` (`RATE_LIMITED`,
-`QUOTA_EXCEEDED`). `deleteObject` answering `OBJECT_NOT_FOUND` is
-`{ deleted: false }`. From `copyObject`, `OBJECT_NOT_FOUND` means the source
-object is missing and is reported against the source; a destination the
-worker cannot write to is another code. Failures travel in the reply
-because SDKs differ in how a thrown error's code reaches the caller (the Node
-SDK sends every thrown error as `invocation_failed`); a reply reads the same
-from every language. A thrown error is `PROVIDER_ERROR` with the engine's code
-as `inner_code`; a reply outside this contract is `PROVIDER_ERROR` with
+`{ "error": { "code", "message", "size"?, "cap"? } }`. Failures travel in the
+reply because SDKs differ in how a thrown error's code reaches the caller (the
+Node SDK sends every thrown error as `invocation_failed`); a reply reads the
+same from every language. `storage` answers its caller with its own code when
+the reply is consistent with the request:
+
+- `OBJECT_NOT_FOUND`: the object is missing. From `deleteObject` it is
+  `{ deleted: false }`; from `copyObject` it means the source is missing and is
+  reported against the source (a destination the worker cannot write to is
+  another code).
+- `PROVIDER_AUTH_FAILED`: the service refused the worker's credentials.
+- `OBJECT_TOO_LARGE` with `size`: the size of what was asked (the body a
+  `putObject` sent; for a `getObject`, the span, no more than its `length`),
+  over the cap. The cap is `max_bytes` for a read and 10 MiB for a write; send
+  `cap` when the service's own limit is lower. `copyObject` is held to no
+  limit by `storage`, so its `OBJECT_TOO_LARGE` needs `cap`.
+- `INVALID_RANGE` with `size`: the object's size, which the requested
+  `offset` is past.
+
+Any other code, and any of these that does not hold as described, reaches the
+caller as `PROVIDER_ERROR` with that code as `inner_code` (`RATE_LIMITED`,
+`QUOTA_EXCEEDED`). A thrown error is `PROVIDER_ERROR` with the engine's code as
+`inner_code`; a reply outside this contract is `PROVIDER_ERROR` with
 `inner_code: INVALID_REPLY` naming the field; no answer in `timeout_ms` is
 `PROVIDER_ERROR` with `inner_code: TIMEOUT`.
 
