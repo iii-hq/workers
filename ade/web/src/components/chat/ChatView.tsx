@@ -1,6 +1,5 @@
 import {
   ArrowLeft,
-  Folder,
   Info,
   PanelRight,
   PanelRightClose,

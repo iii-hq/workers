@@ -9,7 +9,7 @@
  * focusable itself, so Enter or Space on it opens the viewer the same way.
  */
 
-import { Loader2, TriangleAlert } from 'lucide-react'
+import { Loader2, TriangleAlert } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
