@@ -134,16 +134,23 @@ export function ReplyPictures({
   )
 }
 
+/** The content blocks of a settled call's result: `functionResultOutput`'s
+    `{content, details}`, or a failed call's `{error: {content}}`. */
+function resultContent(output: unknown): unknown {
+  if (!output || typeof output !== 'object') return undefined
+  const { content, error } = output as { content?: unknown; error?: unknown }
+  if (content !== undefined) return content
+  return error && typeof error === 'object'
+    ? (error as { content?: unknown }).content
+    : undefined
+}
+
 /**
- * The `image` blocks of a settled call's result (`functionResultOutput`'s
- * `{content, details}`), as attachments; none for an error or any other
- * shape.
+ * The `image` blocks of a settled call's result, a failed one's included
+ * (`functionResultOutput`), as attachments; none for any other shape.
  */
 export function resultPictures(output: unknown): Attachment[] {
-  const content =
-    output && typeof output === 'object'
-      ? (output as { content?: unknown }).content
-      : undefined
+  const content = resultContent(output)
   if (!Array.isArray(content)) return []
   const blocks = content.filter(
     (

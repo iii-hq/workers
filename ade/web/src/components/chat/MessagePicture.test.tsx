@@ -172,8 +172,22 @@ describe('resultPictures', () => {
     ])
   })
 
-  it('finds none in an error or another shape', () => {
+  it("reads a failed call's pictures from its error, and none from another shape", () => {
+    const failed = {
+      error: {
+        kind: 'function_error',
+        message: 'the page timed out',
+        content: [
+          { type: 'text', text: 'the page timed out' },
+          { type: 'image', mime: 'image/png', data: '', attachment_id: 'a_3' },
+        ],
+      },
+    }
+    expect(resultPictures(failed)).toMatchObject([
+      { id: 'a_3', attachmentId: 'a_3', type: 'image/png' },
+    ])
     expect(resultPictures({ error: { kind: 'function_error' } })).toEqual([])
+    expect(resultPictures({ error: 'boom' })).toEqual([])
     expect(resultPictures('done')).toEqual([])
     expect(resultPictures(null)).toEqual([])
   })
