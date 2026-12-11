@@ -1,5 +1,6 @@
-//! `email::on-new-mail`: the observable function an IMAP `IDLE` push calls
-//! once per new message, and the dispatcher that calls it.
+//! `email::on-new-mail`: the observable function the IMAP listener calls for
+//! each new message (possibly more than once), and the dispatcher that calls
+//! it.
 
 pub mod dispatcher;
 pub mod new_mail;
@@ -13,6 +14,7 @@ pub struct Event {
     pub account: String,
     pub folder: String,
     pub uid: u32,
+    pub uid_validity: Option<u32>,
     pub message_id: Option<String>,
     pub from: Option<String>,
     pub subject: Option<String>,

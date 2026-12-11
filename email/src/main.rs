@@ -93,7 +93,10 @@ async fn main() -> Result<()> {
     let dispatcher: Arc<dyn email::events::dispatcher::EventDispatcher> = Arc::new(
         email::events::dispatcher::EngineDispatcher::new(iii.clone()),
     );
-    let state = AppState::new(cfg, dispatcher);
+    let marks: Arc<dyn email::provider::imap::resume::MarkStore> = Arc::new(
+        email::provider::imap::state_marks::StateMarks::new(iii.clone()),
+    );
+    let state = AppState::new(cfg, dispatcher, marks);
 
     email::handlers::register_all(&iii, &state);
     email::events::new_mail::register(&iii);

@@ -18,6 +18,8 @@ use crate::events::dispatcher::EventDispatcher;
 use crate::provider::credential::{Credential, LoginError, XOAuth2, login_with_refresh};
 
 use super::Session;
+use super::lost_fetches::LostFetches;
+use super::resume::{Place, Resume};
 
 /// A logged-in session with `folder` selected.
 pub struct Opened {
@@ -25,6 +27,8 @@ pub struct Opened {
     /// Unix seconds the access token it logged in with stops being valid,
     /// when it logged in with one whose store said.
     pub expires_at: Option<i64>,
+    /// The login it signed in as; the resume mark is kept per login.
+    pub login: String,
 }
 
 pub async fn open_and_select(
@@ -45,6 +49,7 @@ pub async fn open_and_select(
             Ok(Opened {
                 session,
                 expires_at: cred.expires_at(),
+                login: cred.username().to_string(),
             })
         },
     )
@@ -127,6 +132,7 @@ pub async fn run_until_shutdown(
     folder: String,
     cfg: Arc<WorkerConfig>,
     dispatcher: Arc<dyn EventDispatcher>,
+    resume: Resume,
 ) {
     let acct_cfg = match cfg.accounts.get(&account) {
         Some(a) => a.clone(),
@@ -144,6 +150,7 @@ pub async fn run_until_shutdown(
     };
 
     let attempts = Arc::new(Mutex::new(0u32));
+    let lost_fetches = Arc::new(LostFetches::default());
 
     loop {
         let connect_attempt = {
@@ -154,7 +161,9 @@ pub async fn run_until_shutdown(
             super::reconnect::backoff(connect_attempt).await;
         }
 
-        let session = match open_and_select(
+        // The login is read anew on every pass: a credential that now signs
+        // in to another mailbox gets that mailbox's mark.
+        let (session, login) = match open_and_select(
             &account,
             &folder,
             &imap_cfg,
@@ -165,7 +174,7 @@ pub async fn run_until_shutdown(
             Ok(opened) => {
                 let mut g = attempts.lock().await;
                 *g = 0;
-                opened.session
+                (opened.session, opened.login)
             }
             Err(e) => {
                 tracing::warn!(
@@ -182,15 +191,29 @@ pub async fn run_until_shutdown(
         };
 
         // Hand the session to the IDLE loop; returns only when the connection
-        // dies or shutdown fires. No timer-based polling inside.
-        if let Err(e) =
-            super::idle::run(session, dispatcher.clone(), account.clone(), folder.clone()).await
-        {
+        // dies or shutdown fires. No timer-based polling inside. It logs in
+        // anew above on every pass, then catches up from the stored mark.
+        let feed = super::idle::Feed {
+            dispatcher: dispatcher.clone(),
+            marks: resume.marks.clone(),
+            place: Place {
+                account: account.clone(),
+                host: imap_cfg.host.clone(),
+                port: imap_cfg.port,
+                login,
+                folder: folder.clone(),
+            },
+            max_catch_up: resume.max_catch_up.clone(),
+            lost_fetches: lost_fetches.clone(),
+        };
+        if let Err(e) = super::idle::run(session, feed).await {
             tracing::warn!(account = %account, folder = %folder, error = %e, "imap IDLE loop exited");
         }
 
+        // A login that works says nothing about the next fetch: sessions that
+        // keep ending on one wait longer each time.
         let mut g = attempts.lock().await;
-        *g = (*g).saturating_add(1);
+        *g = (*g).saturating_add(1).max(lost_fetches.sessions());
     }
 }
 

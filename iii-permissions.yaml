@@ -24,6 +24,9 @@ rules:
   - '!iii::durable::publish'
   - '!email::on-config-change'
   - '!email::config-status'
+  # email: the IDLE listener's new-mail marks, kept in its private state
+  # namespace; a mark's key names the login, and moving a mark replays mail.
+  - '!email::state::*'
   # Provider credentials live in the `llm-router` configuration entry. Agents
   # must never resolve a secret through router internals, self-register a
   # provider, poison the model catalog, or rewrite the configuration value

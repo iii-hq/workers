@@ -34,6 +34,7 @@ Feature: --manifest emits the registry payload
     And  the manifest default limits.max_recipients is 100
     And  the manifest default limits.send_timeout_ms is 30000
     And  the manifest default limits.imap_connect_timeout_ms is 15000
+    And  the manifest default limits.max_catch_up_messages is 100
 
   Scenario: --help describes the worker
     When I run `email --help`
