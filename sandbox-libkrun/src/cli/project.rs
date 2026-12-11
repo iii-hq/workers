@@ -847,10 +847,12 @@ scripts:
     }
 
     #[test]
-    fn validate_keys_names_a_non_string_repo() {
-        let d = doc("name: w\nrepo: 123\n");
-        let err = validate_manifest_keys(&d, &dummy_manifest_path()).unwrap_err();
-        assert!(err.contains("`repo` must be a string"), "got: {err}");
+    fn a_non_string_repo_still_loads() {
+        // `repo` is never read; a bundle that loaded while it was an unknown
+        // key must keep loading now that it is a known one.
+        let d = doc("name: w\nrepo: 123\nscripts:\n  start: node index.js\n");
+        assert!(validate_manifest_keys(&d, &dummy_manifest_path()).is_ok());
+        assert!(project_from_doc(&d, &dummy_manifest_path()).is_some());
     }
 
     #[test]

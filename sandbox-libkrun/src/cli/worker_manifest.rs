@@ -79,9 +79,10 @@ pub struct WorkerManifest {
     pub license: Option<String>,
 
     // The worker's source repository, which the Registry's publishing guide
-    // (https://iii.dev/registry/publish) puts in `iii.worker.yaml`. Accepted,
-    // never read.
-    pub repo: Option<String>,
+    // (https://iii.dev/registry/publish) puts in `iii.worker.yaml`. Accepted
+    // in any shape and never read, so a bundle that loaded while `repo` was an
+    // unknown key still loads.
+    pub repo: Option<YamlValue>,
 
     pub config: Option<YamlValue>,
 
@@ -185,7 +186,6 @@ fn shape_problems(doc: &YamlValue) -> Vec<String> {
         "deploy",
         "manifest",
         "license",
-        "repo",
     ] {
         if let Some(v) = present(doc.get(field))
             && v.as_str().is_none()
