@@ -1173,6 +1173,18 @@
               "null"
             ]
           },
+          "todo": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TodoList"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The agent's own execution list, when the session has one. Lean and verbose, so a parent watching a child sees it."
+          },
           "transient_resumes": {
             "description": "Transient resumes the turn spent in all. Verbose only.",
             "format": "uint32",
@@ -1241,6 +1253,68 @@
             "type": "string"
           }
         ]
+      },
+      "TodoItem": {
+        "properties": {
+          "detail": {
+            "description": "What to do in the step and how to tell it is done, one line, up to 300 characters.",
+            "maxLength": 300,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "The phase the step belongs to, one line, up to 40 characters.",
+            "maxLength": 40,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "description": "The step, one line, up to 120 characters.",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/definitions/TodoStatus"
+          }
+        },
+        "required": [
+          "label",
+          "status"
+        ],
+        "type": "object"
+      },
+      "TodoList": {
+        "description": "The list as stored for one session.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/definitions/TodoItem"
+            },
+            "type": "array"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      },
+      "TodoStatus": {
+        "description": "Where a step stands: pending, in_progress or completed.",
+        "enum": [
+          "pending",
+          "in_progress",
+          "completed"
+        ],
+        "type": "string"
       },
       "TurnFailure": {
         "description": "The failure a `failed` turn ended on.",
