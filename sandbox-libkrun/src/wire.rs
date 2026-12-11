@@ -19,7 +19,7 @@ use sha2::Sha256;
 use std::collections::BTreeMap;
 
 pub const CONTRACT_MAJOR: u32 = 1;
-pub const CONTRACT_MINOR: u32 = 6;
+pub const CONTRACT_MINOR: u32 = 7;
 
 /// `worker::*` accepts a token scoped to one VM, [`scoped_auth_token`], besides the
 /// project token. Since contract 1.2.
@@ -51,6 +51,12 @@ pub const FEATURE_NETWORK_POLICY: &str = "network.policy";
 ///
 /// `sandbox-libkrun` advertises it in the overlay mode only, with [`FEATURE_BUILD`].
 pub const FEATURE_MOUNTS: &str = "worker.mounts";
+
+/// The boundary of a microVM: the default before contract 1.7.
+pub const BOUNDARY_VM: &str = "vm";
+/// The boundary of a jail: Linux namespaces on the host's kernel, with the
+/// same network policy as a VM. Since contract 1.7.
+pub const BOUNDARY_JAIL: &str = "jail";
 
 /// What the scoped token's MAC covers before the state key, so it can never equal another MAC
 /// of the project token over the same bytes. A different derivation gets a new version.
@@ -127,6 +133,10 @@ pub struct AdapterInfo {
     /// Since contract 1.2; an older adapter sends none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// The boundaries `sandbox::create` makes on this host now; the first is
+    /// the default. Empty when the host can make none. Since contract 1.7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundaries: Option<Vec<String>>,
 }
 
 /// Where the worker's code comes from.

@@ -62,7 +62,7 @@ impl VmLauncher for RecordingLauncher {
 struct RefusingLauncher;
 #[async_trait::async_trait]
 impl VmLauncher for RefusingLauncher {
-    fn preflight(&self) -> Result<(), SandboxError> {
+    fn preflight(&self, _boundary: &str) -> Result<(), SandboxError> {
         Err(SandboxError::BootFailed("no embedded iii-init".into()))
     }
     async fn boot(&self, _p: &BootParams) -> Result<BootHandle, SandboxError> {
@@ -111,6 +111,7 @@ fn req() -> CreateRequest {
         network: None,
         idle_timeout_secs: None,
         env: EnvShape::default(),
+        boundary: None,
     }
 }
 

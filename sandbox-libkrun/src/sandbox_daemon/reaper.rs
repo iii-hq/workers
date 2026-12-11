@@ -139,6 +139,7 @@ mod tests {
             exec_in_flight: 0,
             idle_timeout_secs: timeout,
             stopped: false,
+            boundary: crate::wire::BOUNDARY_VM,
         }
     }
 

@@ -871,7 +871,7 @@ fn setup_port_socketpair() -> Result<(std::os::unix::net::UnixStream, i32), Stri
 /// detached VM does not keep the launcher's pipe open. A missing or
 /// truncated frame (launcher died mid-write) is an error: booting a worker
 /// without its env fails later and less clearly.
-fn read_env_stdin() -> Result<Vec<(String, String)>, String> {
+pub(crate) fn read_env_stdin() -> Result<Vec<(String, String)>, String> {
     use std::os::fd::AsRawFd;
 
     let pairs = iii_supervisor::env_channel::read_frame(&mut std::io::stdin().lock())

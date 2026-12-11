@@ -3,14 +3,19 @@ use std::time::SystemTime;
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(has_init_binary)");
+    println!("cargo::rustc-check-cfg=cfg(has_jail_binary)");
     println!("cargo:rerun-if-changed=build.rs");
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let dest = out_dir.join("iii-init");
+    let jail_dest = out_dir.join("iii-jail");
+    // The jail launcher runs on the host, so only a Linux host embeds it.
+    let linux_host = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "linux");
 
     if !cfg!(feature = "embed-init") {
         // Feature disabled: write a single zero byte as placeholder.
         std::fs::write(&dest, [0u8]).expect("failed to write iii-init placeholder");
+        std::fs::write(&jail_dest, [0u8]).expect("failed to write iii-jail placeholder");
         return;
     }
 
@@ -31,17 +36,31 @@ fn main() {
         || workspace_root.join("target"),
         |dir| workspace_root.join(dir),
     );
-    let binary_path = target_dir.join(triple).join("release").join("iii-init");
+    let release = target_dir.join(triple).join("release");
 
+    embed(&release.join("iii-init"), &dest);
+    println!("cargo:rustc-cfg=has_init_binary");
+    if linux_host {
+        embed(&release.join("iii-jail"), &jail_dest);
+        println!("cargo:rustc-cfg=has_jail_binary");
+    } else {
+        std::fs::write(&jail_dest, [0u8]).expect("failed to write iii-jail placeholder");
+    }
+}
+
+/// Copy the binary scripts/build-init.sh built at `binary_path` to `dest`,
+/// after checking it is newer than every source it was built from.
+fn embed(binary_path: &Path, dest: &Path) {
+    let name = binary_path.file_name().unwrap().to_string_lossy();
     // Track the cross-compiled binary and every source it was built from,
     // not a source-tree allowlist: iii-init links iii-supervisor and
     // iii-shell-proto, and an allowlist that missed one of them once let a
     // stale init ship. `rerun-if-changed` on a missing path reruns when it
     // appears.
     println!("cargo:rerun-if-changed={}", binary_path.display());
-    let built = modified(&binary_path).unwrap_or_else(|| {
+    let built = modified(binary_path).unwrap_or_else(|| {
         panic!(
-            "embed-init: no guest init at {}; run scripts/build-init.sh first",
+            "embed-init: no {name} at {}; run scripts/build-init.sh first",
             binary_path.display()
         )
     });
@@ -64,8 +83,8 @@ fn main() {
         }
     }
 
-    std::fs::copy(&binary_path, &dest).expect("failed to copy iii-init to OUT_DIR");
-    println!("cargo:rustc-cfg=has_init_binary");
+    std::fs::copy(binary_path, dest)
+        .unwrap_or_else(|e| panic!("failed to copy {name} to OUT_DIR: {e}"));
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {

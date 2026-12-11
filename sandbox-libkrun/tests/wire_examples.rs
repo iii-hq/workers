@@ -101,6 +101,7 @@ fn wire_examples_round_trip() {
         "WorkerDestroyResponse@1.3",
         "WorkerBuildRequest@1.5",
         "WorkerStartRequest@1.5",
+        "AdapterInfo@1.6",
     ] {
         assert!(seen.contains(&name), "fixture has no example for {name}");
     }
@@ -257,6 +258,7 @@ fn replies_carry_required_fields() {
             "create" => value(create::CreateResponse {
                 sandbox_id: String::new(),
                 image: String::new(),
+                boundary: Some(String::new()),
             }),
             "exec" => value(exec::ExecResponse {
                 stdout: String::new(),
@@ -282,6 +284,7 @@ fn replies_carry_required_fields() {
                     exec_in_flight: 0,
                     exec_slots_free: 0,
                     stopped: false,
+                    boundary: Some(String::new()),
                 }],
             }),
             "catalog::list" => value(catalog::CatalogListResponse {
@@ -376,7 +379,12 @@ fn constants_match_the_contract() {
     let fixture: serde_json::Map<String, Value> = serde_json::from_str(FIXTURE).unwrap();
     let version = serde_json::to_value(ContractVersion::CURRENT).unwrap();
     assert_eq!(version, fixture["ContractVersion"]);
-    assert_eq!((CONTRACT_MAJOR, CONTRACT_MINOR), (1, 6));
+    assert_eq!((CONTRACT_MAJOR, CONTRACT_MINOR), (1, 7));
+    assert_eq!(
+        fixture["AdapterInfo"]["boundaries"],
+        json!([BOUNDARY_VM, BOUNDARY_JAIL])
+    );
+    assert_eq!((BOUNDARY_VM, BOUNDARY_JAIL), ("vm", "jail"));
     assert_eq!(
         fixture["AdapterInfo"]["features"],
         json!([
