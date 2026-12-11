@@ -8,6 +8,12 @@
 //! redelivered step re-runs the gate for the same `function_call_id`;
 //! the pending-record write is keyed on it, so a duplicate hold is a
 //! no-op on the existing record (and emits no second `pending_created`).
+//!
+//! A call a person approved passes: while `approval::resolve` resumes it,
+//! its `function` record is marked approved, and a later binding of this
+//! gate on the same function id and namespace in the same turn answers
+//! `continue` (after the
+//! human-only, id and deny-rule checks, which still deny).
 
 use super::Deps;
 use crate::decision;
@@ -109,8 +115,12 @@ fn deny(reason: &str) -> HookOutput {
 async fn hold(deps: &Deps, input: &HookInput, call: &HookCall) -> HookOutput {
     let iii = deps.iii.as_ref();
 
-    // Idempotency: a redelivered step re-holds the same call.
+    // Idempotency: a redelivered step re-holds the same call, unless a
+    // person already approved it and its resume reaches this gate again.
     match pending::get(iii, &input.session_id, &call.id).await {
+        Ok(Some(existing)) if approves(&existing, call, &input.turn_id) => {
+            return HookOutput::Continue;
+        }
         Ok(Some(_existing)) => {
             return HookOutput::Hold;
         }
@@ -144,6 +154,7 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall) -> HookOutput {
         assistant_excerpt: None,
         kind: PendingKind::Function,
         access_request: None,
+        approved: false,
     };
 
     match pending::put(iii, &record).await {
@@ -165,6 +176,16 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall) -> HookOutput {
             HookOutput::Hold
         }
     }
+}
+
+/// Whether `record` is a `function` record a person approved for this very
+/// call: the same function id and namespace, in the same turn.
+fn approves(record: &PendingApprovalRecord, call: &HookCall, turn_id: &str) -> bool {
+    record.approved
+        && record.turn_id == turn_id
+        && record.kind == PendingKind::Function
+        && record.function_id == call.function_id
+        && record.namespace == call.namespace
 }
 
 /// Best-effort `session::get` — fields are omitted on any failure
@@ -424,6 +445,187 @@ mod tests {
             let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
             assert_eq!(held["namespace"], json!("laptop"));
             assert_eq!(held["implicit_namespace"], json!("default"));
+        })
+        .await;
+    }
+
+    /// A pending record for `s_1/c_1` of `function_id` in `namespace`.
+    fn held_record(
+        function_id: &str,
+        namespace: Option<&str>,
+        kind: PendingKind,
+        approved: bool,
+    ) -> PendingApprovalRecord {
+        PendingApprovalRecord {
+            session_id: "s_1".into(),
+            turn_id: "t_1".into(),
+            function_call_id: "c_1".into(),
+            function_id: function_id.into(),
+            namespace: namespace.map(str::to_string),
+            implicit_namespace: None,
+            arguments_excerpt: json!({ "cmd": "ls" }),
+            pending_at: 100,
+            session_title: None,
+            session_description: None,
+            session_metadata: None,
+            depth: 0,
+            assistant_excerpt: None,
+            kind,
+            access_request: None,
+            approved,
+        }
+    }
+
+    /// Manual mode, so a call with no stored record would be held.
+    async fn seed_held(
+        iii: &iii_sdk::IIIClient,
+        record: &PendingApprovalRecord,
+    ) -> serde_json::Value {
+        seed_settings(
+            iii,
+            "s_1",
+            &ApprovalSettings {
+                mode: PermissionMode::Manual,
+                ..Default::default()
+            },
+        )
+        .await;
+        let value = serde_json::to_value(record).unwrap();
+        state_set(iii, PENDING_SCOPE, "s_1/c_1", value.clone()).await;
+        value
+    }
+
+    fn approved_call() -> PendingApprovalRecord {
+        held_record("shell::run", None, PendingKind::Function, true)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gate_continues_for_an_approved_call() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_held(&stack.iii, &approved_call()).await;
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Continue
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gate_writes_no_pending_record_for_an_approved_call() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let seeded = seed_held(&stack.iii, &approved_call()).await;
+            handle(&stack.deps, hook_input("shell::run")).await.unwrap();
+            assert_eq!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                seeded
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gate_emits_no_pending_created_for_an_approved_call() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_held(&stack.iii, &approved_call()).await;
+            handle(&stack.deps, hook_input("shell::run")).await.unwrap();
+            settle().await;
+            assert!(log_snapshot(&stack.created).is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gate_still_holds_a_pending_call() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let pending = held_record("shell::run", None, PendingKind::Function, false);
+            seed_held(&stack.iii, &pending).await;
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Hold
+            );
+            settle().await;
+            assert!(log_snapshot(&stack.created).is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gate_holds_an_approved_record_for_another_function() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            for other in [
+                held_record("shell::exec", None, PendingKind::Function, true),
+                held_record("shell::run", Some("laptop"), PendingKind::Function, true),
+            ] {
+                seed_held(&stack.iii, &other).await;
+                assert_eq!(
+                    handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                    HookOutput::Hold,
+                    "{other:?}"
+                );
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gate_holds_an_approved_record_of_another_turn() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let earlier = PendingApprovalRecord {
+                turn_id: "t_0".into(),
+                ..approved_call()
+            };
+            let seeded = seed_held(&stack.iii, &earlier).await;
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Hold
+            );
+            assert_eq!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                seeded
+            );
+            settle().await;
+            assert!(log_snapshot(&stack.created).is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gate_denies_an_approved_human_only_call() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let approved = held_record("approval::resolve", None, PendingKind::Function, true);
+            seed_held(&stack.iii, &approved).await;
+            assert!(matches!(
+                handle(&stack.deps, hook_input("approval::resolve"))
+                    .await
+                    .unwrap(),
+                HookOutput::Deny { .. }
+            ));
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gate_denies_an_approved_call_a_rule_denies() {
+        with_stack(BootOpts::deny_function("shell::run"), |stack| async move {
+            seed_held(&stack.iii, &approved_call()).await;
+            assert!(matches!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Deny { .. }
+            ));
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gate_ignores_an_approved_filesystem_access_record() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let access = held_record("shell::run", None, PendingKind::FilesystemAccess, true);
+            seed_held(&stack.iii, &access).await;
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Hold
+            );
         })
         .await;
     }

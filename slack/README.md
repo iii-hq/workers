@@ -23,7 +23,9 @@ iii call compose::add worker=harness worker=ade
 ## Configure
 
 Set a bot token (and optionally a user token for search) in the console
-**Configuration → Workers → slack**, or seed it from the environment:
+**Configuration → Workers → slack**, export `SLACK_BOT_TOKEN` (and optionally
+`SLACK_USER_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_SIGNING_SECRET`) in the worker's
+environment, or seed it from a config file:
 
 ```yaml
 bot_token: "${SLACK_BOT_TOKEN}"   # xoxb-, required
