@@ -8,12 +8,15 @@
 //! naming): every folder 0700 and this user's, none followed through a
 //! symbolic link, each file written whole to a temporary file first; uploads
 //! older than 7 days, and the oldest past 256 MiB in all, go when a new one
-//! is written.
+//! is written. On Windows the folders are under `%LOCALAPPDATA%`, whose
+//! access rules are the user's own: there is no mode or owner to check, and
+//! a symbolic link or a junction on the way is still refused.
 //!
 //! The transcript keeps the message as it was sent: only the prompt changes.
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -55,14 +58,17 @@ const GET_TIMEOUT_MS: u64 = 30_000;
 const MENTION: &str = "attachment";
 
 /// The cache folder of the user the worker runs as: `$XDG_CACHE_HOME` (when
-/// absolute) or `$HOME/.cache` on Linux, `$HOME/Library/Caches` on macOS.
+/// absolute) or `$HOME/.cache` on Linux, `$HOME/Library/Caches` on macOS,
+/// `%LOCALAPPDATA%` on Windows.
 pub fn this_cache_folder() -> Option<PathBuf> {
     fn absolute(name: &str) -> Option<PathBuf> {
         std::env::var_os(name)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     }
-    if cfg!(target_os = "macos") {
+    if cfg!(windows) {
+        absolute("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
         absolute("HOME").map(|home| home.join("Library/Caches"))
     } else {
         absolute("XDG_CACHE_HOME").or_else(|| absolute("HOME").map(|home| home.join(".cache")))
@@ -82,18 +88,87 @@ pub fn root(cache: &Path) -> Option<PathBuf> {
     }
 }
 
+#[cfg(unix)]
 fn uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
     unsafe { libc::getuid() }
 }
 
+/// Makes folders 0700 (on Unix; on Windows a folder takes its parent's
+/// access rules).
+fn folder_builder() -> std::fs::DirBuilder {
+    #[allow(unused_mut)]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
+}
+
 /// One folder, 0700, never through a link.
 fn make_folder(dir: &Path) -> Result<(), String> {
-    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+    match folder_builder().create(dir) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// A folder of ours is this user's (Unix).
+#[cfg(unix)]
+fn is_mine(meta: &std::fs::Metadata) -> bool {
+    meta.uid() == uid()
+}
+
+#[cfg(not(unix))]
+fn is_mine(_meta: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// The cache folder is not one any user can change, unless sticky like
+/// `/tmp` (Unix: on Windows the user's own profile's rules apply).
+#[cfg(unix)]
+fn check_cache(meta: &std::fs::Metadata) -> Result<(), String> {
+    match meta.permissions().mode() & 0o1002 == 0o002 {
+        true => Err("any user can change the cache folder".into()),
+        false => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn check_cache(_meta: &std::fs::Metadata) -> Result<(), String> {
+    Ok(())
+}
+
+/// One level of ours is this user's and no other user can write to it; a
+/// wider one is narrowed: the last to 0700, the others lose group and
+/// other write (Unix).
+#[cfg(unix)]
+fn check_level(
+    dir: &Path,
+    meta: &std::fs::Metadata,
+    level: &str,
+    last: bool,
+) -> Result<(), String> {
+    if !is_mine(meta) {
+        return Err(format!("{level} belongs to another user"));
+    }
+    let mode = meta.permissions().mode() & 0o7777;
+    let wanted = if last { 0o700 } else { mode & !0o022 };
+    if mode != wanted {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(wanted))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_level(
+    _dir: &Path,
+    _meta: &std::fs::Metadata,
+    _level: &str,
+    _last: bool,
+) -> Result<(), String> {
+    Ok(())
 }
 
 /// `cache/iii/acp/uploads`, checked one level at a time: each is a real
@@ -116,9 +191,7 @@ pub fn checked_folder(cache: &Path, create: bool) -> Result<Option<PathBuf>, Str
     if !meta.is_dir() {
         return Err("the cache folder is not a folder".into());
     }
-    if meta.permissions().mode() & 0o1002 == 0o002 {
-        return Err("any user can change the cache folder".into());
-    }
+    check_cache(&meta)?;
     let mut dir = cache.to_path_buf();
     for (index, level) in LEVELS.iter().enumerate() {
         dir.push(level);
@@ -138,15 +211,7 @@ pub fn checked_folder(cache: &Path, create: bool) -> Result<Option<PathBuf>, Str
         if !meta.is_dir() {
             return Err(format!("{level} is not a folder"));
         }
-        if meta.uid() != uid() {
-            return Err(format!("{level} belongs to another user"));
-        }
-        let mode = meta.permissions().mode() & 0o7777;
-        let wanted = if last { 0o700 } else { mode & !0o022 };
-        if mode != wanted {
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(wanted))
-                .map_err(|e| e.to_string())?;
-        }
+        check_level(&dir, &meta, level, last)?;
     }
     Ok(Some(dir))
 }
@@ -225,7 +290,7 @@ fn uploads(dir: &Path) -> Vec<Upload> {
             let meta = entry
                 .metadata()
                 .ok()
-                .filter(|meta| meta.is_dir() && meta.uid() == uid())?;
+                .filter(|meta| meta.is_dir() && is_mine(meta))?;
             let mut size = 0;
             let mut complete = false;
             for file in std::fs::read_dir(entry.path()).ok()?.flatten() {
@@ -343,11 +408,11 @@ impl Drop for TempFile {
 /// under `name`, or `name (2)`… when that is taken. The path.
 fn write_file(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let temp = TempFile(folder.join(format!("{TEMP_PREFIX}{}", uuid::Uuid::new_v4().simple())));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp.0)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temp.0)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     for n in 1..=1000 {
@@ -389,7 +454,7 @@ impl Folder {
             for _ in 0..3 {
                 let random = uuid::Uuid::new_v4().simple().to_string();
                 let folder = root.join(folder_name(SystemTime::now(), &random[..8]));
-                match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+                match folder_builder().create(&folder) {
                     Ok(()) => {
                         self.dir = Some((root, folder));
                         break;
@@ -691,6 +756,7 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         std::fs::symlink_metadata(path)
             .unwrap()
@@ -757,13 +823,17 @@ mod tests {
         assert_eq!(b, turn.join("notes (2).md"));
         assert_eq!(std::fs::read(&a).unwrap(), b"# hi");
         assert_eq!(std::fs::read(&b).unwrap(), b"# two");
-        assert_eq!((mode(&a), mode(turn), mode(&dir)), (0o600, 0o700, 0o700));
-        assert_eq!(mode(&cache.join("iii/acp")), 0o700);
+        #[cfg(unix)]
+        {
+            assert_eq!((mode(&a), mode(turn), mode(&dir)), (0o600, 0o700, 0o700));
+            assert_eq!(mode(&cache.join("iii/acp")), 0o700);
+        }
         let left: Vec<_> = std::fs::read_dir(turn).unwrap().flatten().collect();
         assert_eq!(left.len(), 2, "no temporary file is left");
         std::fs::remove_dir_all(&cache).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn no_folder_on_the_way_is_followed_through_a_link() {
         let cache = temp_dir();

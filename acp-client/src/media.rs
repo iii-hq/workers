@@ -567,25 +567,40 @@ enum Local {
     Other,
 }
 
-/// The picture in the regular file at `path` (symlinks followed): its
-/// first bytes are sniffed before the rest is read, and at most `max`
-/// bytes are. Opened without blocking, so a FIFO or a device never holds
-/// the turn: anything but a regular file is [`Local::Other`].
-fn read_picture(path: &Path, max: u64) -> Local {
+/// The regular file at `path` (symlinks followed) and its metadata; `None`
+/// for anything else. Opened without blocking, so a FIFO or a device never
+/// holds the turn.
+#[cfg(unix)]
+fn open_regular(path: &Path) -> Option<(std::fs::File, std::fs::Metadata)> {
     use std::os::unix::fs::OpenOptionsExt;
-    let Ok(mut file) = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
-    else {
-        return Local::Other;
-    };
-    let Ok(meta) = file.metadata() else {
-        return Local::Other;
-    };
-    if !meta.is_file() {
-        return Local::Other;
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    meta.is_file().then_some((file, meta))
+}
+
+/// [`open_regular`] on Windows: a path that isn't a regular file (a named
+/// pipe, a device) is never opened.
+#[cfg(not(unix))]
+fn open_regular(path: &Path) -> Option<(std::fs::File, std::fs::Metadata)> {
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
     }
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    meta.is_file().then_some((file, meta))
+}
+
+/// The picture in the regular file at `path` (symlinks followed): its
+/// first bytes are sniffed before the rest is read, and at most `max`
+/// bytes are. Anything but a regular file is [`Local::Other`].
+fn read_picture(path: &Path, max: u64) -> Local {
+    let Some((mut file, meta)) = open_regular(path) else {
+        return Local::Other;
+    };
     let mut head = [0u8; 16];
     let Ok(n) = file.read(&mut head) else {
         return Local::Other;

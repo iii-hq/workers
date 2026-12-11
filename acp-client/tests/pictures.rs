@@ -46,6 +46,7 @@ fn parked(host: &FakeHost) -> Vec<Value> {
 
 /// `update` once `pictures` resolved it, in at most five seconds: a FIFO
 /// nothing writes to must not hold the turn.
+#[cfg(unix)]
 async fn prepared(pictures: &mut Pictures, mut update: Value) -> Value {
     let prepare = pictures.prepare(&mut update);
     tokio::time::timeout(std::time::Duration::from_secs(5), prepare)
@@ -162,6 +163,8 @@ async fn resources_links_and_the_cap() {
     assert_eq!(names, ["image-1.png", "image-2.png", "image-3.png"]);
 }
 
+// FIFOs, made with `mkfifo`.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_local_file_is_shown_only_when_its_own_bytes_are_a_picture() {
     let dir = tempfile::tempdir().unwrap();
