@@ -3,6 +3,7 @@
 
 pub mod adapters;
 pub mod auto_install;
+pub mod boundary;
 pub mod catalog;
 pub mod config;
 pub mod create;
@@ -360,12 +361,16 @@ pub fn register_all(
 
 /// This adapter's `adapter::info` reply.
 pub fn adapter_info() -> AdapterInfo {
-    adapter_info_for(crate::cli::overlay::overlay_active())
+    adapter_info_for(
+        crate::cli::overlay::overlay_active(),
+        boundary::host_boundaries(),
+    )
 }
 
 /// The reply in the overlay rootfs mode or not: only overlay can boot a build,
 /// so only it advertises `worker.build`, and the mounts that go with one.
-fn adapter_info_for(overlay: bool) -> AdapterInfo {
+/// `boundaries`: what `sandbox::create` makes on this host now.
+fn adapter_info_for(overlay: bool, boundaries: Vec<&'static str>) -> AdapterInfo {
     let mut features = vec![
         FEATURE_SCOPED_AUTH,
         FEATURE_LEASE,
@@ -382,6 +387,7 @@ fn adapter_info_for(overlay: bool) -> AdapterInfo {
         adapter_version: env!("CARGO_PKG_VERSION").to_string(),
         contract: ContractVersion::CURRENT,
         features: features.into_iter().map(String::from).collect(),
+        boundaries: Some(boundaries.into_iter().map(String::from).collect()),
     }
 }
 
@@ -842,10 +848,10 @@ mod registration_tests {
             ),
             ("0", "5")
         );
-        assert_eq!((i.contract.major, i.contract.minor), (1, 6));
+        assert_eq!((i.contract.major, i.contract.minor), (1, 7));
         // What `iii sandbox run` and `iii sandbox build` refuse an adapter without.
         assert_eq!(
-            adapter_info_for(true).features,
+            adapter_info_for(true, vec![]).features,
             [
                 "worker.scoped_auth",
                 "worker.lease",
@@ -859,6 +865,17 @@ mod registration_tests {
         );
     }
 
+    /// `boundaries` is always sent from 1.7 on, empty when the host makes
+    /// none, so a caller can tell "none" from an adapter before 1.7.
+    #[test]
+    fn adapter_info_lists_the_boundaries_the_host_makes() {
+        let wire = |b: Vec<&'static str>| {
+            serde_json::to_value(adapter_info_for(true, b)).unwrap()["boundaries"].clone()
+        };
+        assert_eq!(wire(vec!["vm", "jail"]), serde_json::json!(["vm", "jail"]));
+        assert_eq!(wire(vec![]), serde_json::json!([]));
+    }
+
     /// Only the overlay mode boots a build, a binary package's included, and
     /// only a start with build boots on the data a destroy kept: the legacy
     /// mode advertises neither `worker.build`, `worker.binary` nor `worker.prune`,
@@ -866,7 +883,7 @@ mod registration_tests {
     #[test]
     fn the_legacy_mode_does_not_advertise_worker_build() {
         assert_eq!(
-            adapter_info_for(false).features,
+            adapter_info_for(false, vec![]).features,
             [
                 "worker.scoped_auth",
                 "worker.lease",

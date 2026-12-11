@@ -166,7 +166,7 @@ pub struct VmBootLauncher;
 
 #[async_trait::async_trait]
 impl VmLauncher for VmBootLauncher {
-    fn preflight(&self) -> Result<(), SandboxError> {
+    fn preflight(&self, _boundary: &str) -> Result<(), SandboxError> {
         require_overlay_capable(iii_filesystem::init::has_init())
     }
 
@@ -1089,6 +1089,7 @@ mod sandbox_boot_shape_tests {
             memory_mb: 512,
             env: vec!["A=1".into()],
             network,
+            boundary: crate::wire::BOUNDARY_VM,
         }
     }
 
@@ -1217,7 +1218,7 @@ mod sandbox_boot_shape_tests {
     #[test]
     fn launcher_preflight_refuses_without_embedded_init() {
         assert!(matches!(
-            VmBootLauncher.preflight(),
+            VmBootLauncher.preflight(crate::wire::BOUNDARY_VM),
             Err(SandboxError::BootFailed(_))
         ));
     }

@@ -7,6 +7,7 @@ use crate::sandbox_daemon::{
     overlay::OverlayLayout,
     registry::{SandboxRegistry, SandboxState},
 };
+use crate::wire::{BOUNDARY_JAIL, BOUNDARY_VM};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -51,6 +52,11 @@ pub struct CreateRequest {
     /// path expects before invoking the launcher.
     #[serde(default)]
     pub env: crate::sandbox_daemon::exec::EnvShape,
+    /// The boundary of the sandbox: one of the `boundaries` of
+    /// `adapter::info` (`"vm"`, `"jail"`); the first one when omitted. One
+    /// this host does not make returns S305. Since contract 1.7.
+    #[serde(default)]
+    pub boundary: Option<String>,
 }
 
 fn create_request_example() -> serde_json::Value {
@@ -66,13 +72,22 @@ fn create_request_example() -> serde_json::Value {
 pub struct CreateResponse {
     pub sandbox_id: String,
     pub image: String,
+    /// The boundary the sandbox runs in. Since contract 1.7.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boundary: Option<String>,
 }
 
 #[async_trait::async_trait]
 pub trait VmLauncher: Send + Sync + 'static {
+    /// The boundaries this launcher makes on this host now; the first is the
+    /// default. Default: a VM only.
+    fn boundaries(&self) -> Vec<&'static str> {
+        vec![BOUNDARY_VM]
+    }
+
     /// Cheap capability check `handle_create` runs before resolving or
     /// pulling the image, so an unbootable host fails fast. Default: OK.
-    fn preflight(&self) -> Result<(), SandboxError> {
+    fn preflight(&self, _boundary: &str) -> Result<(), SandboxError> {
         Ok(())
     }
 
@@ -93,6 +108,8 @@ pub struct BootParams {
     pub memory_mb: u32,
     pub env: Vec<String>,
     pub network: bool,
+    /// [`BOUNDARY_VM`] or [`BOUNDARY_JAIL`].
+    pub boundary: &'static str,
 }
 
 pub struct BootHandle {
@@ -164,9 +181,11 @@ pub async fn handle_create<L: VmLauncher, F: FnMut(SandboxCreateEvent) + Send + 
     // Vec<"K=V"> shape and the agent-natural { K: V } map.
     let env_vec = req.env.clone().into_kv_vec()?;
 
+    let boundary = pick_boundary(req.boundary.as_deref(), &launcher.boundaries())?;
+
     // Refuse before resolving or pulling the image when the
     // launcher cannot boot an isolated root (no embedded iii-init).
-    launcher.preflight()?;
+    launcher.preflight(boundary)?;
 
     let rootfs = match rootfs_cache::resolve_cached(&oci_ref) {
         Some(path) => path,
@@ -225,6 +244,7 @@ pub async fn handle_create<L: VmLauncher, F: FnMut(SandboxCreateEvent) + Send + 
             memory_mb,
             env: env_vec,
             network: req.network.unwrap_or(false),
+            boundary,
         })
         .await?;
 
@@ -244,6 +264,7 @@ pub async fn handle_create<L: VmLauncher, F: FnMut(SandboxCreateEvent) + Send + 
             .idle_timeout_secs
             .unwrap_or(cfg.default_idle_timeout_secs),
         stopped: false,
+        boundary,
     };
     registry.insert(state).await;
     dirs.keep = true;
@@ -262,6 +283,28 @@ pub async fn handle_create<L: VmLauncher, F: FnMut(SandboxCreateEvent) + Send + 
     Ok(CreateResponse {
         sandbox_id: id.to_string(),
         image: req.image,
+        boundary: Some(boundary.to_string()),
+    })
+}
+
+/// The boundary of a create: `requested`, or the first `offered`. One not
+/// offered is S305, and the message names the offered ones.
+pub fn pick_boundary(
+    requested: Option<&str>,
+    offered: &[&'static str],
+) -> Result<&'static str, SandboxError> {
+    let found = match requested {
+        Some(name) => offered.iter().find(|b| **b == name).copied(),
+        None => offered.first().copied(),
+    };
+    found.ok_or_else(|| {
+        let what = requested.map_or("a sandbox".to_string(), |b| format!("boundary {b:?}"));
+        let list = if offered.is_empty() {
+            "none".to_string()
+        } else {
+            offered.join(", ")
+        };
+        SandboxError::BoundaryUnavailable(format!("this host cannot make {what}; it makes: {list}"))
     })
 }
 
@@ -317,6 +360,7 @@ mod tests {
             network: None,
             idle_timeout_secs: None,
             env: crate::sandbox_daemon::exec::EnvShape::default(),
+            boundary: None,
         };
         let err = handle_create(req, &cfg, &reg, &launcher, |_| {})
             .await
@@ -341,6 +385,7 @@ mod tests {
             network: None,
             idle_timeout_secs: None,
             env: crate::sandbox_daemon::exec::EnvShape::default(),
+            boundary: None,
         };
         let err = handle_create(req, &cfg, &reg, &launcher, |_| {})
             .await
@@ -348,11 +393,106 @@ mod tests {
         assert_eq!(err.code().as_str(), "S100");
     }
 
+    #[test]
+    fn the_boundary_is_the_requested_one_or_the_first_offered() {
+        let both = [BOUNDARY_VM, BOUNDARY_JAIL];
+        assert_eq!(pick_boundary(None, &both).unwrap(), "vm");
+        assert_eq!(pick_boundary(Some("jail"), &both).unwrap(), "jail");
+        assert_eq!(pick_boundary(None, &[BOUNDARY_JAIL]).unwrap(), "jail");
+        let err = pick_boundary(Some("jail"), &[BOUNDARY_VM]).unwrap_err();
+        assert_eq!(err.code().as_str(), "S305");
+        assert!(err.to_string().contains("makes: vm"), "{err}");
+        let err = pick_boundary(Some("container"), &both).unwrap_err();
+        assert!(err.to_string().contains("\"container\""), "{err}");
+        let err = pick_boundary(None, &[]).unwrap_err();
+        assert_eq!(err.code().as_str(), "S305");
+        assert!(err.to_string().contains("makes: none"), "{err}");
+    }
+
+    /// Offers only a jail and records the boundary it was asked to boot.
+    struct JailOnly {
+        booted: std::sync::Mutex<Option<&'static str>>,
+    }
+    #[async_trait::async_trait]
+    impl VmLauncher for JailOnly {
+        fn boundaries(&self) -> Vec<&'static str> {
+            vec![BOUNDARY_JAIL]
+        }
+        async fn boot(&self, p: &BootParams) -> Result<BootHandle, SandboxError> {
+            *self.booted.lock().unwrap() = Some(p.boundary);
+            Ok(BootHandle {
+                vm_pid: 1,
+                lifeline: None,
+            })
+        }
+    }
+
+    /// A boundary the host does not make is S305 before any boot; the
+    /// default one boots, and the reply names it.
+    #[test]
+    fn create_refuses_a_boundary_the_host_does_not_make() {
+        let _g = crate::cli::test_support::lock_home();
+        let home = tempfile::tempdir().unwrap();
+        let prior = std::env::var_os("HOME");
+        // SAFETY: TEST_HOME_LOCK serializes all env mutation.
+        unsafe { std::env::set_var("HOME", home.path()) };
+        let oci_ref = "ghcr.io/acme/jail-app:1";
+        std::fs::create_dir_all(rootfs_cache::canonical_path(oci_ref).join("bin")).unwrap();
+        let mut cfg = cfg_with_python_allowed();
+        cfg.custom_images.insert("jail-app".into(), oci_ref.into());
+        cfg.image_allowlist.push("jail-app".into());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let launcher = JailOnly {
+            booted: Default::default(),
+        };
+        let req = |boundary: Option<&str>| CreateRequest {
+            image: "jail-app".into(),
+            cpus: None,
+            memory_mb: None,
+            name: None,
+            network: None,
+            idle_timeout_secs: None,
+            env: crate::sandbox_daemon::exec::EnvShape::default(),
+            boundary: boundary.map(String::from),
+        };
+        let reg = SandboxRegistry::new();
+        let err = rt
+            .block_on(handle_create(
+                req(Some("vm")),
+                &cfg,
+                &reg,
+                &launcher,
+                |_| {},
+            ))
+            .unwrap_err();
+        assert_eq!(err.code().as_str(), "S305");
+        assert!(launcher.booted.lock().unwrap().is_none());
+
+        let made = rt
+            .block_on(handle_create(req(None), &cfg, &reg, &launcher, |_| {}))
+            .unwrap();
+        assert_eq!(made.boundary.as_deref(), Some("jail"));
+        assert_eq!(*launcher.booted.lock().unwrap(), Some("jail"));
+        let listed = rt.block_on(reg.list());
+        assert_eq!(listed[0].boundary, "jail");
+        for state in listed {
+            let _ = OverlayLayout::for_sandbox(state.id).cleanup();
+        }
+        match prior {
+            // SAFETY: TEST_HOME_LOCK serializes all env mutation.
+            Some(v) => unsafe { std::env::set_var("HOME", v) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+    }
+
     /// Fails the preflight, the step right after the request checks.
     struct NoInit;
     #[async_trait::async_trait]
     impl VmLauncher for NoInit {
-        fn preflight(&self) -> Result<(), SandboxError> {
+        fn preflight(&self, _boundary: &str) -> Result<(), SandboxError> {
             Err(SandboxError::BootFailed("no embedded init".into()))
         }
         async fn boot(&self, _p: &BootParams) -> Result<BootHandle, SandboxError> {
@@ -381,6 +521,7 @@ mod tests {
                 network: None,
                 idle_timeout_secs: None,
                 env: crate::sandbox_daemon::exec::EnvShape::default(),
+                boundary: None,
             };
             let err = handle_create(req, &cfg, &reg, &launcher, |_| {})
                 .await
@@ -452,6 +593,7 @@ mod tests {
                 network: None,
                 idle_timeout_secs: None,
                 env: crate::sandbox_daemon::exec::EnvShape::default(),
+                boundary: None,
             };
             let reg = SandboxRegistry::new();
             let create = handle_create(req, &cfg, &reg, &launcher, |_| {});
@@ -491,6 +633,7 @@ mod tests {
             network: None,
             idle_timeout_secs: None,
             env: serde_json::from_value(serde_json::json!({"9bad": "x"})).unwrap(),
+            boundary: None,
         };
         let err = handle_create(
             req,
@@ -524,6 +667,7 @@ mod tests {
             network: None,
             idle_timeout_secs: None,
             env: crate::sandbox_daemon::exec::EnvShape::default(),
+            boundary: None,
         };
         let err = handle_create(req, &cfg, &reg, &launcher, |_| {})
             .await

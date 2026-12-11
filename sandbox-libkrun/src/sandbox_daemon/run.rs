@@ -196,6 +196,7 @@ where
             network: None,
             idle_timeout_secs: None,
             env: req.env.clone(),
+            boundary: None,
         },
         cfg,
         registry,

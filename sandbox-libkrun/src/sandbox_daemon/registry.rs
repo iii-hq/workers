@@ -46,6 +46,8 @@ pub struct SandboxState {
     pub exec_in_flight: u32,
     pub idle_timeout_secs: u64,
     pub stopped: bool,
+    /// What the sandbox runs in: `wire::BOUNDARY_VM` or `wire::BOUNDARY_JAIL`.
+    pub boundary: &'static str,
 }
 
 impl SandboxState {
@@ -307,6 +309,7 @@ pub fn sandbox_state_for_test(id: Uuid) -> SandboxState {
         exec_in_flight: 0,
         idle_timeout_secs: 300,
         stopped: false,
+        boundary: crate::wire::BOUNDARY_VM,
     }
 }
 
@@ -330,6 +333,7 @@ mod tests {
             exec_in_flight: 0,
             idle_timeout_secs: 300,
             stopped: false,
+            boundary: crate::wire::BOUNDARY_VM,
         }
     }
 
