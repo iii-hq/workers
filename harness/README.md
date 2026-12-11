@@ -1161,14 +1161,17 @@ Every turn that may call something gets the tool, in both exposure modes,
 with the same description and schema in every session. It is not named in
 the session's `allow` list. A turn with an absent or empty `allow` gets no
 tool, so a tool-less send stays tool-less. A `deny` glob that matches
-`harness::todo` removes the tool, and a call to it then gets the usual
-`policy_denied` result. The narrowed-policy note in the system prompt ("Your
+`harness::todo` removes the tool (`options.functions: { allow: ["*"], deny:
+["harness::todo"] }`), and a call to it then gets the usual `policy_denied`
+result. The narrowed-policy note in the system prompt ("Your
 dispatch policy allows ONLY these functions: …") lists `harness::todo` when
 the turn gets it. A session started before this release with a narrowed
 `allow` has the older note frozen in its runtime context, so its next step
 gets one "the session context changed" notice, and none after. Sessions with
 a `*` allow, an empty or absent allow, or a deny that matches the tool see no
-change. Side chats get the tool like any other session.
+change. Side chats get the tool like any other session, even with a narrow
+`allow` that does not name it (a decision side chat's `allow` is cut to
+`side_chat_functions`).
 
 `items` is the whole list, in order, at most 50 items. Each item is
 `{ label, status, group?, detail? }`:
@@ -1203,7 +1206,9 @@ When the state write fails, the result is an error, `The list was not saved:
 The list is stored as `harness_todo/<session_id>` →
 `{ items, updated_at_ms }`. This private scope is claimed at boot; writes use
 the harness's own compare-and-set accessor, so an agent's public state call
-cannot reach it. An empty list deletes the key. The list belongs to the
+cannot reach it. An empty list clears it: a stored list is overwritten with
+`null` (nothing is written when there is none), and the session then reads
+as having no list. The list belongs to the
 session: a new user turn, a stopped or failed turn, a `harness::spawn` reuse
 or a compaction leaves it as written, and only the agent replaces or clears
 it. A fork or a side chat starts with no list. `harness::on-session-deleted`
@@ -1211,7 +1216,7 @@ and `harness::delete-session-tree` purge it with the session.
 
 `harness::status` returns `todo: { items, updated_at_ms }`, in the lean and
 the verbose report, when the session has a list. A parent agent reads its
-child's list there.
+child's list there. A session another harness runs reports no `todo`.
 
 **Turn ending.** A `harness::todo` call is bookkeeping for the turn-ending
 rules of [`harness::set-description`](#chat-projects-saved-folders-and-descriptions).
@@ -1316,7 +1321,9 @@ with `empty`, and the same text is a no-op. A step whose only calls are
 `harness::set-description`, beside reply text, ends the turn on that text
 when every call says `work_remains: false` (a waiting user message still
 goes to the model; under a `submit_result` contract the step never ends
-there); otherwise the model is asked again as after any call. If that next
+there). A closing `harness::todo` list counts the same way (see
+[Execution list](#execution-list-harnesstodo)). Otherwise the model is asked
+again as after any call. If that next
 step ends with no text (or the step cap ends the turn), the earlier reply is
 the turn's result; a next step that is only descriptions with no text, or
 one cut at the output limit before any call or text, goes on like any call

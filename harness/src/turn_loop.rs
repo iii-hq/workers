@@ -2247,11 +2247,13 @@ async fn finish_step(
         .filter(|c| c.kind == CallKind::Call)
         .collect();
     let submit_call = planned.iter().find(|c| c.kind == CallKind::SubmitResult);
-    // Reply text beside descriptions that all say no work remains is the
-    // final reply: the turn ends on it with no extra model step, so the
-    // answer is never asked for twice. Anything else goes on as a call step.
-    // A kept reply never ends the turn by itself: its step said work remains,
-    // so it may only announce the work.
+    // Reply text beside descriptions that all say no work remains and todo
+    // lists with no open item is the final reply: the turn ends on it with no
+    // extra model step, so the answer is never asked for twice. Anything else
+    // goes on as a call step. A kept reply never ends the turn by itself: its
+    // step said work remains, so it may only announce the work.
+    // The predicate reads the model's raw arguments: a list the reconciler
+    // repairs costs one more step, never an early end.
     let has_reply_text = crate::description::has_reply_text(&outcome.message.content);
     let ends_on_reply = crate::description::ends_on_reply(
         dispatch_calls
@@ -2271,8 +2273,8 @@ async fn finish_step(
         .all(|call| crate::description::is_bookkeeping(&call.function_id));
     // A bookkeeping-only step with no text leaves the kept reply as it is.
     if !dispatch_calls.is_empty() && (has_reply_text || !only_bookkeeping) {
-        // A reply beside descriptions that goes on stays the turn's answer
-        // if the next step ends with no text.
+        // A reply beside descriptions or todo lists that goes on stays the
+        // turn's answer if the next step ends with no text.
         let describes_beside_reply = !ends_on_reply
             && matches!(strategy, crate::contract::OutputStrategy::Text)
             && submit_call.is_none()

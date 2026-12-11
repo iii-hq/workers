@@ -905,9 +905,9 @@ mod tests {
     /// `harness::ask::list`, `harness::ask::withdraw` and
     /// `harness::link-card`) plus `harness::set-description`,
     /// `harness::agent::extend` and `harness::todo`, which the model must
-    /// find. The sidechat
-    /// functions of phase 2 are control-plane too (D37), and so are phase
-    /// 4's `harness::retry` and `harness::metrics::account-split`.
+    /// find. The sidechat functions of phase 2 are control-plane too (D37),
+    /// and so are phase 4's `harness::retry` and
+    /// `harness::metrics::account-split`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_the_model_facing_functions_are_on_the_default_catalog() {
         let seen = registered_visibility().await;

@@ -911,13 +911,16 @@ impl Request {
         self
     }
 
-    /// Native exposure publishes the harness's intercepted observe controls
-    /// (`observe::native_control_tools`) AHEAD of the registry
-    /// functions this turn's policy allows. Their descriptions and schemas
-    /// live in the harness crate, which fixtures cannot import, so the leading
-    /// control tools are pinned by name while the registry tools that follow
-    /// stay byte-exact. Still an exact match on the list as a whole: an
-    /// unexpected extra tool keeps its prose and fails the comparison.
+    /// Native exposure publishes the harness's own tools (the intercepted
+    /// observe controls of `observe::native_control_tools` and
+    /// `harness::todo`) sorted by name with the registry functions this
+    /// turn's policy allows, so they come AHEAD of a fixture's functions,
+    /// whose run-id prefix sorts after `harness::`. Their descriptions and
+    /// schemas live in the harness crate, which fixtures cannot import, so
+    /// the leading harness tools are pinned by name while the registry tools
+    /// that follow stay byte-exact. Still an exact match on the list as a
+    /// whole: an unexpected extra tool keeps its prose and fails the
+    /// comparison.
     pub(super) fn tools_exact_after_controls(
         mut self,
         controls: impl IntoIterator<Item = &'static str>,
