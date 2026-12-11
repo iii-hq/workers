@@ -671,6 +671,10 @@ it('gives focus back to the folder field once a relist it asked for is in, and a
   await typeInto(folderInput(), '/work/app')
   await act(async () => folderInput().focus())
   await pressEnter(folderInput())
+  // A browser takes focus from a field that becomes disabled; jsdom does not, so move it by hand.
+  const popup = folderInput().closest('[role="dialog"]') as HTMLElement
+  await act(async () => popup.focus())
+  expect(document.activeElement).not.toBe(folderInput())
   const waiting = [...document.querySelectorAll('[role="status"]')].find((el) =>
     el.textContent?.includes('Asking OpenCode for its sessions'),
   )

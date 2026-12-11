@@ -17,7 +17,8 @@
 //! - `ask_before`: `{"<method>": <permission>}`: before it answers that
 //!   request, the agent sends `<permission>` as a prompt's `permission` is sent
 //!   and waits for its answer, on a thread of its own. It does not apply to
-//!   `session/prompt`, which uses `prompts[i].permission`.
+//!   `session/prompt` unless `answers` scripts that method: an unscripted
+//!   prompt uses `prompts[i].permission`.
 //! - `before` / `after`: `{"<method>": [<update>]}` sent before / after the
 //!   answer of that request (replay on `session/load`; `usage_update` after
 //!   `session/new`). `session/prompt` has its own `updates` instead.
