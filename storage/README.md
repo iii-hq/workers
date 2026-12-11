@@ -493,8 +493,9 @@ refused the worker's credentials); `OBJECT_TOO_LARGE` with `size` (and `cap`,
 the service's own limit, when it is lower than `max_bytes` or than 10 MiB for
 a `putObject`; always, from `copyObject`, which storage holds to no limit);
 `INVALID_RANGE` with `size`. Any other code,
-`OBJECT_TOO_LARGE` / `INVALID_RANGE` without `size`, or an `OBJECT_TOO_LARGE`
-whose `size` does not exceed the cap (send `cap` when the service's limit is
+`OBJECT_TOO_LARGE` / `INVALID_RANGE` without `size`, an `INVALID_RANGE` for a
+request whose offset is not past that `size`, or an `OBJECT_TOO_LARGE` whose
+`size` does not exceed the cap (send `cap` when the service's limit is
 lower), reaches the caller as
 `PROVIDER_ERROR` with that code as `inner_code` (`RATE_LIMITED`,
 `QUOTA_EXCEEDED`). `deleteObject` answering `OBJECT_NOT_FOUND` is

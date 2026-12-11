@@ -238,10 +238,13 @@ fn provider_failure(function_id: &str, error: &Value, context: Failure) -> Backe
                 cap: cap.unwrap_or_default(),
             }
         }
-        ("INVALID_RANGE", Some(size)) => BackendError::InvalidRange {
-            offset: context.offset.unwrap_or(0),
-            size,
-        },
+        // Only an offset past the end is an invalid range.
+        ("INVALID_RANGE", Some(size)) if context.offset.is_some_and(|offset| offset > size) => {
+            BackendError::InvalidRange {
+                offset: context.offset.unwrap_or_default(),
+                size,
+            }
+        }
         _ => BackendError::Provider {
             inner_code: Some(error.code),
             message: error.message,
@@ -250,9 +253,9 @@ fn provider_failure(function_id: &str, error: &Value, context: Failure) -> Backe
 }
 
 /// How many bytes `encoded` decodes to, from its length and trailing
-/// padding alone: exact for valid standard base64 (4 characters carry 3
-/// bytes, each `=` one fewer), an upper bound otherwise. Lets a reply over
-/// the cap be refused without decoding it.
+/// padding alone: exact for canonical padded base64 (4 characters carry 3
+/// bytes, each `=` one fewer), which is all the decoder accepts. Lets a
+/// reply over the cap be refused without decoding it.
 fn decoded_len(encoded: &str) -> u64 {
     let padding = encoded
         .as_bytes()
@@ -738,6 +741,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((got.body, got.offset), (b"ef".to_vec(), 4));
+    }
+
+    #[tokio::test]
+    async fn an_invalid_range_that_contradicts_the_request_is_a_provider_error() {
+        let reply = || {
+            Canned::new(Ok(
+                json!({ "error": { "code": "INVALID_RANGE", "size": 10 } }),
+            ))
+        };
+        // Offset 3 of a 10-byte object is inside it.
+        let ranged = GetReq {
+            key: "k".into(),
+            range: Some(ByteRange {
+                offset: 3,
+                length: None,
+            }),
+            ..Default::default()
+        };
+        // And an unranged read has no offset to be past the end.
+        for req in [ranged, get("k")] {
+            let err = backend(reply()).get(req).await.unwrap_err();
+            assert!(
+                matches!(&err, BackendError::Provider { inner_code: Some(code), .. } if code == "INVALID_RANGE"),
+                "{err:?}"
+            );
+        }
     }
 
     #[tokio::test]
