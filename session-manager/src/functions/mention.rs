@@ -24,9 +24,7 @@ pub const ICON: &str = "session";
 
 pub fn provider() -> MentionProvider {
     MentionProvider::new(MENTION_NAME, "Sessions", SEARCH_FN)
-        .description(
-            "A chat session, by session id; its transcript reads through session::messages-tail",
-        )
+        .description("A chat session, by session id; transcript via session::messages-tail")
         .icon(ICON)
         .color(color::NEUTRAL)
         .details("session::get", "session_id")

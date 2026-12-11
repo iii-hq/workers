@@ -28,9 +28,7 @@ pub const ICON: &str = "file";
 
 pub fn provider() -> MentionProvider {
     MentionProvider::new(MENTION_NAME, "Attachments", SEARCH_FN)
-        .description(
-            "A file attached to this chat, by attachment id (a_…); read it with session::read-attachment",
-        )
+        .description("A chat file, by attachment id (a_…); read with session::read-attachment")
         .icon(ICON)
         .color(color::TEAL)
         .details(read_attachment::FUNCTION_ID, "attachment_id")
