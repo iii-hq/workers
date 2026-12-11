@@ -441,6 +441,11 @@ async fn exec_and_fs_round_trip() {
     assert_eq!(sb.read("/tmp/a/b.txt").await, b"hello");
     assert_eq!(sb.ok("cat /tmp/a/b.txt").await, "hello");
     assert_eq!(sb.ok("cd / && pwd && umask").await, "/\n0022\n");
+    // A pty from the jail's own devpts, as a tty exec needs.
+    let pty = sb
+        .ok("python3 -c 'import os; m, s = os.openpty(); print(os.ttyname(s))'")
+        .await;
+    assert!(pty.starts_with("/dev/pts/"), "{pty}");
     let net = sb
         .sh("python3 -c 'import socket; socket.create_connection((\"1.1.1.1\", 80), 3)'")
         .await;

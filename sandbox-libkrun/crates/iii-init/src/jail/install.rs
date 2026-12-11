@@ -40,20 +40,7 @@ pub fn install() -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("chmod {}: {e}", dir.display()))?;
-    let tmp = format!("{INSTALLED}.tmp.{}", std::process::id());
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o755)
-        .open(&tmp)
-        .map_err(|e| format!("create {tmp}: {e}"))?;
-    file.write_all(&me)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| format!("write {tmp}: {e}"))?;
-    std::fs::rename(&tmp, INSTALLED).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("rename {tmp}: {e}")
-    })?;
+    publish(Path::new(INSTALLED), &me)?;
     println!("installed {INSTALLED}");
 
     if !apparmor_on() {
@@ -72,15 +59,70 @@ pub fn install() -> Result<(), String> {
     Ok(())
 }
 
-/// Undo [`install`].
+/// Write `bytes` to `dest` with mode 0755 whatever the umask (a root umask
+/// of 077 would leave a file the adapter's user cannot run), then rename it
+/// in place.
+fn publish(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = dest.with_file_name(format!(
+        ".{}.tmp.{}",
+        dest.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&tmp)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, dest)
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("write {}: {e}", dest.display())
+    })
+}
+
+/// The kernel's list of loaded AppArmor profiles.
+const LOADED: &str = "/sys/kernel/security/apparmor/profiles";
+/// Write a profile name here to unload it.
+const REMOVE: &str = "/sys/kernel/security/apparmor/.remove";
+/// The name in [`profile_for`].
+const NAME: &str = "iii-jail";
+
+/// Whether the kernel's profile list (`name (mode)` per line) has ours.
+fn loaded_in(list: &str) -> bool {
+    list.lines().any(|line| {
+        line.strip_prefix(NAME)
+            .is_some_and(|rest| rest.starts_with(" ("))
+    })
+}
+
+/// Undo [`install`]. The profile is unloaded before its file goes: when the
+/// unload fails, the file stays and the error says so, so a second run can
+/// try again.
 pub fn uninstall() -> Result<(), String> {
     require_root()?;
-    if Path::new(PROFILE).exists() {
-        if apparmor_on() {
-            let _ = Command::new("apparmor_parser")
+    let loaded = apparmor_on() && std::fs::read_to_string(LOADED).is_ok_and(|l| loaded_in(&l));
+    if loaded {
+        if Path::new(PROFILE).exists() {
+            let status = Command::new("apparmor_parser")
                 .args(["-R", PROFILE])
-                .status();
+                .status()
+                .map_err(|e| format!("run apparmor_parser: {e}; {PROFILE} stays"))?;
+            if !status.success() {
+                return Err(format!(
+                    "apparmor_parser -R {PROFILE}: {status}; {PROFILE} stays"
+                ));
+            }
+        } else {
+            std::fs::write(REMOVE, NAME).map_err(|e| format!("unload {NAME} ({REMOVE}): {e}"))?;
         }
+        println!("unloaded the AppArmor profile {NAME}");
+    }
+    if Path::new(PROFILE).exists() {
         std::fs::remove_file(PROFILE).map_err(|e| format!("remove {PROFILE}: {e}"))?;
         println!("removed {PROFILE}");
     }
@@ -117,5 +159,34 @@ mod tests {
         );
         assert!(profile.contains("  userns,\n"));
         assert!(profile.starts_with("# Written by `iii-jail install`"));
+    }
+
+    #[test]
+    fn the_loaded_profile_is_found_by_its_exact_name() {
+        assert!(loaded_in(
+            "slirp4netns (unconfined)\niii-jail (unconfined)\n"
+        ));
+        assert!(!loaded_in("iii-jail-experiment (unconfined)\n"));
+        assert!(!loaded_in(""));
+    }
+
+    #[test]
+    fn the_installed_launcher_is_0755_whatever_the_umask() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("iii-jail");
+        // umask is per process: change it in a child only.
+        // SAFETY: the child writes one file and exits with _exit.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            unsafe { libc::umask(0o077) };
+            let ok = publish(&dest, b"launcher").is_ok();
+            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+        }
+        assert_eq!(crate::jail::sys::wait_for(pid), 0);
+        let mode = std::fs::metadata(&dest).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"launcher");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

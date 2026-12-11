@@ -132,14 +132,14 @@ fn devices(root: &str, size: &str) -> Res<()> {
             .map_err(|e| fail(format!("link /dev/{link}"), e))?;
     }
     mkdir_p(&format!("{dev}/pts"))?;
-    // A new instance: the ptys of the jail only.
-    let _ = mount(
+    // A new instance: the ptys of the jail only. Without it a tty exec fails.
+    mount(
         "devpts",
         &format!("{dev}/pts"),
         Some("devpts"),
         NOSUID | NOEXEC,
         Some("newinstance,ptmxmode=0666,mode=620"),
-    );
+    )?;
     mkdir_p(&format!("{dev}/shm"))?;
     mount(
         "tmpfs",

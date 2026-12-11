@@ -25,6 +25,11 @@ use std::path::PathBuf;
 const CTL_FD: RawFd = 3;
 const SHELL_FD: RawFd = 4;
 
+/// The launcher's PID while it is not reaped. The lifeline watchers signal
+/// it under this lock, and the main thread clears it under the lock before
+/// it reaps, so no signal reaches a PID the kernel gave to another process.
+static LAUNCHER: std::sync::Mutex<Option<libc::pid_t>> = std::sync::Mutex::new(None);
+
 #[derive(clap::Args, Debug, Clone)]
 pub struct JailBootArgs {
     /// The `iii-jail` to run.
@@ -181,7 +186,8 @@ fn boot(args: &JailBootArgs, env: Vec<(String, String)>) -> Result<i32, String> 
         .spawn()
         .map_err(|e| format!("run {}: {e}", args.launcher.display()))?;
     drop((ctl_src, shell_src));
-    watch_lifeline(child.id());
+    *LAUNCHER.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.id() as libc::pid_t);
+    watch_lifeline();
 
     // The TAP, then `ready`. EOF first: the jail failed, and its stderr
     // (this log) says why.
@@ -205,20 +211,50 @@ fn boot(args: &JailBootArgs, env: Vec<(String, String)>) -> Result<i32, String> 
         }
     }
     drop(ctl);
-    let status = child
-        .wait()
-        .map_err(|e| format!("wait for the jail: {e}"))?;
+    wait_exited(child.id() as libc::pid_t).map_err(|e| format!("wait for the jail: {e}"))?;
+    let status = {
+        let mut launcher = LAUNCHER.lock().unwrap_or_else(|e| e.into_inner());
+        *launcher = None;
+        child.wait()
+    }
+    .map_err(|e| format!("wait for the jail: {e}"))?;
     eprintln!("jail exited: {status}");
     Ok(status.code().unwrap_or(1))
 }
 
+/// Wait until `pid` has exited, and leave it to be reaped.
+fn wait_exited(pid: libc::pid_t) -> std::io::Result<()> {
+    loop {
+        // SAFETY: `info` is a valid out pointer.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let ret = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if ret == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+}
+
 /// When the adapter dies, so does this process, and the jail with it.
-fn watch_lifeline(launcher_pid: u32) {
-    let kill_jail = move || {
+fn watch_lifeline() {
+    let kill_jail = || {
         // The PID 1 dies with the launcher; the launcher dies with this
         // process anyway. Signal it first so the order does not matter.
-        // SAFETY: plain kill.
-        unsafe { libc::kill(launcher_pid as libc::pid_t, libc::SIGKILL) };
+        let launcher = LAUNCHER.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pid) = *launcher {
+            // SAFETY: plain kill of a child that is not reaped yet.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
         std::process::exit(0);
     };
     if let Some(fd) = crate::daemon_exit::take_early_lifeline() {
@@ -317,6 +353,14 @@ fn recv_ctl(sock: RawFd) -> std::io::Result<Option<(Vec<u8>, Option<OwnedFd>)>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launcher_that_exited_is_still_there_to_reap() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        wait_exited(child.id() as libc::pid_t).unwrap();
+        // Not reaped by wait_exited: the PID is still this child's.
+        assert!(child.try_wait().unwrap().is_some_and(|s| s.success()));
+    }
 
     fn kv(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter()

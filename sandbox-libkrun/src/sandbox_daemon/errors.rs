@@ -430,7 +430,11 @@ impl SandboxError {
             }
             Self::BoundaryUnavailable(_) => (
                 None,
-                Some("pick a boundary that adapter::info lists, or omit `boundary`"),
+                Some(
+                    "pick a boundary that adapter::info lists, or omit `boundary`. When it \
+                     lists none, the host must offer one: read-write /dev/kvm for `vm`, or, on \
+                     Linux, the root step `sudo <adapter folder>/iii-jail install` for `jail`",
+                ),
             ),
             // S502/S503 carry the live VM so Compose can stop that instance
             // and retry once.
@@ -790,6 +794,22 @@ mod tests {
         let payload = err.to_payload();
         assert_eq!(payload["code"], "S218");
         assert_eq!(payload["retryable"], true);
+    }
+
+    #[test]
+    fn s305_says_what_to_do_when_the_host_offers_no_boundary() {
+        let err = SandboxError::BoundaryUnavailable(
+            "this host cannot make a sandbox; it makes: none".into(),
+        );
+        let payload = err.to_payload();
+        assert_eq!(payload["code"], "S305");
+        let note = payload["fix_note"].as_str().unwrap();
+        assert!(note.contains("omit `boundary`"), "{note}");
+        assert!(note.contains("/dev/kvm"), "{note}");
+        assert!(
+            note.contains("sudo <adapter folder>/iii-jail install"),
+            "{note}"
+        );
     }
 
     #[test]

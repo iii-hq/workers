@@ -10,9 +10,13 @@ use crate::sandbox_daemon::errors::SandboxError;
 use crate::sandbox_daemon::jail::JailLauncher;
 use crate::wire::{BOUNDARY_JAIL, BOUNDARY_VM};
 
-/// The boundaries this host makes now, the default first.
+/// The boundaries this adapter makes on this host now, the default first. A
+/// VM needs the embedded init too: without it every VM create fails.
 pub fn host_boundaries() -> Vec<&'static str> {
-    offered(vm_usable(), jail_usable())
+    offered(
+        iii_filesystem::init::has_init() && vm_usable(),
+        jail_usable(),
+    )
 }
 
 /// A VM first when the host runs one: the stronger boundary is the default.
@@ -90,5 +94,12 @@ mod tests {
         assert_eq!(offered(false, true), vec!["jail"]);
         assert_eq!(offered(true, false), vec!["vm"]);
         assert!(offered(false, false).is_empty());
+    }
+
+    #[test]
+    fn a_build_without_the_init_offers_no_vm() {
+        if !iii_filesystem::init::has_init() {
+            assert!(!host_boundaries().contains(&BOUNDARY_VM));
+        }
     }
 }

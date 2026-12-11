@@ -356,33 +356,32 @@ fn drop_capabilities() -> Res<()> {
 
 /// Whether a jail works here: the namespaces, the id maps, a TAP, an overlay
 /// with `userxattr` in `dir`, and a `/proc` of a new PID namespace. Exit 0
-/// when all work; else the failed step is on stderr.
+/// when all work; else the failed step is on stderr. `dir` must not exist:
+/// the probe makes it and removes only what it made.
 fn probe(dir: &Path) -> i32 {
-    let base = dir.to_path_buf();
-    let code = match std::fs::create_dir_all(dir) {
-        Ok(()) => {
-            // SAFETY: single-threaded.
-            match unsafe { libc::fork() } {
-                0 => {
-                    set_pdeathsig();
-                    if let Err(e) = probe_steps(dir) {
-                        die(e)
-                    }
-                    std::process::exit(0)
-                }
-                pid if pid > 0 => wait_for(pid),
-                _ => {
-                    eprintln!("iii-jail: fork: {}", std::io::Error::last_os_error());
-                    1
-                }
-            }
-        }
+    match std::fs::create_dir(dir) {
+        Ok(()) => {}
         Err(e) => {
-            eprintln!("iii-jail: mkdir {}: {e}", dir.display());
+            eprintln!("iii-jail: mkdir {} (it must not exist): {e}", dir.display());
+            return 1;
+        }
+    }
+    // SAFETY: single-threaded.
+    let code = match unsafe { libc::fork() } {
+        0 => {
+            set_pdeathsig();
+            if let Err(e) = probe_steps(dir) {
+                die(e)
+            }
+            std::process::exit(0)
+        }
+        pid if pid > 0 => wait_for(pid),
+        _ => {
+            eprintln!("iii-jail: fork: {}", std::io::Error::last_os_error());
             1
         }
     };
-    let _ = sys::remove_tree(&base);
+    let _ = sys::remove_tree(dir);
     code
 }
 
@@ -490,6 +489,24 @@ mod tests {
         ] {
             assert!(RunArgs::parse(&args(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_probe_leaves_a_folder_it_did_not_make() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = dir.path().join("keep.txt");
+        std::fs::write(&mine, "not the probe's").unwrap();
+        assert_eq!(probe(dir.path()), 1);
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "not the probe's");
+    }
+
+    #[test]
+    fn the_probe_removes_the_folder_it_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("probe");
+        // Exit 0 or a failed step: the folder goes either way.
+        let _ = probe(&scratch);
+        assert!(!scratch.exists());
     }
 
     #[test]

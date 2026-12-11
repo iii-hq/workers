@@ -65,13 +65,20 @@ pub fn resolve_launcher() -> Result<PathBuf, String> {
     Ok(sibling)
 }
 
-/// Write `bytes` to `path` (mode 0755) unless it holds them already. Atomic:
-/// a running launcher keeps its old file.
+/// Write `bytes` to `path` with mode 0755, whatever the umask, unless it holds
+/// them already (then only the mode is made 0755). Atomic: a running launcher
+/// keeps its old file.
 fn write_if_different(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let executable = || std::fs::Permissions::from_mode(0o755);
     if std::fs::read(path).is_ok_and(|have| have == bytes) {
-        return Ok(());
+        let mode = std::fs::metadata(path).map_or(0, |m| m.permissions().mode());
+        if mode & 0o777 == 0o755 {
+            return Ok(());
+        }
+        return std::fs::set_permissions(path, executable())
+            .map_err(|e| format!("chmod the jail launcher {}: {e}", path.display()));
     }
     let tmp = path.with_file_name(format!(".{LAUNCHER_NAME}.{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
@@ -81,6 +88,8 @@ fn write_if_different(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .create_new(true)
             .mode(0o755)
             .open(&tmp)?;
+        // The mode of open() is masked by the umask: set it explicitly.
+        file.set_permissions(executable())?;
         file.write_all(bytes)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)
@@ -117,7 +126,10 @@ fn probe(launcher: &Path) -> Result<(), String> {
     let root = crate::sandbox_daemon::overlay::sandbox_root();
     crate::sandbox_daemon::overlay::ensure_private_root(&root)
         .map_err(|e| format!("sandbox root {}: {e}", root.display()))?;
+    // The probe makes this folder and refuses one that exists: a probe that
+    // the timeout below killed can leave it.
     let dir = root.join(format!("probe-{}", std::process::id()));
+    let _ = crate::sandbox_daemon::overlay::remove_tree(&dir);
     let mut child = std::process::Command::new(launcher)
         .arg("probe")
         .arg("--dir")
@@ -136,6 +148,7 @@ fn probe(launcher: &Path) -> Result<(), String> {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = crate::sandbox_daemon::overlay::remove_tree(&dir);
                 return Err(format!("{} probe did not finish", launcher.display()));
             }
             Err(e) => return Err(format!("wait for the probe: {e}")),
@@ -299,5 +312,32 @@ mod tests {
         write_if_different(&path, b"two").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // Same bytes without the execute bits: fixed in place.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_if_different(&path, b"two").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[test]
+    fn the_launcher_is_executable_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LAUNCHER_NAME);
+        // umask is per process: change it in a child only.
+        // SAFETY: the child writes one file and exits with _exit.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            unsafe { libc::umask(0o111) };
+            let ok = write_if_different(&path, b"jail").is_ok();
+            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+        }
+        let mut status = 0;
+        // SAFETY: waiting for the child just forked.
+        unsafe { libc::waitpid(pid, &mut status, 0) };
+        assert_eq!(status, 0);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
     }
 }
