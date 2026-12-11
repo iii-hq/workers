@@ -295,6 +295,24 @@ it('asks an agent for its sessions, for one folder when given, and says a failed
   })
 })
 
+it('says an answer in no shape it knows as failed', async () => {
+  const call = vi.fn()
+  vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  for (const answer of [
+    { status: 'later', message: 'Soon.' },
+    { sessions: [session], truncated: false },
+    { status: 'ok', truncated: false },
+    { status: 'sign_in' },
+    null,
+  ]) {
+    call.mockResolvedValueOnce(answer)
+    expect(await listAgentSessions('acp-opencode')).toEqual({
+      status: 'failed',
+      message: 'The agent answered with a session list the ADE cannot read.',
+    })
+  }
+})
+
 it('attaches a listed session to a new chat on its agent, with the title it is shown by', async () => {
   const call = vi.fn().mockResolvedValue({ session_id: 'chat-1' })
   vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
@@ -380,4 +398,9 @@ it('searches listed sessions by title and folder, ignoring case', () => {
   expect(searchSessions([session, other], ' PARSER ')).toEqual([session])
   expect(searchSessions([session, other], 'site')).toEqual([other])
   expect(searchSessions([session, other], '')).toEqual([session, other])
+})
+
+it('searches a folder under home as the row shows it', () => {
+  const home = { ...session, cwd: '/home/u/work/app' }
+  expect(searchSessions([home, session], '~/work')).toEqual([home])
 })

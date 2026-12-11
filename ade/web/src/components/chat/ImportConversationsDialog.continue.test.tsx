@@ -611,6 +611,89 @@ it('never shows a list that answers after another agent was picked', async () =>
   ])
 })
 
+it('sends a folder typed from home as the absolute path the rows show it by', async () => {
+  const home = { ...listed, cwd: '/home/u/work/app' }
+  withAgents(() => ({ status: 'ok', sessions: [home], truncated: false }))
+  await openDialog()
+  await pickSource('OpenCode')
+  await typeInto(folderInput(), '~/work/app')
+  await pressEnter(folderInput())
+  expect(sessionCalls()).toEqual([{}, { cwd: '/home/u/work/app' }])
+})
+
+it('sends a folder typed from home as typed when no row tells where home is', async () => {
+  withAgents(() => ({ status: 'ok', sessions: [listed], truncated: false }))
+  await openDialog()
+  await pickSource('OpenCode')
+  await typeInto(folderInput(), '~/work/app')
+  await pressEnter(folderInput())
+  expect(sessionCalls()).toEqual([{}, { cwd: '~/work/app' }])
+})
+
+it('says a listed row’s selection, and keeps a row reachable by Tab while the search hides the others', async () => {
+  const rows = [
+    listed,
+    { ...listed, agent_session_id: 'ses_2', title: 'Ship the docs' },
+  ]
+  withAgents(() => ({ status: 'ok', sessions: rows, truncated: false }))
+  await openDialog()
+  await pickSource('OpenCode')
+  const rowButton = (id: string) => {
+    const found = document.querySelector<HTMLElement>(
+      `[data-import-row="${id}"] [data-row-button]`,
+    )
+    if (!found) throw new Error(`no row button for ${id}`)
+    return found
+  }
+  expect(rowButton('ses_1').getAttribute('aria-pressed')).toBe('false')
+  expect(rowButton('ses_1').hasAttribute('aria-current')).toBe(false)
+  await click(rowButton('ses_1'))
+  expect(rowButton('ses_1').getAttribute('aria-pressed')).toBe('true')
+  await typeInto(
+    document.querySelector('input[name="import-search"]') as HTMLInputElement,
+    'docs',
+  )
+  expect(row('ses_1')).toBeNull()
+  expect(rowButton('ses_2').tabIndex).toBe(0)
+})
+
+it('gives focus back to the folder field once a relist it asked for is in, and announces the wait', async () => {
+  let answer: (value: unknown) => void = () => {}
+  withAgents((payload) =>
+    (payload as { cwd?: string }).cwd === undefined
+      ? { status: 'failed', message: 'The agent exited before it answered.' }
+      : new Promise((resolve) => {
+          answer = resolve
+        }),
+  )
+  await openDialog()
+  await pickSource('OpenCode')
+  await typeInto(folderInput(), '/work/app')
+  await act(async () => folderInput().focus())
+  await pressEnter(folderInput())
+  const waiting = [...document.querySelectorAll('[role="status"]')].find((el) =>
+    el.textContent?.includes('Asking OpenCode for its sessions'),
+  )
+  expect(waiting).toBeDefined()
+  await act(async () =>
+    answer({ status: 'ok', sessions: [listed], truncated: false }),
+  )
+  await flush()
+  expect(document.activeElement).toBe(folderInput())
+})
+
+it('gives focus back to the folder field after Retry', async () => {
+  withAgents(() => ({
+    status: 'failed',
+    message: 'The agent exited before it answered.',
+  }))
+  await openDialog()
+  await pickSource('OpenCode')
+  await click(button('Retry'))
+  expect(sessionCalls()).toEqual([{}, {}])
+  expect(document.activeElement).toBe(folderInput())
+})
+
 it('forgets the picked agent when the dialog closes', async () => {
   withAgents(() => ({ status: 'ok', sessions: [listed], truncated: false }))
   await openDialog()

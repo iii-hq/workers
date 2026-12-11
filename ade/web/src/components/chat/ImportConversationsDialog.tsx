@@ -58,6 +58,7 @@ import {
   discoverConversations,
   discoveryNotices,
   type ExternalConversation,
+  homePath,
   importConversation,
   listAgentSessions,
   listedHarnesses,
@@ -68,6 +69,7 @@ import {
   promptText,
   searchSessions,
   sessionConversation,
+  sessionsHome,
   titleFromPrompt,
 } from '@/lib/conversation-import'
 import { errText } from '@/lib/errors'
@@ -76,6 +78,7 @@ import {
   refreshHarnessCatalog,
   useHarnessCatalog,
 } from '@/lib/harnesses'
+import { expandHome } from '@/lib/project-index'
 import { formatElapsed } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
 
@@ -126,11 +129,6 @@ export function whenLabel(timestamp: number, now = Date.now()): string {
   const elapsed = formatElapsed(timestamp, now)
   if (elapsed === null) return ''
   return elapsed === 'just now' ? elapsed : `${elapsed} ago`
-}
-
-/** `~/.codex` for a directory under the host user's home; anything else as is. */
-export function homePath(path: string): string {
-  return path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
 }
 
 /**
@@ -423,7 +421,7 @@ function RowStatusLabel({ status }: { status: RowStatus }) {
 
 export function HistoryRow({
   conversation,
-  fullFolder,
+  listed,
   selected,
   open,
   status,
@@ -435,8 +433,8 @@ export function HistoryRow({
   onKeyDown,
 }: {
   conversation: Omit<ExternalConversation, 'source'>
-  /** Show the whole folder (`homePath(cwd)`) in place of its last segment: a listed source spans many folders, and the row's folder becomes the chat's. */
-  fullFolder?: boolean
+  /** A listed source's row: it shows the whole folder (`homePath(cwd)`), since a listed source spans many folders and the row's folder becomes the chat's, and its button ticks the row (there is no preview). */
+  listed?: boolean
   selected: boolean
   open: boolean
   status?: RowStatus
@@ -450,7 +448,7 @@ export function HistoryRow({
   const title = conversationTitle(conversation)
   const project = projectName(conversation.cwd)
   const meta = [
-    fullFolder
+    listed
       ? conversation.cwd && homePath(conversation.cwd)
       : // A title that fell back to the project already names it.
         project && !title.startsWith(`${project} · `)
@@ -486,7 +484,8 @@ export function HistoryRow({
         tabIndex={open ? 0 : -1}
         onClick={onOpen}
         onKeyDown={onKeyDown}
-        aria-current={open || undefined}
+        aria-current={listed ? undefined : open || undefined}
+        aria-pressed={listed ? selected : undefined}
         className="min-w-0 flex-1 text-left outline-none"
       >
         <span className="block truncate font-inter text-sm leading-5 text-ink">
@@ -954,11 +953,12 @@ export function SessionsUnavailable({
   onRetry: () => void
 }) {
   if (answer.status === 'unsupported') {
-    return <Placeholder icon={FolderX} title={answer.message} />
+    return <Placeholder role="status" icon={FolderX} title={answer.message} />
   }
   if (answer.status === 'sign_in') {
     return (
       <Placeholder
+        role="status"
         icon={TriangleAlert}
         title={`Sign in to ${agent}`}
         actions={
@@ -1147,6 +1147,9 @@ export function ImportConversationsDialog({
   const [retry, setRetry] = useState(0)
   const generation = useRef(0)
   const listRef = useRef<HTMLElement>(null)
+  const folderRef = useRef<HTMLInputElement>(null)
+  // A relist asked from the folder field or a retry disables the field and unmounts the retry: focus goes back to the field once the answer is in.
+  const refocusFolder = useRef(false)
   const [discovery, setDiscovery] = useState<Discovery | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -1267,6 +1270,12 @@ export function ImportConversationsDialog({
     }
   }, [source, openId, open, agentId])
 
+  useEffect(() => {
+    if (loading || !refocusFolder.current) return
+    refocusFolder.current = false
+    folderRef.current?.focus()
+  }, [loading])
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly asks the agent again.
   useEffect(() => {
     if (!open || !listedAgentId) return
@@ -1311,6 +1320,11 @@ export function ImportConversationsDialog({
     conversations.length > 0 && selectedIds.length === conversations.length
   const someSelected = selectedIds.length > 0 && !allSelected
   const notices = discovery ? discoveryNotices(discovery) : null
+  // A listed source searches on the client: when the search hides the open row, the first shown one holds the tab stop.
+  const rowOpenId =
+    listedAgent && !conversations.some((c) => c.id === openId)
+      ? (conversations[0]?.id ?? null)
+      : openId
 
   function switchSource(next: string) {
     if (busy || next === (listedAgentId ?? source)) return
@@ -1531,6 +1545,7 @@ export function ImportConversationsDialog({
           />
           {listedAgent ? (
             <Input
+              ref={folderRef}
               className="min-w-32 flex-1"
               aria-label="Filter by folder path"
               placeholder="Filter by folder path"
@@ -1544,7 +1559,15 @@ export function ImportConversationsDialog({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault()
-                  setFolder(folderDraft.trim())
+                  // `~/…` as a row shows it, made absolute when a row tells where home is.
+                  const next = expandHome(
+                    folderDraft.trim(),
+                    sessions?.status === 'ok'
+                      ? sessionsHome(sessions.sessions)
+                      : null,
+                  )
+                  if (next !== folder) refocusFolder.current = true
+                  setFolder(next)
                 }
               }}
             />
@@ -1561,7 +1584,10 @@ export function ImportConversationsDialog({
             <SessionsUnavailable
               agent={listedAgent.name}
               answer={sessions}
-              onRetry={() => setRetry((value) => value + 1)}
+              onRetry={() => {
+                refocusFolder.current = true
+                setRetry((value) => value + 1)
+              }}
             />
           ) : unavailable ? (
             <SourceUnavailable
@@ -1594,6 +1620,7 @@ export function ImportConversationsDialog({
               </Placeholder>
             ) : listedAgent ? (
               <Placeholder
+                role="status"
                 icon={MessagesSquare}
                 title={
                   folder
@@ -1636,7 +1663,10 @@ export function ImportConversationsDialog({
                   {showSkeleton ? (
                     <>
                       <Skeleton className="size-[18px] rounded-[5px]" />
-                      <span className="flex items-center gap-1.5 text-body text-ink-faint">
+                      <span
+                        role={listedAgent ? 'status' : undefined}
+                        className="flex items-center gap-1.5 text-body text-ink-faint"
+                      >
                         <Loader2
                           className="size-4 animate-spin motion-reduce:animate-none"
                           aria-hidden
@@ -1697,9 +1727,9 @@ export function ImportConversationsDialog({
                     <HistoryRow
                       key={conversation.id}
                       conversation={conversation}
-                      fullFolder={listedAgent !== null}
+                      listed={listedAgent !== null}
                       selected={selected.has(conversation.id)}
-                      open={conversation.id === openId}
+                      open={conversation.id === rowOpenId}
                       status={status[conversation.id]}
                       failure={failures[conversation.id]}
                       busy={busy}

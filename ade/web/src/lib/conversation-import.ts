@@ -375,10 +375,23 @@ export async function listAgentSessions(
   cwd?: string,
 ): Promise<AgentSessions> {
   try {
-    return await (await getIiiClient()).call<AgentSessions>(
-      `${harness}::harness::sessions`,
-      cwd ? { cwd } : {},
-    )
+    const answer = await (await getIiiClient()).call<{
+      status?: unknown
+      sessions?: unknown
+      message?: unknown
+    } | null>(`${harness}::harness::sessions`, cwd ? { cwd } : {})
+    const known =
+      answer?.status === 'ok'
+        ? Array.isArray(answer.sessions)
+        : (answer?.status === 'unsupported' ||
+            answer?.status === 'sign_in' ||
+            answer?.status === 'failed') &&
+          typeof answer.message === 'string'
+    if (known) return answer as AgentSessions
+    return {
+      status: 'failed',
+      message: 'The agent answered with a session list the ADE cannot read.',
+    }
   } catch (error) {
     return { status: 'failed', message: errText(error) }
   }
@@ -415,7 +428,23 @@ export function sessionConversation(
   }
 }
 
-/** The sessions whose title or folder contains the query, ignoring case. */
+const HOME = /^\/(?:Users|home)\/[^/]+(?=\/|$)/
+
+/** `~/.codex` for a directory under the host user's home; anything else as is. */
+export function homePath(path: string): string {
+  return path.replace(HOME, '~')
+}
+
+/** The home folder a listed row's folder is under (the `~` its row shows), or null when none is. */
+export function sessionsHome(sessions: readonly AgentSession[]): string | null {
+  for (const session of sessions) {
+    const home = HOME.exec(session.cwd)?.[0]
+    if (home) return home
+  }
+  return null
+}
+
+/** The sessions whose title or folder (also as its row shows it, `~/…`) contains the query, ignoring case. */
 export function searchSessions(
   sessions: AgentSession[],
   query: string,
@@ -425,6 +454,7 @@ export function searchSessions(
   return sessions.filter(
     (session) =>
       (session.title ?? '').toLowerCase().includes(needle) ||
-      session.cwd.toLowerCase().includes(needle),
+      session.cwd.toLowerCase().includes(needle) ||
+      homePath(session.cwd).toLowerCase().includes(needle),
   )
 }

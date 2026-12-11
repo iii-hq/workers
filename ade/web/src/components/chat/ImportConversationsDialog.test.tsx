@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  homePath,
   type PreviewMessage,
   sessionConversation,
 } from '@/lib/conversation-import'
@@ -8,7 +9,6 @@ import {
   callSummary,
   DiscoveryFailed,
   HistoryRow,
-  homePath,
   ImportFooter,
   mergePages,
   PreviewPane,
@@ -398,7 +398,7 @@ describe('history row', () => {
             1_800_000_000_000 - 5 * 60 * 60 * 1000,
           ).toISOString(),
         })}
-        fullFolder
+        listed
         selected={false}
         open={false}
         busy={false}
