@@ -85,7 +85,7 @@ impl MemoryProvider {
                 }
                 let end = payload["length"]
                     .as_u64()
-                    .map_or(size, |length| (offset + length).min(size));
+                    .map_or(size, |length| offset.saturating_add(length).min(size));
                 if end - offset > payload["max_bytes"].as_u64().unwrap() {
                     return failure("OBJECT_TOO_LARGE", json!({ "size": end - offset }));
                 }
@@ -114,18 +114,32 @@ impl MemoryProvider {
             "listObjects" => {
                 let prefix = text(&payload, "prefix");
                 let delimiter = payload["delimiter"].as_str();
-                let cursor = payload["cursor"].as_str().unwrap_or_default().to_string();
+                // An opaque cursor: `k:<key>` resumes after that key, `p:<prefix>`
+                // after every key under a rolled-up prefix (keys sharing a
+                // prefix sort together, so they are skipped as one run).
+                let (after, past_prefix) = match payload["cursor"].as_str() {
+                    Some(cursor) if cursor.starts_with("p:") => (cursor[2..].to_string(), true),
+                    Some(cursor) => (
+                        cursor.strip_prefix("k:").unwrap_or(cursor).to_string(),
+                        false,
+                    ),
+                    None => (String::new(), false),
+                };
                 let limit = payload["limit"].as_u64().unwrap() as usize;
                 let mut listed = Vec::new();
                 let mut prefixes = BTreeSet::new();
                 let mut next_cursor = None;
-                // The cursor is the last entry handed out: a key, or a rolled-up
-                // prefix followed by U+10FFFF so the next page starts after every
-                // key under it and never repeats it.
+                // The cursor is the last entry handed out.
                 let mut last: Option<String> = None;
-                for ((_, key), object) in objects
-                    .range((bucket.clone(), cursor.clone())..)
-                    .filter(|((b, k), _)| *b == bucket && *k > cursor && k.starts_with(&prefix))
+                for ((_, key), object) in
+                    objects
+                        .range((bucket.clone(), after.clone())..)
+                        .filter(|((b, k), _)| {
+                            *b == bucket
+                                && *k > after
+                                && !(past_prefix && k.starts_with(&after))
+                                && k.starts_with(&prefix)
+                        })
                 {
                     let rest = &key[prefix.len()..];
                     let rolled = delimiter.and_then(|d| {
@@ -141,11 +155,11 @@ impl MemoryProvider {
                     }
                     match rolled {
                         Some(rolled) => {
-                            last = Some(format!("{rolled}\u{10FFFF}"));
+                            last = Some(format!("p:{rolled}"));
                             prefixes.insert(rolled);
                         }
                         None => {
-                            last = Some(key.clone());
+                            last = Some(format!("k:{key}"));
                             listed.push(json!({
                                 "key": key,
                                 "etag": object.etag,

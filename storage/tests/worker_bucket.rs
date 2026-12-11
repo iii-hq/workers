@@ -184,7 +184,8 @@ async fn objects_round_trip_through_a_worker_bucket() {
         .await
         .unwrap();
     assert_eq!(page.objects.len(), 1);
-    assert_eq!(page.next_cursor.as_deref(), Some("notes/hello.txt"));
+    // The provider's cursor reaches the caller exactly as it was given.
+    assert_eq!(page.next_cursor.as_deref(), Some("k:notes/hello.txt"));
 
     // Two buckets of one worker copy inside it.
     let copied = copy_object::handle(
@@ -307,7 +308,11 @@ async fn pages_never_repeat_a_rolled_up_prefix() {
         },
     )
     .await;
-    for key in ["a/1", "a/2", "b"] {
+    // `a/\u{10FFFF}x` sorts after any cursor that marks the end of `a/` by
+    // appending a character: the cursor has to skip the whole prefix. A key
+    // that starts like the reference provider's own cursor (`k:`) must not be
+    // read as one.
+    for key in ["a/1", "a/2", "a/\u{10FFFF}x", "b", "k:c", "k:k:d"] {
         put_object::handle(
             &state,
             req(json!({ "bucket": "drive", "key": key, "body_base64": B64.encode(b"x") })),
@@ -331,7 +336,34 @@ async fn pages_never_repeat_a_rolled_up_prefix() {
             break;
         }
     }
-    assert_eq!(seen, ["a/", "b"]);
+    assert_eq!(seen, ["a/", "b", "k:c", "k:k:d"]);
+}
+
+#[tokio::test]
+async fn a_range_to_the_end_of_u64_reads_to_the_end_of_the_object() {
+    let state = state_with(
+        json!({ "buckets": { "drive": { "provider": "worker", "worker": "drive" } } }),
+        Engine {
+            provider: Arc::new(MemoryProvider::default()),
+            worker: "drive",
+            copy: true,
+        },
+    )
+    .await;
+    put_object::handle(
+        &state,
+        req(json!({ "bucket": "drive", "key": "k", "body_base64": B64.encode(b"ab") })),
+    )
+    .await
+    .unwrap();
+    let got = get_object::handle(
+        &state,
+        req(json!({ "bucket": "drive", "key": "k", "offset": 1, "length": u64::MAX })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(B64.decode(got.body_base64).unwrap(), b"b");
+    assert_eq!((got.offset, got.length, got.size), (1, 1, 2));
 }
 
 #[tokio::test]
