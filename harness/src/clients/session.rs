@@ -793,6 +793,8 @@ impl SessionClient {
     /// `timestamp` sets the message's own time; only the final write of a
     /// reply passes it, so the reply ends when it finished, not when its
     /// placeholder was appended.
+    /// `provider` records who served a reply whose placeholder did not know
+    /// (a turn that named only a model): only its final write passes it.
     ///
     /// Fires once per stream batch — dozens of calls per turn — so the call
     /// site is tagged `iii.tag.hidden`: its spans (and the session-manager
@@ -809,6 +811,7 @@ impl SessionClient {
         streaming: bool,
         timestamp: Option<i64>,
         origin: Option<&Value>,
+        provider: Option<&str>,
     ) -> Result<u64, HarnessError> {
         let mut payload = json!({
             "session_id": session_id,
@@ -831,6 +834,9 @@ impl SessionClient {
         }
         if let Some(o) = origin {
             payload["origin"] = o.clone();
+        }
+        if let Some(p) = provider.filter(|p| !p.is_empty()) {
+            payload["provider"] = json!(p);
         }
         let resp = crate::trace_tags::run_hidden(
             "session updates",

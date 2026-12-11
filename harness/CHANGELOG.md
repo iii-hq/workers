@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
+  resolves) no longer stores its replies with an empty `provider`. The final write records
+  the provider that served the reply, so `harness::metrics` `by_model` and the
+  `harness_model_calls` usage telemetry name it instead of `""`. Needs session-manager's
+  `session::update-message` `provider` field; an older session-manager ignores it and the
+  provider stays empty as before.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less

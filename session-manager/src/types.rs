@@ -367,6 +367,30 @@ impl AgentMessage {
         *usage = Some(new_usage);
         true
     }
+
+    /// Record who served an assistant message: the provider and model the
+    /// router resolved, which a placeholder appended before generation may
+    /// not know (a turn that names only a model leaves `provider` empty).
+    /// Empty values keep the old one. Returns false for other roles.
+    pub fn set_served_by(
+        &mut self,
+        new_provider: Option<String>,
+        new_model: Option<String>,
+    ) -> bool {
+        let AgentMessage::Assistant {
+            provider, model, ..
+        } = self
+        else {
+            return false;
+        };
+        if let Some(p) = new_provider.filter(|p| !p.is_empty()) {
+            *provider = p;
+        }
+        if let Some(m) = new_model.filter(|m| !m.is_empty()) {
+            *model = m;
+        }
+        true
+    }
 }
 
 /// Bookkeeping payload of a `kind: "custom"` session entry.

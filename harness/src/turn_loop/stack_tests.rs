@@ -500,6 +500,28 @@ async fn only_the_final_write_stamps_the_reply_time() {
     );
 }
 
+/// A turn that names only a model appends its reply with an empty provider
+/// (the router picks one): the final write records the provider that served
+/// it, so metrics and usage telemetry can name it. Streaming writes do not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_final_write_records_the_provider_the_router_chose() {
+    let (result, calls, _) = generate(text_reply(0.25)["message"].clone()).await;
+    result.expect("the step ends");
+    let updates: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, data)| {
+            f == "session::update-message" && data["entry_id"] == "e_t1_1_assistant"
+        })
+        .map(|(_, data)| data)
+        .collect();
+    let (last, earlier) = updates.split_last().expect("the reply is written");
+    assert_eq!(last["provider"], "fake", "{last}");
+    assert!(
+        earlier.iter().all(|u| u.get("provider").is_none()),
+        "{updates:?}"
+    );
+}
+
 /// A step redelivered after its reply's final write regenerates into the
 /// same entry (the append is idempotent): the clear marks it streaming
 /// again, so the old stop reason never passes for the new generation's.

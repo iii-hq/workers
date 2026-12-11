@@ -485,6 +485,7 @@ impl SkillCorrectionStore for SessionClient {
             false,
             None,
             Some(&json!({ "skill_update": true })),
+            None,
         )
         .await
         .map(|_| ())
@@ -1584,6 +1585,7 @@ async fn generate_step(
                     true,
                     None,
                     Some(&assistant_origin),
+                    None,
                 )
                 .await?;
         }
@@ -1909,6 +1911,14 @@ async fn generate_step(
             false,
             Some(AgentMessage::now_ms()),
             Some(&assistant_origin),
+            // The placeholder carries the turn's provider, empty when the
+            // turn named only a model and the router chose: record the one
+            // that served it, so usage and telemetry can name it.
+            record
+                .options
+                .provider
+                .is_none()
+                .then_some(outcome.message.provider.as_str()),
         )
         .await?;
 
@@ -6433,6 +6443,7 @@ impl StreamSink for SessionStreamSink {
                 true,
                 None,
                 Some(&origin),
+                None,
             )
             .await
         {
