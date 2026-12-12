@@ -26,6 +26,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 async-trait = "0.1"
+# The trace context a detached call carries (the version iii-sdk uses).
+opentelemetry = { version = "0.32", default-features = false }
 # Must stay on the same schemars major as iii-sdk so the derived
 # `JsonSchema` impls satisfy `RegisterFunction::new_async`.
 schemars = "0.8"
@@ -44,6 +46,8 @@ testkit = []
 # (which link the lib) so `cargo test` works without `--all-features`.
 approval-gate = { path = ".", features = ["testkit"] }
 harness = { path = "../harness" }
+# A paused clock for the policy timeout tests; no crate beyond tokio's own.
+tokio = { version = "1", features = ["test-util"] }
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

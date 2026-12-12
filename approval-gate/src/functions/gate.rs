@@ -5,31 +5,52 @@
 //! `on_error: fail_closed` would do the same).
 //!
 //! Runs inside the harness's at-least-once steps and is idempotent: a
-//! redelivered step re-runs the gate for the same `function_call_id`;
-//! the pending-record write is keyed on it, so a duplicate hold is a
-//! no-op on the existing record (and emits no second `pending_created`).
+//! redelivered step re-runs the gate for the same `function_call_id`; the
+//! pending-record write is keyed on it, so a duplicate hold is a no-op on the
+//! existing record (and emits no second `pending_created`). With a policy
+//! configured, a call that already has a pending record holds again before
+//! anything is decided anew: a redelivered step does not ask the policy
+//! twice, and a second answer cannot release a call a person has yet to
+//! decide. Two copies of one step running at once may both ask it. The
+//! floor's denials (`never`, the configuration-write guard) run before that
+//! check, so a call added to `never` after it was held is denied.
 //!
 //! A call a person approved passes: while `approval::resolve` resumes it,
 //! its `function` record is marked approved, and a later binding of this
 //! gate on the same function id and namespace in the same turn answers
-//! `continue` (after the
-//! human-only, id and deny-rule checks, which still deny).
+//! `continue` (after the human-only, id, `never` and deny-rule checks, which
+//! still deny). With a policy configured, such a call walks the ladder
+//! without asking the policy again: the person's allow stands over it.
 
 use super::Deps;
 use crate::decision;
-use crate::denial::{gate_unavailable_envelope, human_only_denial, permissions_deny_envelope};
+use crate::denial::{
+    floor_guard_envelope, gate_unavailable_envelope, human_only_denial, never_deny_envelope,
+    permissions_deny_envelope, policy_deny_envelope, policy_unavailable_envelope,
+};
 use crate::error::ApprovalError;
+use crate::ladder::{self, Asker, CallView, Denial, Outcome};
 use crate::pending;
-use crate::permissions::Decision;
 use crate::redact::redact;
 use crate::session;
 use crate::settings;
 use crate::types::{
-    HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind, now_ms,
-    validate_id,
+    HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind,
+    PendingResolvedEvent, ResolvedOutcome, now_ms, validate_id,
 };
 
+/// The harness gives the whole hook this long before it denies the call: the
+/// `timeout_ms` the gate registers its hook with.
+const HOOK_BUDGET: std::time::Duration =
+    std::time::Duration::from_millis(crate::configuration::HOOK_TIMEOUT_MS);
+/// Kept back from the hook's budget for writing the pending record.
+const WRITE_RESERVE: std::time::Duration =
+    std::time::Duration::from_millis(crate::configuration::HOLD_WRITE_RESERVE_MS);
+
 pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, ApprovalError> {
+    // One deadline for the whole hook: what the policy takes, the session
+    // read cannot take again.
+    let started = std::time::Instant::now();
     let Some(call) = input.call.clone() else {
         return Ok(deny(
             "approval-gate received a pre_call hook input without a call payload",
@@ -58,48 +79,163 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     //    outage degrades to the configuration defaults: safe, because the
     //    default never widens beyond what the deployment configured.
     let cfg = deps.config().await;
+
+    // With a policy configured, a redelivered step for a call already held
+    // holds again before the ladder can ask the policy a second time. Without
+    // one the ladder re-runs, as it always has, so a call a person has since
+    // allowed (mode `full`, an inline rule) goes through. A call a person
+    // approved walks the ladder, so a deny still denies, and `hold` lets it
+    // through. A failed read denies: the call may be waiting for a person
+    // already, and asking the policy again could let it through. The floor's
+    // denials come first, so a call added to `never` after it was held is
+    // denied; with both floor lists empty there are none.
+    let view = CallView {
+        session_id: &input.session_id,
+        function_id: &call.function_id,
+        namespace: call.namespace.as_deref(),
+        implicit_namespace: call.implicit_namespace.as_deref(),
+        arguments: &call.arguments,
+    };
+    let mut asker = Asker::Gate;
+    if cfg.policy.is_some() {
+        if let Some(denial) = ladder::floor_denial(&cfg, &view) {
+            let reason = denial_reason(&call, denial);
+            retire_held(deps, &input.session_id, &call.id, &reason).await;
+            return Ok(deny(&reason));
+        }
+        // Anything stored under the key, a record that does not parse
+        // included, means the call already waits, unless it is a record a
+        // person approved for this very call: that one walks the ladder
+        // without asking the policy again.
+        match pending::stored(deps.iii.as_ref(), &input.session_id, &call.id).await {
+            Ok(Some(value))
+                if pending::parse_record(&value)
+                    .is_some_and(|record| approves(&record, &call, &input.turn_id)) =>
+            {
+                // Matched as upstream matches it (function, namespace, turn),
+                // not on arguments: hooks between bindings may rewrite them,
+                // and the harness's hook chain is trusted with that.
+                asker = Asker::Approved;
+            }
+            Ok(Some(_)) => return Ok(HookOutput::Hold),
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, function_call_id = %call.id, "pending record read failed; denying the call");
+                return Ok(deny(
+                    &gate_unavailable_envelope(
+                        &call.function_id,
+                        &format!(
+                            "approval-gate could not read whether {} already waits for a person, so it is denied; try again.",
+                            call.function_id
+                        ),
+                    )
+                    .reason,
+                ));
+            }
+        }
+    }
+
     let stored = settings::read_tolerant(deps.iii.as_ref(), &input.session_id).await;
     let (effective, _) = settings::effective(stored, &cfg);
 
-    // 3-5. Mode / allow-list short-circuits.
-    if decision::pre_policy_allow(
-        &effective,
-        call.namespace.as_deref(),
-        call.implicit_namespace.as_deref(),
-        &call.function_id,
-    ) {
-        return Ok(HookOutput::Continue);
+    // 3-6. The `never` / `always_ask` floor, mode / allow-list
+    //      short-circuits, the inline rules, then the policy function for a
+    //      call no rule matched (see `ladder`).
+    match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), asker).await {
+        Outcome::Allow => Ok(HookOutput::Continue),
+        Outcome::Deny(denial) => {
+            let floor = matches!(
+                denial,
+                Denial::Never { .. } | Denial::FloorGuard | Denial::FloorInvalid { .. }
+            );
+            let reason = denial_reason(&call, denial);
+            if floor {
+                retire_held(deps, &input.session_id, &call.id, &reason).await;
+            }
+            Ok(deny(&reason))
+        }
+        Outcome::Hold(_) => Ok(hold(deps, &input, &call, started).await),
     }
+}
 
-    // 6. Config rules fallback — evaluate the inline permission rules
-    //    (first match wins; no match → hold for human approval).
-    match cfg.permissions().check_call(
-        call.namespace.as_deref(),
-        call.implicit_namespace.as_deref(),
-        &call.function_id,
-        &call.arguments,
-        effective.mode,
-    ) {
-        Decision::Allow { .. } => Ok(HookOutput::Continue),
-        Decision::Deny {
+/// The model-facing reason of a ladder denial.
+fn denial_reason(call: &HookCall, denial: Denial) -> String {
+    let envelope = match denial {
+        Denial::HumanOnly => human_only_denial(&call.function_id, &call.arguments),
+        Denial::Rule {
             rule_id,
             matched_constraint,
-        } => {
-            let envelope = permissions_deny_envelope(
-                &call.function_id,
-                &rule_id,
-                matched_constraint,
-                &call.arguments,
-            );
-            Ok(deny(&envelope.reason))
+        } => permissions_deny_envelope(
+            &call.function_id,
+            &rule_id,
+            matched_constraint,
+            &call.arguments,
+        ),
+        Denial::Policy {
+            rule_id,
+            reason,
+            matched_constraint,
+        } => policy_deny_envelope(
+            &call.function_id,
+            &rule_id,
+            reason.as_deref(),
+            matched_constraint,
+            &call.arguments,
+        ),
+        Denial::PolicyUnavailable { policy } => {
+            policy_unavailable_envelope(&call.function_id, &policy)
         }
-        Decision::NeedsApproval => Ok(hold(deps, &input, &call).await),
-    }
+        Denial::Never { pattern } => {
+            never_deny_envelope(&call.function_id, &pattern, &call.arguments)
+        }
+        Denial::FloorGuard => floor_guard_envelope(&call.function_id, &call.arguments),
+        Denial::FloorInvalid { error } => gate_unavailable_envelope(
+            &call.function_id,
+            &format!(
+                "approval-gate cannot read its never / always_ask lists ({error}), so {} is denied.",
+                call.function_id
+            ),
+        ),
+    };
+    envelope.reason
 }
 
 fn deny(reason: &str) -> HookOutput {
     HookOutput::Deny {
         reason: reason.to_string(),
+    }
+}
+
+/// Remove the pending record a redelivered step left, when the floor now
+/// denies its call, and tell those watching that it was denied, as
+/// `approval::resolve` would: otherwise a call that can no longer run stays
+/// waiting for a person. A fresh call has no record and costs one read.
+async fn retire_held(deps: &Deps, session_id: &str, function_call_id: &str, reason: &str) {
+    if !matches!(
+        pending::stored(deps.iii.as_ref(), session_id, function_call_id).await,
+        Ok(Some(_))
+    ) {
+        return;
+    }
+    match pending::delete_with_gate(deps.iii.as_ref(), session_id, function_call_id).await {
+        Ok(Some(deleted)) => {
+            deps.sink
+                .pending_resolved(&PendingResolvedEvent {
+                    session_id: deleted.session_id,
+                    turn_id: deleted.turn_id,
+                    function_call_id: deleted.function_call_id,
+                    function_id: deleted.function_id,
+                    outcome: ResolvedOutcome::Deny,
+                    reason: Some(reason.to_string()),
+                    session_metadata: deleted.session_metadata,
+                    resolved_at: now_ms(),
+                })
+                .await;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, function_call_id, "could not remove the pending record of a call the floor now denies; turn or session cleanup will");
+        }
     }
 }
 
@@ -112,11 +248,17 @@ fn deny(reason: &str) -> HookOutput {
 /// Holds never expire: the hook returns `{ decision: "hold" }` with no
 /// timeout. A held call stays held until a human resolves it or turn/session
 /// cleanup collects it.
-async fn hold(deps: &Deps, input: &HookInput, call: &HookCall) -> HookOutput {
+async fn hold(
+    deps: &Deps,
+    input: &HookInput,
+    call: &HookCall,
+    started: std::time::Instant,
+) -> HookOutput {
     let iii = deps.iii.as_ref();
 
-    // Idempotency: a redelivered step re-holds the same call, unless a
-    // person already approved it and its resume reaches this gate again.
+    // Idempotency backstop: a duplicate that raced past the check in
+    // `handle` re-holds the same call, unless a person already approved it
+    // and its resume reaches this gate again.
     match pending::get(iii, &input.session_id, &call.id).await {
         Ok(Some(existing)) if approves(&existing, call, &input.turn_id) => {
             return HookOutput::Continue;
@@ -134,8 +276,24 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall) -> HookOutput {
         }
     }
 
+    // Whatever the hook has left after keeping back time for the write. With
+    // nothing left the harness may already have denied the call: hold nothing
+    // that no turn would ever release.
+    let left = HOOK_BUDGET
+        .saturating_sub(WRITE_RESERVE)
+        .saturating_sub(started.elapsed());
+    if left.is_zero() {
+        let envelope = gate_unavailable_envelope(
+            &call.function_id,
+            &format!(
+                "approval-gate ran out of the hook's time before it could hold {}, so it is denied; try again.",
+                call.function_id
+            ),
+        );
+        return deny(&envelope.reason);
+    }
     let (session_title, session_description, session_metadata) =
-        fetch_session_context(deps, &input.session_id).await;
+        fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)).await;
 
     let pending_at = now_ms();
     let record = PendingApprovalRecord {
@@ -188,16 +346,34 @@ fn approves(record: &PendingApprovalRecord, call: &HookCall, turn_id: &str) -> b
         && record.namespace == call.namespace
 }
 
-/// Best-effort `session::get` — fields are omitted on any failure
-/// (session-manager absent, timeout, unknown session). Shared with
-/// `filesystem_access_watch` (the same soft-fetch, so the console card has the same
-/// session context for both pending-record kinds).
+/// How long a hold waits for `session::get`. The harness gives the whole
+/// hook 5 s, and the policy may already have spent most of it: past this
+/// budget the record is written without the session context.
+pub(super) const SESSION_CONTEXT_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Best-effort `session::get` within `budget` (at most
+/// [`SESSION_CONTEXT_BUDGET`]) — fields are omitted on any failure
+/// (session-manager absent, timeout, unknown session, no budget left).
+/// Shared with `filesystem_access_watch` (the same soft-fetch, so the console
+/// card has the same session context for both pending-record kinds). The
+/// read runs detached, as the policy call does: when the gate stops waiting,
+/// the SDK's own timer still ends it and drops its waiting reply.
 pub(super) async fn fetch_session_context(
     deps: &Deps,
     session_id: &str,
+    budget: std::time::Duration,
 ) -> (Option<String>, Option<String>, Option<JsonMap>) {
-    let reply = session::get(deps.iii.as_ref(), session_id).await;
-    let Ok(reply) = reply else {
+    if budget.is_zero() {
+        return (None, None, None);
+    }
+    let iii = std::sync::Arc::clone(&deps.iii);
+    let session_id = session_id.to_string();
+    let read = crate::policy::detached(async move {
+        session::get(&iii, &session_id, budget)
+            .await
+            .map_err(|e| crate::policy::error_kind(&e))
+    });
+    let Ok(Ok(reply)) = tokio::time::timeout(budget, read).await else {
         return (None, None, None);
     };
     let Some(meta) = reply.get("meta") else {
@@ -225,11 +401,12 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::denial::FLOOR_GUARD_RULE_ID;
     use crate::pending::PENDING_SCOPE;
     use crate::settings::SETTINGS_SCOPE;
     use crate::testkit::{
-        BootOpts, hook_input as test_hook_input, log_snapshot, settle, state_get, state_set,
-        with_stack,
+        BootOpts, SLOW_SESSION_ID, hook_input as test_hook_input, log_snapshot, settle, state_get,
+        state_set, wait_for, with_stack,
     };
     use crate::types::{AlwaysAllowEntry, ApprovalSettings, GrantedBy, PermissionMode};
 
@@ -463,7 +640,8 @@ mod tests {
             function_id: function_id.into(),
             namespace: namespace.map(str::to_string),
             implicit_namespace: None,
-            arguments_excerpt: json!({ "cmd": "ls" }),
+            // As the hold redacts `hook_input`'s arguments.
+            arguments_excerpt: json!({ "cmd": "ls", "api_key": "<redacted>" }),
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -503,6 +681,232 @@ mod tests {
     async fn gate_continues_for_an_approved_call() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             seed_held(&stack.iii, &approved_call()).await;
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Continue
+            );
+        })
+        .await;
+    }
+
+    /// A call no inline rule matched goes to the configured policy function;
+    /// its answer drives the hook, and a needs_approval writes the record.
+    /// The called functions are registered, so their contracts can be read
+    /// (an allow on a contract that cannot be read holds instead; see
+    /// `policy::tests::an_allow_on_an_unread_contract_holds`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_policy_function_decides_calls_no_rule_matched() {
+        with_stack(BootOpts::with_rules(vec![json!("state::get")]), |stack| async move {
+            for id in ["mail::read", "mail::delete", "mail::send"] {
+                stack.iii.register_function(
+                    id,
+                    iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                        Ok::<_, iii_sdk::errors::Error>(json!({}))
+                    }),
+                );
+            }
+            stack.iii.register_function(
+                "test-policy::check",
+                iii_sdk::RegisterFunction::new_async(|req: serde_json::Value| async move {
+                    let reply = match req["function_id"].as_str() {
+                        Some("mail::read") => json!({ "decision": "allow" }),
+                        Some("mail::delete") => {
+                            json!({ "decision": "deny", "rule_id": "no_delete", "reason": "mail is kept" })
+                        }
+                        _ => json!({ "decision": "needs_approval" }),
+                    };
+                    Ok::<_, iii_sdk::errors::Error>(reply)
+                }),
+            );
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                rules: vec![json!("state::get")],
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::check".into(),
+                    timeout_ms: 2_000,
+                }),
+                ..crate::config::WorkerConfig::default()
+            });
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::read")).await.unwrap(),
+                HookOutput::Continue
+            );
+            let HookOutput::Deny { reason } =
+                handle(&stack.deps, hook_input("mail::delete")).await.unwrap()
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains("no_delete: mail is kept"), "{reason}");
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap(),
+                HookOutput::Hold
+            );
+            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(held["function_id"], json!("mail::send"));
+        })
+        .await;
+    }
+
+    /// What the policy takes, the session read cannot take again: after a
+    /// 3.5 s policy, a slow session read gets only what is left of the
+    /// hook's 5 s (0.75 s here, where a fixed 1 s read would end at 4.5 s),
+    /// and the record is written in time without the session context.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_policy_leaves_the_session_read_only_what_is_left() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            stack.iii.register_function(
+                "test-policy::slow-hold",
+                iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(3_500)).await;
+                    Ok::<_, iii_sdk::errors::Error>(json!({ "decision": "needs_approval" }))
+                }),
+            );
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::slow-hold".into(),
+                    timeout_ms: 3_900,
+                }),
+                ..crate::config::WorkerConfig::default()
+            });
+            let input: HookInput =
+                serde_json::from_value(test_hook_input(SLOW_SESSION_ID, "c_1", "mail::send"))
+                    .unwrap();
+            let started = std::time::Instant::now();
+            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            let took = started.elapsed();
+            let deadline = HOOK_BUDGET - WRITE_RESERVE + std::time::Duration::from_millis(200);
+            assert!(took < deadline, "the hook took {took:?}");
+            let held =
+                state_get(&stack.iii, PENDING_SCOPE, &format!("{SLOW_SESSION_ID}/c_1")).await;
+            assert_eq!(held["function_id"], json!("mail::send"));
+            assert!(held.get("session_title").is_none(), "{held}");
+        })
+        .await;
+    }
+
+    /// With none of the hook's time left the harness may already have denied
+    /// the call: the gate denies it too and writes no record.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hold_with_no_time_left_denies_and_writes_nothing() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let input = hook_input("mail::send");
+            let call = input.call.clone().unwrap();
+            let started = std::time::Instant::now()
+                .checked_sub(HOOK_BUDGET)
+                .expect("the clock is past the hook budget");
+            let HookOutput::Deny { reason } = hold(&stack.deps, &input, &call, started).await
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains("ran out of the hook's time"), "{reason}");
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+        })
+        .await;
+    }
+
+    /// A slow `session::get` cannot push a hold past the harness's 5 s: the
+    /// record is written without the session context after 1 s.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_session_read_does_not_hold_up_the_record() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let input: HookInput =
+                serde_json::from_value(test_hook_input(SLOW_SESSION_ID, "c_1", "mail::send"))
+                    .unwrap();
+            let started = std::time::Instant::now();
+            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            let took = started.elapsed();
+            assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+            let held =
+                state_get(&stack.iii, PENDING_SCOPE, &format!("{SLOW_SESSION_ID}/c_1")).await;
+            assert_eq!(held["function_id"], json!("mail::send"));
+            assert!(held.get("session_title").is_none(), "{held}");
+        })
+        .await;
+    }
+
+    /// With a policy configured, a redelivered step finds its own hold
+    /// before the ladder runs: the policy is not asked again, and a changed
+    /// answer cannot release a call that is waiting for a person.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_redelivered_step_holds_again_without_asking_the_policy() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter = asked.clone();
+            stack.iii.register_function(
+                "test-policy::once",
+                iii_sdk::RegisterFunction::new_async(move |_req: serde_json::Value| {
+                    let counter = counter.clone();
+                    async move {
+                        // First answer holds, every later one would allow.
+                        let reply =
+                            if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                                json!({ "decision": "needs_approval" })
+                            } else {
+                                json!({ "decision": "allow" })
+                            };
+                        Ok::<_, iii_sdk::errors::Error>(reply)
+                    }
+                }),
+            );
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                rules: Vec::new(),
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::once".into(),
+                    timeout_ms: 2_000,
+                }),
+                ..crate::config::WorkerConfig::default()
+            });
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap(),
+                HookOutput::Hold
+            );
+            let before = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap(),
+                HookOutput::Hold
+            );
+            assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                before
+            );
+            assert!(wait_for(2_000, || !log_snapshot(&stack.created).is_empty()).await);
+            assert_eq!(log_snapshot(&stack.created).len(), 1);
+        })
+        .await;
+    }
+
+    /// Without a policy the gate behaves as it always has: a redelivered
+    /// step walks the ladder again, so a call a person has since allowed
+    /// (here by switching the session to `full`) goes through.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_a_policy_a_redelivered_step_walks_the_ladder_again() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_settings(
+                &stack.iii,
+                "s_1",
+                &ApprovalSettings {
+                    mode: PermissionMode::Manual,
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Hold
+            );
+            seed_settings(
+                &stack.iii,
+                "s_1",
+                &ApprovalSettings {
+                    mode: PermissionMode::Full,
+                    ..Default::default()
+                },
+            )
+            .await;
             assert_eq!(
                 handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
                 HookOutput::Continue
@@ -625,6 +1029,317 @@ mod tests {
             assert_eq!(
                 handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
                 HookOutput::Hold
+            );
+        })
+        .await;
+    }
+
+    /// A policy function that is not there fails closed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unreachable_policy_function_denies() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                rules: Vec::new(),
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::absent".into(),
+                    timeout_ms: 500,
+                }),
+                ..crate::config::WorkerConfig::default()
+            });
+            let HookOutput::Deny { reason } =
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap()
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains("test-policy::absent"), "{reason}");
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+        })
+        .await;
+    }
+
+    /// With a policy configured, the redelivered-step check does not hold a
+    /// call a person approved, and the policy is not asked again: the
+    /// person's allow stands over it, even while the policy cannot answer.
+    /// `never` and an inline deny still deny it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn with_a_policy_an_approved_call_passes_without_asking_it() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter = asked.clone();
+            stack.iii.register_function(
+                "test-policy::approved",
+                iii_sdk::RegisterFunction::new_async(move |_req: serde_json::Value| {
+                    let counter = counter.clone();
+                    async move {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok::<_, iii_sdk::errors::Error>(json!({ "decision": "deny" }))
+                    }
+                }),
+            );
+            let with_policy = |policy: &str| crate::config::WorkerConfig {
+                rules: vec![json!("!mail::delete")],
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: policy.into(),
+                    timeout_ms: 2_000,
+                }),
+                ..crate::config::WorkerConfig::default()
+            };
+            *stack.config.write().await = std::sync::Arc::new(with_policy("test-policy::approved"));
+            seed_held(&stack.iii, &approved_call()).await;
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Continue
+            );
+            assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+            // A policy that is not there changes nothing for it either.
+            *stack.config.write().await = std::sync::Arc::new(with_policy("test-policy::absent"));
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Continue
+            );
+            // An inline deny still denies it.
+            let delete = held_record("mail::delete", None, PendingKind::Function, true);
+            seed_held(&stack.iii, &delete).await;
+            assert!(matches!(
+                handle(&stack.deps, hook_input("mail::delete"))
+                    .await
+                    .unwrap(),
+                HookOutput::Deny { .. }
+            ));
+            // So does `never`.
+            seed_held(&stack.iii, &approved_call()).await;
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                never: vec!["shell::*".into()],
+                ..with_policy("test-policy::approved")
+            });
+            let HookOutput::Deny { reason } =
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap()
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains("in `never`"), "{reason}");
+        })
+        .await;
+    }
+
+    /// `never` denies and `always_ask` holds even in full mode.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_floor_holds_under_full_mode() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                rules: vec![json!("*")],
+                never: vec!["secrets::*".into()],
+                always_ask: vec!["shell::*".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+            seed_settings(
+                &stack.iii,
+                "s_1",
+                &ApprovalSettings {
+                    mode: PermissionMode::Full,
+                    ..Default::default()
+                },
+            )
+            .await;
+            let HookOutput::Deny { reason } = handle(&stack.deps, hook_input("secrets::get"))
+                .await
+                .unwrap()
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains("in `never`"), "{reason}");
+            // The floor protects itself: no rewriting the gate's entry.
+            let HookOutput::Deny { reason } = handle(&stack.deps, hook_input("configuration::set"))
+                .await
+                .unwrap()
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains(FLOOR_GUARD_RULE_ID), "{reason}");
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Hold
+            );
+            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(held["function_id"], json!("shell::run"));
+        })
+        .await;
+    }
+
+    /// With a policy configured, a held call added to `never` before its
+    /// step is redelivered is denied, not held again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_redelivered_step_for_a_call_since_put_in_never_is_denied() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            stack.iii.register_function(
+                "test-policy::hold",
+                iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                    Ok::<_, iii_sdk::errors::Error>(json!({ "decision": "needs_approval" }))
+                }),
+            );
+            let with_policy = crate::config::WorkerConfig {
+                rules: Vec::new(),
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::hold".into(),
+                    timeout_ms: 2_000,
+                }),
+                ..crate::config::WorkerConfig::default()
+            };
+            *stack.config.write().await = std::sync::Arc::new(with_policy.clone());
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap(),
+                HookOutput::Hold
+            );
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                never: vec!["mail::*".into()],
+                ..with_policy
+            });
+            let HookOutput::Deny { reason } =
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap()
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains("in `never`"), "{reason}");
+            // The record it left goes, and those watching hear it was denied.
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            let denied = wait_for(2_000, || {
+                log_snapshot(&stack.resolved)
+                    .iter()
+                    .any(|e| e["function_call_id"] == json!("c_1") && e["outcome"] == json!("deny"))
+            })
+            .await;
+            assert!(denied, "{:?}", log_snapshot(&stack.resolved));
+        })
+        .await;
+    }
+
+    /// Without a policy too, a redelivered step the floor now denies removes
+    /// the record it left and says so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_a_policy_a_redelivered_step_put_in_never_retires_its_record() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap(),
+                HookOutput::Hold
+            );
+            assert!(
+                !state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                never: vec!["mail::*".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+            let HookOutput::Deny { reason } =
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap()
+            else {
+                panic!("expected deny");
+            };
+            assert!(reason.contains("in `never`"), "{reason}");
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            let denied = wait_for(2_000, || {
+                log_snapshot(&stack.resolved)
+                    .iter()
+                    .any(|e| e["function_call_id"] == json!("c_1") && e["outcome"] == json!("deny"))
+            })
+            .await;
+            assert!(denied, "{:?}", log_snapshot(&stack.resolved));
+        })
+        .await;
+    }
+
+    /// With a policy set, anything stored under the call's key means it
+    /// waits, a record another version wrote that this one cannot parse
+    /// included: the policy is not asked again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stored_record_that_does_not_parse_still_holds_the_step() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::absent".into(),
+                    timeout_ms: 2_000,
+                }),
+                ..crate::config::WorkerConfig::default()
+            });
+            state_set(
+                &stack.iii,
+                PENDING_SCOPE,
+                "s_1/c_1",
+                json!({ "kind": "from_a_newer_version" }),
+            )
+            .await;
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::send")).await.unwrap(),
+                HookOutput::Hold
+            );
+        })
+        .await;
+    }
+
+    /// On the engine, the gate reads the called function's registered
+    /// contract before it asks the policy: a value the contract marks
+    /// `writeOnly`, as `secrets::set` marks its `value`, never reaches the
+    /// policy, though its key names nothing secret.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_policy_never_sees_a_value_the_called_contract_marks() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            stack.iii.register_function(
+                "test-vault::set",
+                iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                    Ok::<_, iii_sdk::errors::Error>(json!({}))
+                })
+                .request_format(json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "value": { "type": "string", "writeOnly": true },
+                    },
+                })),
+            );
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let recorder = seen.clone();
+            stack.iii.register_function(
+                "test-policy::seen",
+                iii_sdk::RegisterFunction::new_async(move |req: serde_json::Value| {
+                    let recorder = recorder.clone();
+                    async move {
+                        recorder.lock().unwrap().push(req["args"].clone());
+                        Ok::<_, iii_sdk::errors::Error>(json!({ "decision": "needs_approval" }))
+                    }
+                }),
+            );
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                rules: Vec::new(),
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::seen".into(),
+                    timeout_ms: 2_000,
+                }),
+                ..crate::config::WorkerConfig::default()
+            });
+            let mut input = test_hook_input("s_1", "c_1", "test-vault::set");
+            input["call"]["arguments"] = json!({ "name": "GITHUB_PAT", "value": "ghp-marker" });
+            // As the harness sends it: the namespace the call runs in, so the
+            // lookup takes the same shape it takes in production.
+            input["call"]["namespace"] = json!("default");
+            input["call"]["implicit_namespace"] = json!("default");
+            let input: HookInput = serde_json::from_value(input).unwrap();
+            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            assert_eq!(
+                seen.lock().unwrap().clone(),
+                vec![json!({ "name": "GITHUB_PAT", "value": "<redacted>" })]
             );
         })
         .await;

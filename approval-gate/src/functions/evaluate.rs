@@ -10,9 +10,12 @@
 //! all, and probing the gate itself would spawn phantom pendings nobody asked
 //! for.
 //!
-//! This runs the SAME decision ladder as [`super::gate`] (human-only defense,
-//! mode/always-allow short-circuit, then the configured rules) and reports the
-//! verdict. It never writes: no pending record, no settings seeding.
+//! This runs the SAME decision ladder as [`super::gate`] ([`crate::ladder`]:
+//! human-only defense, mode/always-allow short-circuit, the configured rules,
+//! then the policy function for a call no rule matched) and reports the
+//! verdict. It never writes: no pending record, no settings seeding. Asking
+//! the policy function is a call, not a write; a policy that writes on being
+//! asked breaks that promise, so keep policies side-effect free.
 //!
 //! SECURITY: the point of the probe is the invariant "a reaction may not do
 //! what a direct call could not do unapproved". An observer is only safe when
@@ -22,7 +25,7 @@
 use super::Deps;
 use crate::decision;
 use crate::error::ApprovalError;
-use crate::permissions::Decision;
+use crate::ladder::{self, Asker, CallView, Denial, HoldCause, Outcome};
 use crate::settings;
 use crate::types::{EvaluateRequest, EvaluateResponse, EvaluateVerdict, validate_id};
 
@@ -52,49 +55,100 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
     let stored = settings::read_tolerant(deps.iii.as_ref(), &req.session_id).await;
     let (effective, _) = settings::effective(stored, &cfg);
 
-    if decision::pre_policy_allow(
-        &effective,
-        req.namespace.as_deref(),
-        req.implicit_namespace.as_deref(),
-        &req.function_id,
-    ) {
-        return Ok(EvaluateResponse {
-            verdict: EvaluateVerdict::Allow,
-            reason: None,
-        });
-    }
-
     let arguments = req
         .arguments
         .clone()
         .unwrap_or_else(|| serde_json::json!({}));
-    let verdict = match cfg.permissions().check_call(
-        req.namespace.as_deref(),
-        req.implicit_namespace.as_deref(),
-        &req.function_id,
-        &arguments,
-        effective.mode,
-    ) {
-        Decision::Allow { .. } => EvaluateResponse {
-            verdict: EvaluateVerdict::Allow,
-            reason: None,
-        },
-        Decision::Deny { rule_id, .. } => EvaluateResponse {
-            verdict: EvaluateVerdict::Deny,
-            reason: Some(format!(
-                "{} is denied by permission rule {rule_id}",
-                req.function_id
-            )),
-        },
-        Decision::NeedsApproval => EvaluateResponse {
-            verdict: EvaluateVerdict::NeedsApproval,
-            reason: Some(format!(
-                "{} requires human approval per this deployment's permission rules",
-                req.function_id
-            )),
-        },
+    let view = CallView {
+        session_id: &req.session_id,
+        function_id: &req.function_id,
+        namespace: req.namespace.as_deref(),
+        implicit_namespace: req.implicit_namespace.as_deref(),
+        arguments: &arguments,
     };
-    Ok(verdict)
+    let outcome = ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), Asker::Probe).await;
+    Ok(response(&req.function_id, outcome))
+}
+
+/// The verdict and reason the probe reports for a ladder outcome.
+pub fn response(function_id: &str, outcome: Outcome) -> EvaluateResponse {
+    let (verdict, reason) = match outcome {
+        Outcome::Allow => {
+            return EvaluateResponse {
+                verdict: EvaluateVerdict::Allow,
+                reason: None,
+            };
+        }
+        Outcome::Deny(denial) => (EvaluateVerdict::Deny, deny_reason(function_id, denial)),
+        Outcome::Hold(cause) => (
+            EvaluateVerdict::NeedsApproval,
+            hold_reason(function_id, cause),
+        ),
+    };
+    EvaluateResponse {
+        verdict,
+        reason: Some(reason),
+    }
+}
+
+fn deny_reason(function_id: &str, denial: Denial) -> String {
+    match denial {
+        Denial::HumanOnly => {
+            format!("{function_id} is human-only and can never be called by an agent")
+        }
+        Denial::Rule { rule_id, .. } => {
+            format!("{function_id} is denied by permission rule {rule_id}")
+        }
+        Denial::Policy {
+            rule_id,
+            reason: Some(reason),
+            ..
+        } => format!("{function_id} is denied by policy rule {rule_id}: {reason}"),
+        Denial::Policy { rule_id, .. } => {
+            format!("{function_id} is denied by policy rule {rule_id}")
+        }
+        Denial::PolicyUnavailable { policy } => {
+            format!("the policy {policy} did not answer, so {function_id} is denied")
+        }
+        Denial::Never { pattern } => format!(
+            "{function_id} is never callable by an agent on this deployment (never: {pattern})"
+        ),
+        Denial::FloorGuard => format!(
+            "{function_id} writes configuration, which no agent may do while this deployment keeps a never / always_ask floor"
+        ),
+        Denial::FloorInvalid { error } => format!(
+            "approval-gate cannot read its never / always_ask lists ({error}), so {function_id} is denied"
+        ),
+    }
+}
+
+fn hold_reason(function_id: &str, cause: HoldCause) -> String {
+    match cause {
+        HoldCause::NoRule => {
+            format!("{function_id} requires human approval per this deployment's permission rules")
+        }
+        HoldCause::Policy {
+            reason: Some(reason),
+        } => {
+            format!("{function_id} requires human approval per this deployment's policy: {reason}")
+        }
+        HoldCause::Policy { reason: None } => {
+            format!("{function_id} requires human approval per this deployment's policy")
+        }
+        HoldCause::PolicyUnparseable { policy, .. } => format!(
+            "{function_id} requires human approval: the policy function {policy} gave no readable answer"
+        ),
+        HoldCause::AlwaysAsk { pattern } => format!(
+            "{function_id} requires human approval every time on this deployment (always_ask: {pattern})"
+        ),
+        HoldCause::PolicyAllowedProbe => format!(
+            "{function_id} is allowed by this deployment's policy only for the arguments it judges, and a probe's are not the call's, so it requires human approval"
+        ),
+        // Only the gate asks for a call a person allowed; a probe never does.
+        HoldCause::PersonAllowed => {
+            format!("{function_id} requires human approval for each call")
+        }
+    }
 }
 
 #[cfg(test)]
@@ -106,6 +160,75 @@ mod tests {
     use crate::types::{
         AlwaysAllowMutationRequest, ApproveAlwaysRequest, PermissionMode, SetModeRequest,
     };
+
+    /// Every ladder outcome maps to the verdict the gate acts on: allow ↔
+    /// continue, deny ↔ deny, hold ↔ needs_approval.
+    #[test]
+    fn every_ladder_outcome_maps_to_the_gates_verdict() {
+        let denials = [
+            Denial::HumanOnly,
+            Denial::Rule {
+                rule_id: "!shell::*".into(),
+                matched_constraint: None,
+            },
+            Denial::Policy {
+                rule_id: "no_send".into(),
+                reason: Some("not from work".into()),
+                matched_constraint: None,
+            },
+            Denial::PolicyUnavailable {
+                policy: "p::check".into(),
+            },
+            Denial::Never {
+                pattern: "mail::*".into(),
+            },
+            Denial::FloorGuard,
+            Denial::FloorInvalid {
+                error: "pattern 0".into(),
+            },
+        ];
+        for denial in denials {
+            let out = response("mail::send", Outcome::Deny(denial));
+            assert_eq!(out.verdict, EvaluateVerdict::Deny);
+            assert!(out.reason.unwrap().contains("mail::send"));
+        }
+        let holds = [
+            HoldCause::NoRule,
+            HoldCause::Policy { reason: None },
+            HoldCause::PolicyUnparseable {
+                policy: "p::check".into(),
+                error: "missing field".into(),
+            },
+            HoldCause::AlwaysAsk {
+                pattern: "mail::*".into(),
+            },
+            HoldCause::PolicyAllowedProbe,
+        ];
+        for cause in holds {
+            let out = response("mail::send", Outcome::Hold(cause));
+            assert_eq!(out.verdict, EvaluateVerdict::NeedsApproval);
+            assert!(out.reason.unwrap().contains("human approval"));
+        }
+        let out = response("mail::send", Outcome::Allow);
+        assert_eq!(out.verdict, EvaluateVerdict::Allow);
+        assert!(out.reason.is_none());
+    }
+
+    #[test]
+    fn policy_reasons_reach_the_probe() {
+        let out = response(
+            "mail::send",
+            Outcome::Deny(Denial::Policy {
+                rule_id: "no_send".into(),
+                reason: Some("not from work".into()),
+                matched_constraint: None,
+            }),
+        );
+        assert_eq!(
+            out.reason.as_deref(),
+            Some("mail::send is denied by policy rule no_send: not from work")
+        );
+    }
 
     fn req(function_id: &str) -> EvaluateRequest {
         EvaluateRequest {
