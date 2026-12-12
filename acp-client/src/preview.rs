@@ -38,6 +38,10 @@ pub enum PreviewResponse {
     Unsupported {
         message: String,
     },
+    /// A chat already continues the session: its messages are there.
+    Continued {
+        message: String,
+    },
     Failed {
         message: String,
     },
@@ -110,9 +114,11 @@ impl Manager {
             ));
         }
         if self.continued_elsewhere(key, id, None).await? {
-            return failed(format!(
-                "A chat already continues this {name} session: its messages are in that chat."
-            ));
+            return Ok(PreviewResponse::Continued {
+                message: format!(
+                    "A chat already continues this {name} session: its messages are in that chat."
+                ),
+            });
         }
         let one = self.preview_lock(key);
         let Ok(_one) = one.try_lock() else {
@@ -482,6 +488,13 @@ mod tests {
             })
             .unwrap(),
             json!({"status": "unsupported", "message": "m"})
+        );
+        assert_eq!(
+            serde_json::to_value(PreviewResponse::Continued {
+                message: "m".into()
+            })
+            .unwrap(),
+            json!({"status": "continued", "message": "m"})
         );
         assert_eq!(
             serde_json::to_value(PreviewResponse::Ok {

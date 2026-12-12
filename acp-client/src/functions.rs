@@ -249,7 +249,7 @@ pub fn register_static(iii: &IIIClient, manager: &Arc<Manager>) {
             }
         })
         .description(
-            "The end of a session an ACP agent lists, as the agent replays it on ACP session/load, for the ADE's import dialog: {status: ok, messages: [{id, role, text, calls?, call_id?, function_id?, is_error?}], truncated} (the last 50 messages, at most 1 MiB) or {status: unsupported | failed, message}. harness is acp-<agent>. Starts the agent in the session's folder for the call (up to 60 s, plus the time to stop it) and stops it; one at a time per agent; a session a chat already continues is refused without starting it.",
+            "The end of a session an ACP agent lists, as the agent replays it on ACP session/load, for the ADE's import dialog: {status: ok, messages: [{id, role, text, calls?, call_id?, function_id?, is_error?}], truncated} (the last 50 messages, at most 1 MiB) or {status: unsupported | continued | failed, message}. harness is acp-<agent>. Starts the agent in the session's folder for the call (up to 60 s, plus the time to stop it) and stops it; one at a time per agent; a session a chat already continues answers continued without starting it.",
         )
         .metadata(internal()),
     );

@@ -215,7 +215,10 @@ async fn a_session_a_chat_continues_is_not_replayed() {
     let starts = s.agent.envs().len();
     assert_eq!(
         preview(&s, "ses_7").await,
-        failed("A chat already continues this Fake session: its messages are in that chat.")
+        PreviewResponse::Continued {
+            message: "A chat already continues this Fake session: its messages are in that chat."
+                .into()
+        }
     );
     assert_eq!(s.agent.envs().len(), starts);
     // The chat was deleted.
