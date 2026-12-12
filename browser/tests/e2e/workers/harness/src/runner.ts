@@ -195,6 +195,10 @@ export class Runner {
           return html('User-agent: *\nDisallow: /private\n', {}, 'text/plain; charset=utf-8')
         case '/robots-home':
           return html('<html><body><a href="/private">p</a> <a href="/leaf">l</a></body></html>')
+        case '/meta-links':
+          return html(
+            '<html lang="pt-BR"><head><title> Meta  page </title><base href="/docs/"><meta name="description" content="About it"><link rel="canonical" href="/docs/meta"><meta property="og:title" content="OG title"></head><body><nav><a href="intro">Intro</a></nav><main><p>Body</p><a href="guide#top">Guide</a><a href="https://other.example/x">Out</a><a href="#top">Top</a></main></body></html>',
+          )
         default:
           break
       }
