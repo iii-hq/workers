@@ -10,13 +10,19 @@
 //!    again instead of applied.
 //! 2. `GET /k/…/download` — counts the download and returns the bodies,
 //!    each checked against the sha the plan reviewed.
-//! 3. Workers through Compose (`compose::add` with `{worker, version: range}`
+//! 3. Claude Code skill folders: each one the apply deletes from is checked
+//!    again under its marker lock, and this project is registered as a
+//!    (pending) owner of each one it writes into. A failure puts the
+//!    registrations back and stops here.
+//! 4. Workers through Compose (`compose::add` with `{worker, version: range}`
 //!    for added / moved / re-declared workers, `compose::remove` only for
 //!    workers the caller ticked), followed through `compose::operation`. A
 //!    failure stops here, before any file is written.
-//! 4. Files, one atomic write (or delete) at a time, journaled in the plan
-//!    record so a retry converges.
-//! 5. `kits.lock`, last.
+//! 5. Files, one atomic write (or delete) at a time, journaled in the plan
+//!    record so a retry converges; Claude Code files are deleted a folder at
+//!    a time under its marker lock.
+//! 6. `kits.lock`, last; then the Claude Code markers are confirmed or
+//!    released.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -25,11 +31,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::claude;
 use super::compose::{ComposeControl, OperationOutcome, wait_operation};
 use super::lock::{KitsLock, LockedFile, LockedKit, local_sha, sha256_hex};
 use super::merge::has_conflict_markers;
 use super::origin::SourceKind;
-use super::plan::{Change, Decision, FileKind, KitsEnv, Plan, PlanFile, PlanKind, WorkerAction};
+use super::plan::{
+    Change, Decision, FileKind, Issue, KitsEnv, Plan, PlanFile, PlanKind, WorkerAction,
+};
 use super::registry::KitRegistry;
 use super::store::{self, ApplyProgress, ApplyStep, PlanRecord, StepState};
 
@@ -73,9 +82,28 @@ pub struct ApplyReport {
     pub workers_removed: Vec<String>,
     /// Agent profile ids this kit now provides.
     pub agents: Vec<String>,
+    /// iii skill files changed (Claude Code copies: `claude_skills_changed`).
     pub skills_changed: bool,
     pub agents_changed: bool,
     pub lock_path: String,
+    /// Claude Code skill folders written, updated or removed.
+    #[serde(default)]
+    pub claude_skills: Vec<String>,
+    #[serde(default)]
+    pub claude_skills_changed: bool,
+    /// The absolute Claude Code skills folder; `null` when the target is off.
+    #[serde(default)]
+    pub claude_skills_folder: Option<String>,
+    /// Claude Code files the apply replaced while they held other content
+    /// (someone else's skill, local edits): install path → the copy kept
+    /// under `<project>/.iii/directory/claude-replaced/<plan_id>/`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub backups: BTreeMap<String, String>,
+    /// What the apply did but could not finish cleanly, after the files and
+    /// `kits.lock` were written (`claude_marker_not_updated`: a Claude Code
+    /// skill folder's ownership marker could not be confirmed or released).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Issue>,
 }
 
 #[derive(Debug)]
@@ -191,8 +219,29 @@ pub fn revalidate(
         .as_ref()
         .map(|p| p.written.clone())
         .unwrap_or_default();
+    let touches_claude = plan.files.iter().any(|f| claude::is_claude_path(&f.path));
+    let claude_root = env.claude_skills_folder.as_deref();
+    if touches_claude && claude_root.map(|p| p.display().to_string()) != plan.claude_code.folder {
+        return Err(ApplyError::Stale(
+            "the Claude Code skills folder changed after the plan was made".into(),
+        ));
+    }
     for file in &plan.files {
-        let current = env.abs(&file.path).as_deref().and_then(local_sha);
+        // A file the plan can only keep (a blocked Claude Code skill) is
+        // never written or removed: whatever is on disk now is fine.
+        if file.options == [Decision::Keep] {
+            continue;
+        }
+        let current = match (
+            claude::is_claude_path(&file.path),
+            claude_root,
+            env.abs(&file.path),
+        ) {
+            (true, Some(root), Some(abs)) => {
+                claude::read_sha(root, &abs).map_err(ApplyError::Stale)?
+            }
+            (_, _, abs) => abs.as_deref().and_then(local_sha),
+        };
         if current == file.ours {
             continue;
         }
@@ -230,6 +279,8 @@ fn resolve_decisions(
 ) -> Result<BTreeMap<String, FileAction>, String> {
     let plan = &record.plan;
     let mut problems = Vec::new();
+    let decisions = expand_folder_keys(plan, decisions, &mut problems);
+    let decisions = &decisions;
     for path in decisions.keys() {
         if !plan.files.iter().any(|f| &f.path == path) {
             problems.push(format!("{path} is not part of plan {}", plan.plan_id));
@@ -315,6 +366,31 @@ fn resolve_decisions(
         }
         out.insert(file.path.clone(), action);
     }
+    // One decision per Claude Code skill folder: never half the kit's
+    // files in someone else's folder.
+    let mut folders: BTreeMap<&str, BTreeSet<&'static str>> = BTreeMap::new();
+    for file in &plan.files {
+        let (Some(name), Some(action)) = (file.claude_skill.as_deref(), out.get(&file.path)) else {
+            continue;
+        };
+        if file.options.contains(&Decision::Overwrite) && file.options.contains(&Decision::Keep) {
+            folders
+                .entry(name)
+                .or_default()
+                .insert(decision_word(action.decision));
+        }
+    }
+    for (name, words) in folders {
+        if words.len() > 1 {
+            problems.push(format!(
+                "every file of the Claude Code skill folder {}{name}/ takes the same decision (got {}); \
+                 decide the folder with the key \"{}{name}/\"",
+                claude::PATH_PREFIX,
+                words.into_iter().collect::<Vec<_>>().join(" and "),
+                claude::PATH_PREFIX,
+            ));
+        }
+    }
     if problems.is_empty() {
         Ok(out)
     } else {
@@ -324,6 +400,66 @@ fn resolve_decisions(
             plan.plan_id
         ))
     }
+}
+
+/// `claude-skills/<name>/` (trailing slash) decides every file of that
+/// Claude Code skill folder; a per-file key for one of them must agree.
+fn expand_folder_keys(
+    plan: &Plan,
+    decisions: &BTreeMap<String, DecisionInput>,
+    problems: &mut Vec<String>,
+) -> BTreeMap<String, DecisionInput> {
+    let mut out: BTreeMap<String, DecisionInput> = decisions
+        .iter()
+        .filter(|(k, _)| !is_folder_key(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (key, input) in decisions.iter().filter(|(k, _)| is_folder_key(k)) {
+        let name = &key[claude::PATH_PREFIX.len()..key.len() - 1];
+        let files: Vec<&PlanFile> = plan
+            .files
+            .iter()
+            .filter(|f| f.claude_skill.as_deref() == Some(name))
+            .collect();
+        if files.is_empty() {
+            problems.push(format!("{key} is not part of plan {}", plan.plan_id));
+            continue;
+        }
+        let choice = input.parts().0;
+        // A file the version drops (`remove` / `keep`) is not part of an
+        // overwrite of the folder: it keeps its own choice. Any other file
+        // that cannot take the folder's choice fails validation below.
+        let files: Vec<&PlanFile> = files
+            .into_iter()
+            .filter(|f| f.options.contains(&choice) || f.change != Change::Removed)
+            .collect();
+        if files.is_empty() {
+            problems.push(format!(
+                "{key} cannot take {:?}: no file of the folder offers it",
+                decision_word(choice)
+            ));
+            continue;
+        }
+        for f in files {
+            match out.get(&f.path) {
+                Some(existing) if existing.parts().0 != input.parts().0 => problems.push(format!(
+                    "{} has its own decision, which differs from {key}'s",
+                    f.path
+                )),
+                Some(_) => {}
+                None => {
+                    out.insert(f.path.clone(), input.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_folder_key(key: &str) -> bool {
+    key.starts_with(claude::PATH_PREFIX)
+        && key.ends_with('/')
+        && key.len() > claude::PATH_PREFIX.len() + 1
 }
 
 fn decision_word(d: Decision) -> &'static str {
@@ -408,11 +544,12 @@ pub async fn apply_plan(
     let mut downloaded: BTreeMap<String, String> = BTreeMap::new();
     if let Some(to) = &plan.to {
         let files = registry.download(&plan.kit, to, env.ci).await?;
+        let (index, _) = super::plan::index_files(&plan.kit, &files, &plan.claude_code);
+        for (path, (_, sha, _)) in index {
+            downloaded.insert(path, sha);
+        }
         for file in files.files {
             let sha = sha256_hex(file.content.as_bytes());
-            if let Some(path) = super::paths::install_path_for_source(&plan.kit, &file.path) {
-                downloaded.insert(path, sha.clone());
-            }
             bodies.insert(sha, file.content);
         }
         for file in &plan.files {
@@ -446,6 +583,12 @@ pub async fn apply_plan(
         })
         .collect();
 
+    // Before anything changes: check again every Claude Code skill folder
+    // this apply deletes from, and record this project as an owner of every
+    // folder it is about to write into. A folder whose ownership cannot be
+    // recorded is never written.
+    let claims = claim_claude_folders(env, &plan, &record.contents.claude_owners, &actions).await?;
+
     let mut progress = record.progress.clone().unwrap_or_default();
     if progress.steps.is_empty() {
         progress.steps = initial_steps(&plan);
@@ -459,8 +602,30 @@ pub async fn apply_plan(
         from: plan.from.clone(),
         to: plan.to.clone(),
         lock_path: env.lock_path.display().to_string(),
+        claude_skills_folder: plan
+            .claude_code
+            .enabled
+            .then(|| plan.claude_code.folder.clone())
+            .flatten(),
         ..Default::default()
     };
+    // Per skill folder: (install path, absolute path, sha256 the review saw).
+    let mut claude_deletes: BTreeMap<String, Vec<(String, std::path::PathBuf, Option<String>)>> =
+        BTreeMap::new();
+    let claude_known_use =
+        claude_deletes_known_use(&plan, &actions, &record.contents.claude_owners);
+    let journaled_backups = record
+        .progress
+        .as_ref()
+        .map(|p| p.backups.clone())
+        .unwrap_or_default();
+    let backup_root = env
+        .plans_dir
+        .parent()
+        .unwrap_or(&env.plans_dir)
+        .join("claude-replaced")
+        .join(&plan.plan_id);
+    let mut claude_changed: BTreeSet<String> = BTreeSet::new();
 
     // Step 3: workers.
     let to_add: Vec<Value> = plan
@@ -510,6 +675,9 @@ pub async fn apply_plan(
             set_step(&mut progress, "workers", StepState::Failed, Some(e.clone()));
             progress.error = Some(e.clone());
             save_progress(env, &mut record, &progress, on_progress);
+            if let Some(root) = env.claude_skills_folder.as_deref() {
+                undo_claims(env, root, &plan, &claims).await;
+            }
             return Err(ApplyError::Failed(e));
         }
         for w in &plan.workers {
@@ -535,8 +703,34 @@ pub async fn apply_plan(
         let abs = env
             .abs(&file.path)
             .ok_or_else(|| ApplyError::Failed(format!("invalid install path {}", file.path)))?;
+        let claude_root = claude::is_claude_path(&file.path)
+            .then_some(env.claude_skills_folder.as_deref())
+            .flatten();
         if let Some(text) = &action.write {
-            if let Err(e) = crate::sources::write_file_atomic(&abs, text.as_bytes()) {
+            let written = match claude_root {
+                Some(root) => write_claude_file(root, &abs, file, &plan.kit, text, &backup_root)
+                    .map(|done| match done {
+                        // An earlier attempt of this plan wrote it: its copy
+                        // (if it made one) is the one journaled.
+                        ClaudeWrite::Resumed => {
+                            if let Some(copy) = journaled_backups.get(&file.path) {
+                                report.backups.insert(file.path.clone(), copy.clone());
+                            }
+                        }
+                        // This attempt replaced it: the journal records what
+                        // this replacement replaced (a copy, or none), so a
+                        // retry reports that and not an earlier attempt's.
+                        ClaudeWrite::Replaced(Some(copy)) => {
+                            progress.backups.insert(file.path.clone(), copy.clone());
+                            report.backups.insert(file.path.clone(), copy);
+                        }
+                        ClaudeWrite::Replaced(None) => {
+                            progress.backups.remove(&file.path);
+                        }
+                    }),
+                None => crate::sources::write_file_atomic(&abs, text.as_bytes()),
+            };
+            if let Err(e) = written {
                 set_step(&mut progress, "files", StepState::Failed, Some(e.clone()));
                 progress.error = Some(e.clone());
                 save_progress(env, &mut record, &progress, on_progress);
@@ -550,6 +744,15 @@ pub async fn apply_plan(
             } else {
                 report.files_written.push(file.path.clone());
             }
+        } else if action.delete
+            && let (Some(_), Some(name)) = (claude_root, claude::skill_of(&file.path))
+        {
+            // Deleted below, a folder at a time, under its marker lock.
+            claude_deletes.entry(name.to_string()).or_default().push((
+                file.path.clone(),
+                abs,
+                file.ours.clone(),
+            ));
         } else if action.delete {
             if abs.exists() {
                 crate::sources::mark_self_write(&abs);
@@ -567,10 +770,15 @@ pub async fn apply_plan(
         } else {
             report.files_kept.push(file.path.clone());
         }
-        if action.write.is_some() || action.delete {
-            match file.kind {
-                FileKind::Agent => report.agents_changed = true,
-                FileKind::Skill => report.skills_changed = true,
+        let deferred =
+            action.delete && claude_root.is_some() && claude::skill_of(&file.path).is_some();
+        if action.write.is_some() || (action.delete && !deferred) {
+            match (file.kind, claude::skill_of(&file.path)) {
+                (_, Some(name)) => {
+                    claude_changed.insert(name.to_string());
+                }
+                (FileKind::Agent, None) => report.agents_changed = true,
+                (FileKind::Skill, None) => report.skills_changed = true,
             }
         }
         set_step(
@@ -583,6 +791,98 @@ pub async fn apply_plan(
             save_progress(env, &mut record, &progress, on_progress);
         }
     }
+    // Claude Code files are deleted a folder at a time, holding the folder's
+    // marker lock, and only when nobody the plan did not know about uses the
+    // folder now: otherwise they stay (a warning says why). A file whose
+    // bytes changed since the review stays too.
+    if let Some(root) = env.claude_skills_folder.as_deref() {
+        for (name, files) in &claude_deletes {
+            let reviewed: Vec<(std::path::PathBuf, Option<String>)> = files
+                .iter()
+                .map(|(_, abs, ours)| (abs.clone(), ours.clone()))
+                .collect();
+            let no_use = claude::KnownUse::new();
+            let known_use = claude_known_use.get(name).unwrap_or(&no_use);
+            let mut done = claude::Removal::default();
+            let removed = with_marker_retry(|| {
+                claude::remove_files_if_unused(
+                    root,
+                    name,
+                    &plan.kit,
+                    &env.lock_path,
+                    record.contents.claude_owners.get(name),
+                    &reviewed,
+                    known_use,
+                    &mut done,
+                )
+            })
+            .await;
+            // Journal every deletion that happened, even when a later one
+            // failed: a retry of this plan then resumes instead of finding
+            // the files gone and calling the plan stale.
+            let path_of = |abs: &std::path::PathBuf| {
+                files
+                    .iter()
+                    .find(|(_, a, _)| a == abs)
+                    .map(|(p, ..)| p.clone())
+            };
+            for path in done.removed.iter().filter_map(path_of) {
+                progress.written.insert(path.clone(), String::new());
+                report.files_removed.push(path);
+            }
+            if !done.removed.is_empty() {
+                claude_changed.insert(name.clone());
+            }
+            for (abs, seen) in &done.changed {
+                let Some(path) = path_of(abs) else {
+                    continue;
+                };
+                // Journaled with the bytes it was kept with: a retry of this
+                // plan accepts them (and keeps the file again); a further
+                // change makes the plan stale.
+                progress.written.insert(path.clone(), seen.clone());
+                report.warnings.push(Issue {
+                    code: "edited_file_kept".into(),
+                    path: Some(path.clone()),
+                    message: format!(
+                        "{path} changed after the plan was made, so it was kept; this project \
+                         no longer manages it."
+                    ),
+                });
+                report.files_kept.push(path);
+            }
+            let kept_why = match removed {
+                Ok(None) => None,
+                Ok(Some(why)) => Some(why),
+                Err(claude::MarkerFail::Busy(m) | claude::MarkerFail::Changed(m)) => Some(m),
+                Err(claude::MarkerFail::Io(e)) => {
+                    set_step(&mut progress, "files", StepState::Failed, Some(e.clone()));
+                    progress.error = Some(e.clone());
+                    save_progress(env, &mut record, &progress, on_progress);
+                    return Err(ApplyError::Failed(e));
+                }
+            };
+            if let Some(why) = kept_why {
+                report
+                    .files_kept
+                    .extend(files.iter().map(|(p, ..)| p.clone()));
+                report.warnings.push(Issue {
+                    code: "claude_skill_shared_remove".into(),
+                    path: Some(format!("{}{name}/", claude::PATH_PREFIX)),
+                    message: format!(
+                        "{}/{name} was kept: {why}. That changed after the plan was made, so \
+                         its files stay where they are and this project no longer manages them.",
+                        plan.claude_code
+                            .display
+                            .as_deref()
+                            .unwrap_or("the Claude Code skills folder")
+                    ),
+                });
+            }
+        }
+    }
+    report.claude_skills_changed = !claude_changed.is_empty();
+    report.claude_skills = claude_changed.into_iter().collect();
     let changed =
         report.files_written.len() + report.files_merged.len() + report.files_removed.len();
     set_step(
@@ -616,7 +916,9 @@ pub async fn apply_plan(
             // A path this kit took over from another kit is skipped there.
             for file in &plan.files {
                 let Some(c) = &file.collision else { continue };
-                if c.owner != SourceKind::Kit || actions[&file.path].decision != Decision::Overwrite
+                if c.owner != SourceKind::Kit
+                    || c.kit.as_deref() == Some(plan.kit.as_str())
+                    || actions[&file.path].decision != Decision::Overwrite
                 {
                     continue;
                 }
@@ -635,6 +937,20 @@ pub async fn apply_plan(
         return Err(ApplyError::Failed(e));
     }
     set_step(&mut progress, "lock", StepState::Done, None);
+    if plan.claude_code.enabled
+        && let Some(root) = env.claude_skills_folder.as_deref()
+    {
+        let warnings = update_claude_markers(
+            env,
+            root,
+            &plan,
+            previous.as_ref(),
+            lock.kits.get(&plan.kit),
+            &claims.registered,
+        )
+        .await;
+        report.warnings.extend(warnings);
+    }
     on_progress(&progress);
     report.steps = progress.steps.clone();
     let _ = store::delete(&env.plans_dir, &plan.plan_id);
@@ -779,6 +1095,17 @@ fn next_lock_entry(
         };
         files.insert(path.clone(), entry);
     }
+    // With the Claude Code target off, this project's Claude Code entries
+    // are carried over untouched.
+    if !plan.claude_code.enabled
+        && let Some(previous) = previous
+    {
+        for (path, entry) in &previous.files {
+            if claude::is_claude_path(path) {
+                files.entry(path.clone()).or_insert_with(|| entry.clone());
+            }
+        }
+    }
     let workers = plan
         .workers
         .iter()
@@ -794,6 +1121,369 @@ fn next_lock_entry(
             .map(|p| p.ignored_versions.clone())
             .unwrap_or_default(),
     }
+}
+
+/// Times [`write_claude_file`] judges a file again when it keeps changing
+/// between the backup decision and the replace.
+const CLAUDE_WRITE_ATTEMPTS: usize = 3;
+
+/// What [`write_claude_file`] did.
+#[derive(Debug, PartialEq, Eq)]
+enum ClaudeWrite {
+    /// The kit's bytes were already there (an earlier attempt of this plan
+    /// wrote them): nothing was replaced now.
+    Resumed,
+    /// This attempt replaced the file; the copy of what it replaced, when
+    /// one was needed.
+    Replaced(Option<String>),
+}
+
+/// Write kit content over a Claude Code file, backing up first what it
+/// replaces ([`back_up_replaced`]). The file is read again right before the
+/// rename and replaced only if it still holds the bytes that decision was
+/// made on: an edit seen in between is judged (and backed up) again. An
+/// edit saved in the instant after that last read is still replaced (see
+/// [`claude::replace_file`]).
+fn write_claude_file(
+    root: &std::path::Path,
+    abs: &std::path::Path,
+    file: &PlanFile,
+    kit: &str,
+    text: &str,
+    backup_root: &std::path::Path,
+) -> Result<ClaudeWrite, String> {
+    for _ in 0..CLAUDE_WRITE_ATTEMPTS {
+        let (backup, judged) = back_up_replaced(root, abs, file, kit, text, backup_root)?;
+        if claude::replace_file(root, abs, text.as_bytes(), judged.as_deref())? {
+            let already = judged.as_deref() == Some(sha256_hex(text.as_bytes()).as_str());
+            return Ok(if already {
+                ClaudeWrite::Resumed
+            } else {
+                ClaudeWrite::Replaced(backup)
+            });
+        }
+    }
+    Err(format!(
+        "{} kept changing while it was being replaced; it was left as it is",
+        file.path
+    ))
+}
+
+/// Before writing kit content over a Claude Code file that holds something
+/// else (someone else's skill, local edits, a file nobody records), copy it
+/// out of the Claude Code folder. Pristine content — the kit's previous
+/// version, or another project's unedited copy of this kit, as the plan saw
+/// it — is not copied. Returns the copy and the sha256 the decision was
+/// made on (`None`: no file).
+fn back_up_replaced(
+    root: &std::path::Path,
+    abs: &std::path::Path,
+    file: &PlanFile,
+    kit: &str,
+    text: &str,
+    backup_root: &std::path::Path,
+) -> Result<(Option<String>, Option<String>), String> {
+    let Some(current) = claude::read_text(root, abs)? else {
+        return Ok((None, None));
+    };
+    let sha = sha256_hex(&current);
+    if sha == sha256_hex(text.as_bytes()) {
+        // Already the kit's bytes (an earlier attempt of this plan).
+        return Ok((None, Some(sha)));
+    }
+    // Another project's unedited copy, only as long as these are the bytes
+    // the plan judged (an edit since is backed up).
+    let pristine_other = file.collision.as_ref().is_some_and(|c| {
+        c.owner == SourceKind::Kit
+            && c.kit.as_deref() == Some(kit)
+            && c.modified == Some(false)
+            && c.sha256.as_deref() == Some(sha.as_str())
+    });
+    if file.base.as_deref() == Some(sha.as_str()) || pristine_other {
+        return Ok((None, Some(sha)));
+    }
+    let copy = claude::back_up(backup_root, &file.path, &current)?;
+    Ok((Some(copy.display().to_string()), Some(sha)))
+}
+
+/// Per Claude Code skill folder, every file the apply deletes, each with
+/// the other owners the review told were using it (`FolderView::shared_by`;
+/// none for a row that did not say so, such as an edited one): an owner the
+/// plan knew about that records one of them by now, or may be writing it,
+/// keeps the folder's files unless the review named it for that file. A
+/// file the review told was shared and the user chose to remove anyway was
+/// removed knowing that, for those owners only. Whether its `default` was
+/// `keep` says nothing about sharing.
+fn claude_deletes_known_use(
+    plan: &Plan,
+    actions: &BTreeMap<String, FileAction>,
+    seen: &BTreeMap<String, claude::FolderView>,
+) -> BTreeMap<String, claude::KnownUse> {
+    let mut out: BTreeMap<String, claude::KnownUse> = BTreeMap::new();
+    for file in &plan.files {
+        let (Some(name), Some(action)) = (claude::skill_of(&file.path), actions.get(&file.path))
+        else {
+            continue;
+        };
+        if !action.delete {
+            continue;
+        }
+        let users = seen
+            .get(name)
+            .and_then(|v| v.shared_by.get(&file.path))
+            .cloned()
+            .unwrap_or_default();
+        out.entry(name.to_string())
+            .or_default()
+            .insert(file.path.clone(), users);
+    }
+    out
+}
+
+/// Run a marker operation, trying again (asynchronously, never blocking a
+/// runtime thread) while another apply holds the folder's marker lock, for
+/// up to [`claude::MARKER_LOCK_WAIT`].
+async fn with_marker_retry<T>(
+    mut op: impl FnMut() -> Result<T, claude::MarkerFail>,
+) -> Result<T, claude::MarkerFail> {
+    let deadline = std::time::Instant::now() + claude::MARKER_LOCK_WAIT;
+    loop {
+        match op() {
+            Err(claude::MarkerFail::Busy(_)) if std::time::Instant::now() < deadline => {
+                tokio::time::sleep(claude::MARKER_RETRY).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// What [`claim_claude_folders`] registered.
+#[derive(Debug, Default)]
+struct ClaudeClaims {
+    registered: BTreeSet<String>,
+    registrations: Vec<claude::Registration>,
+}
+
+/// Before any file is written, for the Claude Code skill folders:
+///
+/// - every folder the apply deletes from is checked again under its marker
+///   lock: a project the plan did not know about using it now makes the
+///   apply re-plan;
+/// - this project is registered as a (pending) owner of every folder it
+///   writes into. A folder whose files collide with someone else's (no
+///   marker, another kit's) is taken over only when the review chose
+///   overwrite; a marker that changed since the plan re-plans.
+///
+/// A marker lock another apply keeps holding, or a disk error, fails the
+/// apply (`D517`). Whatever fails, the registrations already made are put
+/// back, so nothing is left claimed by an apply that wrote nothing.
+async fn claim_claude_folders(
+    env: &KitsEnv,
+    plan: &Plan,
+    seen: &BTreeMap<String, claude::FolderView>,
+    actions: &BTreeMap<String, FileAction>,
+) -> Result<ClaudeClaims, ApplyError> {
+    let mut claims = ClaudeClaims::default();
+    let (true, Some(root)) = (
+        plan.claude_code.enabled,
+        env.claude_skills_folder.as_deref(),
+    ) else {
+        return Ok(claims);
+    };
+    // Per folder written into: the owner a reviewed overwrite takes it from
+    // (`Some(None)`: files without a marker), or `None`.
+    let mut writes: BTreeMap<String, Option<Option<String>>> = BTreeMap::new();
+    let mut deletes: BTreeSet<String> = BTreeSet::new();
+    let known_use = claude_deletes_known_use(plan, actions, seen);
+    let no_use = claude::KnownUse::new();
+    for file in &plan.files {
+        let (Some(name), Some(action)) = (claude::skill_of(&file.path), actions.get(&file.path))
+        else {
+            continue;
+        };
+        if action.delete {
+            deletes.insert(name.to_string());
+        }
+        if action.write.is_none() {
+            continue;
+        }
+        let from = file.collision.as_ref().and_then(|c| match c.owner {
+            SourceKind::Local => Some(None),
+            SourceKind::Kit if c.kit.as_deref() != Some(plan.kit.as_str()) => Some(c.kit.clone()),
+            _ => None,
+        });
+        let take = writes.entry(name.to_string()).or_default();
+        if take.is_none() && action.decision == Decision::Overwrite {
+            *take = from;
+        }
+    }
+    let disp = |name: &str| {
+        format!(
+            "{}/{name}",
+            plan.claude_code
+                .display
+                .as_deref()
+                .unwrap_or("the Claude Code skills folder")
+        )
+    };
+    // Held by another apply: try again in a moment; a disk error: once the
+    // problem it names is fixed.
+    let d517 = |name: &str, what: &str, e: &claude::MarkerFail| {
+        let when = match e {
+            claude::MarkerFail::Busy(_) => "again in a moment",
+            _ => "again once that is fixed",
+        };
+        ApplyError::Failed(format!(
+            "D517 claude_marker: could not {what} the Claude Code skill {name}: {}. Nothing \
+             was written. Next: call directory::kits::apply plan_id={} {when}.",
+            e.message(),
+            plan.plan_id
+        ))
+    };
+    for name in &deletes {
+        let checked = with_marker_retry(|| {
+            claude::check_removal(
+                root,
+                name,
+                &plan.kit,
+                &env.lock_path,
+                seen.get(name),
+                known_use.get(name).unwrap_or(&no_use),
+            )
+        })
+        .await;
+        match checked {
+            Ok(None) => {}
+            Ok(Some(why)) => {
+                return Err(ApplyError::Stale(format!(
+                    "{} is used again: {why} (it changed after the plan was made)",
+                    disp(name)
+                )));
+            }
+            Err(claude::MarkerFail::Changed(m)) => {
+                return Err(ApplyError::Stale(format!(
+                    "{m} (it changed after the plan was made)"
+                )));
+            }
+            Err(e @ (claude::MarkerFail::Busy(_) | claude::MarkerFail::Io(_))) => {
+                return Err(d517(name, "check who else uses", &e));
+            }
+        }
+    }
+    for (name, take) in &writes {
+        let takeover = match take {
+            Some(from) => claude::Takeover::Reviewed(from.as_deref()),
+            None => claude::Takeover::No,
+        };
+        let registered = with_marker_retry(|| {
+            claude::register_taking(root, name, &plan.kit, &env.lock_path, takeover)
+        })
+        .await;
+        match registered {
+            Ok(reg) => {
+                claims.registered.insert(name.clone());
+                claims.registrations.push(reg);
+            }
+            Err(e) => {
+                undo_claims(env, root, plan, &claims).await;
+                return Err(match e {
+                    claude::MarkerFail::Changed(m) => {
+                        ApplyError::Stale(format!("{m} (it changed after the plan was made)"))
+                    }
+                    e @ (claude::MarkerFail::Busy(_) | claude::MarkerFail::Io(_)) => {
+                        d517(name, "record this project as an owner of", &e)
+                    }
+                });
+            }
+        }
+    }
+    Ok(claims)
+}
+
+/// Put back the registrations of an apply that stops before writing any
+/// file. Best effort: a registration that cannot be put back stays pending,
+/// and only ever keeps files until its grace period ends.
+async fn undo_claims(env: &KitsEnv, root: &std::path::Path, plan: &Plan, claims: &ClaudeClaims) {
+    for reg in claims.registrations.iter().rev() {
+        let undone =
+            with_marker_retry(|| claude::undo_registration(root, &plan.kit, &env.lock_path, reg))
+                .await;
+        if let Err(e) = undone {
+            tracing::warn!(skill = %reg.name, error = %e.message(), "Claude Code skill registration not undone");
+        }
+    }
+}
+
+/// After `kits.lock`: confirm this project as an owner of every Claude Code
+/// skill folder its lock entry still holds a file of, and release the
+/// folders it let go of (pruning those left empty). Problems come back as
+/// report warnings: the files and the lock are already written, and a
+/// marker that still names this project only ever keeps files.
+async fn update_claude_markers(
+    env: &KitsEnv,
+    root: &std::path::Path,
+    plan: &Plan,
+    previous: Option<&LockedKit>,
+    current: Option<&LockedKit>,
+    registered: &BTreeSet<String>,
+) -> Vec<Issue> {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for entry in [previous, current].into_iter().flatten() {
+        names.extend(
+            entry
+                .files
+                .keys()
+                .filter_map(|p| claude::skill_of(p).map(str::to_string)),
+        );
+    }
+    names.extend(
+        plan.files
+            .iter()
+            .filter_map(|f| claude::skill_of(&f.path).map(str::to_string)),
+    );
+    let mut warnings = Vec::new();
+    for name in names {
+        let prefix = format!("{}{name}/", claude::PATH_PREFIX);
+        let owns = current.is_some_and(|c| {
+            c.files
+                .iter()
+                .any(|(p, f)| p.starts_with(&prefix) && !f.skipped)
+        });
+        let was_registered = registered.contains(&name);
+        let op = if owns {
+            claude::OwnerOp::Confirm {
+                registered: was_registered,
+            }
+        } else {
+            claude::OwnerOp::Release
+        };
+        let updated =
+            with_marker_retry(|| claude::update_owners(root, &name, &plan.kit, &env.lock_path, op))
+                .await;
+        if let Err(e) = updated {
+            tracing::warn!(skill = %name, error = %e.message(), "Claude Code skill ownership marker not updated");
+            warnings.push(Issue {
+                code: "claude_marker_not_updated".into(),
+                path: Some(prefix.clone()),
+                message: format!(
+                    "The ownership marker of {}/{name} was not updated: {}. {}",
+                    plan.claude_code.display.as_deref().unwrap_or("the Claude Code skills folder"),
+                    e.message(),
+                    if owns && was_registered {
+                        "This project is still listed as an owner, so its files are kept."
+                    } else if owns {
+                        "Another project's removal may treat these files as unused until this kit is applied again."
+                    } else {
+                        "It may still name this project, which only ever keeps files."
+                    }
+                ),
+            });
+        }
+        if !owns {
+            claude::prune_empty(&root.join(&name), root);
+        }
+    }
+    warnings
 }
 
 /// After deleting a kit skill, drop directories it leaves empty, never
@@ -828,4 +1518,89 @@ pub fn set_ignored(
         entry.ignored_versions.sort();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::lock::sha256_hex;
+    use super::*;
+
+    const KIT: &str = "acme/team";
+    const PATH: &str = "claude-skills/iii-storage/SKILL.md";
+
+    /// A Claude Code file another project installed through this kit and
+    /// left unedited, holding `seen` when the plan was made.
+    fn pristine_shared_file(seen: &str) -> PlanFile {
+        serde_json::from_value(serde_json::json!({
+            "path": PATH,
+            "source": "skills/claude-code/iii-storage/SKILL.md",
+            "kind": "skill",
+            "target": "claude_code",
+            "claude_skill": "iii-storage",
+            "id": "iii-storage",
+            "change": "added",
+            "local": "occupied",
+            "collision": {
+                "owner": "kit",
+                "kit": KIT,
+                "modified": false,
+                "sha256": sha256_hex(seen.as_bytes()),
+            },
+            "default": "overwrite",
+            "options": ["overwrite", "keep"],
+        }))
+        .unwrap()
+    }
+
+    fn read(path: impl AsRef<std::path::Path>) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    /// The copy a [`ClaudeWrite::Replaced`] carries.
+    fn copy_of(done: Result<ClaudeWrite, String>) -> String {
+        match done {
+            Ok(ClaudeWrite::Replaced(Some(copy))) => copy,
+            other => panic!("expected a replacement with a copy, got {other:?}"),
+        }
+    }
+
+    /// Another project's unedited copy is replaced without a backup only
+    /// while it still holds the bytes the plan judged; a copy edited since
+    /// is saved first, an earlier copy is never overwritten, and a retry
+    /// that finds the kit's bytes already written says it resumed (the
+    /// apply then reports the journaled copy) instead of replacing again.
+    #[test]
+    fn a_shared_copy_edited_after_the_plan_is_backed_up_before_it_is_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("claude");
+        let backup_root = tmp.path().join("claude-replaced/kp_test");
+        let abs = root.join("iii-storage/SKILL.md");
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        let file = pristine_shared_file("theirs\n");
+        let write = || write_claude_file(&root, &abs, &file, KIT, "kit\n", &backup_root);
+
+        // As the plan saw it: pristine, no copy.
+        std::fs::write(&abs, "theirs\n").unwrap();
+        assert_eq!(write(), Ok(ClaudeWrite::Replaced(None)));
+        assert!(!backup_root.exists());
+        assert_eq!(read(&abs), "kit\n");
+
+        // Edited after the plan was made: copied out first.
+        std::fs::write(&abs, "edit A\n").unwrap();
+        let first = copy_of(write());
+        assert_eq!(read(&first), "edit A\n");
+        assert_eq!(read(&abs), "kit\n");
+
+        // Another edit for the same plan gets its own copy.
+        std::fs::write(&abs, "edit B\n").unwrap();
+        let second = copy_of(write());
+        assert_ne!(second, first);
+        assert_eq!(read(&second), "edit B\n");
+        assert_eq!(read(&first), "edit A\n");
+        assert_eq!(read(&abs), "kit\n");
+
+        // A retry that finds the kit's bytes replaces nothing.
+        assert_eq!(write(), Ok(ClaudeWrite::Resumed));
+        assert_eq!(read(&abs), "kit\n");
+    }
 }

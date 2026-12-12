@@ -12,9 +12,11 @@
 //!   `<project root>/.iii/directory/kit-updates.json`.
 //!
 //! Install paths (the keys of `kits.lock` `files` and of a plan's `files`)
-//! are logical: `agents/<id>.md` lives under `agents_folder`, and
-//! `skills/<handle>/<kit>/<path>` under `skills_folder`. With the default
-//! configuration both read as project-relative paths.
+//! are logical: `agents/<id>.md` lives under `agents_folder`,
+//! `skills/<handle>/<kit>/<path>` under `skills_folder`, and
+//! `claude-skills/<name>/<path>` (a kit's Claude Code skills, see
+//! [`super::claude`]) under `claude_skills_folder`. With the default
+//! configuration the first two read as project-relative paths.
 
 use std::path::{Path, PathBuf};
 
@@ -75,9 +77,11 @@ pub enum InstallTarget {
     Agent { id: String },
     /// `skills/<rest>` (rest includes `<handle>/<kit>/`).
     Skill { rest: String },
+    /// `claude-skills/<name>/<rest>`: a Claude Code skill's file.
+    ClaudeSkill { name: String, rest: String },
 }
 
-/// Classify a logical install path. `None` for anything outside the two
+/// Classify a logical install path. `None` for anything outside the three
 /// families or with an unsafe segment.
 pub fn classify_install_path(path: &str) -> Option<InstallTarget> {
     let rel = crate::sources::validate_relative_path(path).ok()?;
@@ -101,6 +105,18 @@ pub fn classify_install_path(path: &str) -> Option<InstallTarget> {
                 rest: rest.join("/"),
             })
         }
+        "claude-skills" => {
+            let name = parts.next()??;
+            let rest: Vec<&str> = parts.collect::<Option<Vec<_>>>()?;
+            if rest.is_empty() || !rest.last()?.ends_with(".md") {
+                return None;
+            }
+            super::claude::validate_skill_name(name).ok()?;
+            Some(InstallTarget::ClaudeSkill {
+                name: name.to_string(),
+                rest: rest.join("/"),
+            })
+        }
         _ => None,
     }
 }
@@ -110,6 +126,9 @@ pub fn resolve_install_path(cfg: &SkillsConfig, path: &str) -> Option<PathBuf> {
     match classify_install_path(path)? {
         InstallTarget::Agent { id } => Some(cfg.resolved_agents_folder().join(format!("{id}.md"))),
         InstallTarget::Skill { rest } => Some(cfg.resolved_skills_folder().join(rest)),
+        InstallTarget::ClaudeSkill { name, rest } => {
+            Some(cfg.resolved_claude_skills_folder()?.join(name).join(rest))
+        }
     }
 }
 
@@ -126,10 +145,14 @@ pub fn install_path_for_source(kit: &str, source: &str) -> Option<String> {
     Some(format!("skills/{kit}/{rest}"))
 }
 
-/// Inverse of [`install_path_for_source`].
+/// Inverse of [`install_path_for_source`], and of
+/// [`super::claude::path_for_source`] for Claude Code paths.
 pub fn source_for_install_path(kit: &str, path: &str) -> Option<String> {
     if path.starts_with("agents/") {
         return Some(path.to_string());
+    }
+    if super::claude::is_claude_path(path) {
+        return super::claude::source_for_path(path);
     }
     let rest = path.strip_prefix(&format!("skills/{kit}/"))?;
     Some(format!("skills/{rest}"))
@@ -151,7 +174,7 @@ pub fn skill_id_for_source(kit: &str, source: &str) -> Option<String> {
 pub fn agent_id_for_path(path: &str) -> Option<String> {
     match classify_install_path(path)? {
         InstallTarget::Agent { id } => Some(id),
-        InstallTarget::Skill { .. } => None,
+        InstallTarget::Skill { .. } | InstallTarget::ClaudeSkill { .. } => None,
     }
 }
 
@@ -196,6 +219,33 @@ mod tests {
             })
         );
         assert_eq!(classify_install_path("/etc/passwd"), None);
+    }
+
+    #[test]
+    fn claude_paths_classify_by_skill_folder() {
+        assert_eq!(
+            classify_install_path("claude-skills/iii-storage/SKILL.md"),
+            Some(InstallTarget::ClaudeSkill {
+                name: "iii-storage".into(),
+                rest: "SKILL.md".into()
+            })
+        );
+        assert_eq!(
+            classify_install_path("claude-skills/iii-storage/examples/upload.md"),
+            Some(InstallTarget::ClaudeSkill {
+                name: "iii-storage".into(),
+                rest: "examples/upload.md".into()
+            })
+        );
+        assert_eq!(classify_install_path("claude-skills/SKILL.md"), None);
+        assert_eq!(classify_install_path("claude-skills/Bad/SKILL.md"), None);
+        assert_eq!(classify_install_path("claude-skills/x/../y/SKILL.md"), None);
+        assert_eq!(classify_install_path("claude-skills/x/.iii-kit.json"), None);
+        assert_eq!(
+            source_for_install_path("acme/team", "claude-skills/x/SKILL.md").as_deref(),
+            Some("skills/claude-code/x/SKILL.md")
+        );
+        assert_eq!(agent_id_for_path("claude-skills/x/SKILL.md"), None);
     }
 
     #[test]

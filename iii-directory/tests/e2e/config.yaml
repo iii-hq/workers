@@ -26,6 +26,9 @@ workers:
       # can't leak machine-dependent skills into assertions.
       agents_skills_folder: __E2E_DIR__/agents-skills
       global_agents_skills_folder: __E2E_DIR__/global-agents-skills
+      # A kit's Claude Code skills would land in the developer's real
+      # ~/.claude/skills by default.
+      claude_skills_folder: __E2E_DIR__/claude-skills
       registry_url: https://api.workers.iii.dev
       download_timeout_ms: 60000
       registry_cache_ttl_ms: 60000

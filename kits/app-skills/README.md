@@ -1,0 +1,150 @@
+# app-skills
+
+Claude Code skills for building on iii and for bringing an agent's work to the **iii app**. `iii-backend` teaches a
+Claude Code agent how to build a backend from the registry's workers; the other three teach an agent running on the
+engine's machine how to put what it made where the app shows it.
+
+| Skill | What the agent does with it |
+|---|---|
+| [`iii-backend`](skills/claude-code/iii-backend/SKILL.md) | Designs and builds a lean backend on iii: the registry's workers (`database`, `storage`, `state`, `http`, `queue`, `cron`, `rbac-proxy`…) instead of drivers, ORMs and SDKs, one domain worker per business context, live updates through observable functions and `iii-browser-sdk`, and Rust where performance and memory matter. |
+| [`iii-storage`](skills/claude-code/iii-storage/SKILL.md) | Uploads a file to the engine's storage and gives the user an `iii://storage/<bucket>/<key>` link, which opens the file in the app's Storage when tapped in the app's terminal or chat, and a signed download link valid for 24 hours. |
+| [`iii-database`](skills/claude-code/iii-database/SKILL.md) | Reads and changes the engine's databases through its `database` worker, so writes show up in the app's Database (an open table says "Table changed", the connection's Logs list each query), and saves queries as `.sql` files in the connection's queries folder, which the app lists under Queries. |
+| [`iii-native-ui`](skills/claude-code/iii-native-ui/SKILL.md) | Gives a worker its own native screen in the app: the app (TSX with the iii native UI SDK) and its tests, the `<ns>::native-ui` function that serves it, hot reload, and a check of the descriptor and the bundle exactly as the app reads them. |
+
+The skills are plain Markdown: the exact `iii`, `jq`, `curl`, `git` and `pnpm` commands to run, and for
+`iii-native-ui` the files to write; no scripts. `iii-backend` is a design guide: it runs nothing and points to the
+official docs and each worker's registry page for the details. They are written once for every engine, so two
+engines on one machine install the same files.
+
+Each folder under [`skills/claude-code/`](skills/claude-code/) is one Claude Code skill (`SKILL.md`, frontmatter
+`name` equal to the folder, plus that skill's other `.md` files). An iii-directory with the Claude Code target installs
+it as a native Claude Code skill, `<Claude Code skills folder>/<name>/SKILL.md` (by default `~/.claude/skills` on the
+engine's machine), and also as an iii skill, like any kit skill. An older iii-directory installs the iii copy only.
+
+## What the skills need
+
+- The `iii` CLI and `jq` on the engine's machine, plus `curl` for `iii-storage` and Node 22 or later, pnpm 10 or
+  later and `git` for `iii-native-ui`. The skills check for them and tell the user how to install what is missing.
+  They call `iii trigger`, which every CLI from 0.25 on knows (0.26 renamed it `iii call` and kept `trigger` as its
+  alias).
+- `iii-backend` needs nothing: it guides the design and the code, and the project adds the workers it chooses with
+  `compose::add`.
+- The worker each other skill uses, already running on the engine: `storage`, with at least one bucket, for
+  `iii-storage`; `database`, with a connection the user set up, for `iii-database`. `iii-native-ui` needs none: the
+  worker is the user's own. The kit installs **no worker** (`workers: {}`): installing it never changes a project's
+  compose file. When the worker is missing, the skill says so and stops.
+
+## How a skill finds the engine
+
+`iii-storage`, `iii-database` and `iii-native-ui` work with a running engine. Nothing is configured: each finds it
+in this order:
+
+1. the engine the user names;
+2. iii's default address, `ws://127.0.0.1:49134`, when the needed worker answers there (for `iii-native-ui`, when
+   an engine answers there at all);
+3. `iii ps --json`, the engines on this machine, less those that answer without the worker. One is used; with
+   several, the one whose compose project holds the current folder; otherwise, or when an engine does not answer at
+   all, the agent lists them (address, compose project, whether it answered) and asks. When `iii ps` itself fails,
+   the agent says so and asks for the address.
+
+`III_URL` is not used: the iii app's terminal (the `tmux` worker) removes every `III_*` variable from its panes.
+
+## `iii-backend` in short
+
+- **Target:** iii 0.28 (engine, CLI and SDKs on one minor version); for another version, the changelog first.
+- **Workers, not libraries:** each infrastructure need maps to a registry worker added with `compose::add`. Project
+  code keeps business rules, pure logic and the iii SDK; anything that opens a socket, a pool, a file or a process
+  belongs in a worker, an adapter worker of its own when the registry has none.
+- **Domain workers:** one per business context, owning its tables, with closed schemas, reads, commands and a
+  `private` change event `x::on-changed { id, revision }` announced after the commit. Migrations are plain SQL
+  applied through `database::transaction`.
+- **Communication:** `call` for an answer, `queue` for what must not be lost, `observe` to react, a stream for large
+  or continuous data of one operation.
+- **Live updates:** observable functions, not the deprecated `iii-stream` and `pubsub`. Clients connect through
+  `rbac-proxy` (authentication, middleware, an observer hook that pins filters to the session's tenant, a minimal
+  allowlist), observe first, read, apply by revision and read again on reconnect. Native mobile apps have no
+  official SDK: a minimal client of the protocol, a Rust core over FFI, or a WebView.
+- **Rust:** the registry's infrastructure workers already are; domain workers in Rust by default in production,
+  TypeScript for the browser and prototypes, ported per worker without touching callers.
+
+## `iii-storage` in short
+
+- **Bucket:** the one the user names, the only one, or the user picks from the engine's list
+  (`storage::listBuckets`). No bucket: the agent explains how to add one (the app's Storage, **New bucket**) and stops.
+- **Key:** `<project>/<YYYY-MM-DD>/<file>`, where `<project>` is the git repository's name (the main checkout's
+  inside a worktree), else `files`; a folder the user asks for replaces it. File names lose accents and spaces. An
+  existing key is never overwritten: `-2`, `-3`… go before the extension.
+- **Upload:** a signed PUT (`storage::presignUrl`) with `curl -T`, any size; the stored size is compared with the
+  file's (`storage::headObject`).
+- **Safety:** obvious secret files (`.env`, keys, credentials, dumps) and text with key- or token-shaped strings are
+  refused, inside archives too (member names and contents); a folder is checked file by file before it is packed.
+  A short upload is reported with its key and left for the user to delete. Nothing is deleted unless the user
+  asks. A public URL only when the user gives the bucket's public base URL; a bucket is never assumed to be public.
+- **Links:** the key, a signed GET link (24 h) and `iii://storage/<bucket>/<key>`, each path segment percent-encoded
+  but for `A–Z a–z 0–9 - . _ ~`, with a final `.` as `%2E` (the app's link grammar).
+
+## `iii-database` in short
+
+- **Connection:** the one the user names (or mentions in the app's chat as `@database(id="<name>")`), the only one,
+  or the user picks from `database::listDatabases`; an unavailable one is reported with its reason. Connections are
+  the user's: the agent never creates, edits, tests or reads one, nor handles a password.
+- **Reads:** `database::listTables`, `describeTable` and `database::query` (read-only, `max_rows`, a note when there
+  were more rows); SQL goes in a quoted here-document, values in `params`. Two columns with one name stop the read
+  (the worker keys rows by name): the agent aliases every column.
+- **Writes:** `database::executeBatch`, one transaction (all or nothing), with `RETURNING` for the rows changed. A
+  batch that removes or overwrites (`DELETE`, `UPDATE` without `WHERE`, `DROP`, `TRUNCATE`, `ALTER`, `RENAME`,
+  `GRANT`/`REVOKE`, `MERGE`, `UPSERT`, `REPLACE`, `ON CONFLICT … DO UPDATE`, `ON DUPLICATE KEY UPDATE`; string
+  literals and comments ignored) runs only with `CONFIRMED` set to the code the block printed for exactly that
+  batch, after the user's yes to the statements and their `COUNT(*)`. A write with no answer in time is `unknown:`
+  and one that failed outside its statements is `not committed:`: the agent reads the data before anything else.
+- **Saved queries:** a `.sql` file formatted by `database::formatSql`, in the connection's queries folder (any
+  subfolder), never overwriting (`-2`, `-3`…), and never `database::saveQuery` (the console's snippets).
+
+## `iii-native-ui` in short
+
+- **SDK:** `@iii-dev/native-ui` is copied from the public `github.com/iii-hq/workers` (`packages/native-ui`) at one
+  pinned commit, the one the templates were built and tested with (fetched by its id and checked, recorded in
+  `vendor/native-ui/SOURCE`, with the repository's license), with a `pnpm-workspace.yaml` that carries that commit's
+  catalog. A folder that already is a pnpm workspace is left alone (the agent is told what to add), and a
+  `vendor/native-ui` that differs (edits, another commit; its `node_modules/` does not count) is replaced only after
+  the user's yes.
+- **App:** templates for a complete small app (a list, a field, a button, a change event observed), its build
+  (`buildNativeUi`: type check, 256 KiB limit, a smoke run) and its tests in the SDK's test host.
+- **Worker:** `serveNativeUi` registers the internal `<ns>::native-ui` with the descriptor (title, icon, blurb, the
+  bundle's path, sha256 and size, catalog) and serves the bundle; with `NATIVE_UI_WATCH=1` it serves each new build
+  with `dev: true`, which an open page of the app reloads. Workers in other languages get the contract.
+- **Starting it is the user's call:** a block lists what already registers the namespace on the engine, and the
+  agent asks before starting, stopping or restarting any worker; it never touches one it did not start.
+- **Check:** `engine::functions::list {include_internal: true}`, the descriptor rules exactly as the app applies
+  them (`v` and `catalog` as whole numbers, the path rule; a problem stops, a lenient one is a note), the icons both
+  iii apps draw (the app's own and those its bundle uses), then the fetch and its sha256 and size. Keeping the
+  worker running is the user's choice; the agent never edits the engine's configuration on its own.
+
+## Install
+
+Through iii-directory, like any kit:
+
+```bash
+iii call directory::download-kit --json '{"kit":"iii/app-skills","apply":true}'
+```
+
+The iii app offers it when it connects to an engine whose iii-directory can install Claude Code skills, and it stays
+in Agents → Kits, where updates and removal work as for any kit.
+
+## Tests
+
+```bash
+python3 -m pytest kits/app-skills/tests -v
+```
+
+They check the manifest and the skill files (frontmatter, Markdown only, nothing specific to one machine or person,
+`iii-backend` without command blocks) and run the other skills' own command blocks, under bash and zsh, against a
+stand-in `iii` that answers like the engine (as 0.26 and as 0.27 print): engine discovery, bucket choice, key names
+and collisions, refused secrets, the size check and the `iii://` links (checked against the app's link table in
+`tests/storage-links-format.tsv`); the database blocks (connections, schema, reads and repeated column names,
+writes, the confirmation gate on a set of destructive statements, failures with and without a statement, a write
+that timed out, saved query files and a dangling link); the native UI blocks (the pinned SDK copy with a stand-in
+`git`, the namespace check, the descriptor rules as the host applies them, icons, and the bundle check), that the
+app templates parse, and that no block assigns a zsh or bash special parameter. CI runs them on Linux (bash 5, zsh,
+GNU tools); they also pass on macOS (bash 3.2, zsh, BSD tools), which CI does not run. Building the app templates
+needs the network (`pnpm install`), so the tests do not; the skill's proof did.

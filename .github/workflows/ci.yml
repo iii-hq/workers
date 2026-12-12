@@ -30,7 +30,9 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: pip install --quiet pytest pyyaml
-      - run: pytest .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py -v
+      # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS).
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
+      - run: pytest .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py kits/app-skills/tests/ -v
       # One geometry for the iii mark in every drawing and favicon (the same
       # script and rule in iii-hq/registry and iii-hq/iii-cloud).
       - name: The iii mark

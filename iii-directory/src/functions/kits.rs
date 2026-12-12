@@ -46,6 +46,8 @@ pub struct ApplyInput {
     pub plan_id: String,
     /// Per-file choices by install path: `"overwrite" | "keep" | "kit" | "mine"
     /// | "merged" | "remove"`, or `{ "choice": "merged", "content": "…" }`.
+    /// `claude-skills/<name>/` decides every file of that Claude Code skill
+    /// folder at once (they must all take the same overwrite/keep choice).
     /// Files left out take the plan's `default`.
     #[serde(default)]
     pub decisions: Option<BTreeMap<String, DecisionInput>>,
@@ -114,7 +116,8 @@ pub struct IgnoreInput {
 pub struct DiffInput {
     /// Installed kit, `<author>/<kit>`.
     pub kit: String,
-    /// Install path from `directory::kits::get` (`agents/<id>.md`, `skills/…`).
+    /// Install path from `directory::kits::get` (`agents/<id>.md`, `skills/…`,
+    /// `claude-skills/…`).
     pub path: String,
 }
 
@@ -448,7 +451,9 @@ pub fn register(
              as <author>/<kit>[@version|tag|range] — without writing anything; an installed \
              kit gets an update plan. The plan lists every file, collisions with existing \
              profiles (kit profiles win, with a warning), worker changes and the functions the \
-             profiles preload. Review it in the ADE (Agents & Skills → Kits) or apply it with \
+             profiles preload. A kit's skills/claude-code/<name>/ folders are also copied to \
+             Claude Code's skills folder (claude_skills_folder, ~/.claude/skills by default). \
+             Review it in the ADE (Agents & Skills → Kits) or apply it with \
              directory::kits::apply plan_id=…. apply=true applies at once only when the plan has \
              no warnings, blocks or pending decisions.",
         )
@@ -492,7 +497,8 @@ pub fn register(
              project, downloads the kit (counted), adds or moves its workers through Compose, \
              writes the files atomically and records kits.lock last. decisions maps install \
              paths to overwrite|keep|kit|mine|merged|remove (or {choice: merged, content}); \
-             files left out take the plan's default. If the project changed since the plan, \
+             claude-skills/<name>/ decides a whole Claude Code skill folder; files left out \
+             take the plan's default. If the project changed since the plan, \
              nothing is applied and a fresh plan comes back (status replanned).",
         )
         .metadata(json!({"tool": {"label": "Apply kit plan"}})),
@@ -654,10 +660,18 @@ pub fn register(
                             req.plan_id
                         ))
                     })?;
+                // Bodies only: who used the Claude Code folders, and the
+                // backups an earlier attempt made, are the apply's.
+                let mut contents = record.contents;
+                contents.claude_owners.clear();
+                let mut progress = record.progress;
+                if let Some(p) = progress.as_mut() {
+                    p.backups.clear();
+                }
                 Ok::<_, Error>(PlanGetOutput {
-                    contents: req.contents.unwrap_or(false).then_some(record.contents),
+                    contents: req.contents.unwrap_or(false).then_some(contents),
                     plan: record.plan,
-                    progress: record.progress,
+                    progress,
                 })
             }
         })

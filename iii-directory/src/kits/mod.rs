@@ -2,6 +2,8 @@
 //! range) published to the registry as `<author-handle>/<kit-name>`.
 //!
 //! * [`paths`]    — where `kits.lock` and pending plans live.
+//! * [`claude`]   — the Claude Code install target (`skills/claude-code/`
+//!   folders installed as native Claude Code skills).
 //! * [`lock`]     — `kits.lock`: installed version, worker ranges, and the
 //!   base hash of every installed file.
 //! * [`kitref`]   — `<handle>/<name>[@version|tag|range]`.
@@ -18,6 +20,7 @@
 //!   `directory::kits::*`.
 
 pub mod apply;
+pub mod claude;
 pub mod compose;
 pub mod kitref;
 pub mod lock;

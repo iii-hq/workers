@@ -1,0 +1,12 @@
+iii: v1
+name: iii/app-skills
+version: 0.1.0
+iii_engine_version: ">=0.26.0"
+description: "Claude Code skills for building on iii and for bringing an agent's work to the iii app. iii-backend designs lean backends from the registry's workers instead of libraries, with live updates through observers and Rust where it pays. iii-storage uploads a file to the engine's storage and gives the user an iii://storage link that opens it in the app's Storage, from the app's terminal or chat, with a signed download link beside it. iii-database reads and changes the engine's databases through its database worker, so the app's Database shows the changes, and saves queries where the app lists them. iii-native-ui gives a worker its own native screen in the app. Works on any engine: the skills that use one find it, its buckets and its connections at run time."
+license: Apache-2.0
+repo: https://github.com/iii-hq/workers/tree/main/kits/app-skills
+tags: [claude-code, skills, backend, storage, database, native-ui, app]
+# None, on purpose. The skills call workers the engine already runs (storage, database) and tell the agent
+# what to do when one is missing; listing one here would add it to the compose file of every
+# project that installs the kit.
+workers: {}
