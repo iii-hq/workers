@@ -178,10 +178,13 @@ live value and double-emit.
 
 Resolve order: read the record, then the approval mark (an `allow` on a
 `function` record only), then `harness::function::resolve`, then delete,
-then emit. The exception is an `allow` the floor refuses: it asks the
-harness to deny the call, and when the harness answers `resolved: false`
-(it no longer holds the call) resolve deletes and emits nothing, so such a
-record stays until a `deny`, a purge or its expiry sweep. The approval mark is a `state::compare-and-set` that writes the
+then emit. An `allow` the floor refuses asks the harness to deny the call;
+when the harness answers `resolved: false` (it no longer holds the call),
+resolve answers `resolved: false` too, and still removes a record that
+describes that hold and emits its event, exactly once: the delete hands
+the record to one caller only, so of two refused allows one emits, and a
+retry after a failed delete cleans up. A replacement record under the same
+key stays. The approval mark is a `state::compare-and-set` that writes the
 value as read with `approved: true`, so unknown fields survive; when the
 key no longer holds the value read (another resolve settled it, or a new
 hold replaced it), resolve writes nothing, emits nothing and answers

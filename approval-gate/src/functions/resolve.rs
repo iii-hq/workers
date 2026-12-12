@@ -192,21 +192,15 @@ async fn resolve_record(
         .and_then(serde_json::Value::as_bool);
     // A floor refusal claims the record with no compare-and-set, so of two
     // allows that both met the floor, the one whose delivery the harness
-    // found already settled (`resolved: false` there) reports it.
+    // found already settled (`resolved: false` there) reports it. The
+    // cleanup below still runs: a record left by an earlier refusal whose
+    // delete failed is removed now, and the delete hands the record to one
+    // caller only, so the event still goes out once.
     let acknowledged = floor.is_none()
         || reply
             .get("resolved")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(true);
-    if !acknowledged {
-        // The harness had nothing pending for it: another decision settled
-        // it first (and cleaned up and emitted), or its turn is gone, which
-        // the purges clear.
-        return Ok(ResolveResponse {
-            resolved: false,
-            turn_resumed,
-        });
-    }
 
     // Executing an approved call can synchronously hit another hold, most
     // notably the filesystem-access post-call hook. That follow-up replaces
@@ -225,7 +219,7 @@ async fn resolve_record(
                 "pending record verification failed after resolve; preserving it for retry or purge"
             );
             return Ok(ResolveResponse {
-                resolved: true,
+                resolved: acknowledged,
                 turn_resumed,
             });
         }
@@ -279,7 +273,7 @@ async fn resolve_record(
     }
 
     Ok(ResolveResponse {
-        resolved: true,
+        resolved: acknowledged,
         turn_resumed,
     })
 }
@@ -717,7 +711,7 @@ mod tests {
     /// and neither deletes the record nor emits: the decision that settled it
     /// did both.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_refused_allow_the_harness_found_settled_does_nothing_more() {
+    async fn a_refused_allow_the_harness_found_settled_answers_false_and_still_cleans_up() {
         with_stack(
             BootOpts::needs_approval().settled_function_resolve(),
             |stack| async move {
@@ -730,13 +724,23 @@ mod tests {
                     .await
                     .unwrap();
                 assert!(!res.resolved);
+                // A record the harness no longer holds goes, and its event goes
+                // out once: a retry after a failed delete is not stuck.
                 assert!(
-                    !state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
                         .await
                         .is_null()
                 );
+                let emitted = wait_for(2000, || log_snapshot(&stack.resolved).len() == 1).await;
+                assert!(emitted, "{:?}", log_snapshot(&stack.resolved));
+                assert_eq!(log_snapshot(&stack.resolved)[0]["outcome"], json!("deny"));
+                // A second refused allow finds nothing more to clean or say.
+                let again = handle(&stack.deps, req(ResolveDecision::Allow, None))
+                    .await
+                    .unwrap();
+                assert!(!again.resolved);
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                assert!(log_snapshot(&stack.resolved).is_empty());
+                assert_eq!(log_snapshot(&stack.resolved).len(), 1);
             },
         )
         .await;

@@ -149,25 +149,30 @@ pub fn for_policy(args: &Value, contract: &Contract) -> (Value, Withheld) {
         Contract::Read(Some(schema)) if !(schema.is_object() || schema.is_boolean()) => {
             (withhold_all(args), Withheld::everything())
         }
-        // Nothing marked anywhere: nothing to walk for. `$ref` only points
-        // inside the same document, so a plain scan settles it.
-        Contract::Read(Some(schema)) if !marks_anything(schema) => {
-            (redact_secrets(args), Withheld::default())
-        }
         Contract::Read(Some(schema)) => {
+            // The scans and the walk share one budget of steps: a schema too
+            // large to scan is one the gate cannot read.
+            let mut steps = 0;
+            match marks_anything(schema, &mut steps) {
+                Err(GaveUp) => return (withhold_all(args), Withheld::everything()),
+                // Nothing marked anywhere: nothing to walk for. `$ref` only
+                // points inside the same document, so a plain scan settles it.
+                Ok(false) => return (redact_secrets(args), Withheld::default()),
+                Ok(true) => {}
+            }
             let mut walk = Walk {
                 root: schema,
-                steps: 0,
+                steps,
                 keys: BTreeSet::new(),
                 marked: 0,
                 refs: HashMap::new(),
             };
-            let walked = if uses_unfollowed_marks(schema) {
-                Err(GaveUp)
-            } else {
-                walk.root_marked()
+            let walked = match uses_unfollowed_marks(schema, &mut walk.steps) {
+                Err(GaveUp) | Ok(true) => Err(GaveUp),
+                Ok(false) => walk
+                    .root_marked()
                     .and_then(|marked| if marked { Err(GaveUp) } else { Ok(()) })
-                    .and_then(|()| walk.withhold_marked(args.clone(), schema, 0))
+                    .and_then(|()| walk.withhold_marked(args.clone(), schema, 0)),
             };
             match walked {
                 Ok(marked) => (
@@ -211,18 +216,43 @@ fn withhold_all(args: &Value) -> Value {
 /// Whether `writeOnly: true` may apply anywhere in `schema`: it appears,
 /// data included, or a reference leaves the document (where the walk cannot
 /// look, so it gives up there).
-fn marks_anything(schema: &Value) -> bool {
-    match schema {
-        Value::Object(fields) => fields.iter().any(|(key, child)| {
-            (key == "writeOnly" && child == &Value::Bool(true))
-                || (matches!(key.as_str(), "$ref" | "$dynamicRef" | "$recursiveRef")
-                    && child
-                        .as_str()
-                        .is_some_and(|reference| !reference.starts_with('#')))
-                || marks_anything(child)
-        }),
-        Value::Array(items) => items.iter().any(marks_anything),
+/// Every node counts one of `steps`; past [`MAX_STEPS`] the scan gives up.
+fn marks_anything(schema: &Value, steps: &mut usize) -> Result<bool, GaveUp> {
+    step(steps)?;
+    Ok(match schema {
+        Value::Object(fields) => {
+            for (key, child) in fields {
+                if (key == "writeOnly" && child == &Value::Bool(true))
+                    || (matches!(key.as_str(), "$ref" | "$dynamicRef" | "$recursiveRef")
+                        && child
+                            .as_str()
+                            .is_some_and(|reference| !reference.starts_with('#')))
+                    || marks_anything(child, steps)?
+                {
+                    return Ok(true);
+                }
+            }
+            false
+        }
+        Value::Array(items) => {
+            for item in items {
+                if marks_anything(item, steps)? {
+                    return Ok(true);
+                }
+            }
+            false
+        }
         _ => false,
+    })
+}
+
+/// Counts one step of a scan against [`MAX_STEPS`].
+fn step(steps: &mut usize) -> Result<(), GaveUp> {
+    *steps = steps.saturating_add(1);
+    if *steps > MAX_STEPS {
+        Err(GaveUp)
+    } else {
+        Ok(())
     }
 }
 
@@ -241,12 +271,20 @@ pub fn holds_values(args: &Value) -> bool {
 /// does not follow (or `items` as a list), anywhere. Only keyword positions
 /// count: the names under `properties` are property names, and `const`,
 /// `default`, `enum` and `examples` hold data, not schemas.
-fn uses_unfollowed_marks(schema: &Value) -> bool {
+/// Every node counts one of `steps`, as in [`marks_anything`].
+fn uses_unfollowed_marks(schema: &Value, steps: &mut usize) -> Result<bool, GaveUp> {
     const DATA: [&str; 4] = ["const", "default", "enum", "examples"];
     /// `value` is a schema: its keys are keywords.
-    fn schema_at(value: &Value, nested: bool, marks: &mut bool, unfollowed: &mut bool) {
+    fn schema_at(
+        value: &Value,
+        nested: bool,
+        marks: &mut bool,
+        unfollowed: &mut bool,
+        steps: &mut usize,
+    ) -> Result<(), GaveUp> {
+        step(steps)?;
         let Value::Object(fields) = value else {
-            return;
+            return Ok(());
         };
         for (key, child) in fields {
             // A nested `$id` starts another document, which `$ref`s resolved
@@ -280,21 +318,24 @@ fn uses_unfollowed_marks(schema: &Value) -> bool {
                     | "dependentSchemas" | "dependencies",
                     Value::Object(named),
                 ) => {
-                    named
-                        .values()
-                        .for_each(|sub| schema_at(sub, true, marks, unfollowed));
+                    for sub in named.values() {
+                        schema_at(sub, true, marks, unfollowed, steps)?;
+                    }
                 }
-                (_, Value::Array(items)) => items
-                    .iter()
-                    .for_each(|sub| schema_at(sub, true, marks, unfollowed)),
-                (_, Value::Object(_)) => schema_at(child, true, marks, unfollowed),
+                (_, Value::Array(items)) => {
+                    for sub in items {
+                        schema_at(sub, true, marks, unfollowed, steps)?;
+                    }
+                }
+                (_, Value::Object(_)) => schema_at(child, true, marks, unfollowed, steps)?,
                 _ => {}
             }
         }
+        Ok(())
     }
     let (mut marks, mut unfollowed) = (false, false);
-    schema_at(schema, false, &mut marks, &mut unfollowed);
-    marks && unfollowed
+    schema_at(schema, false, &mut marks, &mut unfollowed, steps)?;
+    Ok(marks && unfollowed)
 }
 
 /// Whether a `$ref` points into data (`const`, `default`, `enum`,
@@ -559,6 +600,20 @@ mod tests {
             sent,
             json!({ "name": "<redacted>", "value": "<redacted>", "force": true })
         );
+        assert!(withheld.covers("anything"));
+    }
+
+    /// The scans before the walk count against the same budget: a schema
+    /// too wide to scan is one the gate cannot read, so every value is
+    /// withheld rather than the contract taken as marking nothing.
+    #[test]
+    fn a_schema_too_wide_to_scan_withholds_every_value() {
+        let properties: serde_json::Map<String, Value> = (0..=MAX_STEPS)
+            .map(|n| (format!("p{n}"), json!({ "type": "string" })))
+            .collect();
+        let contract = Contract::Read(Some(json!({ "type": "object", "properties": properties })));
+        let (sent, withheld) = for_policy(&json!({ "to": "a" }), &contract);
+        assert_eq!(sent, json!({ "to": "<redacted>" }));
         assert!(withheld.covers("anything"));
     }
 

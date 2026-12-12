@@ -114,6 +114,7 @@ impl Permissions {
             return match rule.action {
                 Action::Allow => Decision::Allow {
                     rule_id: rule.rule_id.clone(),
+                    on_arguments: !rule.constraints.is_empty(),
                 },
                 Action::Deny => Decision::Deny {
                     rule_id: rule.rule_id.clone(),
@@ -178,9 +179,10 @@ impl PatternList {
     pub fn compile(patterns: &[String]) -> Result<Self, String> {
         let mut rules = Vec::with_capacity(patterns.len());
         for (index, pattern) in patterns.iter().enumerate() {
+            // By place, never content: a pattern may hold an expanded secret.
             if pattern.starts_with('!') {
                 return Err(format!(
-                    "pattern {index}: {pattern:?} takes no `!`; list the function the pattern covers"
+                    "pattern {index} takes no `!`; list the function the pattern covers"
                 ));
             }
             let spec = RuleSpec::Structured {
@@ -190,7 +192,11 @@ impl PatternList {
                 modes: None,
                 args: Vec::new(),
             };
-            rules.push(compile_rule(&spec, index).map_err(|e| e.to_string())?);
+            rules.push(compile_rule(&spec, index).map_err(|_| {
+                format!(
+                    "pattern {index} is not a function id or glob, optionally after `<namespace>/`"
+                )
+            })?);
         }
         Ok(Self {
             rules: Permissions { rules },
@@ -337,7 +343,8 @@ mod tests {
         assert_eq!(
             d,
             Decision::Allow {
-                rule_id: "shell::fs::ls".into()
+                rule_id: "shell::fs::ls".into(),
+                on_arguments: false
             }
         );
     }
@@ -356,7 +363,8 @@ mod tests {
         assert_eq!(
             d,
             Decision::Allow {
-                rule_id: "*".into()
+                rule_id: "*".into(),
+                on_arguments: false
             }
         );
     }
@@ -554,7 +562,8 @@ mod tests {
         assert_eq!(
             p.check_in(Some("laptop"), "shell::exec", &json!({}), m),
             Decision::Allow {
-                rule_id: "laptop/shell::*".into()
+                rule_id: "laptop/shell::*".into(),
+                on_arguments: false
             }
         );
         assert_eq!(
@@ -731,20 +740,21 @@ mod tests {
 
     #[test]
     fn a_pattern_list_refuses_what_a_rule_list_refuses_and_a_bang() {
+        // Named by place with a fixed explanation, never quoted: a pattern
+        // may hold an expanded secret.
         for (bad, message) in [
-            (
-                "*/shell::exec",
-                "namespace qualifier must be a plain namespace",
-            ),
-            ("/shell::exec", "drop the leading `/`"),
-            ("laptop//shell::exec", "put a single `/`"),
-            ("peer::laptop::shell::exec", "<namespace>/<function id>"),
-            ("", "function is required"),
-            ("laptop/", "function is required"),
+            ("*/shell::exec", "is not a function id or glob"),
+            ("/shell::exec", "is not a function id or glob"),
+            ("laptop//shell::exec", "is not a function id or glob"),
+            ("peer::laptop::shell::exec", "is not a function id or glob"),
+            ("", "is not a function id or glob"),
+            ("laptop/", "is not a function id or glob"),
             ("!shell::*", "takes no `!`"),
         ] {
             let err = patterns(&["state::get", bad]).unwrap_err();
+            assert!(err.starts_with("pattern 1 "), "{bad:?}: {err}");
             assert!(err.contains(message), "{bad:?}: {err}");
+            assert!(bad.is_empty() || !err.contains(bad), "{bad:?}: {err}");
         }
         assert_eq!(patterns(&[]).unwrap().matching(None, None, "x::y"), None);
     }

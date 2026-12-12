@@ -121,20 +121,32 @@ impl PolicyClient for IIIClient {
 /// What kind of failure an SDK error is, without its text: the failure the
 /// gate logs and acts on, since a remote error's message can carry the policy
 /// function's own words.
+/// The remote error codes the gate names in its log, as the engine sends
+/// them; any other code is logged as `other`.
+const REMOTE_CODES: &[&str] = &[
+    "invocation_failed",
+    "function_not_found",
+    "timeout",
+    "forbidden",
+    "invalid_args",
+    "payload_too_large",
+    "not_connected",
+];
+
 pub(crate) fn error_kind(error: &iii_sdk::errors::Error) -> String {
     use iii_sdk::errors::Error;
     match error {
         Error::NotConnected => "not connected".into(),
         Error::Timeout => "timed out".into(),
         // The code comes from whoever answered, a policy function included:
-        // keep only an identifier's characters, and not many of them.
+        // only the engine's own codes are named, anything else is `other`.
         Error::Remote { code, .. } => {
-            let code: String = code
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
-                .take(64)
-                .collect();
-            format!("remote error ({code})")
+            let known = REMOTE_CODES
+                .iter()
+                .find(|known| known.eq_ignore_ascii_case(code))
+                .copied()
+                .unwrap_or("other");
+            format!("remote error ({known})")
         }
         Error::Runtime(_) => "runtime error".into(),
         Error::Handler(_) => "handler error".into(),
@@ -389,10 +401,16 @@ pub fn parse_reply_withholding(
     match decision {
         ReplyDecision::Allow => PolicyVerdict::Allow,
         ReplyDecision::Deny => PolicyVerdict::Deny {
-            rule_id: text_field(&fields, "rule_id").unwrap_or_else(|| default_rule_id.to_string()),
+            // The configured id stands in when the reply names none; it is
+            // made fit for the model like a reply's own.
+            rule_id: text_field(&fields, "rule_id")
+                .or_else(|| model_text(default_rule_id))
+                .unwrap_or_else(|| "policy".to_string()),
             reason,
+            // Only an object: a positional array also deserializes, and is dropped.
             matched_constraint: fields
                 .get("matched_constraint")
+                .filter(|c| c.is_object())
                 .and_then(|c| MatchedConstraint::deserialize(c).ok())
                 .map(|c| bounded_constraint(c, withheld)),
         },
@@ -554,20 +572,24 @@ mod tests {
             "handler error"
         );
         assert_eq!(error_kind(&iii_sdk::errors::Error::Timeout), "timed out");
-        // A code a policy forges stays one short token: no line break or
-        // space to fake a log line with, and at most 64 characters.
-        let forged = iii_sdk::errors::Error::Remote {
-            code: format!("x\n{} level=error", "y".repeat(100)),
-            message: String::new(),
+        // A code the engine does not send is never quoted, however it looks.
+        for forged in [
+            format!("x\n{} level=error", "y".repeat(100)),
+            MARKER.to_string(),
+        ] {
+            let kind = error_kind(&iii_sdk::errors::Error::Remote {
+                code: forged,
+                message: String::new(),
+                stacktrace: None,
+            });
+            assert_eq!(kind, "remote error (other)");
+        }
+        let timeout = iii_sdk::errors::Error::Remote {
+            code: "TIMEOUT".into(),
+            message: MARKER.into(),
             stacktrace: None,
         };
-        let kind = error_kind(&forged);
-        let code = kind
-            .strip_prefix("remote error (")
-            .and_then(|rest| rest.strip_suffix(')'))
-            .expect("a remote error kind");
-        assert!(!code.contains('\n') && !code.contains(' '), "{kind}");
-        assert!(code.chars().count() <= 64, "{kind}");
+        assert_eq!(error_kind(&timeout), "remote error (timeout)");
     }
 
     /// The detached task runs in the handler's invocation and trace context,
@@ -892,6 +914,30 @@ mod tests {
     /// A policy that names a credential in `matched_constraint.field` never
     /// gets its value into the model's message: not under a credential name,
     /// and not under a key the called function's contract marks.
+    /// A deny keeps its place whatever shape its optional fields take: a
+    /// positional `matched_constraint` is dropped, and a configured id long
+    /// enough to need it is clipped like a reply's own `rule_id`.
+    #[test]
+    fn a_deny_s_optional_fields_are_bounded() {
+        let PolicyVerdict::Deny {
+            matched_constraint, ..
+        } = parse_reply(
+            json!({ "decision": "deny", "matched_constraint": ["env", "equals", "prod"] }),
+            "p",
+        )
+        else {
+            panic!("a deny stays a deny");
+        };
+        assert!(matched_constraint.is_none());
+        let long = format!("p::{}", "x".repeat(5000));
+        let PolicyVerdict::Deny { rule_id, .. } = parse_reply(json!({ "decision": "deny" }), &long)
+        else {
+            panic!("a deny stays a deny");
+        };
+        assert!(rule_id.chars().count() < 1000, "{}", rule_id.len());
+        assert!(rule_id.starts_with("p::x"));
+    }
+
     #[test]
     fn a_constraint_on_a_credential_field_drops_its_value() {
         let reply = json!({

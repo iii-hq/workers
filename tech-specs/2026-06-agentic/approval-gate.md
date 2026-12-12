@@ -145,10 +145,14 @@ flowchart TD
   approvedAlways -->|yes| allow
   approvedAlways -->|no| autoAllow{"mode auto AND function_id in always_allow?"}
   autoAllow -->|yes| allow
-  autoAllow -->|no| rules{"configuration rules, first match"}
+  autoAllow -->|no| valid{"rules valid as a whole?"}
+  valid -->|yes| rules{"configuration rules, first match"}
+  valid -->|no| denyLines{"its readable deny lines, first match"}
+  denyLines -->|deny| deny2
+  denyLines -->|no match| hold
   rules -->|allow| allow
   rules -->|deny| deny2["deny (permissions envelope reason)"]
-  rules -->|no match| hasPolicy{"policy configured, and the rules valid as a whole?"}
+  rules -->|no match| hasPolicy{"policy configured?"}
   hasPolicy -->|no| hold["write pending record, hold (no hook time left: deny)"]
   hasPolicy -->|yes| yaml["policy function (policy.timeout_ms, default 2s)"]
   yaml -->|"allow, values seen"| allow

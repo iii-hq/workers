@@ -306,6 +306,16 @@ async fn floor(
                 }
             }
         }
+        // An allow that turns on the arguments matched the probe's, not
+        // necessarily the call's: a call that misses it goes to the policy,
+        // which may deny it, so the probe cannot promise an allow.
+        Decision::Allow {
+            on_arguments: true, ..
+        } if asker == Asker::Probe && cfg.policy.is_some() => {
+            probe_hold = Some(HoldCause::AlwaysAsk {
+                pattern: pattern.clone(),
+            });
+        }
         Decision::Allow { .. } => {}
     }
     if rules.is_none() {
@@ -1062,6 +1072,46 @@ pub(crate) mod tests {
         ));
         assert_eq!(
             decide(&cfg, &settings, &call, &p, Asker::Gate).await,
+            Outcome::Allow
+        );
+    }
+
+    /// On the `always_ask` path a probe whose arguments match an allow that
+    /// turns on arguments holds under a policy: the real call may miss that
+    /// allow, and the policy may deny it. An allow on the function alone
+    /// covers any call, so the grant still makes the probe an allow.
+    #[tokio::test]
+    async fn an_allow_on_the_probe_s_arguments_does_not_make_a_granted_probe_an_allow() {
+        let p = FakePolicy::replying(json!({ "decision": "deny" }));
+        let settings = settings(PermissionMode::Manual, &["compose::add"]);
+        let probe_args = json!({ "workers": "x" });
+        let call = CallView {
+            session_id: "s_1",
+            function_id: "compose::add",
+            namespace: None,
+            implicit_namespace: None,
+            arguments: &probe_args,
+        };
+        let mut on_arguments = config(
+            vec![
+                json!({ "function": "compose::add", "action": "allow", "args": { "workers": { "equals": "x" } } }),
+            ],
+            Some("p::check"),
+        );
+        on_arguments.always_ask = vec!["compose::add".into()];
+        assert!(matches!(
+            decide(&on_arguments, &settings, &call, &p, Asker::Probe).await,
+            Outcome::Hold(HoldCause::AlwaysAsk { .. })
+        ));
+        // The real call with those arguments matches the allow and the grant lets it through.
+        assert_eq!(
+            decide(&on_arguments, &settings, &call, &p, Asker::Gate).await,
+            Outcome::Allow
+        );
+        let mut on_function = config(vec![json!("compose::add")], Some("p::check"));
+        on_function.always_ask = vec!["compose::add".into()];
+        assert_eq!(
+            decide(&on_function, &settings, &call, &p, Asker::Probe).await,
             Outcome::Allow
         );
     }

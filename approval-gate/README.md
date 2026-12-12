@@ -187,8 +187,11 @@ again without asking the policy a second time; two copies of the same step
 running at once may both ask it. A stored value that does not parse as a
 record counts as held too: the call holds and the policy is not asked. No
 one can clear such a value through the gate: the inbox does not show it,
-`approval::resolve` does not find it and the purges skip it, so the call
-waits until the harness's expiry ends it, and the value stays in state. If the read itself fails,
+`approval::resolve` does not find it and the purges skip it. The harness
+never expires a call a hook holds, so the call waits until its turn is
+stopped (`harness::stop`), and the value stays in state until an operator
+removes it: `iii call state::delete scope=approval_pending
+key=<session_id>/<function_call_id>`. If the read itself fails,
 the call is denied (`gate_unavailable`) rather than put to the policy again.
 A held call a person allowed, reaching a later binding of the gate in the
 same turn, is not put to the policy again either; `never`, the
