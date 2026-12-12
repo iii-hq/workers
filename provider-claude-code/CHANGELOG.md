@@ -28,9 +28,11 @@ conversation on the global account and refuses `harness::retry`.
   Claude Code sends it; any other account's requests to the Messages API get
   that account's token from `tmux::accounts::credential` and lose
   `metadata.user_id`. No token is a refused request and a failed turn, never
-  another account's token; a pinned account with no proxy running fails the
-  turn (`harness.accounts_unavailable`) before Claude Code starts, and the
-  describe stops declaring `accounts`.
+  another account's token; a pinned account with no proxy running (off, or
+  not started) fails the turn (`harness.accounts_unavailable`) before Claude
+  Code starts. The describe declares `accounts` even then, so the harness
+  still names each turn's account and a pinned conversation never runs on
+  the global sign-in.
 - **Usage limits and retry.** A 429 the subscription backend rejected fails
   the turn with the `llm.usage_limit` row (`details {usage_limit, window,
   resets_at_ms, account}`) the Chat's limit card reads, and reports the same
@@ -48,9 +50,9 @@ conversation on the global account and refuses `harness::retry`.
   workers together, and the harness can come second.
 - **`config.yaml`'s `harness` block** (`enabled`, `claude`, `claude_args`,
   `config_dir`, `state_dir`, `stream`, `proxy_port`, `compact`). A file that
-  cannot be read or parsed, or an unknown key in the block, turns the harness
-  off with a warning (a missing file is the defaults). Other keys are still
-  ignored with a warning.
+  cannot be read or parsed (a symlink whose target is gone among them), or
+  an unknown key in the block, turns the harness off with a warning (nothing
+  at the path is the defaults). Other keys are still ignored with a warning.
 - `provider-claude-code hook --socket <path>`: the hook command the harness's
   Claude Code sessions run.
 

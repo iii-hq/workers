@@ -48,16 +48,23 @@ enum Command {
     },
 }
 
-/// The harness's configuration from `config.yaml` (a missing file is the
-/// defaults), or `None` when its block turns it off. A file that cannot be
-/// read or parsed turns it off too, never back to the defaults: those would
-/// start a harness its block turned off, or run Claude Code from another
-/// folder (another login) than the one it names.
+/// The harness's configuration from `config.yaml` (nothing at the path is
+/// the defaults), or `None` when its block turns it off. A file that cannot
+/// be read or parsed turns it off too, never back to the defaults: those
+/// would start a harness its block turned off, or run Claude Code from
+/// another folder (another login) than the one it names.
 #[cfg(unix)]
 fn harness_config(path: &str) -> Option<cli::config::Config> {
     let parsed = match std::fs::read_to_string(path) {
         Ok(contents) => cli::config::FileConfig::parse(&contents),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        // A symlink whose target is gone reads as not found too, but it
+        // names a file that cannot be read: only an absent path is the
+        // defaults.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
             Ok(cli::config::FileConfig::default())
         }
         Err(error) => Err(error.into()),
@@ -212,6 +219,10 @@ mod tests {
         assert!(harness_config(path_str).is_none());
         // A folder where the file should be cannot be read either.
         assert!(harness_config(dir.path().to_str().unwrap()).is_none());
+        // Nor can a symlink whose target is gone.
+        let dangling = dir.path().join("dangling.yaml");
+        std::os::unix::fs::symlink(dir.path().join("gone.yaml"), &dangling).unwrap();
+        assert!(harness_config(dangling.to_str().unwrap()).is_none());
         // No file at all is the defaults; `enabled: false` alone stays off.
         assert!(harness_config(dir.path().join("missing.yaml").to_str().unwrap()).is_some());
         std::fs::write(&path, "harness:\n  enabled: false\n").unwrap();

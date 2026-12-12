@@ -39,6 +39,11 @@ use crate::cli::surface::{self, Capabilities, Description, SessionList, SessionR
 use crate::cli::util::{now_ms, sleep_ms};
 
 pub const POLL_MS: u64 = 250;
+/// How long a save waits for more changes before it writes.
+const SAVE_DELAY_MS: u64 = 500;
+/// The first and the longest wait before a failed save is tried again.
+const SAVE_RETRY_MS: u64 = 1_000;
+const SAVE_RETRY_MAX_MS: u64 = 60_000;
 
 #[derive(Default)]
 pub struct World {
@@ -59,11 +64,10 @@ pub struct Worker {
     pub stream_on: AtomicBool,
     /// Resolved once the turns the harness still runs are picked up again.
     resumed: tokio::sync::watch::Sender<bool>,
-    /// Set once the boot knows whether the stream proxy runs.
-    proxy_settled: AtomicBool,
     /// Why the boot could not finish (its settings file): turns that would
     /// start Claude Code are refused with it.
     boot_error: std::sync::OnceLock<String>,
+    /// A save is due, and one writer (a delayed or retrying save) owns it.
     save_pending: AtomicBool,
     /// Held from the snapshot through the rename: one writer of
     /// `sessions.json` (and its temporary file) at a time.
@@ -178,18 +182,37 @@ impl Worker {
         if self.save_pending.swap(true, Ordering::SeqCst) {
             return;
         }
-        let me = self.clone();
-        tokio::spawn(async move {
-            sleep_ms(500).await;
-            let _ = tokio::task::spawn_blocking(move || me.write_state()).await;
-        });
+        self.spawn_save(SAVE_DELAY_MS);
     }
 
     /// Writes the save still due, now: the worker stops, and a save waiting
     /// out its delay would be dropped with the runtime.
     pub async fn flush_state(self: &Arc<Self>) {
         let me = self.clone();
-        let _ = tokio::task::spawn_blocking(move || me.write_state()).await;
+        if let Ok(true) = tokio::task::spawn_blocking(move || me.write_state()).await {
+            // Still due and owned by no other save: keep trying while the
+            // runtime lasts.
+            self.spawn_save(SAVE_RETRY_MS);
+        }
+    }
+
+    /// The writer of a due save: after `delay`, and again, later and later,
+    /// while its write fails and no newer save took it over.
+    fn spawn_save(self: &Arc<Self>, mut delay: u64) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                sleep_ms(delay).await;
+                let w = me.clone();
+                if !matches!(
+                    tokio::task::spawn_blocking(move || w.write_state()).await,
+                    Ok(true)
+                ) {
+                    return;
+                }
+                delay = (delay * 2).clamp(SAVE_RETRY_MS, SAVE_RETRY_MAX_MS);
+            }
+        });
     }
 
     /// Writes `sessions.json` if a save is due. Serialized from the snapshot
@@ -197,22 +220,28 @@ impl Worker {
     /// the first still writes, and the first would then write into the
     /// published file. A change after the flag is cleared schedules another
     /// save, which waits here for this one.
-    fn write_state(&self) {
+    ///
+    /// A failed write leaves the save due (a child's deletion must not be
+    /// lost to a full disk), and every try takes a new snapshot, so a retry
+    /// never publishes an older state over a newer one. True when the caller
+    /// owns the retry: no change scheduled a save of its own meanwhile.
+    fn write_state(&self) -> bool {
         let _writing = self.saving.lock().unwrap_or_else(|p| p.into_inner());
         if !self.save_pending.swap(false, Ordering::SeqCst) {
-            return;
+            return false;
         }
         let state = self.snapshot();
-        let Ok(text) = serde_json::to_vec_pretty(&state) else {
-            return;
-        };
         let file = self.config.state_file();
         let tmp = file.with_extension("json.tmp");
-        let written =
-            hooks::write_private(&tmp, &text).and_then(|_| Ok(std::fs::rename(&tmp, &file)?));
-        if let Err(error) = written {
-            tracing::warn!(%error, "saving sessions.json failed");
-        }
+        let written = serde_json::to_vec_pretty(&state)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| hooks::write_private(&tmp, &text))
+            .and_then(|_| Ok(std::fs::rename(&tmp, &file)?));
+        let Err(error) = written else {
+            return false;
+        };
+        tracing::warn!(%error, "saving sessions.json failed; trying again later");
+        !self.save_pending.swap(true, Ordering::SeqCst)
     }
 
     fn snapshot(&self) -> SavedState {
@@ -283,14 +312,6 @@ impl Worker {
             }
         };
         let state = if detail.is_none() { "ready" } else { "install" };
-        // Accounts need the stream proxy, which signs the requests: until the
-        // boot knows whether it runs, what the configuration asks for (a turn
-        // on a pinned account still fails without it, `launch_refusal`).
-        let accounts = if self.proxy_settled.load(Ordering::SeqCst) {
-            self.stream_on.load(Ordering::SeqCst)
-        } else {
-            self.config.stream
-        };
         let description = Description {
             id: NS.into(),
             name: NAME.into(),
@@ -307,8 +328,13 @@ impl Worker {
                 stop: true,
                 compact: self.config.compact,
                 // A conversation runs on its Claude Code account (the turn's
-                // `account`), signed in by the stream proxy.
-                accounts,
+                // `account`), signed in by the stream proxy. Declared even
+                // with the proxy off or not started: without the account the
+                // worker could not tell a pinned conversation from a global
+                // one, and would run it on the global sign-in; with it, a
+                // pinned turn fails before Claude Code starts
+                // (`launch_refusal`).
+                accounts: true,
                 // `harness::retry` re-runs a failed turn (`retry: true`).
                 retry: true,
             },
@@ -448,7 +474,6 @@ impl Worker {
             hooks_on: AtomicBool::new(false),
             stream_on: AtomicBool::new(false),
             resumed,
-            proxy_settled: AtomicBool::new(false),
             boot_error: std::sync::OnceLock::new(),
             save_pending: AtomicBool::new(false),
             saving: Mutex::new(()),
@@ -507,7 +532,6 @@ impl Worker {
                 Err(error) => tracing::warn!(%error, "stream proxy off"),
             }
         }
-        self.proxy_settled.store(true, Ordering::SeqCst);
         let socket = self
             .hooks_on
             .load(Ordering::SeqCst)
@@ -554,9 +578,14 @@ impl Worker {
         }
         self.with(id, |s| {
             let account = s.account.as_ref().filter(|a| a.pinned())?.id.clone();
+            let why = if self.config.stream {
+                "is not running (see the provider-claude-code log)"
+            } else {
+                "is off (harness.stream: false)"
+            };
             let failure = crate::cli::accounts::Failure::Account {
                 message: format!(
-                    "The stream proxy that signs requests for the Claude Code account \"{account}\" is not running (see the provider-claude-code log), so the turn did not start on another account."
+                    "The stream proxy that signs requests for the Claude Code account \"{account}\" {why}, so the turn did not start on another account."
                 ),
                 account,
                 unknown: false,
@@ -862,17 +891,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn describe_stops_claiming_accounts_once_the_proxy_is_known_off() {
+    async fn describe_claims_accounts_with_the_proxy_off_too() {
         let dir = tempfile::tempdir().unwrap();
         let w = worker(dir.path());
         let accounts =
             async |w: &Arc<Worker>| w.describe().await["capabilities"]["accounts"] == true;
-        // Booting: what the configuration asks for.
+        // The proxy off: the harness still names each turn's account, so a
+        // pinned one is refused instead of running on the global sign-in.
+        assert!(!w.stream_on.load(Ordering::SeqCst));
         assert!(accounts(&w).await);
-        w.proxy_settled.store(true, Ordering::SeqCst);
-        assert!(!accounts(&w).await);
         w.stream_on.store(true, Ordering::SeqCst);
         assert!(accounts(&w).await);
+    }
+
+    #[tokio::test]
+    async fn a_stream_turned_off_names_the_switch_in_the_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = worker(dir.path()).config.clone();
+        config.stream = false;
+        let w = Worker::new(IIIClient::new("ws://127.0.0.1:9"), config);
+        add(&w, "pinned", Some(("work", "session")));
+        let reason = w.launch_refusal("pinned").expect("refused");
+        assert!(reason.contains("harness.stream: false"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_stays_due_for_the_next_try() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let file = w.config.state_file();
+        let tmp = file.with_extension("json.tmp");
+        // A folder where the temporary file goes: every write fails.
+        std::fs::create_dir(&tmp).unwrap();
+        add(&w, "a", None);
+        w.save_pending.store(true, Ordering::SeqCst);
+        assert!(w.write_state(), "the failed writer owns the retry");
+        assert!(w.save_pending.load(Ordering::SeqCst) && !file.exists());
+        // The next try takes a new snapshot: a change made meanwhile is in it.
+        add(&w, "b", None);
+        // The stop's flush tries again.
+        std::fs::remove_dir(&tmp).unwrap();
+        w.flush_state().await;
+        assert_eq!(saved_ids(&w), ["a", "b"]);
+        assert!(!w.save_pending.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_delayed_save_that_fails_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let file = w.config.state_file();
+        let tmp = file.with_extension("json.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        add(&w, "a", None);
+        w.save_state();
+        sleep_ms(SAVE_DELAY_MS + 200).await;
+        assert!(!file.exists() && w.save_pending.load(Ordering::SeqCst));
+        // Storage is back: the retry lands without another change.
+        std::fs::remove_dir(&tmp).unwrap();
+        for _ in 0..50 {
+            if file.exists() {
+                break;
+            }
+            sleep_ms(100).await;
+        }
+        assert_eq!(saved_ids(&w), ["a"]);
+        assert!(!w.save_pending.load(Ordering::SeqCst));
     }
 
     #[tokio::test]

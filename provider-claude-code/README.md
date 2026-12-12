@@ -287,7 +287,7 @@ harness:
   claude_args: []          # e.g. ["--permission-mode", "manual"] (background sessions start in auto)
   config_dir: ~/.claude    # Claude Code's folder; when set, also passed as CLAUDE_CONFIG_DIR
   state_dir: ~/.local/state/provider-claude-code
-  stream: true             # false: the transcript only, no proxy (and no accounts but the global one)
+  stream: true             # false: the transcript only, no proxy (a conversation pinned to another account fails)
   proxy_port: 47392
   compact: false           # true: the Chat's /compact reaches Claude Code
 ```
@@ -355,5 +355,5 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | a `claude-code` conversation fails with `The folder was not trusted.` | the folder-trust card was refused or dismissed | send again and choose **Trust** on the card |
 | a `claude-code` turn fails with `The Claude Code account for this turn could not be decided.` | the harness asked tmux (or the projects) twice for the turn's account, with no answer | start the tmux worker, then try again |
 | a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or another account error) | tmux gave no token for that account when Claude Code sent a request | sign in to the account again through the tmux worker, then try again |
-| a conversation pinned to an account runs on the global one | the stream proxy is off (`harness.stream: false`): without it the harness does not declare `accounts` | turn the stream back on |
+| a conversation pinned to an account fails with `The stream proxy that signs requests for the Claude Code account "…" is …` | the stream proxy is off (`harness.stream: false`) or could not start (its port taken, say; the log says `stream proxy off`): without it the account's requests would go out on the global sign-in | turn the stream back on, or free `harness.proxy_port`, then restart the worker |
 | which account a request went out as | — | `RUST_LOG=provider_claude_code::cli::accounts=debug` logs `the Messages API answered` with the conversation, its account and the `organization` that answered (never a token) |
