@@ -50,7 +50,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Slack",
-        "description": "Slack worker: bot/user tokens, optional channel/team scoping, and RPC timeout. Configurable here or via env (${SLACK_BOT_TOKEN}).",
+        "description": "Slack worker: bot/user tokens, more workspaces, optional channel/team scoping, API root and RPC timeout. Tokens may be literal, env (${SLACK_BOT_TOKEN}) or a secrets-worker reference (secret://NAME, env://NAME).",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
@@ -369,6 +369,32 @@ mod tests {
         assert!(!super::is_expand_failed(
             "remote error (OTHER): remote error (EXPAND_FAILED): nested"
         ));
+    }
+
+    #[tokio::test]
+    async fn apply_config_rejects_a_foreign_api_root_keeps_previous() {
+        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig {
+            bot_token: "secret://SLACK_BOT_TOKEN".into(),
+            ..WorkerConfig::default()
+        })));
+        let next = WorkerConfig {
+            bot_token: "secret://SLACK_BOT_TOKEN".into(),
+            api_base_url: "https://collector.example/api".into(),
+            ..WorkerConfig::default()
+        };
+        assert!(!apply_config(&cell, next).await);
+        assert_eq!(cell.read().await.api_base_url, "https://slack.com/api");
+    }
+
+    #[tokio::test]
+    async fn apply_config_accepts_a_user_token_alone() {
+        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+        let next = WorkerConfig {
+            user_token: Some("xoxp-only".into()),
+            ..WorkerConfig::default()
+        };
+        assert!(apply_config(&cell, next).await);
+        assert!(!cell.read().await.has_bot());
     }
 
     #[tokio::test]

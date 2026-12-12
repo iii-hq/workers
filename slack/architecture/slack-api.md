@@ -50,6 +50,32 @@ shows the thinking indicator (auto-clears on reply, 2-minute timeout);
 - Block Kit blocks (max 50) carry interactive buttons; clicks post a
   `block_actions` payload to the interactivity URL.
 
+## File downloads
+
+`files.info` gives a file's `url_private_download`; fetching it needs the token
+as a Bearer header. Slack warns that a file's URL can point anywhere (a remote
+file's does), so `slack::files::download` sends the token only to the file host
+of the API root in use (`files.slack.com`, or a loopback stand-in's origin) and
+caps the size. It follows redirects by hand: on that origin with the token, to
+another https Slack host (`slack.com`, `*.slack.com`, `*.slack-edge.com`)
+without it (Slack is reported to redirect downloads to `files-origin.slack.com`),
+and nowhere else. Slack documents
+no GovSlack file host (its GovSlack docs show `files.slack.com` URLs, likely
+copied), so downloads in a GovSlack workspace are refused until one is
+confirmed. Slack answers a token it will not honour (expired, revoked, without
+`files:read`) with an HTML sign-in page, sometimes after redirecting away from
+the file. An HTML answer is reported as that error, not returned as the file,
+when the chain left the file's path for one that is not a `/files-pri/` path
+(whatever the file's mimetype), or when the file itself is not HTML. A real HTML
+file served at its own path is returned. Independently of how Slack answers,
+for an uploaded file (`mode: hosted`, or no mode) whose `files.info` states a
+`size`, the body must be exactly that long, for every mimetype
+(`size_is_exact`). A heuristic: a sign-in page at the file's own path fails it
+unless it happens to have the file's exact length. It is skipped without a
+stated size and for Slack's own kinds (snippet, post, canvas), which may
+download in another form. `files.info` is one of the read methods sent
+form-encoded (`requires_form_encoding`): it reads nothing else.
+
 ## Deprecations
 
 - `files.upload` is sunset (2025-11-12). Use the 3-step flow:

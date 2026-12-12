@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod standin;
+
 use std::fs;
 use std::path::PathBuf;
 
