@@ -1,13 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 The worker is also a Chat harness: `claude-code` runs a Chat conversation in
 the interactive Claude Code CLI itself, in Claude Code's own background
-sessions (`claude --bg`), on the conversation's Claude Code account. Needs a
-harness worker that resolves accounts and retries for foreign harnesses
-(`capabilities.accounts`, `capabilities.retry`); an older harness runs every
-conversation on the global account and refuses `harness::retry`.
+sessions (`claude --bg`), on the conversation's Claude Code account. Needs
+harness 1.17.0 or later, which resolves accounts and retries for foreign
+harnesses (`capabilities.accounts`, `capabilities.retry`); an older harness
+runs every conversation on the global account and refuses `harness::retry`.
 
 ### Added
 
