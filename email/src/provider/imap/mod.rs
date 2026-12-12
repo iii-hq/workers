@@ -12,17 +12,36 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio_rustls::client::TlsStream;
 
 use crate::configuration::ConfigCell;
+use crate::provider::credential::TOKEN_EXPIRY_MARGIN_SECS;
 
 /// Pool of ad-hoc IMAP sessions, one per (account, folder), used by
 /// list/get/search/flag/move/attachment::get. The IDLE listener runs in a
 /// separate task per (account, folder) and holds its own connection — these
 /// pool entries are for synchronous request/response work only.
 pub struct ImapPool {
-    sessions: DashMap<(String, String), Arc<Mutex<Option<Session>>>>,
+    sessions: DashMap<(String, String), Arc<Mutex<Option<Pooled>>>>,
     cfg: ConfigCell,
 }
 
 pub type Session = async_imap::Session<TlsStream<TcpStream>>;
+
+/// A pooled session and when to reopen it for a fresh access token.
+struct Pooled {
+    session: Session,
+    renew_at: Option<i64>,
+}
+
+/// When a session opened at `now` with a token expiring at `expires_at` is
+/// reopened: a minute before the token expires, so it is renewed first. When
+/// the store had nothing fresher than a token already in that last minute,
+/// the session is kept until the token expires instead of being reopened on
+/// every read.
+fn renew_at(expires_at: Option<i64>, now: i64) -> Option<i64> {
+    expires_at.map(|at| {
+        let early = at.saturating_sub(TOKEN_EXPIRY_MARGIN_SECS);
+        if early > now { early } else { at }
+    })
+}
 
 impl ImapPool {
     pub fn new(cfg: ConfigCell) -> Self {
@@ -73,33 +92,59 @@ impl ImapPool {
             .clone();
 
         let mut guard = slot.lock_owned().await;
+        let now = chrono::Utc::now().timestamp();
+        if guard
+            .as_ref()
+            .is_some_and(|p| p.renew_at.is_some_and(|at| at <= now))
+        {
+            *guard = None;
+        }
         if guard.is_none() {
-            *guard = Some(
-                connection::open_and_select(
-                    account,
-                    folder,
-                    imap_cfg,
-                    cfg.limits.imap_connect_timeout_ms,
-                )
-                .await?,
-            );
+            let opened = connection::open_and_select(
+                account,
+                folder,
+                imap_cfg,
+                cfg.limits.imap_connect_timeout_ms,
+            )
+            .await?;
+            *guard = Some(Pooled {
+                session: opened.session,
+                renew_at: renew_at(opened.expires_at, chrono::Utc::now().timestamp()),
+            });
         }
         Ok(SessionGuard { guard })
     }
 }
 
 pub struct SessionGuard {
-    guard: OwnedMutexGuard<Option<Session>>,
+    guard: OwnedMutexGuard<Option<Pooled>>,
 }
 
 impl SessionGuard {
     pub fn session(&mut self) -> &mut Session {
-        self.guard.as_mut().expect("session populated on acquire")
+        &mut self
+            .guard
+            .as_mut()
+            .expect("session populated on acquire")
+            .session
     }
 
     /// Mark the underlying session as dead so the next `acquire` opens a fresh
     /// one. Call after any error that suggests the socket is no longer healthy.
     pub fn poison(&mut self) {
         *self.guard = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::renew_at;
+
+    #[test]
+    fn renew_at_is_a_minute_before_expiry_or_at_expiry_in_the_last_minute() {
+        let now = 1_900_000_000;
+        assert_eq!(renew_at(None, now), None, "a password session is kept");
+        assert_eq!(renew_at(Some(now + 3600), now), Some(now + 3540));
+        assert_eq!(renew_at(Some(now + 30), now), Some(now + 30));
     }
 }
