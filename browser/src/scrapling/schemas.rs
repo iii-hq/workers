@@ -424,6 +424,13 @@ fn dynamic_fetch_request() -> Value {
     json!({"type": "object", "properties": obj(props)})
 }
 
+// One URL and output keys only: no tier option means the same thing to HTTP and Chromium (spec 06 rule 3).
+pub(crate) fn auto_fetch_request() -> Value {
+    let mut props = vec![("url", json!({"type": "string"}))];
+    props.extend(common_out_props());
+    json!({"type": "object", "properties": obj(props), "required": ["url"]})
+}
+
 fn screenshot_request() -> Value {
     json!({
         "type": "object",

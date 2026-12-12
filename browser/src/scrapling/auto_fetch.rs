@@ -1,9 +1,14 @@
 //! `browser::auto-fetch`: when the plain HTTP page needs Chromium (spec 06).
 
+use std::future::Future;
+
+use serde_json::{Value, json};
+
 use crate::scrapling::dom::{self, Doc};
 use crate::scrapling::markdown;
-use crate::scrapling::page::PageData;
+use crate::scrapling::page::{self, PageData};
 use crate::scrapling::raw_browser::cloudflare_challenge_type;
+use crate::scrapling::schemas;
 
 /// Spec rule 7: how most bot-check vendors serve their pages.
 const REFUSED_STATUSES: [u16; 2] = [403, 503];
@@ -81,6 +86,80 @@ pub fn fallback_warning(why: Escalation, error: Option<&str>) -> String {
         (None, Escalation::Refused) => ", and the Chromium page was refused too".to_string(),
     };
     format!("{lead}{outcome}. This is the HTTP page.")
+}
+
+/// The page kept, the tier that produced it (`"http"` or `"dynamic"`), and the rule 12 warning.
+#[derive(Debug)]
+pub struct AutoPage {
+    pub page: PageData,
+    pub tier: &'static str,
+    pub warning: Option<String>,
+}
+
+/// Spec rule 2: only the keys the request schema declares reach either tier.
+pub fn request(payload: &Value) -> Value {
+    let declared = &schemas::auto_fetch_request()["properties"];
+    Value::Object(
+        payload
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| declared.get(key.as_str()).is_some())
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    )
+}
+
+/// Spec rules 5, 10 to 13: HTTP first; Chromium once, only when the HTTP page escalates.
+pub async fn run<H, B, BF>(http: H, browser: B) -> Result<AutoPage, String>
+where
+    H: Future<Output = Result<PageData, String>>,
+    B: FnOnce() -> BF,
+    BF: Future<Output = Result<PageData, String>>,
+{
+    let page = http.await?;
+    let Some(why) = escalation(&page) else {
+        return Ok(AutoPage {
+            page,
+            tier: "http",
+            warning: None,
+        });
+    };
+    let warning = match browser().await {
+        Ok(rendered) if keep_rendered(why, &page, &rendered) => {
+            return Ok(AutoPage {
+                page: rendered,
+                tier: "dynamic",
+                warning: None,
+            });
+        }
+        Ok(_) => fallback_warning(why, None),
+        Err(error) => fallback_warning(why, Some(&error)),
+    };
+    Ok(AutoPage {
+        page,
+        tier: "http",
+        warning: Some(warning),
+    })
+}
+
+/// Spec rule 14: the one-URL fetch envelope, then `tier`, then `warnings` when present.
+pub fn serialize(
+    fetched: &AutoPage,
+    request: &Value,
+    body_budget: Option<usize>,
+) -> Result<Value, String> {
+    let mut out = page::serialize_page(
+        &fetched.page,
+        request,
+        page::include_html(request),
+        body_budget,
+    )?;
+    out["tier"] = json!(fetched.tier);
+    if let Some(warning) = &fetched.warning {
+        out["warnings"] = json!([warning]);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -324,5 +403,154 @@ mod tests {
             fallback_warning(Escalation::Refused, None),
             "the site refused the HTTP request, and the Chromium page was refused too. This is the HTTP page."
         );
+    }
+
+    async fn ok(page: PageData) -> Result<PageData, String> {
+        Ok(page)
+    }
+
+    async fn fail(error: &'static str) -> Result<PageData, String> {
+        Err(error.into())
+    }
+
+    const SHELL: &str =
+        r#"<html><body><div id="root"></div><script src="/app.js"></script></body></html>"#;
+
+    #[test]
+    fn request_keeps_only_declared_keys() {
+        let kept = request(
+            &json!({"url": "https://e.com/", "format": "text", "timeout": 5, "cookies": {"a": "b"},
+            "headers": {"x": "y"}, "proxy": "http://p:1", "cdp_url": "ws://h/", "urls": ["https://e.com/"], "network_idle": false}),
+        );
+        assert_eq!(kept, json!({"url": "https://e.com/", "format": "text"}));
+        assert_eq!(request(&json!("not an object")), json!({}));
+    }
+
+    #[tokio::test]
+    async fn a_plain_page_never_starts_chromium() {
+        let started = std::cell::Cell::new(false);
+        let out = run(
+            ok(html_page(200, "<html><body><p>Hi</p></body></html>")),
+            || {
+                started.set(true);
+                fail("unused")
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (out.tier, out.warning.as_deref(), started.get()),
+            ("http", None, false)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_http_error_is_returned_unchanged_without_chromium() {
+        let started = std::cell::Cell::new(false);
+        for error in [
+            "transport error fetching https://e.com/: connection reset",
+            "address 10.0.0.1 is in private range",
+        ] {
+            let out = run(fail(error), || {
+                started.set(true);
+                fail("unused")
+            })
+            .await;
+            assert_eq!(out.unwrap_err(), error);
+        }
+        assert!(!started.get());
+    }
+
+    #[tokio::test]
+    async fn a_shell_is_rendered_or_falls_back_with_a_warning() {
+        let out = run(ok(html_page(200, SHELL)), || {
+            ok(html_page(
+                200,
+                "<html><body><p>rendered text</p></body></html>",
+            ))
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                out.tier,
+                out.page.html.contains("rendered text"),
+                out.warning
+            ),
+            ("dynamic", true, None)
+        );
+        let out = run(ok(html_page(200, SHELL)), || fail("no chromium"))
+            .await
+            .unwrap();
+        assert_eq!((out.tier, out.page.html.as_str()), ("http", SHELL));
+        assert_eq!(
+            out.warning.as_deref(),
+            Some(
+                "the HTTP page looks like a JavaScript shell, but Chromium failed: no chromium. This is the HTTP page."
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_that_stays_refused_keeps_the_http_page() {
+        let challenge = html_page(
+            200,
+            "<html><body><script>/* cType: 'managed' */</script></body></html>",
+        );
+        let out = run(
+            ok(html_page(403, "<html><body><p>Forbidden</p></body></html>")),
+            || ok(challenge),
+        )
+        .await
+        .unwrap();
+        assert_eq!((out.tier, out.page.status), ("http", Some(403)));
+        assert_eq!(
+            out.warning,
+            Some(fallback_warning(Escalation::Refused, None))
+        );
+    }
+
+    #[test]
+    fn serialize_adds_tier_then_warnings_last() {
+        let out = serialize(
+            &AutoPage {
+                page: html_page(200, "<html><body><p>Hi</p></body></html>"),
+                tier: "http",
+                warning: None,
+            },
+            &json!({"format": "text"}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(out["content"], "Hi");
+        assert_eq!(out.as_object().unwrap().keys().next_back().unwrap(), "tier");
+        assert!(out.get("warnings").is_none());
+    }
+
+    #[test]
+    fn serialize_keeps_the_safe_body_budget() {
+        let long = html_page(
+            200,
+            &format!("<html><body><p>{}</p></body></html>", "a".repeat(100_000)),
+        );
+        let out = serialize(
+            &AutoPage {
+                page: long,
+                tier: "dynamic",
+                warning: Some("w".into()),
+            },
+            &json!({"format": "text"}),
+            Some(page::SAFE_BODY_BUDGET),
+        )
+        .unwrap();
+        let content = out["content"].as_str().unwrap();
+        assert!(
+            content.len() <= 65_536
+                && content
+                    .ends_with("[truncated; narrow with css_selector/selectors or fetch one URL]")
+        );
+        let keys: Vec<&String> = out.as_object().unwrap().keys().collect();
+        assert_eq!(keys[keys.len() - 2..], ["tier", "warnings"]);
+        assert_eq!(out["warnings"], json!(["w"]));
     }
 }
