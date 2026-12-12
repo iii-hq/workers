@@ -209,9 +209,24 @@ pub fn serialize_page(
 
 pub(crate) fn budget_page_derived_fields(out: &mut Map<String, Value>, budget: usize) {
     let mut remaining = budget;
-    for key in ["extracted", "content", "html"] {
-        if let Some(value) = out.get_mut(key) {
-            budget_value(value, &mut remaining);
+    for key in ["metadata", "extracted", "content", "links", "html"] {
+        match out.get_mut(key) {
+            // A cut URL is a wrong URL: keep the leading whole ones, drop the rest unmarked.
+            Some(Value::Array(links)) if key == "links" => {
+                let kept = links
+                    .iter()
+                    .take_while(|link| {
+                        let len = link.as_str().map_or(0, str::len);
+                        remaining
+                            .checked_sub(len)
+                            .map(|left| remaining = left)
+                            .is_some()
+                    })
+                    .count();
+                links.truncate(kept);
+            }
+            Some(value) => budget_value(value, &mut remaining),
+            None => {}
         }
     }
 }
@@ -839,5 +854,53 @@ mod tests {
         )
         .unwrap();
         assert!(out.get("metadata").is_none() && out.get("links").is_none());
+    }
+
+    #[test]
+    fn safe_budget_spends_metadata_first_and_keeps_whole_links() {
+        let page = PageData {
+            html: r#"<head><title>T</title></head><body><a href="/a1">1</a><a href="/a2">2</a><a href="/a3">3</a></body>"#.into(),
+            ..page()
+        };
+        let payload = json!({"include_metadata": true, "include_links": true});
+        let links = |budget: usize| {
+            serialize_page(&page, &payload, false, Some(budget)).unwrap()["links"].clone()
+        };
+        // 1 byte of title, then 22 + 22
+        assert_eq!(
+            links(45),
+            json!(["https://example.com/a1", "https://example.com/a2"])
+        );
+        assert_eq!(links(44), json!(["https://example.com/a1"]));
+        assert_eq!(links(0), json!([]));
+    }
+
+    #[test]
+    fn safe_budget_spends_content_before_links_and_html_last() {
+        let page = PageData {
+            html: format!(
+                r#"<p>{}</p><a href="/a1">1</a><a href="/a2">2</a>"#,
+                "word ".repeat(40)
+            ),
+            ..page()
+        };
+        let payload = json!({"format": "text", "include_links": true});
+        let out = |budget: Option<usize>| serialize_page(&page, &payload, true, budget).unwrap();
+        // same render as safe mode for this page
+        let text = out(None)["content"].as_str().unwrap().len();
+        let cut = out(Some(text - 1));
+        assert!(
+            cut["content"]
+                .as_str()
+                .unwrap()
+                .ends_with(TRUNCATION_MARKER)
+        );
+        assert_eq!((&cut["links"], &cut["html"]), (&json!([]), &json!("")));
+        // content fits and leaves exactly one 22-byte URL
+        let one = out(Some(text + 22));
+        assert_eq!(
+            (&one["links"], &one["html"]),
+            (&json!(["https://example.com/a1"]), &json!(""))
+        );
     }
 }
