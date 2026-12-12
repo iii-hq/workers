@@ -2,7 +2,7 @@
 
 ## 0.2.3
 
-- **The Check step no longer says that a `shell::exec` hangs.** It said a `shell::exec` that leaves a process behind hangs until its limit. Since `ide` 0.13.15 that call returns when its command exits. The advice does not change: what the goal delivers to run is started with `shell::exec_bg`, never with `&` or `nohup`. Its reason is now one that holds on every `ide` version: a process a `shell::exec` leaves behind has no `job_id`, so `shell::kill` cannot stop it.
+- **The Check step says a `shell::exec` can hang, no longer that it does.** It said a `shell::exec` that leaves a process behind hangs until its limit. Since `ide` 0.13.15, on the host, that call returns once its command has exited and its output has been quiet for a second; it still lasts until its limit when the process left behind keeps writing. An older `ide` waits for as long as that process holds the command's output. The advice does not change: what the goal delivers to run is started with `shell::exec_bg`, never with `&` or `nohup`.
 - The worker floors do not change.
 
 ## 0.2.2

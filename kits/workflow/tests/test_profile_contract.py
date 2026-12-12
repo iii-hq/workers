@@ -1782,18 +1782,21 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(self.core, [
             "What the goal delivers to run (a worker's functions, a page a person sees) is also checked running, when "
             'this session can start it: start it with `shell::exec_bg {"command":"node","args":["src/index.mjs"],'
-            '"cwd":"<dir>"}` (the program itself, never `&` or `nohup`; `env` sets its variables; a process a '
-            "`shell::exec` leaves behind has no `job_id`), call its functions, and open its page in a real browser and "
+            '"cwd":"<dir>"}` (the program itself, never `&` or `nohup`; `env` sets its variables; a `shell::exec` '
+            "leaving a process behind can hang until its limit), call its functions, and open its page in a real browser and "
             'use it as its user would (`engine::functions::list {"prefix":"browser::"}` finds the browser); then stop it '
             'with `shell::kill {"job_id":…}`.',
             "A passing test does not show that a page works; what you could not run goes under Not checked."])
-        # 0.2.3: since ide 0.13.15 a `shell::exec` returns when its command exits, so the reason is the missing job id.
+        # 0.2.3: since ide 0.13.15 a host `shell::exec` returns a second after its command exits, unless the process it
+        # left behind keeps writing. So it can hang; the core said it does. On the application-build suite the sentence
+        # as a whole took the attempts that background a process in a `shell::exec` from 29 of 63 to 3 of 63.
         self.assertNotIn("hangs until its limit", self.core)
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.2.3\n\n- **The Check step no longer says that a "
-                                             "`shell::exec` hangs.**"), changelog[:120])
+        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.2.3\n\n- **The Check step says a `shell::exec` can "
+                                             "hang, no longer that it does.**"), changelog[:120])
         section = changelog.split("\n## 0.2.3\n", 1)[1].split("\n## 0.2.2\n", 1)[0]
-        self.assertHasAll(section, ["Since `ide` 0.13.15", "has no `job_id`", "The worker floors do not change."])
+        self.assertHasAll(section, ["Since `ide` 0.13.15, on the host,", "when the process left behind keeps writing",
+                                    "The worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
 
     def test_a_goal_with_its_own_command_tool_runs_every_command_through_it(self):
