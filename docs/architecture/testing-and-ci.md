@@ -135,7 +135,7 @@ cost, isolation and performance measurements.
 | Label | Infrastructure | Capacity | Current use |
 |---|---|---:|---|
 | `ubuntu-latest` | Standard GitHub-hosted Linux | GitHub-managed | PR checks, normal E2E, Harness validation/execution shards and PR stack builds |
-| `workers-ci-linux-8core` | Larger GitHub-hosted Linux | 2 concurrent | Trusted `main` Harness stack build and its manual benchmark |
+| `workers-ci-linux-8core` | Larger GitHub-hosted Linux | 2 concurrent | Manual Harness benchmark only |
 | `workers-release-linux-8core` | Larger GitHub-hosted Linux | 8 concurrent | Linux release builds and, until migrated, release control jobs |
 | `windows-latest` | Standard GitHub-hosted Windows | GitHub-managed | Windows release builds |
 | `workers-release-macos-arm-5core` | Larger GitHub-hosted Apple Silicon | 3 concurrent | ARM macOS release builds |
@@ -148,10 +148,9 @@ self-hosted label is not part of the Workers routing contract.
 ### Harness integration recovery and benchmark
 
 [`_harness-integration.yml`](../../.github/workflows/_harness-integration.yml)
-builds the complete stack once. The trusted `main` push uses
-`workers-ci-linux-8core`; PR merge refs build the same bundle on
-`ubuntu-latest` because the larger-runner group accepts only selected trusted
-branch/tag workflow refs. The build produces a checksummed bundle tied to the
+builds the complete stack once. Pull requests and the trusted `main` push build
+the stack on `ubuntu-latest` (see "Back to the standard runner" below). The
+build produces a checksummed bundle tied to the
 checked-out commit and containing the freshly downloaded latest `iii @rc` plus
 every compiled stack binary. Independent Integration and Playwright jobs verify
 that bundle and run in parallel on `ubuntu-latest`; scenario validation also
@@ -163,9 +162,9 @@ The stack build keys its `rust-cache` entry on every installed toolchain, and
 the larger-runner image ships a different preinstalled stable than
 `ubuntu-latest`. The build therefore uninstalls every toolchain except the
 pinned one before restoring the cache, so the entry the trusted `main` push
-publishes from `workers-ci-linux-8core` is the one PR builds on
-`ubuntu-latest` restore. Both pools must stay on this contract; a build that
-logs `No cache found.` on a PR while `main` is publishing means the keys have
+publishes from `ubuntu-latest` is the one PR builds restore, and a benchmark
+build on `workers-ci-linux-8core` restores it too. A build that logs
+`No cache found.` on a PR while `main` is publishing means the keys have
 drifted again.
 
 Use
@@ -183,6 +182,16 @@ job while keeping execution on the standard runner:
 5. Keep the 8-core pool only when build p95 is below 10 minutes and the
    improvement over `ubuntu-latest` is at least 25%. Otherwise move the build
    back to `ubuntu-latest`; execution shards remain on that pool either way.
+
+### Back to the standard runner (2026-12-10)
+
+From 2026-11-10 to 2026-12-10 the trusted `main` push built the stack on
+`workers-ci-linux-8core` 163 times: 102 successful builds at 14m30 p50 and
+17m42 p95 against the 10-minute target, for 1 939 billed minutes
+(US$ 42.66 at US$ 0.022). The same build on `ubuntu-latest` for pull requests
+took 19m36 p50 (22 builds), and is free in this public repository. The pool kept
+its 25% edge (26%) but missed the p95 target, so the `main` build moved back to
+`ubuntu-latest`, as step 5 above says. The benchmark still offers both labels.
 
 Initial service targets are CI queue p95 below 60 seconds, no job waiting more
 than five minutes for a runner, Harness integration execution p95 below ten
