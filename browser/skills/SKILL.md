@@ -163,8 +163,8 @@ These reach the network, so they need approval. All return one envelope —
 `{status, url, headers, cookies, encoding}` — and can extract or render inline
 via `selectors` / `format: markdown|text` / `include_html` /
 `include_metadata` / `include_links` (session-fetch: on each call), so you
-rarely need a second call to parse what you fetched. Each takes a single `url`
-or a bulk `urls` list.
+rarely need a second call to parse what you fetched. Each takes a single `url`;
+all but `browser::auto-fetch` also take a bulk `urls` list.
 
 - `browser::fetch` — plain HTTP, no browser. The default choice: fastest,
   cheapest. Safe mode uses bounded native HTTP; certified compat mode uses the
