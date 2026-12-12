@@ -195,13 +195,45 @@ export function callSummary(
     input !== null && typeof input === 'object' && !Array.isArray(input)
       ? (input as Record<string, unknown>)
       : {}
-  const id = functionId.toLowerCase()
-  if (['exec', 'bash', 'shell', 'local_shell', 'exec_command'].includes(id)) {
-    // Agents prefix most commands with a `cd` into the project: the rest is the command.
-    const command = firstString(args, ['command', 'cmd'])
+  // Agents prefix most commands with a `cd` into the project: the rest is the command.
+  const commandLine = (raw: string): string =>
+    raw
       .replace(/^cd\s+("[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*/, '')
       .split('\n')[0]
-      ?.trim()
+      ?.trim() ?? ''
+  if (functionId.startsWith('agent::')) {
+    // An ACP agent's call, named by its ACP kind; the title is never the verb.
+    const kind = functionId.slice('agent::'.length)
+    const path = firstString(args, ['path'])
+    const title = firstString(args, ['title'])
+    const command = firstString(args, ['command'])
+    const detail = path ? basename(path) : title
+    switch (kind) {
+      case 'execute':
+        return command
+          ? { kind: 'run', verb: 'Ran', detail: commandLine(command) }
+          : { kind: 'run', verb: 'Ran a command', detail }
+      case 'read':
+        return { kind: 'read', verb: 'Read', detail }
+      case 'edit':
+        return { kind: 'edit', verb: 'Edited', detail }
+      case 'delete':
+        return { kind: 'edit', verb: 'Deleted', detail }
+      case 'move':
+        return { kind: 'edit', verb: 'Moved', detail }
+      case 'search':
+        return { kind: 'search', verb: 'Searched', detail }
+      case 'fetch':
+        return { kind: 'fetch', verb: 'Fetched', detail }
+      case 'plan':
+        return { kind: 'plan', verb: 'Updated the plan', detail }
+      default:
+        return { kind: 'other', verb: 'Used a tool', detail }
+    }
+  }
+  const id = functionId.toLowerCase()
+  if (['exec', 'bash', 'shell', 'local_shell', 'exec_command'].includes(id)) {
+    const command = commandLine(firstString(args, ['command', 'cmd']))
     return command
       ? { kind: 'run', verb: 'Ran', detail: command }
       : { kind: 'run', verb: 'Ran a command', detail: '' }

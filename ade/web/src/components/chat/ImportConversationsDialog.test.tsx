@@ -138,6 +138,69 @@ describe('row copy', () => {
       detail: 'x',
     })
   })
+
+  it("sums up an ACP agent's call by its kind, never as an MCP tool", () => {
+    expect(
+      callSummary('agent::execute', {
+        title: 'Run tests',
+        kind: 'execute',
+        command: 'cd /work/app && pnpm test\nmore',
+      }),
+    ).toEqual({ kind: 'run', verb: 'Ran', detail: 'pnpm test' })
+    expect(
+      callSummary('agent::execute', { title: 'Run tests', kind: 'execute' }),
+    ).toEqual({ kind: 'run', verb: 'Ran a command', detail: 'Run tests' })
+    expect(
+      callSummary('agent::read', {
+        title: 'read',
+        kind: 'read',
+        path: '/work/app/notes.txt',
+      }),
+    ).toEqual({ kind: 'read', verb: 'Read', detail: 'notes.txt' })
+    expect(callSummary('agent::read', null)).toEqual({
+      kind: 'read',
+      verb: 'Read',
+      detail: '',
+    })
+    expect(
+      callSummary('agent::edit', { title: 'Edit a.ts', kind: 'edit' }),
+    ).toEqual({ kind: 'edit', verb: 'Edited', detail: 'Edit a.ts' })
+    expect(callSummary('agent::delete', { path: '/work/app/old.ts' })).toEqual({
+      kind: 'edit',
+      verb: 'Deleted',
+      detail: 'old.ts',
+    })
+    expect(callSummary('agent::move', { path: '/work/app/b.ts' })).toEqual({
+      kind: 'edit',
+      verb: 'Moved',
+      detail: 'b.ts',
+    })
+    expect(callSummary('agent::search', { title: 'TODO in src' })).toEqual({
+      kind: 'search',
+      verb: 'Searched',
+      detail: 'TODO in src',
+    })
+    expect(
+      callSummary('agent::fetch', { title: 'https://example.com/docs' }),
+    ).toEqual({
+      kind: 'fetch',
+      verb: 'Fetched',
+      detail: 'https://example.com/docs',
+    })
+    expect(callSummary('agent::plan', { title: 'Plan', kind: 'plan' })).toEqual(
+      { kind: 'plan', verb: 'Updated the plan', detail: 'Plan' },
+    )
+    expect(callSummary('agent::think', { title: 'Weigh the options' })).toEqual(
+      { kind: 'other', verb: 'Used a tool', detail: 'Weigh the options' },
+    )
+    expect(callSummary('agent::subagent', {})).toEqual({
+      kind: 'other',
+      verb: 'Used a tool',
+      detail: '',
+    })
+    // only agent:: ids take the new branch
+    expect(callSummary('harness::ask', {})).toMatchObject({ kind: 'mcp' })
+  })
 })
 
 const transcript: PreviewMessage[] = [

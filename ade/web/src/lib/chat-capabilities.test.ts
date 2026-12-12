@@ -67,6 +67,7 @@ describe('chat capabilities (spec §0.2)', () => {
       harnesses: false,
       harnessModels: false,
       acpBackground: false,
+      sessionPreview: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
     })
@@ -99,9 +100,23 @@ describe('chat capabilities (spec §0.2)', () => {
       harnesses: false,
       harnessModels: false,
       acpBackground: false,
+      sessionPreview: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
     })
+  })
+
+  it('turns the listed sessions preview on with acp-client::sessions::preview', () => {
+    expect(
+      capabilitiesFromCatalog({
+        functions: [{ function_id: 'acp-client::sessions::preview' }],
+      }).sessionPreview,
+    ).toBe(true)
+    expect(
+      capabilitiesFromCatalog({
+        functions: [{ function_id: 'acp-opencode::harness::sessions' }],
+      }).sessionPreview,
+    ).toBe(false)
   })
 
   it('lists the harnesses that can continue a session', () => {
