@@ -1053,28 +1053,13 @@ async fn a_write_past_its_budget_fails_the_adopt_saves_no_row_and_is_not_retried
 
 const PREPARING: &str = "This chat is still being prepared. Send the message again in a moment.";
 
-/// The fake agent behind a script that starts it only once `gate` exists.
-#[cfg(unix)]
-fn gated(dir: &std::path::Path, gate: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let file = dir.join("gated");
-    let body = format!(
-        "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nexec '{}' \"$@\"\n",
-        gate.display(),
-        support::fake_agent::BIN
-    );
-    std::fs::write(&file, body).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-    file
-}
-
 /// Booted on `gated`, the gate open for the probe and shut after it.
 #[cfg(unix)]
 async fn boot_gated(dir: &tempfile::TempDir) -> (Started, std::path::PathBuf) {
     let gate = dir.path().join("gate");
     std::fs::write(&gate, "").unwrap();
     let before = vec![user_chunk("hi", None), agent_chunk("hello", None)];
-    let command = gated(dir.path(), &gate);
+    let command = support::gated(dir.path(), &gate);
     let s = boot(
         loading(before),
         json!({"command": command, "prompts": []}),

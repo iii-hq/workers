@@ -1,6 +1,7 @@
 //! The functions the worker registers: each agent's own in its namespace
 //! `acp-<key>` (the harness's `harness::*` and the agents' `task`), and the
-//! worker's `acp-client::agents::*` and `acp-client::background::*`.
+//! worker's `acp-client::agents::*`, `acp-client::background::*` and
+//! `acp-client::sessions::preview`.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use crate::config::AgentEntry;
 use crate::host::{CallFuture, FunctionDef, Handler};
 use crate::manager::{AgentRow, AgentsList, Manager};
 use crate::permission::AnswerRequest;
+use crate::preview::{PreviewRequest, PreviewResponse};
 use crate::reconcile::{Wanted, WantedSet};
 use crate::runtime::{AdoptRequest, CancelRequest, ReleaseRequest, TurnRequest};
 use crate::sessions::SessionsRequest;
@@ -23,6 +25,7 @@ use crate::task::{TaskRequest, TaskResponse};
 
 pub const AGENTS_LIST: &str = "acp-client::agents::list";
 pub const AGENTS_PROBE: &str = "acp-client::agents::probe";
+pub const SESSIONS_PREVIEW: &str = "acp-client::sessions::preview";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EmptyRequest {}
@@ -232,6 +235,21 @@ pub fn register_static(iii: &IIIClient, manager: &Arc<Manager>) {
         })
         .description(
             "Start an ACP agent once to learn its models, options and sign-in state, then answer its row as acp-client::agents::list does. Waits for the probe.",
+        )
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        SESSIONS_PREVIEW,
+        RegisterFunction::new_async(move |request: PreviewRequest| {
+            let m = m.clone();
+            async move {
+                let answer = m.preview(request).await.map_err(Error::Handler)?;
+                Ok::<PreviewResponse, Error>(answer)
+            }
+        })
+        .description(
+            "The end of a session an ACP agent lists, as the agent replays it on ACP session/load, for the ADE's import dialog: {status: ok, messages: [{id, role, text, calls?, call_id?, function_id?, is_error?}], truncated} (the last 50 messages, at most 1 MiB) or {status: unsupported | failed, message}. harness is acp-<agent>. Starts the agent in the session's folder for the call (up to 60 s, plus the time to stop it) and stops it; one at a time per agent; a session a chat already continues is refused without starting it.",
         )
         .metadata(internal()),
     );

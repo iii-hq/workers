@@ -149,6 +149,8 @@ pub struct Manager {
     writes: tokio::sync::Mutex<()>,
     /// One probe at a time per agent.
     probes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// One preview at a time per agent.
+    previews: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// One recheck at a time.
     rechecking: tokio::sync::Mutex<()>,
     /// The task of `start_rechecks`.
@@ -175,6 +177,7 @@ impl Manager {
             applying: tokio::sync::Mutex::default(),
             writes: tokio::sync::Mutex::new(()),
             probes: Mutex::new(HashMap::new()),
+            previews: Mutex::new(HashMap::new()),
             rechecking: tokio::sync::Mutex::new(()),
             rechecks: Mutex::new(None),
             closing: AtomicBool::new(false),
@@ -480,6 +483,12 @@ impl Manager {
     fn probe_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut probes = self.probes.lock().unwrap_or_else(|e| e.into_inner());
         probes.entry(key.to_string()).or_default().clone()
+    }
+
+    /// The lock that keeps the previews of `key` one at a time.
+    pub(crate) fn preview_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut previews = self.previews.lock().unwrap_or_else(|e| e.into_inner());
+        previews.entry(key.to_string()).or_default().clone()
     }
 
     async fn run_probe(&self, key: &str, asked: bool) {
@@ -804,7 +813,7 @@ impl Manager {
         self.snapshot(key).is_ok()
     }
 
-    fn is_closing(&self) -> bool {
+    pub(crate) fn is_closing(&self) -> bool {
         self.closing.load(Ordering::SeqCst)
     }
 

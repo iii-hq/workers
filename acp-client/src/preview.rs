@@ -7,6 +7,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::config::HARNESS_PREFIX;
+use crate::history::Loaded;
+use crate::manager::Manager;
+use crate::runtime::{is_folder, is_session_id};
+
 pub const PREVIEW_MESSAGES: usize = 50;
 pub const PREVIEW_CALLS: usize = 50;
 pub const PREVIEW_TEXT_CHARS: usize = 16_000;
@@ -78,6 +83,60 @@ pub struct PreviewArguments {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+}
+
+impl Manager {
+    /// The end of a listed session, as the agent replays it; see the module.
+    /// Starts the agent in the session's folder and stops it before it answers.
+    pub async fn preview(&self, req: PreviewRequest) -> Result<PreviewResponse, String> {
+        if self.is_closing() {
+            return Err("The acp-client worker is shutting down.".into());
+        }
+        let no_agent = || format!("acp-client has no agent {}", req.harness);
+        let key = req
+            .harness
+            .strip_prefix(HARNESS_PREFIX)
+            .ok_or_else(no_agent)?;
+        let entry = self.entry(key).await.ok_or_else(no_agent)?;
+        let name = &entry.name;
+        let failed = |message: String| Ok(PreviewResponse::Failed { message });
+        let (id, cwd) = (&req.agent_session_id, &req.cwd);
+        if !is_session_id(id) {
+            return failed(format!("{id:?} is not a {name} session id."));
+        }
+        if !is_folder(cwd) {
+            return failed(format!(
+                "The folder {cwd} that the {name} session ran in is not there."
+            ));
+        }
+        if self.continued_elsewhere(key, id, None).await? {
+            return failed(format!(
+                "A chat already continues this {name} session: its messages are in that chat."
+            ));
+        }
+        let one = self.preview_lock(key);
+        let Ok(_one) = one.try_lock() else {
+            return failed(format!(
+                "{name} is replaying another session. Try again in a moment."
+            ));
+        };
+        Ok(match self.load_history(&entry, id, cwd).await {
+            Loaded::CannotLoad => PreviewResponse::Unsupported {
+                message: format!("{name} does not replay a session's messages."),
+            },
+            Loaded::Failed(detail) => {
+                tracing::warn!(agent = %key, %detail, "the agent could not replay a session for its preview");
+                PreviewResponse::Failed { message: detail }
+            }
+            Loaded::Replayed(h) => {
+                let (messages, dropped) = preview_messages(&h.rows);
+                PreviewResponse::Ok {
+                    messages,
+                    truncated: h.cut || dropped,
+                }
+            }
+        })
+    }
 }
 
 /// The rows `history::from_replay` writes, as preview messages; the bool says

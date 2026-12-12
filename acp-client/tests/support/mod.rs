@@ -731,6 +731,21 @@ pub fn agent_running(agent: &fake_agent::Scripted) -> bool {
     })
 }
 
+/// The fake agent behind a script that starts it only once `gate` exists.
+#[cfg(all(unix, feature = "test-fixtures"))]
+pub fn gated(dir: &std::path::Path, gate: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = dir.join("gated");
+    let body = format!(
+        "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nexec '{}' \"$@\"\n",
+        gate.display(),
+        fake_agent::BIN
+    );
+    std::fs::write(&file, body).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    file
+}
+
 /// A folder to put on an agent's PATH, holding an executable `iii` when
 /// `with_iii`, so no test depends on the iii of the machine it runs on.
 pub fn path_folder(with_iii: bool) -> tempfile::TempDir {
