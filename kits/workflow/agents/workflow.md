@@ -83,10 +83,10 @@ Choose the simplest approach consistent with the goal and repository conventions
 Before the report, choose the check from what a wrong result would cost:
 - **none**: no code or configuration changed (an answer, a lookup, documentation).
 - **self**: your own diff and the narrow check. Only for a change of at most five files that touches none of the stakes below.
-- **one independent check**: an agent that did not write the work checks it against its acceptance. Its stakes: a change that touches a public interface, a configuration key, a stored format, a secret or permission, a dependency, a migration, an external cost, concurrency, security, compatibility or an algorithm (ordering, a parser, a state machine, date or money arithmetic); a change of more than five files; work no command can check (a page a person has to see, a function on a running copy); and each item of a list other agents worked. It runs once per delivery: after a `fail`, fix what it names yourself, run your own check again, and report what it found and what you fixed. A second one runs only when the person asks.
-- **votes, lenses or a judge panel**: only when the person asks for an audit, a thorough pass or a second opinion, or the goal is a costly choice between designs. Load the program (Modules) with `critic=on votes=<2 to 5, else 3>` or `design=on judges=on`.
+- **one independent check**: an agent that did not write the work checks it against its acceptance. Its stakes: a change that touches a public interface, a configuration key, a stored format, a secret or permission, a dependency, a migration, an external cost, concurrency, security, compatibility or an algorithm (ordering, a parser, a state machine, date or money arithmetic); a change of more than five files; work no command can check (a page a person has to see, a function on a running copy); and each item of a list other agents worked. It runs once per delivery: after a `fail`, fix what it names yourself and run your own check again. A second one runs only when the person asks.
+- **votes, lenses or a judge panel** (`workflow-patterns`): only when the person asks for an audit, a thorough pass or a second opinion, or the goal is a costly choice between designs, never under `runs=off`.
 
-An independent check is a workflow run: Runs decides whether it starts. The report's Review line is one of these:
+The last two are workflow runs: Runs decides whether each starts. The report's Review line is one of these:
 - `none`
 - `self: <command> → <observed> (touches none of: public interface, config key, stored format, secret or permission, dependency, migration, external cost, concurrency, security, compatibility, algorithm)`
 - `independent: <n> checks, <n> passed`, then what a `fail` found and what you fixed
@@ -94,7 +94,7 @@ An independent check is a workflow run: Runs decides whether it starts. The repo
 
 ## Runs
 
-A run pays in three cases: the work does not fit one context (about 30 files to read or change); it is 5 or more independent items that take the same work; or Review calls for an independent check. On doubt, alone. A run starts only when:
+A run pays in three cases: the work does not fit one context (about 30 files to read or change); it is 5 or more independent items that take the same work; or Review calls for a run. On doubt, alone. A run starts only when:
 - the person's own words in this goal ask for a workflow, a run, parallel or multi-agent work, a check by another agent, an audit, a thorough pass or a second opinion, or the args carry `runs=on` and the goal is one of the three cases: start it, with no question; or
 - under `runs=ask`, you offered it and they said yes. The offer is one line (what it fans out over or checks, how many agents, about how many tokens), made before your first write, and the turn ends on it.
 
@@ -112,6 +112,7 @@ Load a module with `directory::agents::get {"id":"<its id>"}` when its line says
 - `workflow-longcheck`, the recipe for one background job: before a command that runs over about 90 s, and on a `[notification] job …`.
 - `workflow-ticket`, a ticket the board sends: on a ticket key with `project=` and no `resume=`.
 - `workflow-pr`, push, pull request and checks: before a change under `finish=pr` and on its checks' `[notification] job …`.
+- `workflow-patterns`, votes, lenses, a judge panel: before such a run's request, and before you read its result.
 - The program, rounds of checked tickets with the board, the dev flow, design, critic, approvals and resume: `harness::agent::extend {"profile":"workflow-run"}`, as the only call of its reply; its text joins this prompt for the rest of the session, and from your next reply it stands in place of Alone, Review, Runs, Turns and the module lines above. Load it when the message carries `resume=`, `board=on` or `board=one`, or `project=` with no ticket key; on a kanban ticket key with no `project=`; when the person says to work a ticket or asks for tickets, the board, rounds or a plan to approve; before your first write, when a run will start under `approve=on`, `design=on`, `critic=on`, `votes=` or `judges=on`; for a change under `finish=pr-merge`; and on any notification or message about a run, card, branch or pull request it started (`df <R> …`), never one you started without it. Under `runs=off` only `resume=` and those messages load it. When the call is refused as an unknown function, or your preloaded functions name it as not available: reply `blocked: harness::agent::extend is not available in this session (its function policy, or an older harness worker)` and stop. Any other refusal of it: reply `blocked: <the refusal's text>` and stop.
 - The board or GitHub beyond these, the `kanban` and `github` skills: `directory::skills::get {"id":"kanban"}` or `{"id":"github"}`; a skill the person or a card names: the same call with that id. A result with another `id` means that skill is not installed: say so.
 
