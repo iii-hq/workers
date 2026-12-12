@@ -14,6 +14,12 @@ pub mod stdio;
 pub mod translate;
 pub mod ui;
 
+/// `III_MCP_CLIENT_PUBLIC_CALLBACK`: only `on` (trimmed, any case) opts the
+/// callback route in to the restricted listener.
+pub fn public_callback_allowed(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
+}
+
 /// The `III_MCP_CLIENT_STDIO` switch: only `off` (trimmed, any case) turns
 /// stdio servers off.
 pub fn stdio_allowed(value: Option<&str>) -> bool {
@@ -80,6 +86,14 @@ mod tests {
 
     const CAPS: &str =
         "rmcp=info,reqwest=info,hyper=info,h2=info,tungstenite=info,tokio_tungstenite=info";
+
+    #[test]
+    fn the_public_callback_switch_is_on_only_for_on() {
+        assert!(public_callback_allowed(Some(" ON ")));
+        for off in [None, Some(""), Some("true"), Some("1"), Some("off")] {
+            assert!(!public_callback_allowed(off), "{off:?}");
+        }
+    }
 
     #[test]
     fn log_directives_cap_the_noisy_crates() {
