@@ -2226,11 +2226,16 @@ fn domain_matches(host: &str, domain: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
+/// The Cloudflare browser-check marker in a page; never `"embedded"` (see `cloudflare_challenge`).
+pub(crate) fn cloudflare_challenge_type(html: &str) -> Option<&'static str> {
+    ["non-interactive", "managed", "interactive"]
+        .into_iter()
+        .find(|challenge| html.contains(&format!("cType: '{challenge}'")))
+}
+
 fn cloudflare_challenge(html: &str) -> Option<&'static str> {
-    for challenge in ["non-interactive", "managed", "interactive"] {
-        if html.contains(&format!("cType: '{challenge}'")) {
-            return Some(challenge);
-        }
+    if let Some(challenge) = cloudflare_challenge_type(html) {
+        return Some(challenge);
     }
     let document = crate::scrapling::dom::parse(html);
     crate::scrapling::query::css_query(

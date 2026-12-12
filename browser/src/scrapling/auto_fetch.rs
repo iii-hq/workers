@@ -1,0 +1,328 @@
+//! `browser::auto-fetch`: when the plain HTTP page needs Chromium (spec 06).
+
+use crate::scrapling::dom::{self, Doc};
+use crate::scrapling::markdown;
+use crate::scrapling::page::PageData;
+use crate::scrapling::raw_browser::cloudflare_challenge_type;
+
+/// Spec rule 7: how most bot-check vendors serve their pages.
+const REFUSED_STATUSES: [u16; 2] = [403, 503];
+/// Spec rule 8 thresholds: V is visible characters, B the HTML's length in bytes.
+const SHELL_EMPTY: usize = 60;
+const SHELL_THIN: usize = 300;
+const SHELL_MAX: usize = 1_500;
+const SHELL_HEAVY_BYTES: usize = 20_000;
+
+/// Why the HTTP page went to Chromium.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Escalation {
+    Shell,
+    Refused,
+}
+
+/// Spec rule 9: non-whitespace characters of the `main_content_only` text render.
+pub fn visible_chars(html: &str) -> usize {
+    doc_visible_chars(&dom::parse(html))
+}
+
+fn doc_visible_chars(doc: &Doc) -> usize {
+    markdown::render(doc, "text", None, true).map_or(0, |text| {
+        text.chars().filter(|c| !c.is_whitespace()).count()
+    })
+}
+
+/// Spec rules 6 to 8: `Refused` is checked before `Shell`, on any status.
+pub fn escalation(page: &PageData) -> Option<Escalation> {
+    let html_type = page
+        .headers
+        .get("content-type")
+        .and_then(|value| value.as_str())
+        .is_some_and(|value| value.to_ascii_lowercase().contains("html"));
+    if !html_type {
+        return None;
+    }
+    let status = page.status.unwrap_or(0);
+    if REFUSED_STATUSES.contains(&status) || cloudflare_challenge_type(&page.html).is_some() {
+        return Some(Escalation::Refused);
+    }
+    if !(200..400).contains(&status) {
+        return None;
+    }
+    let doc = dom::parse(&page.html);
+    doc.first_by_tag("script")?;
+    let (v, b) = (doc_visible_chars(&doc), page.html.len());
+    (v < SHELL_EMPTY
+        || (v < SHELL_THIN && v * 100 < b * 3)
+        || (v < SHELL_MAX && b > SHELL_HEAVY_BYTES && v * 100 < b))
+        .then_some(Escalation::Shell)
+}
+
+/// Spec rule 11: whether the Chromium page replaces the HTTP page.
+pub fn keep_rendered(why: Escalation, fetched: &PageData, rendered: &PageData) -> bool {
+    if cloudflare_challenge_type(&rendered.html).is_some() {
+        return false;
+    }
+    let (before, after) = (visible_chars(&fetched.html), visible_chars(&rendered.html));
+    match why {
+        Escalation::Shell => after > 0 && after * 10 >= before * 8,
+        Escalation::Refused => after > before.max(200),
+    }
+}
+
+/// Spec rule 12: the one warning when the HTTP page is kept after an escalation.
+pub fn fallback_warning(why: Escalation, error: Option<&str>) -> String {
+    let lead = match why {
+        Escalation::Shell => "the HTTP page looks like a JavaScript shell",
+        Escalation::Refused => "the site refused the HTTP request",
+    };
+    let outcome = match (error, why) {
+        (Some(e), _) => format!(", but Chromium failed: {e}"),
+        (None, Escalation::Shell) => ", but the Chromium page was no better".to_string(),
+        (None, Escalation::Refused) => ", and the Chromium page was refused too".to_string(),
+    };
+    format!("{lead}{outcome}. This is the HTTP page.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn html_page(status: u16, html: &str) -> PageData {
+        PageData {
+            status: Some(status),
+            html: html.into(),
+            headers: [(
+                "content-type".to_string(),
+                json!("text/html; charset=utf-8"),
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn visible_chars_counts_body_text_only() {
+        assert_eq!(
+            visible_chars(
+                "<html><head><title>Title</title></head><body><p>a b</p><script>x()</script><noscript>nn</noscript><div style=\"display:none\">h</div></body></html>"
+            ),
+            2
+        );
+        assert_eq!(visible_chars("<p>abc</p>"), 3); // a fragment: body_or_root falls back to the root
+    }
+
+    #[test]
+    fn shells_are_html_pages_with_scripts_and_little_text() {
+        let page = |body: String| {
+            escalation(&html_page(
+                200,
+                &format!("<html><body>{body}</body></html>"),
+            ))
+        };
+        assert_eq!(
+            page(r#"<div id="root"></div><script src="/app.js"></script>"#.into()),
+            Some(Escalation::Shell)
+        );
+        assert_eq!(
+            page(format!("<p>{}</p><script></script>", "a".repeat(59))),
+            Some(Escalation::Shell)
+        );
+        assert_eq!(
+            page(format!("<p>{}</p><script></script>", "a".repeat(60))),
+            None
+        );
+        assert_eq!(
+            page(format!(
+                "<p>{}</p><script>var d=[{}];</script>",
+                "word ".repeat(20),
+                "{\"t\":\"q\"},".repeat(400)
+            )),
+            Some(Escalation::Shell)
+        );
+        assert_eq!(
+            page(format!(
+                "<p>{}</p><script>{}</script>",
+                "word ".repeat(100),
+                "x".repeat(50_000)
+            )),
+            Some(Escalation::Shell)
+        );
+        assert_eq!(
+            page(format!(
+                "<p>{}</p><script>{}</script>",
+                "word ".repeat(1500),
+                "x".repeat(50_000)
+            )),
+            None
+        );
+        assert_eq!(
+            page(format!(
+                "<p>{}</p><script src=\"/a.js\"></script>",
+                "word ".repeat(30)
+            )),
+            None
+        );
+        assert_eq!(
+            page(format!("<p>{}</p><script></script>", "word ".repeat(200))),
+            None
+        );
+        // static chrome around an empty mount point: V 150, B 631, an accepted miss (spec Reference)
+        assert_eq!(
+            page(format!(
+                "<header>{}</header><div id=\"root\"></div><script>{}</script>",
+                "a".repeat(150),
+                "x".repeat(400)
+            )),
+            None
+        );
+        assert_eq!(page("<p>Hi</p>".into()), None);
+        assert_eq!(
+            escalation(&html_page(
+                404,
+                "<html><body><script></script></body></html>"
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn refusals_are_403_503_or_a_cloudflare_challenge() {
+        assert_eq!(
+            escalation(&html_page(
+                403,
+                "<html><body><p>Forbidden</p></body></html>"
+            )),
+            Some(Escalation::Refused)
+        );
+        assert_eq!(
+            escalation(&html_page(503, "<html><body></body></html>")),
+            Some(Escalation::Refused)
+        );
+        assert_eq!(
+            escalation(&html_page(
+                200,
+                "<html><body><script>/* cType: 'managed' */</script><p>Verifying</p></body></html>"
+            )),
+            Some(Escalation::Refused)
+        );
+        let turnstile = format!(
+            "<html><body><p>{}</p><script src=\"https://challenges.cloudflare.com/turnstile/v0/api.js\"></script></body></html>",
+            "word ".repeat(100)
+        );
+        assert_eq!(escalation(&html_page(200, &turnstile)), None);
+        for status in [401, 429] {
+            assert_eq!(
+                escalation(&html_page(
+                    status,
+                    "<html><body><script></script></body></html>"
+                )),
+                None
+            );
+        }
+        // spec rule 7 reads no words: a 200 check page with neither sign is not refused; with a script it is a shell
+        let check = "<h1>One more step</h1><p>Please confirm you are a person to continue.</p>";
+        assert_eq!(
+            escalation(&html_page(
+                200,
+                &format!("<html><body>{check}</body></html>")
+            )),
+            None
+        );
+        assert_eq!(
+            escalation(&html_page(
+                200,
+                &format!("<html><body>{check}<script src=\"/c.js\"></script></body></html>")
+            )),
+            Some(Escalation::Shell)
+        );
+    }
+
+    #[test]
+    fn only_html_answers_escalate() {
+        let page = |ct: Option<&str>, status: u16, body: &str| PageData {
+            status: Some(status),
+            html: body.into(),
+            headers: ct
+                .map(|ct| ("content-type".to_string(), json!(ct)))
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let shell =
+            r#"<html><body><div id="root"></div><script src="/app.js"></script></body></html>"#;
+        assert_eq!(
+            escalation(&page(
+                Some("application/json"),
+                403,
+                "{\"error\":\"forbidden\"}"
+            )),
+            None
+        );
+        assert_eq!(
+            escalation(&page(
+                Some("application/json"),
+                200,
+                "{\"html\":\"<script>x</script>\"}"
+            )),
+            None
+        );
+        assert_eq!(
+            escalation(&page(Some("application/pdf"), 200, "%PDF-1.7")),
+            None
+        );
+        assert_eq!(escalation(&page(None, 200, shell)), None);
+        assert_eq!(
+            escalation(&page(Some("APPLICATION/XHTML+XML"), 200, shell)),
+            Some(Escalation::Shell)
+        );
+    }
+
+    #[test]
+    fn rendered_page_is_kept_only_when_it_is_better() {
+        let p = |n: usize| {
+            html_page(
+                200,
+                &format!("<html><body><p>{}</p></body></html>", "a".repeat(n)),
+            )
+        };
+        let challenge = html_page(
+            200,
+            &format!(
+                "<html><body><script>/* cType: 'managed' */</script><p>{}</p></body></html>",
+                "a".repeat(5000)
+            ),
+        );
+        assert!(keep_rendered(Escalation::Shell, &p(100), &p(80)));
+        assert!(!keep_rendered(Escalation::Shell, &p(100), &p(79)));
+        assert!(!keep_rendered(Escalation::Shell, &p(0), &p(0)));
+        assert!(keep_rendered(Escalation::Shell, &p(0), &p(1)));
+        assert!(!keep_rendered(Escalation::Shell, &p(10), &challenge));
+        assert!(keep_rendered(Escalation::Refused, &p(10), &p(201)));
+        assert!(!keep_rendered(Escalation::Refused, &p(10), &p(200)));
+        assert!(!keep_rendered(Escalation::Refused, &p(300), &p(300)));
+        assert!(keep_rendered(Escalation::Refused, &p(300), &p(301)));
+        assert!(!keep_rendered(Escalation::Refused, &p(10), &challenge));
+    }
+
+    #[test]
+    fn fallback_warnings_say_why() {
+        assert_eq!(
+            fallback_warning(Escalation::Shell, Some("boom")),
+            "the HTTP page looks like a JavaScript shell, but Chromium failed: boom. This is the HTTP page."
+        );
+        assert_eq!(
+            fallback_warning(Escalation::Refused, Some("boom")),
+            "the site refused the HTTP request, but Chromium failed: boom. This is the HTTP page."
+        );
+        assert_eq!(
+            fallback_warning(Escalation::Shell, None),
+            "the HTTP page looks like a JavaScript shell, but the Chromium page was no better. This is the HTTP page."
+        );
+        assert_eq!(
+            fallback_warning(Escalation::Refused, None),
+            "the site refused the HTTP request, and the Chromium page was refused too. This is the HTTP page."
+        );
+    }
+}

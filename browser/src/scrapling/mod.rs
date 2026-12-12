@@ -15,6 +15,7 @@
 //! catalogs, two invariants, no interleaving.
 
 pub mod adaptive;
+pub mod auto_fetch;
 mod browserforge;
 pub mod cdp;
 pub mod crawl;
