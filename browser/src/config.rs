@@ -351,6 +351,15 @@ pub struct WorkerConfig {
     /// browser and adopt its tabs. Off by default: attaching reaches the
     /// user's real profile with its logged-in sessions, so it is opt-in.
     pub allow_attach: bool,
+    /// Proxies an incognito tab may be opened through
+    /// (`browser::sessions::start` with `incognito: true` and `proxy`), as
+    /// `scheme://host:port` with scheme `http`, `https`, `socks4` or
+    /// `socks5`. A caller-chosen proxy decides where a tab's traffic leaves
+    /// from, so the operator lists the ones allowed; empty (the default)
+    /// allows none. Entries carry no credentials: the worker does not
+    /// answer a proxy's login. Read per call; a tab already open keeps its
+    /// proxy until it closes.
+    pub allowed_proxies: Vec<String>,
     /// Native Scrapling compatibility settings. These are isolated from the
     /// interactive browser runtime above.
     pub scrapling: ScraplingConfig,
@@ -391,6 +400,7 @@ impl Default for WorkerConfig {
             allow_history_access: true,
             allow_cookie_import: true,
             allow_attach: false,
+            allowed_proxies: Vec::new(),
             scrapling: ScraplingConfig::default(),
             allow_loopback: false,
             max_bulk_concurrency: 5,
@@ -436,6 +446,9 @@ impl WorkerConfig {
                     .to_string(),
             );
         }
+        for (index, entry) in self.allowed_proxies.iter().enumerate() {
+            normalize_proxy(entry).map_err(|e| format!("allowed_proxies[{index}]: {e}"))?;
+        }
         Ok(())
     }
 
@@ -464,6 +477,55 @@ impl WorkerConfig {
             .unwrap_or(self.default_timeout_ms)
             .min(self.max_timeout_ms)
     }
+}
+
+/// A proxy as Chromium takes it, `scheme://host:port`, from what a caller
+/// or the operator wrote: the scheme and host lowercased, the scheme's
+/// default port filled in (1080 for SOCKS), so `socks5://Relay` and
+/// `socks5://relay:1080` name the same proxy. Refuses credentials, paths,
+/// queries and fragments. Errors never repeat the input: a refused value
+/// may hold a password.
+pub fn normalize_proxy(raw: &str) -> Result<String, String> {
+    const SHAPE: &str = "a proxy is scheme://host:port with scheme http, https, socks4 or socks5";
+    let parsed = url::Url::parse(raw.trim()).map_err(|_| SHAPE.to_string())?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        "socks4" | "socks5" => 1080,
+        _ => return Err(SHAPE.to_string()),
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(
+            "proxy credentials are not supported: the browser worker does not answer a proxy's \
+             login; use a proxy that needs none"
+                .to_string(),
+        );
+    }
+    if !matches!(parsed.path(), "" | "/") || parsed.query().is_some() || parsed.fragment().is_some()
+    {
+        return Err(SHAPE.to_string());
+    }
+    let host = match parsed.host() {
+        // Only plain host names: Chromium's proxy string treats `;`, `,`
+        // and `=` as separators, which a URL host may still contain.
+        Some(url::Host::Domain(domain))
+            if !domain.is_empty()
+                && domain
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) =>
+        {
+            domain.to_ascii_lowercase()
+        }
+        Some(url::Host::Ipv4(ip)) => ip.to_string(),
+        Some(url::Host::Ipv6(ip)) => format!("[{ip}]"),
+        _ => return Err(SHAPE.to_string()),
+    };
+    let port = parsed.port().unwrap_or(default_port);
+    if port == 0 {
+        return Err(SHAPE.to_string());
+    }
+    Ok(format!("{scheme}://{host}:{port}"))
 }
 
 #[cfg(test)]
@@ -495,6 +557,7 @@ mod tests {
         assert!(c.allow_history_access);
         assert!(c.allow_cookie_import);
         assert!(!c.allow_attach);
+        assert!(c.allowed_proxies.is_empty());
         assert_eq!(c.scrapling.security_mode, SecurityMode::Safe);
         assert_eq!(c.scrapling.chromium_executable, "");
         assert!(!c.scrapling.allow_loopback);
@@ -903,5 +966,71 @@ mod tests {
         );
         assert!(props.get("allow_loopback").is_none());
         assert!(props.get("max_bulk_concurrency").is_none());
+    }
+
+    #[test]
+    fn proxies_normalize_to_scheme_host_port() {
+        assert_eq!(
+            normalize_proxy("socks5://127.0.0.1:1080").unwrap(),
+            "socks5://127.0.0.1:1080"
+        );
+        assert_eq!(
+            normalize_proxy(" SOCKS5://Relay.Example ").unwrap(),
+            "socks5://relay.example:1080"
+        );
+        assert_eq!(
+            normalize_proxy("http://proxy.example/").unwrap(),
+            "http://proxy.example:80"
+        );
+        assert_eq!(
+            normalize_proxy("https://proxy.example:8443").unwrap(),
+            "https://proxy.example:8443"
+        );
+        assert_eq!(
+            normalize_proxy("socks4://[::1]:9050").unwrap(),
+            "socks4://[::1]:9050"
+        );
+    }
+
+    #[test]
+    fn proxies_refuse_other_shapes_without_echoing_them() {
+        for bad in [
+            "",
+            "relay.example:1080",
+            "ftp://relay.example:21",
+            "socks5://relay.example:1080/path",
+            "http://proxy.example:3128?x=1",
+            "http://proxy.example:3128#f",
+            "socks5://:1080",
+            "http://a;b:3128",
+            "http://a=b,c:3128",
+            "socks5://relay.example:0",
+        ] {
+            assert!(normalize_proxy(bad).is_err(), "{bad} should be refused");
+        }
+        for with_login in [
+            "http://user:s3cret@proxy.example:3128",
+            "socks5://s3cret@relay.example:1080",
+            "http://:s3cret@proxy.example:3128",
+        ] {
+            let error = normalize_proxy(with_login).unwrap_err();
+            assert!(error.contains("credentials"), "{error}");
+            assert!(!error.contains("s3cret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn allowed_proxies_are_checked_when_config_loads() {
+        let ok = WorkerConfig::from_json(&serde_json::json!({
+            "allowed_proxies": ["socks5://127.0.0.1:1080", "http://proxy.example:3128"]
+        }))
+        .unwrap();
+        assert_eq!(ok.allowed_proxies.len(), 2);
+        let error = WorkerConfig::from_json(&serde_json::json!({
+            "allowed_proxies": ["socks5://127.0.0.1:1080", "http://user:s3cret@proxy.example:3128"]
+        }))
+        .unwrap_err();
+        assert!(error.contains("allowed_proxies[1]"), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
     }
 }
