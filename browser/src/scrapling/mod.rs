@@ -24,6 +24,7 @@ pub mod dom;
 pub mod egress_gate;
 pub mod fetch;
 pub mod inject_guidance;
+pub mod map;
 pub mod markdown;
 pub mod net;
 pub mod ops;
